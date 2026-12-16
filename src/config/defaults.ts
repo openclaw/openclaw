@@ -27,7 +27,10 @@ import {
   normalizeAgentModelMapForConfig,
   normalizeAgentModelSelectionForConfig,
 } from "./model-input.js";
-import { materializeConfiguredProviderModelRows } from "./model-provider-rows.js";
+import {
+  materializeConfiguredProviderModelRows,
+  recordModelThinkingDefaults,
+} from "./model-provider-rows.js";
 import { recordSelectedOmlxDefaults } from "./omlx-model-defaults.js";
 import {
   applyProviderConfigDefaultsForConfig,
@@ -367,6 +370,9 @@ export function applyModelDefaults(
           thinkingLevelMap !== undefined ? { thinkingLevelMap } : {},
           compat !== undefined ? { compat } : {},
         ) as ModelDefinitionConfig;
+        if (configured) {
+          recordModelThinkingDefaults(model, result);
+        }
         if (recordOmissions) {
           recordSelectedOmlxDefaults(model, result, providerMaxTokens);
         }

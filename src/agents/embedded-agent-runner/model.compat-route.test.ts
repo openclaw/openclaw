@@ -8,6 +8,7 @@ import { applyCommonResponsesParams } from "../../../packages/ai/src/providers/o
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { materializeRuntimeConfig } from "../../config/materialize.js";
+import { cloneConfigWithResolutionFacts } from "../../config/resolution-facts.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../../config/zod-schema.model-compat.js";
@@ -291,6 +292,80 @@ describe("model route compatibility", () => {
       const { body } = serializeModelRequestBody(request);
       const payload: unknown = JSON.parse(new TextDecoder().decode(body));
       expect(payload).toMatchObject({ model: catalogModel.id, reasoning: { effort } });
+    },
+  );
+
+  it.each([
+    ["dynamic", "map", "map"],
+    ["dynamic", "alias", "map"],
+    ["sized", "map", "alias"],
+    ["sized", "alias", "map"],
+    ["registry", "map", "alias"],
+    ["registry", "alias", "alias"],
+  ] as const)(
+    "applies only authored overrides on a %s effort refresh from %s to %s",
+    async (path, seed, refresh) => {
+      const id = "gpt-5.1";
+      function thinking(kind: "map" | "alias", high: string) {
+        return {
+          reasoning: true,
+          thinkingLevelMap: kind === "map" ? { high } : undefined,
+          compat: {
+            defaultThinkingLevel: "high",
+            supportedReasoningEfforts: ["low", "medium", "high"],
+            ...(kind === "alias" ? { reasoningEffortMap: { high } } : {}),
+          },
+        };
+      }
+      const fixture = createCatalogFixture(catalogRoute, id, thinking(seed, "low"));
+      const refreshed = {
+        ...fixture.catalogModel,
+        ...thinking(refresh, "medium"),
+        ...(path === "sized" ? { maxTokensSource: "configured" as const } : {}),
+      };
+      const override =
+        seed === "map"
+          ? { thinkingLevelMap: { high: "low" } }
+          : { compat: { reasoningEffortMap: { high: "low" } } };
+      for (const [settings, effort] of [
+        [{}, "medium"],
+        [override, "low"],
+      ] as const) {
+        const source = providerConfig(catalogRoute, [
+          { ...configuredModel, id, reasoning: true, contextWindow: 8_192, ...settings },
+        ]);
+        const configs = configVariants(source, fixture);
+        const materialized = configs[1]!;
+        expect(materialized.models?.providers?.[provider]?.models[0]).toMatchObject(override);
+        for (const config of [...configs, cloneConfigWithResolutionFacts(materialized)]) {
+          const options = createResolutionOptions(config, fixture);
+          if (path === "registry") {
+            options.modelRegistry.registerProvider(provider, {
+              ...catalogRoute,
+              models: [refreshed],
+            });
+          }
+          const resolved = await resolveModelAsync(provider, id, undefined, config, {
+            ...options,
+            authProfileMode: "api_key",
+            runtimeHooks: {
+              ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+              shouldPreferProviderRuntimeResolvedModel: () => path !== "registry",
+              runProviderDynamicModel: () => (path === "registry" ? undefined : refreshed),
+            },
+          });
+          expect(resolved.error).toBeUndefined();
+          expect(resolved.model).toMatchObject({ ...catalogRoute, contextWindow: 8_192 });
+          const request = buildOpenAIResponsesParams(
+            resolved.model!,
+            { messages: [] },
+            { reasoning: "high" },
+          );
+          const { body } = serializeModelRequestBody(request);
+          const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+          expect(payload).toMatchObject({ model: id, reasoning: { effort } });
+        }
+      }
     },
   );
 

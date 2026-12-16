@@ -3,6 +3,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeModelCost } from "../config/model-cost.js";
+import { authoredModelThinking } from "../config/model-provider-rows.js";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig as ProviderConfig,
@@ -47,7 +48,11 @@ export type ExistingProviderConfig = ProviderConfig & {
 
 export type SourceModelFields = ReadonlyMap<
   string,
-  { inputOmitted: boolean; cost: ProviderConfig["models"][number]["cost"] | undefined }
+  {
+    inputOmitted: boolean;
+    cost: ProviderConfig["models"][number]["cost"] | undefined;
+    thinking: ReturnType<typeof authoredModelThinking>;
+  }
 >;
 
 export type ProviderModelCatalog = {
@@ -81,7 +86,11 @@ export function buildSourceModelFields(
         (model) =>
           [
             JSON.stringify([providerId, model.id.trim()]),
-            { inputOmitted: !Object.hasOwn(model, "input"), cost: model.cost },
+            {
+              inputOmitted: !Object.hasOwn(model, "input"),
+              cost: model.cost,
+              thinking: authoredModelThinking(model),
+            },
           ] as const,
       ),
     ),
@@ -166,11 +175,15 @@ export function mergeProviderModels(
       api: explicitModel.api ?? explicit.api ?? catalogRoute.api,
       baseUrl: explicitModel.baseUrl ?? explicit.baseUrl ?? catalogRoute.baseUrl,
     };
+    const configured =
+      explicitModel.metadataSource === "models-add"
+        ? explicitModel
+        : (sourceFields?.thinking ?? authoredModelThinking(explicitModel));
     const resolvedCompat = resolveCatalogOwnedModelCompat({
       catalogRoute,
       catalogCompat: implicitModel.compat,
       configuredRoute,
-      configuredCompat: explicitModel.compat,
+      configuredCompat: configured.compat,
     });
     const catalogRouteMatches = modelTransportRoutesMatch(catalogRoute, configuredRoute);
     const parameterCount =
@@ -195,7 +208,7 @@ export function mergeProviderModels(
       catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
-    const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
+    const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(configured);
     const { thinkingLevelMap, compat } =
       catalogRouteMatches && explicitModel.metadataSource !== "models-add"
         ? mergeConfiguredRequestThinking(
@@ -206,12 +219,12 @@ export function mergeProviderModels(
               compat: implicitModel.compat,
               thinkingLevelMap: inheritedMap,
             },
-            explicitModel,
+            configured,
             resolvedCompat,
           )
         : {
             thinkingLevelMap:
-              explicitModel.thinkingLevelMap ?? (catalogRouteMatches ? inheritedMap : undefined),
+              configured.thinkingLevelMap ?? (catalogRouteMatches ? inheritedMap : undefined),
             compat: resolvedCompat,
           };
     return Object.assign(
@@ -221,7 +234,9 @@ export function mergeProviderModels(
         ? [{ catalogReasoningEfforts: true }]
         : []),
       explicitModel,
-      thinkingLevelMap === undefined ? {} : { thinkingLevelMap },
+      thinkingLevelMap === undefined && explicitModel.thinkingLevelMap === undefined
+        ? {}
+        : { thinkingLevelMap },
       {
         input,
         cost,
@@ -404,10 +419,11 @@ export function modelForChangedRoute(
     compat: _compat,
     ...inventory
   } = model;
+  const authored = declared && authoredModelThinking(declared);
   return {
     ...inventory,
-    ...(declared?.thinkingLevelMap ? { thinkingLevelMap: declared.thinkingLevelMap } : {}),
-    ...(declared?.compat ? { compat: declared.compat } : {}),
+    ...(authored?.thinkingLevelMap ? { thinkingLevelMap: authored.thinkingLevelMap } : {}),
+    ...(authored?.compat ? { compat: authored.compat } : {}),
   };
 }
 

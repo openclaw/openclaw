@@ -1,5 +1,64 @@
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeModelCost } from "./model-cost.js";
+import { copySelectedOmlxDefaults } from "./omlx-model-defaults.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
+
+type ModelThinking = Pick<ModelDefinitionConfig, "thinkingLevelMap" | "compat">;
+const catalogSeeds = new WeakMap<object, ModelThinking>();
+
+export function authoredModelThinking(row: ModelThinking): ModelThinking {
+  const { thinkingLevelMap, compat } = row;
+  const source = thinkingLevelMap && catalogSeeds.get(thinkingLevelMap);
+  return {
+    thinkingLevelMap: source ? source.thinkingLevelMap : thinkingLevelMap,
+    compat: compat && catalogSeeds.has(compat) ? undefined : compat,
+  };
+}
+
+export function recordModelThinkingDefaults(source: ModelThinking, row: ModelThinking): void {
+  if (row.thinkingLevelMap && row.thinkingLevelMap !== source.thinkingLevelMap) {
+    catalogSeeds.set(row.thinkingLevelMap, {
+      thinkingLevelMap: structuredClone(source.thinkingLevelMap),
+    });
+  }
+  if (row.compat && row.compat !== source.compat) {
+    catalogSeeds.set(row.compat, {});
+  }
+}
+
+function modelProviders(value: unknown) {
+  return asOptionalRecord(asOptionalRecord(asOptionalRecord(value)?.models)?.providers);
+}
+
+export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
+  const providers = modelProviders(source);
+  const copies = modelProviders(clone);
+  if (!providers || !copies) {
+    return;
+  }
+  for (const [id, provider] of Object.entries(providers)) {
+    const rows = asOptionalRecord(provider)?.models;
+    const clonedRows = asOptionalRecord(copies[id])?.models;
+    if (!Array.isArray(rows) || !Array.isArray(clonedRows)) {
+      continue;
+    }
+    rows.forEach((row: unknown, i) => {
+      const copy: unknown = clonedRows[i];
+      if (!isRecord(row) || !isRecord(copy)) {
+        return;
+      }
+      copySelectedOmlxDefaults(row, copy);
+      for (const field of ["thinkingLevelMap", "compat"]) {
+        const original = row[field];
+        const target = copy[field];
+        const seed = isRecord(original) ? catalogSeeds.get(original) : undefined;
+        if (seed && isRecord(target)) {
+          catalogSeeds.set(target, seed);
+        }
+      }
+    });
+  }
+}
 
 export function getProviderModelId(model: ModelDefinitionConfig): string | undefined {
   return typeof model.id === "string" && model.id.trim() ? model.id : undefined;

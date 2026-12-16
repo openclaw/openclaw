@@ -13,7 +13,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
-import { materializeConfiguredProviderModelRows } from "../../config/model-provider-rows.js";
+import {
+  authoredModelThinking,
+  materializeConfiguredProviderModelRows,
+} from "../../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -416,6 +419,25 @@ export function applyConfiguredProviderOverrides(params: {
     params.preferDiscoveredModelMetadata && configuredModel?.metadataSource === "models-add"
       ? undefined
       : configuredModel;
+  let authoredModel = metadataOverrideModel;
+  if (params.cfg && metadataOverrideModel) {
+    const authoredSource = projectConfigOntoRuntimeSourceSnapshot(params.cfg);
+    if (authoredSource !== params.cfg) {
+      const authoredModelId = metadataOverrideModel.id.trim();
+      authoredModel =
+        materializeConfiguredProviderModelRows(
+          {
+            models: resolveConfiguredProviderConfig(authoredSource, params.provider)?.models ?? [],
+          },
+          (id) =>
+            normalizeConfiguredProviderCatalogModelId(
+              params.provider,
+              id,
+              params.providerMetadataOwners?.modelIdNormalizationPolicies,
+            ),
+        ).models.find((model) => model.id === authoredModelId) ?? metadataOverrideModel;
+    }
+  }
   const metadataModel =
     metadataOverrideModel ?? (!discoveredModel ? configuredStaticCatalogModel : undefined);
   const providerHeaders = sanitizeModelHeaders(providerConfig.headers);
@@ -576,10 +598,35 @@ export function applyConfiguredProviderOverrides(params: {
     params.inlineRegistryModel && inheritEfforts
       ? projectCatalogThinkingFields(matchingStaticCatalog?.compat, "request")
       : matchingStaticCatalog?.compat;
-  const catalogCompat =
-    configuredCatalogCompat && catalogModel?.compat
-      ? { ...configuredCatalogCompat, ...catalogModel.compat }
-      : (catalogModel?.compat ?? configuredCatalogCompat);
+  const listed =
+    matchingCatalog && base && configuredModel?.metadataSource !== "models-add"
+      ? base
+      : catalogModel;
+  const listedCompat =
+    listed === catalogModel
+      ? catalogModel?.compat
+      : projectCatalogThinkingFields(listed?.compat, "request");
+  let catalogCompat =
+    configuredCatalogCompat && listedCompat
+      ? { ...configuredCatalogCompat, ...listedCompat }
+      : (listedCompat ?? configuredCatalogCompat);
+  if (
+    listed?.thinkingLevelMap &&
+    configuredCatalogCompat?.reasoningEffortMap &&
+    !listedCompat?.reasoningEffortMap
+  ) {
+    catalogCompat = mergeConfiguredRequestThinking(
+      { id: listed.id, provider: params.provider, ...catalogRoute },
+      listed,
+      catalogCompat,
+    ).compat;
+  }
+  const thinkingOverride =
+    authoredModel &&
+    (matchingCatalog || matchingDiscovery) &&
+    authoredModel.metadataSource !== "models-add"
+      ? authoredModelThinking(authoredModel)
+      : metadataOverrideModel;
   let resolvedCompat = resolveCatalogOwnedModelCompat({
     ...(hasCatalogOwnedModel
       ? {
@@ -588,12 +635,12 @@ export function applyConfiguredProviderOverrides(params: {
       : {}),
     catalogCompat,
     configuredRoute: resolvedTransport,
-    configuredCompat: metadataOverrideModel?.compat,
+    configuredCompat: thinkingOverride?.compat,
   });
   let thinkingLevelMap = (discoveredModel ? matchingDiscovery : configuredModel)?.thinkingLevelMap;
   if (configuredModel?.metadataSource !== "models-add") {
     thinkingLevelMap = (inheritEfforts ? matchingStaticCatalog : base)?.thinkingLevelMap;
-    if (metadataOverrideModel) {
+    if (thinkingOverride) {
       ({ thinkingLevelMap, compat: resolvedCompat } = mergeConfiguredRequestThinking(
         {
           id: discoveredModel?.id ?? modelId,
@@ -603,13 +650,13 @@ export function applyConfiguredProviderOverrides(params: {
           thinkingLevelMap,
           compat: matchingCatalog ? catalogCompat : base?.compat,
         },
-        metadataOverrideModel,
+        thinkingOverride,
         resolvedCompat,
         Boolean(
           params.inlineRegistryModel &&
           matchingCatalog &&
           params.staticCatalogModel &&
-          hasDeclaredModelReasoningEfforts({ compat: metadataOverrideModel.compat }) &&
+          hasDeclaredModelReasoningEfforts({ compat: thinkingOverride.compat }) &&
           ownsThinkingProfile(params.staticCatalogModel.compat) &&
           modelTransportRoutesMatch(params.staticCatalogModel, resolvedTransport),
         ),
@@ -654,33 +701,12 @@ export function applyConfiguredProviderOverrides(params: {
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
           input: normalizedInput,
-          cost: (() => {
-            const catalogCost = discoveredModel?.cost ?? configuredStaticCatalogModel?.cost;
-            let authoredCost = metadataOverrideModel?.cost;
-            if (params.cfg && metadataOverrideModel) {
-              const authoredSource = projectConfigOntoRuntimeSourceSnapshot(params.cfg);
-              if (authoredSource !== params.cfg) {
-                const authoredModelId = metadataOverrideModel.id.trim();
-                const sourceModel = materializeConfiguredProviderModelRows(
-                  {
-                    models:
-                      resolveConfiguredProviderConfig(authoredSource, params.provider)?.models ??
-                      [],
-                  },
-                  (id) =>
-                    normalizeConfiguredProviderCatalogModelId(
-                      params.provider,
-                      id,
-                      params.providerMetadataOwners?.modelIdNormalizationPolicies,
-                    ),
-                ).models.find((model) => model.id === authoredModelId);
-                if (sourceModel) {
-                  authoredCost = sourceModel.cost;
-                }
-              }
-            }
-            return normalizeResolvedPricing(mergeModelCost(catalogCost, authoredCost) ?? {});
-          })(),
+          cost: normalizeResolvedPricing(
+            mergeModelCost(
+              discoveredModel?.cost ?? configuredStaticCatalogModel?.cost,
+              authoredModel?.cost,
+            ) ?? {},
+          ),
           contextWindow,
           ...(contextWindowSource && metadataOverrideModel?.contextWindow === undefined
             ? { contextWindowSource }

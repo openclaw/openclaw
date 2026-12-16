@@ -2,10 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
+import { extractModelCompat } from "../plugins/provider-model-compat.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
   createOpenClawTestState,
@@ -424,6 +426,96 @@ it.each(["legacy", "with stored defaults"] as const)(
     const withoutOverride = readCatalog({ fixture: { ...route, models: [] } });
     expect(withoutOverride.find("fixture", id)).toMatchObject(expected);
     expect(configured.thinkingLevelMap).toEqual({ high: "max" });
+  },
+);
+
+it.each([
+  {
+    name: "sizing only",
+    thinkingLevelMap: undefined,
+    expected: { high: "medium" },
+    alias: "medium",
+  },
+  {
+    name: "an explicit map identical to the static default",
+    thinkingLevelMap: { high: "low" },
+    expected: { high: "low" },
+    alias: undefined,
+  },
+  {
+    name: "an explicit exclusion",
+    thinkingLevelMap: { xhigh: null },
+    expected: { high: "medium", xhigh: null },
+    alias: "medium",
+  },
+])(
+  "refreshes materialized thinking defaults with $name",
+  async ({ thinkingLevelMap, expected, alias }) => {
+    const id = "fixture-model";
+    const route = { baseUrl: native.baseUrl, api: "openai-responses" } as const;
+    const listed = modelDefinition(id, {
+      compat: {
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffortMap: { high: "low" },
+      },
+      thinkingLevelMap: { high: "low" },
+    });
+    metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          ...catalogOwner,
+          modelCatalog: {
+            discovery: { fixture: "static" },
+            providers: { fixture: { ...route, models: [listed] } },
+          },
+        },
+      ],
+    });
+    const configured = modelDefinition(id, { contextWindow: 49152, thinkingLevelMap });
+    const source = configForProviders({ fixture: { ...route, models: [configured] } });
+    const config = materializeRuntimeConfig(source, {
+      manifestRegistry: metadata.manifestRegistry,
+    });
+    expect(config.models?.providers?.fixture?.models[0]?.thinkingLevelMap).toEqual(
+      thinkingLevelMap ?? listed.thinkingLevelMap,
+    );
+    discoverProviders.mockResolvedValue([discovery({ ...route, models: [listed] })]);
+    await ensureModels(config, agentDir, context());
+    const [initial] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+    assert(initial);
+    expect(JSON.parse(initial.contents)).toMatchObject({
+      providers: { fixture: { models: [{ id, thinkingLevelMap: { high: "low" } }] } },
+    });
+
+    const updated = modelDefinition(id, {
+      ...listed,
+      compat: { ...listed.compat, reasoningEffortMap: { high: "medium" } },
+      thinkingLevelMap: { high: "medium" },
+    });
+    discoverProviders.mockResolvedValue([discovery({ ...route, models: [updated] })]);
+    await captureProviderCatalogExpiries(
+      () =>
+        ensureModels(config, agentDir, { ...context(), providerDiscoveryProviderIds: ["fixture"] }),
+      {
+        refresh: true,
+        providerIds: ["fixture"],
+      },
+    );
+    const [catalog] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+    assert(catalog);
+    expect(JSON.parse(catalog.contents)).toMatchObject({
+      providers: { fixture: { models: [{ id, thinkingLevelMap: expected }] } },
+      pluginModelDefaults: { fixture: { [id]: { thinkingLevelMap: { high: "medium" } } } },
+    });
+    const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
+      config,
+      modelsJsonContents: await fs.readFile(rootPath, "utf8"),
+      pluginCatalogs: [catalog],
+      pluginMetadataSnapshot: metadata,
+    });
+    expect(registry.find("fixture", id)?.thinkingLevelMap).toEqual(expected);
+    expect(extractModelCompat(registry.find("fixture", id))?.reasoningEffortMap?.high).toBe(alias);
+    expect(configured.thinkingLevelMap).toEqual(thinkingLevelMap);
   },
 );
 
