@@ -7,7 +7,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { writerState } from "../provider-state.test-support.js";
 import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
-import { claimConversationProviderState } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import {
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
@@ -116,6 +116,52 @@ it.each(["sse", "websocket-cached"] as const)(
       { role: "assistant" },
       wireUser("fifth"),
     ]);
+  },
+);
+
+it.each(["sse", "websocket-cached"] as const)(
+  "replays %s history with current runtime facts after a reload",
+  async (transport) => {
+    const server = await loopback((turn) => [
+      completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)]),
+    ]);
+    const sessionId = "runtime-reload";
+    const options = {
+      apiKey: "synthetic-key",
+      sessionId,
+      ...writerState(sessionId),
+      transport,
+      onPayload: (payload: unknown) => {
+        assert(isRecord(payload));
+        return { ...payload, store: true };
+      },
+    };
+    const stream = createOpenAIResponsesTransportStreamFn();
+    let messages: Context["messages"] = [];
+    async function sendTurn(host: string, text: string) {
+      const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
+      messages.push(userMessage(text, messages.length + 1));
+      const answer = await (
+        await stream(responsesLoopbackModel, { messages: [...messages], systemPrompt }, options)
+      ).result();
+      expect(answer.stopReason).toBe("stop");
+      messages.push(answer);
+      return server.requests.at(-1);
+    }
+    await sendTurn("alpha", "first");
+    expect(await sendTurn("beta", "next")).toMatchObject({ previous_response_id: "resp_1" });
+    cleanupSessionResources(sessionId);
+    messages = structuredClone(messages);
+    const reloaded = await sendTurn("gamma", "third");
+    expect(reloaded).not.toHaveProperty("previous_response_id");
+    expect(reloaded?.input).toMatchObject([
+      { role: "user", content: [{ text: "first" }, { text: "Runtime: host=gamma" }] },
+      { role: "assistant" },
+      wireUser("next"),
+      { role: "assistant" },
+      wireUser("third"),
+    ]);
+    expect(JSON.stringify(reloaded?.input)).not.toMatch(/host=(alpha|beta)/);
   },
 );
 
