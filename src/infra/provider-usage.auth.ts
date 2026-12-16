@@ -12,6 +12,7 @@ import {
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../agents/auth-profiles/order.js";
+import { resolveBundledCliBackendAuthPolicy } from "../agents/cli-runner/cli-backend-auth-policy.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
@@ -366,7 +367,17 @@ export async function resolveProviderAuths(params: {
             const configured = (configuredCliRuntimeIds ??= collectConfiguredCliRuntimeIds(
               directCredentialState.cfg,
             ));
-            configuredCliBackends.push(...cliBackendIds.filter((id) => configured.has(id)));
+            const requiredProfile = params.requiredAuthProfileId;
+            configuredCliBackends.push(
+              ...cliBackendIds.filter(
+                (id) =>
+                  configured.has(id) ||
+                  (requiredProfile &&
+                    resolveBundledCliBackendAuthPolicy(id)?.nativeAuthProfileIds?.includes(
+                      requiredProfile,
+                    )),
+              ),
+            );
           }
         }
       } catch {}

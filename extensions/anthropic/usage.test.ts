@@ -240,6 +240,18 @@ function withNativeLogin<T>(
 }
 
 const claudeCliRoute = { configuredCliBackends: ["claude-cli"] };
+
+it("returns the selected native profile for subscription chat quota", async () => {
+  const requiredAuthProfileId = "anthropic:claude-cli";
+  const auth = await withNativeLogin(nativeLogin, () =>
+    resolveAuth({ ...claudeCliRoute, ...setupTokenProfile, requiredAuthProfileId }),
+  );
+  expect(auth).toMatchObject({
+    authProfileId: requiredAuthProfileId,
+    token: "native-access-token",
+    subscriptionType: "max",
+  });
+});
 const inferenceApiKey = {
   resolveApiKeyCandidatesFromConfigAndStore: async () => ["sk-ant-api03-inference"],
 };
