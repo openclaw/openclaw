@@ -30,6 +30,7 @@ import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash
 import { GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE } from "./google-gemini-4-argon.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
+import { META_MUSE_SPARK_STANDARD_MODEL_PROFILE } from "./meta-muse-spark-standard.generated.js";
 import { META_MUSE_WONDER_1_0_MODEL_PROFILE } from "./meta-muse-wonder-1-0.generated.js";
 import { MINIMAX_M3_MODEL_PROFILE } from "./minimax-m3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
@@ -93,6 +94,10 @@ const hostBindings: readonly HostBinding[] = [
   [QWEN_TOKEN_PLAN_GLM_5_2_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
   [META_MUSE_SPARK_1_3_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3-contributor" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
   [DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],

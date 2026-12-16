@@ -193,6 +193,7 @@ it.each([
   ["vllm", "nemotron-3-super", "high"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
+  ["meta", "muse-spark-standard", "max"],
 ])("rejects %s/%s when the provider would discard %s", async (plugin, name, level) => {
   files.clear();
   setBuiltinLevel(plugin, name, level);

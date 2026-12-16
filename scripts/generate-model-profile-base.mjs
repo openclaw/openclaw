@@ -20,10 +20,11 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
 
+const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
 const museDefault = /** @type {const} */ ({
   provider: "meta",
   runtime: "muse",
-  defaultThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+  defaultThinkingLevels: [...museLevels, "max"],
 });
 
 // Keep the inventory explicit. Adding a YAML file alone must not publish a
@@ -266,6 +267,11 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml", museDefault],
+  [
+    "META_MUSE_SPARK_STANDARD",
+    "extensions/meta/model-profiles/muse-spark-standard.yml",
+    { ...museDefault, defaultThinkingLevels: museLevels },
+  ],
   ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
   [
     "OPENROUTER_SPEECH",
