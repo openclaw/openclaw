@@ -6,6 +6,7 @@ import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
+import { isDangerousHostInheritedEnvVarName } from "../infra/host-env-security.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
@@ -17,6 +18,8 @@ import {
   captureShellSnapshotEnvironment,
   isSafeShellSnapshotEnvironmentName,
   SAFE_ENV_NAMES,
+  SECRET_ENV_PATTERN,
+  SHELL_SNAPSHOT_INPUT_ENV_NAMES,
 } from "./shell-snapshot-env.js";
 
 const SNAPSHOT_VERSION = 1;
@@ -28,7 +31,14 @@ const ENV_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_ENV__";
 const EXEC_SHELL_SNAPSHOT_ENV = "OPENCLAW_EXEC_SHELL_SNAPSHOT";
 const SNAPSHOT_SHELLS = new Set(["bash", "zsh"]);
 const SNAPSHOT_DISABLE_VALUES = new Set(["0", "false", "no", "off"]);
-const CAPTURE_ENV_NAMES = new Set(["HOME", "OPENCLAW_SHELL", "SHELL", "USERPROFILE", "ZDOTDIR"]);
+const CAPTURE_ENV_NAMES = new Set([
+  ...SHELL_SNAPSHOT_INPUT_ENV_NAMES,
+  "HOME",
+  "OPENCLAW_SHELL",
+  "SHELL",
+  "USERPROFILE",
+  "ZDOTDIR",
+]);
 const SECRET_SHELL_STATE_PATTERNS = [
   /\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|credential)\b\s*[:=]/i,
   /\b[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|API_KEY|ACCESS_KEY|SESSION)[A-Z0-9_]*\s*[:=]/,
@@ -44,6 +54,7 @@ type ShellSnapshotWrapOptions = {
   shellArgs: string[];
   cwd: string;
   env: Record<string, string | undefined>;
+  shellPathBaseline?: string;
 };
 
 const snapshotCache = new LruCache<{ createdAtMs: number; promise: Promise<string | null> }>(
@@ -69,7 +80,7 @@ export async function maybeWrapCommandWithShellSnapshot(
       ? buildSnapshotWrappedCommand(
           opts.command,
           snapshotPath,
-          buildRuntimeEnvRestoreScript(opts.env),
+          buildRuntimeEnvRestoreScript(opts.env, opts.shellPathBaseline),
         )
       : opts.command;
   } catch {
@@ -112,7 +123,7 @@ function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
         cwd: path.resolve(opts.cwd),
         home: getTrustedShellHome(),
         stateDir: resolveStateDir(process.env),
-        env: buildSafeEnvSignature(process.env),
+        env: buildSafeEnvSignature(buildTrustedSnapshotCaptureEnv(opts)),
         zdotdir: process.env.ZDOTDIR?.trim() || getTrustedShellHome(),
       }),
     )
@@ -191,7 +202,7 @@ async function validateSnapshot(
     shell: opts.shell,
     shellArgs: opts.shellArgs,
     cwd: opts.cwd,
-    env: buildTrustedSnapshotCaptureEnv(opts.env),
+    env: buildTrustedSnapshotCaptureEnv(opts),
     command: `. ${shQuote(snapshotPath)} >/dev/null 2>&1`,
     timeoutMs: 2_000,
   });
@@ -236,7 +247,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       shell: opts.shell,
       shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
       cwd: opts.cwd,
-      env: buildTrustedSnapshotCaptureEnv(opts.env),
+      env: buildTrustedSnapshotCaptureEnv(opts),
       command: captureCommand,
       timeoutMs: 5_000,
     });
@@ -255,17 +266,20 @@ function buildSnapshotCaptureEnv(
 ): Record<string, string | undefined> {
   return Object.fromEntries(
     Object.entries(env).filter(
-      ([key]) => CAPTURE_ENV_NAMES.has(key) || isSafeShellSnapshotEnvironmentName(key),
+      ([key]) => CAPTURE_ENV_NAMES.has(key) && !SECRET_ENV_PATTERN.test(key),
     ),
   );
 }
 
 function buildTrustedSnapshotCaptureEnv(
-  runtimeEnv: Record<string, string | undefined>,
+  opts: ShellSnapshotWrapOptions,
 ): Record<string, string | undefined> {
   const env = buildSnapshotCaptureEnv(process.env);
   env.HOME = getTrustedShellHome();
-  if (runtimeEnv.OPENCLAW_SHELL === "exec") {
+  if (opts.shellPathBaseline !== undefined) {
+    env.PATH = opts.shellPathBaseline;
+  }
+  if (opts.env.OPENCLAW_SHELL === "exec") {
     env.OPENCLAW_SHELL = "exec";
   }
   return env;
@@ -312,11 +326,22 @@ function parseSafeEnvExports(envJson: string): string {
     .join("\n");
 }
 
-function buildRuntimeEnvRestoreScript(env: Record<string, string | undefined>): string {
+function buildRuntimeEnvRestoreScript(
+  env: Record<string, string | undefined>,
+  shellPathBaseline = process.env.PATH,
+): string {
   return [...new Set([...Object.keys(process.env), ...Object.keys(env)])]
     .filter(isSafeShellSnapshotEnvironmentName)
     .toSorted()
-    .filter((key) => env[key] !== process.env[key])
+    .filter((key) => {
+      const inheritedValue =
+        key === "PATH"
+          ? shellPathBaseline
+          : !SHELL_SNAPSHOT_INPUT_ENV_NAMES.has(key) && isDangerousHostInheritedEnvVarName(key)
+            ? undefined
+            : process.env[key];
+      return env[key] !== inheritedValue;
+    })
     .map((key) =>
       typeof env[key] === "string" ? `export ${key}=${shQuote(env[key])}` : `unset ${key}`,
     )

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getBashShellConfig, getShellConfig } from "./shell-utils.js";
@@ -47,8 +48,9 @@ describe("exec shell snapshots", () => {
     const env = (overrides: NodeJS.ProcessEnv = {}) => ({ ...process.env, ...overrides });
     return {
       home,
-      run: (command?: string, overrides?: NodeJS.ProcessEnv) =>
-        runShell(shell, cwd, env(overrides), command),
+      cwd,
+      run: (command?: string, overrides?: NodeJS.ProcessEnv, shellPathBaseline?: string) =>
+        runShell(shell, cwd, env(overrides), command, shellPathBaseline),
       wrap: (command: string) => wrapShell(shell, cwd, env(), command),
     };
   };
@@ -57,7 +59,13 @@ describe("exec shell snapshots", () => {
       path.join(home, name),
       typeof source === "string" ? source : source.join("\n"),
     );
-  async function wrapShell(shell: string, cwd: string, env: NodeJS.ProcessEnv, command: string) {
+  async function wrapShell(
+    shell: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    command: string,
+    shellPathBaseline?: string,
+  ) {
     setTestEnvValue("SHELL", shell);
     const shellArgs = (await getShellConfig()).args;
     const wrapped = await maybeWrapCommandWithShellSnapshot({
@@ -66,6 +74,7 @@ describe("exec shell snapshots", () => {
       shellArgs,
       cwd,
       env,
+      shellPathBaseline,
     });
     return { shellArgs, wrapped };
   }
@@ -74,8 +83,9 @@ describe("exec shell snapshots", () => {
     cwd: string,
     env: NodeJS.ProcessEnv,
     command = 'printf "%s" "$PNPM_HOME"',
+    shellPathBaseline?: string,
   ) {
-    const { shellArgs, wrapped } = await wrapShell(shell, cwd, env, command);
+    const { shellArgs, wrapped } = await wrapShell(shell, cwd, env, command, shellPathBaseline);
     const result = spawnSync(shell, [...shellArgs, wrapped], {
       cwd,
       env,
@@ -100,6 +110,9 @@ describe("exec shell snapshots", () => {
       "OPENCLAW_EXEC_SHELL_SNAPSHOT",
       "PNPM_HOME",
       "CONDA_EXE",
+      "CONDA_PREFIX",
+      "CONDA_DEFAULT_ENV",
+      "CONDA_SHLVL",
       "CONDA_PREFIX_1",
       "ZDOTDIR",
       "SHELL",
@@ -247,8 +260,67 @@ describe("exec shell snapshots", () => {
     expect(snapshot).not.toMatch(/snapshot-secret|inherited-secret|OPENAI_API_KEY|opaque-state/);
   });
 
+  it("keeps startup activation over login PATH while honoring runtime overrides", async () => {
+    const bash = resolveBashForTest();
+    if (!bash) {
+      return;
+    }
+    const { home, run } = setup(bash);
+    const activated = path.join(home, "activated");
+    const login = path.join(home, "login");
+    const secondLogin = path.join(home, "second-login");
+    for (const directory of [activated, login, secondLogin]) {
+      fs.mkdirSync(directory);
+    }
+    const executable = (directory: string, name: string, output: string) =>
+      fs.writeFileSync(path.join(directory, name), `#!/bin/sh\nprintf '%s' '${output}'\n`, {
+        mode: 0o700,
+      });
+    executable(activated, "snapshot-selected", "activated");
+    executable(login, "snapshot-selected", "login");
+    executable(login, "snapshot-login-only", "first");
+    executable(secondLogin, "snapshot-login-only", "second");
+    writeRc(home, "export PATH=" + JSON.stringify(activated) + ':"$PATH"\n');
+    const baseline = login + path.delimiter + process.env.PATH;
+    const command = "snapshot-selected; printf ' '; snapshot-login-only";
+    await expect(run(command, { PATH: baseline }, baseline)).resolves.toBe("activated first");
+    await expect(run("snapshot-selected", { PATH: login }, baseline)).resolves.toBe("login");
+    const changedBaseline = secondLogin + path.delimiter + process.env.PATH;
+    await expect(run(command, { PATH: changedBaseline }, changedBaseline)).resolves.toBe(
+      "activated second",
+    );
+  });
+
+  it("excludes inherited Conda selectors before startup but captures startup-produced state", async () => {
+    const bash = resolveBashForTest();
+    if (!bash) {
+      return;
+    }
+    const { home, cwd } = setup(bash);
+    process.env.CONDA_EXE = "/parent/bin/conda";
+    process.env.CONDA_PREFIX = "/parent";
+    process.env.CONDA_DEFAULT_ENV = "parent";
+    process.env.CONDA_SHLVL = "2";
+    process.env.CONDA_PREFIX_1 = "/parent-base";
+    writeRc(home, [
+      "alias snapshot_parent=\"printf '%s' '${CONDA_PREFIX-unset}:${CONDA_DEFAULT_ENV-unset}:${CONDA_SHLVL-unset}:${CONDA_PREFIX_1-unset}:${CONDA_EXE-unset}'\"",
+      'export CONDA_EXE="$(type -P printf)"',
+      'export CONDA_PREFIX="/startup"',
+      'export CONDA_SHLVL="1"',
+      'snapshot_startup() { "$CONDA_EXE" "%s" "$CONDA_PREFIX:$CONDA_SHLVL"; }',
+    ]);
+    await expect(
+      runShell(
+        bash,
+        cwd,
+        sanitizeHostExecEnv({ baseEnv: process.env }),
+        "snapshot_parent; printf '|'; snapshot_startup",
+      ),
+    ).resolves.toBe("unset:unset:unset:unset:unset|/startup:1");
+  });
+
   it.each(["PNPM_HOME", "CONDA_PREFIX_1"])(
-    "preserves trusted %s changes and per-call overrides",
+    "preserves startup %s state and per-call overrides",
     async (key) => {
       const bash = resolveBashForTest();
       if (!bash) {
@@ -257,15 +329,24 @@ describe("exec shell snapshots", () => {
 
       const { home, run } = setup(bash);
       process.env[key] = "/trusted";
-      writeRc(home, "export " + key + '="${' + key + '}/from-rc"\n');
+      writeRc(
+        home,
+        key === "PNPM_HOME"
+          ? 'export PNPM_HOME="${PNPM_HOME}/from-rc"\n'
+          : 'export CONDA_PREFIX_1="/startup/base"\n',
+      );
 
       const command = 'printf "%s" "${' + key + '-unset}"';
       await expect(run(command, { [key]: "/first" })).resolves.toBe("/first");
       await expect(run(command, { [key]: undefined })).resolves.toBe("unset");
-      await expect(run(command)).resolves.toBe("/trusted/from-rc");
+      await expect(run(command)).resolves.toBe(
+        key === "PNPM_HOME" ? "/trusted/from-rc" : "/startup/base",
+      );
 
       process.env[key] = "/changed";
-      await expect(run(command)).resolves.toBe("/changed/from-rc");
+      await expect(run(command)).resolves.toBe(
+        key === "PNPM_HOME" ? "/changed/from-rc" : "/startup/base",
+      );
     },
   );
 

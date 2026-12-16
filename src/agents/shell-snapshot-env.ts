@@ -1,12 +1,8 @@
-export const SAFE_ENV_NAMES: ReadonlySet<string> = new Set([
-  "ASDF_DATA_DIR",
+export const SHELL_SNAPSHOT_INPUT_ENV_NAMES: ReadonlySet<string> = new Set([
   "ASDF_DIR",
   "BUN_INSTALL",
   "CARGO_HOME",
   "CDPATH",
-  "CONDA_EXE",
-  "CONDA_PREFIX",
-  "CONDA_SHLVL",
   "GOPATH",
   "GOROOT",
   "GOENV_ROOT",
@@ -14,25 +10,34 @@ export const SAFE_ENV_NAMES: ReadonlySet<string> = new Set([
   "HOMEBREW_PREFIX",
   "HOMEBREW_REPOSITORY",
   "INFOPATH",
-  "MAMBA_EXE",
-  "MAMBA_ROOT_PREFIX",
   "MANPATH",
   "NVM_DIR",
   "PATH",
   "PNPM_HOME",
   "PYENV_ROOT",
-  "PYENV_SHELL",
-  "PYENV_VERSION",
   "RBENV_ROOT",
-  "RBENV_SHELL",
-  "RBENV_VERSION",
   "RUSTUP_HOME",
   "VOLTA_HOME",
+]);
+
+export const SAFE_ENV_NAMES: ReadonlySet<string> = new Set([
+  ...SHELL_SNAPSHOT_INPUT_ENV_NAMES,
+  "ASDF_DATA_DIR",
+  "CONDA_EXE",
+  "CONDA_PREFIX",
+  "CONDA_SHLVL",
+  "MAMBA_EXE",
+  "MAMBA_ROOT_PREFIX",
+  "PYENV_SHELL",
+  "PYENV_VERSION",
+  "RBENV_SHELL",
+  "RBENV_VERSION",
   "_CE_CONDA",
   "_CE_M",
 ]);
 
-const SECRET_ENV_PATTERN = /(secret|token|password|passwd|credential|cookie|session|auth|key)/i;
+export const SECRET_ENV_PATTERN =
+  /(secret|token|password|passwd|credential|cookie|session|auth|key)/i;
 
 export function isSafeShellSnapshotEnvironmentName(key: string): boolean {
   return (
