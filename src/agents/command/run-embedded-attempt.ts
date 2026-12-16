@@ -318,6 +318,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
             modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
             subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
+            explicitSubagentLaunch:
+              params.prepared.isSubagentLane && hasExplicitRunOverride && liveSwitchRetries === 0,
             hasAutoFallbackProvenance: hasExplicitRunOverride
               ? false
               : hasStoredAutoFallbackProvenance,

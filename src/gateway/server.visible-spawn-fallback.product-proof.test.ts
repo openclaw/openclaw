@@ -372,6 +372,23 @@ const scenarios: Scenario[] = [
   { name: "different explicit model pin", model: STRICT },
   { name: "explicit empty child ladder", inherited: true, emptyFallbacks: true },
   { name: "hidden child control", visible: false, backup: "backup" },
+  {
+    name: "hidden explicit primary",
+    visible: false,
+    inherited: true,
+    model: PRIMARY,
+    backup: "child-backup",
+  },
+  {
+    name: "hidden explicit alternative",
+    visible: false,
+    inherited: true,
+    model: STRICT,
+    backup: "child-backup",
+  },
+  { name: "hidden explicit empty chain", visible: false, emptyFallbacks: true, model: PRIMARY },
+  { name: "hidden explicit inherited chain", visible: false, model: PRIMARY, backup: "backup" },
+  { name: "hidden automatic child chain", visible: false, inherited: true, backup: "child-backup" },
   { name: "direct agent distinct child ladder", directAgent: true, backup: "child-backup" },
   { name: "direct agent empty child ladder", directAgent: true, emptyFallbacks: true },
   {
