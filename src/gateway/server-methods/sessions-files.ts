@@ -589,7 +589,9 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
   "sessions.files.reveal": defineValidatedGatewayHandler(
     "sessions.files.reveal",
     validateSessionsFilesRevealParams,
-    async ({ params, respond, context }) => {
+    async (options) => {
+      const { params, respond, context } = options;
+      const authority = readGatewayRequestMutationAuthority(options);
       const agentId = requireSessionFilesAgentId({
         cfg: context.getRuntimeConfig(),
         sessionKey: params.key,
@@ -602,7 +604,11 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
       return withSessionFileRoot(
         { sessionKey: params.key, agentId, getRuntimeConfig: context.getRuntimeConfig },
         context.getRuntimeConfig(),
-        async (loaded, assertCurrent) => {
+        async (loaded, assertSourceCurrent) => {
+          const assertCurrent = () => {
+            assertSourceCurrent();
+            authority.assertCurrent();
+          };
           if (rejectDeviceFolderFileChanges(loaded.entry, respond)) {
             return;
           }
@@ -646,6 +652,8 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           }
           const command = resolveOpenPathCommand(workspaceRoot);
           try {
+            assertCurrent();
+            await loaded.fileWorkspace?.prepareFiles?.(assertCurrent);
             assertCurrent();
             await execOpenPath(command);
             assertCurrent();

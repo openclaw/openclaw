@@ -7,9 +7,13 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createMcpAppWorkspaceUploadProvider } from "../mcp-app-form-resources.js";
+import { prepareMcpAppHostFile } from "../mcp-app-host-files.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { execOpenPath } from "./open-path.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
 
 vi.mock("../../agents/sandbox/container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/sandbox/container-engine.js")>()),
@@ -19,11 +23,15 @@ vi.mock("../../agents/sandbox/docker-mount-source.js", async (importOriginal) =>
   ...(await importOriginal<typeof import("../../agents/sandbox/docker-mount-source.js")>()),
   resolveDockerSourceNamespace: async () => undefined,
 }));
+vi.mock("./open-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./open-path.js")>()),
+  execOpenPath: vi.fn(),
+}));
 
 afterEach(() => vi.unstubAllEnvs());
 
-it.each(["list", "get"] as const)(
-  "copies legacy shared files before the first sessions.files.%s request",
+it.each(["list", "get", "reveal", "app", "upload"] as const)(
+  "copies legacy shared files before the first workspace %s request",
   async (first) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       using owner = acquireSandboxGatewayOwner(state.stateDir);
@@ -42,6 +50,14 @@ it.each(["list", "get"] as const)(
           throw new Error(`Unexpected container command: ${args[0]}`);
         });
       const workspaceRoot = state.path("legacy-sandboxes");
+      vi.mocked(execOpenPath)
+        .mockReset()
+        .mockImplementation(async (command) => {
+          expect(command.args).toEqual([path.join(workspaceRoot, "shared-a4d26868")]);
+          expect(await fs.readFile(path.join(command.args[0]!, "notes.txt"), "utf8")).toBe(
+            "existing shared work",
+          );
+        });
       await fs.mkdir(workspaceRoot);
       await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
       const cfg: OpenClawConfig = {
@@ -57,7 +73,7 @@ it.each(["list", "get"] as const)(
         { agentId: "main", sessionKey },
         { sessionId: "shared-files-upgrade", updatedAt: 1 },
       );
-      const request = async (operation: "list" | "get") => {
+      const request = async (operation: "list" | "get" | "reveal") => {
         const method = `sessions.files.${operation}`;
         const respond = vi.fn();
         await handleGatewayRequest({
@@ -65,7 +81,10 @@ it.each(["list", "get"] as const)(
             type: "req",
             id: method,
             method,
-            params: { sessionKey, ...(operation === "get" ? { path: "notes.txt" } : {}) },
+            params: {
+              ...(operation === "reveal" ? { key: sessionKey } : { sessionKey }),
+              ...(operation === "get" ? { path: "notes.txt" } : {}),
+            },
           },
           client: null,
           context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
@@ -78,7 +97,38 @@ it.each(["list", "get"] as const)(
         expect(respond.mock.calls[0]?.[0]).toBe(true);
         return respond.mock.calls[0]?.[1];
       };
-      await request(first);
+      const appOptions: GatewayRequestHandlerOptions = {
+        req: { type: "req", id: "app-file", method: "mcp.app.view", params: {} },
+        params: {},
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        respond: vi.fn(),
+        isWebchatConnect: () => false,
+      };
+      const initial =
+        first === "app"
+          ? await prepareMcpAppHostFile(appOptions, {
+              sessionKey,
+              agentId: "main",
+              path: "notes.txt",
+            })
+          : first === "upload"
+            ? await createMcpAppWorkspaceUploadProvider({
+                workspaceDir: path.join(workspaceRoot, "shared-a4d26868"),
+                sessionKey,
+                agentId: "main",
+                assertCurrent: owner.assertCurrent,
+              })({
+                options: appOptions,
+                kind: "file",
+                files: [{ name: "new.txt", mimeType: "text/plain", data: Buffer.from("new work") }],
+                assertCurrent: owner.assertCurrent,
+              })
+            : await request(first);
+      if (first === "reveal") {
+        expect(initial).toEqual({ ok: true, path: path.join(workspaceRoot, "shared-a4d26868") });
+        expect(execOpenPath).toHaveBeenCalledOnce();
+      }
       expect(
         await fs.readFile(path.join(workspaceRoot, "shared-a4d26868", "notes.txt"), "utf8"),
       ).toBe("existing shared work");
