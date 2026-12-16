@@ -249,10 +249,10 @@ it.each([
         placement: true,
         buildExecSpec,
       },
-    }).execute("placement-policy", { command: "echo placed-ok" });
+    }).execute("placement-policy", { command: "echo placed-ok", pty: true });
     if (outcome === "runs") {
       expectOutput(await execution, "placed-ok");
-      expect(buildExecSpec).toHaveBeenCalledOnce();
+      expect(buildExecSpec).toHaveBeenCalledWith(expect.objectContaining({ usePty: true }));
     } else {
       await expect(execution).rejects.toThrow(outcome);
       expect(buildExecSpec).not.toHaveBeenCalled();
