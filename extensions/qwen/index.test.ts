@@ -176,7 +176,8 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: " QWEN3.8-MAX ", level: "low", requested: "low" },
     { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: "low" },
     { owner: TOKEN_PLAN, modelId: "QWEN3.8-FLASH", level: "low", requested: undefined },
-    { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: "low" },
+    { owner: TOKEN_PLAN, modelId: "QWEN3.8-MAX", level: "low", requested: undefined },
   ] as const)("keeps $owner/$modelId default ownership", ({ owner, modelId, level, requested }) => {
     const resolve = getProvider(owner).resolveThinkingProfile;
     assert(resolve, "Missing Qwen thinking policy");
@@ -216,11 +217,18 @@ describe("qwen provider plugin", () => {
     [TOKEN_PLAN, "qwen4-max", "", false],
     [TOKEN_PLAN, " QWEN4-MAX ", "openai-completions", false],
     [TOKEN_PLAN, "qwen4-max-preview", "openai-completions", false],
-    [TOKEN_PLAN, "qwen3.8-max", "openai-completions", false],
+    [TOKEN_PLAN, "qwen3.8-max", "openai-completions", true],
+    [TOKEN_PLAN, "qwen3.8-max", null, true],
+    [TOKEN_PLAN, "qwen3.8-max", "anthropic-messages", false],
+    [TOKEN_PLAN, "qwen3.8-max", "openai-responses", false],
+    [TOKEN_PLAN, "qwen3.8-max", "", false],
+    [TOKEN_PLAN, "qwen3.8-max-preview", "openai-completions", false],
+    ["qwen", "qwen3.8-max", "openai-completions", false],
+    [LEGACY, "qwen3.8-max", "openai-completions", false],
     ["qwen", "qwen4-max", "openai-completions", false],
     [LEGACY, "qwen4-max", "openai-completions", false],
   ] as const)(
-    "admits Token Plan Qwen4 intent only for %s/%s via %s",
+    "admits Token Plan Max intent only for %s/%s via %s",
     (provider, modelId, api, accepted) => {
       const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
       assert(resolve, "Missing Token Plan thinking policy");

@@ -375,7 +375,7 @@ describe("OpenClaw model profiles", () => {
   });
 
   it.each(["flash", "max"])(
-    "binds Qwen 3.8 %s only to its direct embedded canonical identity",
+    "binds Qwen 3.8 %s separately for direct and Token Plan canonical identities",
     (variant) => {
       const profileId = `openclaw/qwen-3-8-${variant}`;
       const context = {
@@ -404,7 +404,7 @@ describe("OpenClaw model profiles", () => {
       });
       const tokenPlan = { ...context, providerId: "qwen-token-plan" };
       expect(resolveBuiltInModelProfile(tokenPlan).resolved.profileId).toBe(
-        variant === "flash" ? "openclaw/qwen-token-plan-qwen-3-8-flash" : baseProfileId,
+        `openclaw/qwen-token-plan-qwen-3-8-${variant}`,
       );
       for (const other of [
         { ...context, canonicalModelId: "qwen4-max-preview" },
