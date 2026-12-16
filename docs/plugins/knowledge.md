@@ -57,7 +57,8 @@ turns on Active Memory for the selected agent if available and keeps any
 existing enrollment or opt-out.
 
 Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
-runs for every agent. Each agent uses its own model to read its memory notes,
+runs in a new conversation for each agent, using its default model. Existing
+import conversations keep their model settings. Each agent reads its own notes,
 including daily and reset notes. Saved LanceDB memories are copied directly.
 Each import goes to the agent's configured Knowledge store. If agents share a
 store, they can see memories copied into it.

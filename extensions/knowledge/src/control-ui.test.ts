@@ -115,15 +115,20 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
         ok: true,
         result:
           params.actionId === "stores_snapshot"
-            ? { agents: ["ember", "birch"].map((id) => ({ id, binding: `agent:${id}` })) }
+            ? { agents: ["ember", "birch"].map((id) => ({ id, name: id, binding: `agent:${id}` })) }
             : { missing: [] },
       };
     }
-    if (method === "cron.list") {
-      return { jobs: [] };
-    }
     if (method === "sessions.list") {
-      return { sessions: [] };
+      return {
+        sessions: [
+          {
+            key: "agent:ember:dock:old",
+            displayName: "Scribe · Learn from Memory",
+            model: "old-model",
+          },
+        ],
+      };
     }
     if (method === "chat.send") {
       sends.push(params);
@@ -148,7 +153,7 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow();
+  ).rejects.toThrow("birch couldn’t finish copying memories");
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,

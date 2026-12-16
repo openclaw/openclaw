@@ -19,7 +19,6 @@ import {
 } from "./scribes-catalog.js";
 import {
   jobConversationKey,
-  pairScribe,
   statusFromText,
   type ScribeJob,
   type ScribeSnapshot,
@@ -28,6 +27,12 @@ import {
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
 export class ScribeActionError extends Error {}
+
+class MissingScribeTools extends ScribeActionError {}
+
+class MemoryImportError extends ScribeActionError {
+  override name = "MemoryImportError";
+}
 
 async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
   const existing = snapshot.session;
@@ -117,54 +122,61 @@ async function declareScribe(
 }
 
 export async function importAgentMemories(host: ScribeHost, base: Page["base"]) {
-  const incomplete = () => new ScribeActionError(t("knowledge.scribes.actionFailed"));
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
-  if (!agents.length || agents.some((agent) => !agent.binding)) {
-    throw incomplete();
+  const unsupported = agents.find((agent) => !agent.binding);
+  if (unsupported) {
+    throw new MemoryImportError(t("knowledge.scribes.importStore", { agent: unsupported.name }));
+  }
+  if (!agents.length) {
+    throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
   }
   const scribe = scribeById("memory")!;
   const setup = scribeSetup("memory", "once", defaultOptions("memory"));
   const text = setupPrompt(setup);
-  for (const { id } of agents) {
-    const { session } = await pairScribe(host, id, scribe, []);
-    if (session?.activeRunIds?.length) {
-      throw incomplete();
-    }
-    const run = await startScribe(
-      host,
-      base,
-      { scribe, session, jobs: [], status: "available" },
-      id,
-      setup,
-      text,
-      crypto.randomUUID(),
-    );
-    if (!run?.runId) {
-      throw incomplete();
-    }
-    while (true) {
-      const result = await host.request<{
-        status: string;
-        endedAt?: number;
-        pendingError?: boolean;
-        terminalReply?: { text?: string };
-      }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
-      if (result.status === "pending" || result.pendingError) {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 1000);
-        });
-        continue;
-      }
-      if (result.status === "timeout" && result.endedAt === undefined) {
-        continue;
-      }
-      if (
-        result.status !== "ok" ||
-        statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-      ) {
+  for (const { id, name } of agents) {
+    const incomplete = () =>
+      new MemoryImportError(t("knowledge.scribes.importIncomplete", { agent: name }));
+    try {
+      const run = await startScribe(
+        host,
+        base,
+        { scribe, jobs: [], status: "available" },
+        id,
+        setup,
+        text,
+        crypto.randomUUID(),
+      );
+      if (!run?.runId) {
         throw incomplete();
       }
-      break;
+      while (true) {
+        const result = await host.request<{
+          status: string;
+          endedAt?: number;
+          pendingError?: boolean;
+          terminalReply?: { text?: string };
+        }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
+        if (result.status === "pending" || result.pendingError) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 1000);
+          });
+          continue;
+        }
+        if (result.status === "timeout" && result.endedAt === undefined) {
+          continue;
+        }
+        if (
+          result.status !== "ok" ||
+          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
+        ) {
+          throw incomplete();
+        }
+        break;
+      }
+    } catch (error) {
+      throw error instanceof MissingScribeTools
+        ? new MemoryImportError(t("knowledge.scribes.importTools", { agent: name }))
+        : incomplete();
     }
   }
 }
@@ -184,7 +196,7 @@ export async function startScribe(
       scribe: snapshot.scribe.id,
     });
     if (missing.length) {
-      throw new ScribeActionError(
+      throw new MissingScribeTools(
         t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
       );
     }

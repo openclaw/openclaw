@@ -18,6 +18,7 @@ import { SettingsRow } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
+import { persistedConfigReceipt } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
   resolveEditableSnapshotConfig,
@@ -208,7 +209,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     memoryAddonPresentations.map(({ id }) => [id, createMutation<boolean>()]),
   );
 
-  const [upgradeError, setUpgradeError] = createSignal<"switch" | "import" | "restored">();
+  const [upgradeError, setUpgradeError] = createSignal<string>();
   const [switching, setSwitching] = createSignal(false);
   let upgrade: AbortController | undefined;
   const [engineOutcome, setEngineOutcome] = createSignal<MemoryEngineOutcome | null>(null);
@@ -661,18 +662,12 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     if (switching()) {
       return t("memoryPage.upgrade.pending");
     }
-    switch (upgradeError()) {
-      case "import":
-        return t("memoryPage.upgrade.importFailed");
-      case "restored":
-        return t("memoryPage.upgrade.restored");
-      case "switch":
-        return t("memoryPage.upgrade.failed");
-      default:
-        return t(offer()?.enroll ? "memoryPage.upgrade.enroll" : "memoryPage.upgrade.keep", {
-          agent: agentLabel(),
-        });
-    }
+    return (
+      upgradeError() ??
+      t(offer()?.enroll ? "memoryPage.upgrade.enroll" : "memoryPage.upgrade.keep", {
+        agent: agentLabel(),
+      })
+    );
   }
 
   async function switchToKnowledge() {
@@ -693,7 +688,28 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     setUpgradeError(undefined);
     const current = () =>
       upgrade === operation && application.settingsAgentSelection.state.selectedId === id;
-    let failure: "switch" | "import" | "restored" = "switch";
+    let failure: string | undefined;
+    const patchSettings = async (
+      client: GatewayClient,
+      baseHash: string,
+      plugins: Record<string, unknown>,
+      replacePaths?: string[],
+    ) => {
+      try {
+        const { hash } = await client.request<{ hash: string }>("config.patch", {
+          baseHash,
+          raw: JSON.stringify({ plugins }),
+          ...(replacePaths ? { replacePaths } : {}),
+        });
+        return { hash, applied: true };
+      } catch (error) {
+        const receipt = persistedConfigReceipt(error);
+        if (!receipt) {
+          throw error;
+        }
+        return { hash: receipt.ack.hash, applied: false };
+      }
+    };
     try {
       const { value } = await runPluginConfigMutation(
         application.runtimeConfig,
@@ -705,46 +721,58 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           if (!patch || !snapshot?.hash) {
             throw new Error(t("memoryPage.upgrade.failed"));
           }
-          const { hash } = await client.request<{ hash: string }>("config.patch", {
-            baseHash: snapshot.hash,
-            raw: JSON.stringify({ plugins: patch.apply }),
-          });
-          return { hash, restore: patch.restore };
+          const saved = await patchSettings(client, snapshot.hash, patch.apply);
+          return { ...saved, restore: patch.restore };
         },
         { canDispatch: () => current() && canDispatchPluginMutation(connection) },
       );
-      failure = "import";
-      try {
-        await application.plugins.refresh();
-        await runControlUiPluginAction({
-          runtime: application.plugins,
-          id: "knowledge/import-memory",
-          placement: "memory",
-          agentId: id,
-          sessionKey: application.gateway.snapshot.sessionKey,
-          signal: operation.signal,
-          isCurrent: current,
-        });
-      } catch (error) {
-        if (value.hash) {
-          await runPluginConfigMutation(application.runtimeConfig, connection.client, (client) =>
-            client.request("config.patch", {
-              baseHash: value.hash,
-              raw: JSON.stringify({ plugins: value.restore }),
-              ...(value.restore.entries
-                ? { replacePaths: ["plugins.entries.active-memory.config.agents"] }
-                : {}),
-            }),
-          );
-          failure = "restored";
+      let reason = t("memoryPage.upgrade.deferred");
+      if (value.applied) {
+        try {
+          await application.plugins.refresh();
+          await runControlUiPluginAction({
+            runtime: application.plugins,
+            id: "knowledge/import-memory",
+            placement: "memory",
+            agentId: id,
+            sessionKey: application.gateway.snapshot.sessionKey,
+            signal: operation.signal,
+            isCurrent: current,
+          });
+          return;
+        } catch (error) {
+          reason =
+            error instanceof Error && error.name === "MemoryImportError"
+              ? formatUiError(error)
+              : t("memoryPage.upgrade.incomplete");
         }
-        throw error;
+      }
+      failure = t("memoryPage.upgrade.importFailed", { reason });
+      if (value.hash) {
+        const restored = await runPluginConfigMutation(
+          application.runtimeConfig,
+          connection.client,
+          (client) =>
+            patchSettings(
+              client,
+              value.hash,
+              value.restore,
+              value.restore.entries ? ["plugins.entries.active-memory.config.agents"] : undefined,
+            ),
+        );
+        failure = t(
+          restored.value.applied
+            ? "memoryPage.upgrade.restored"
+            : "memoryPage.upgrade.restorePending",
+          { reason },
+        );
       }
     } catch {
+      failure ??= t("memoryPage.upgrade.failed");
+    } finally {
       if (current()) {
         setUpgradeError(failure);
       }
-    } finally {
       operation.abort();
       if (upgrade === operation) {
         upgrade = undefined;
@@ -836,10 +864,10 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
               <div class="settings-page">
                 <div class="settings-group">
                   <SettingsRow
-                    setting="plugins.slots.memory"
+                    info
                     stackedOnNarrow
                     title={t(
-                      upgradeError() === "import"
+                      upgradeError() && !offer()
                         ? "memoryPage.upgrade.check"
                         : "memoryPage.upgrade.title",
                     )}

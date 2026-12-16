@@ -2493,14 +2493,17 @@ const enSettings = {
       keep: "See where memories come from. OpenClaw will copy each agent’s saved memories and use each agent’s model to read its notes. Your originals stay in place.",
       pending:
         "Keep this page open while each agent imports its memories. This can take a few minutes.",
-      restored:
-        "Memory Core is back on. Some memories couldn’t be imported. Check that each agent can read its notes and try again. Your originals are safe.",
+      deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
+      incomplete: "The import couldn’t finish. Try again when your agents are available.",
+      restored: "Memory Core is back on. {reason} Your originals are safe.",
+      restorePending:
+        "Memory Core is saved. Check your memory settings after OpenClaw restarts. {reason}",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:
         "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
       importFailed:
-        "We couldn’t confirm every import or restore the previous settings. Check each agent in Knowledge → Scribes → Learn from Memory. Your originals are safe.",
+        "We couldn’t confirm that Memory Core was restored. Check your memory settings. {reason}",
     },
     tabs: {
       overview: "Overview",

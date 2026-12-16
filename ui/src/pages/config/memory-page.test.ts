@@ -2,6 +2,7 @@
 
 import { expect, it, onTestFinished, vi } from "vitest";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
+import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -73,6 +74,24 @@ function dreamingInput(element: HTMLElement) {
 it("restores Memory Core at the switched revision if any import fails", async () => {
   const save = deferred<boolean>();
   const patches: unknown[] = [];
+  const deferredWrite = configServerTransport(
+    async () => ({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Config saved but deferred",
+        details: {
+          persistedConfig: {
+            hash: "deferred",
+            config: { plugins: { slots: { memory: "knowledge" } } },
+          },
+          application: { status: "deferred" },
+        },
+      },
+    }),
+    () => crypto.randomUUID(),
+  );
+  deferredWrite.start();
   const { context, element } = buildPage({
     configObject: { plugins: { allow: ["active-memory"] } },
     routeData: memoryTabRoute("overview"),
@@ -89,12 +108,19 @@ it("restores Memory Core at the switched revision if any import fails", async ()
         if (patches.length === 1 && !(await save.promise)) {
           throw new Error("Write failed");
         }
+        if (patches.length === 2) {
+          return deferredWrite.request(method, params);
+        }
         return { hash: "switched" };
       }
       return {};
     },
   });
-  const run = vi.fn().mockRejectedValue(new Error("Import unavailable"));
+  const run = vi
+    .fn()
+    .mockRejectedValue(
+      Object.assign(new Error("Birch can’t read its notes."), { name: "MemoryImportError" }),
+    );
   const signal = new AbortController().signal;
   Object.assign(context.runtimeConfig, { canPatch: true });
   context.runtimeConfig.state.configSnapshot = configSnapshot({});
@@ -130,9 +156,16 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     "hash-2",
   );
   button().click();
-  await waitText(element, "Memory Core is back on");
+  await waitText(element, "Knowledge couldn’t start");
+  expect(run).not.toHaveBeenCalled();
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
   expect(patches[2]).toEqual({
+    baseHash: "deferred",
+    raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+  });
+  button().click();
+  await waitText(element, "Memory Core is back on. Birch can’t read its notes.");
+  expect(patches[4]).toEqual({
     baseHash: "switched",
     raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
   });

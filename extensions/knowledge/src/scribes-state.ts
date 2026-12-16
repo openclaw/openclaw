@@ -363,7 +363,7 @@ async function describeTargets(host: ScribeReader, keyed: ScribeJob[]) {
   return rows.filter((row): row is ScribeSession => isRecord(row) && typeof row.key === "string");
 }
 
-export async function pairScribe(
+async function pairScribe(
   host: ScribeReader,
   agentId: string,
   scribe: ScribeDefinition,
