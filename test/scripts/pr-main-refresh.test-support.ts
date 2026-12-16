@@ -243,6 +243,8 @@ export function createMainRefreshFixture(
   const control = {
     metadata,
     rollup: null as RollupPayload | null,
+    rollupReview: null as string | null,
+    reportEvidence: {} as Record<string, unknown>,
     authorPermission: "write",
     failFetch: false,
     failPrFetch: false,
@@ -511,7 +513,9 @@ if (args[0] === 'pr' && args[1] === 'view') {
 } else if (args[0] === 'api') {
   const endpoint = args.find((arg, index) => index > 0 &&
     (arg === 'graphql' || arg === 'user' || arg === 'rate_limit' || arg === 'users/fixture' || arg.startsWith('repos/')));
-  if (endpoint === 'rate_limit') {
+  if (Object.hasOwn(control.reportEvidence, endpoint)) {
+    value = control.reportEvidence[endpoint];
+  } else if (endpoint === 'rate_limit') {
     value = { resources: {
       graphql: { remaining: 0, limit: 5000, reset: 1893456000 },
       core: { remaining: 4999, limit: 5000, reset: 1893459600 },
@@ -556,6 +560,9 @@ if (args[0] === 'pr' && args[1] === 'view') {
         state: control.metadata.state,
         mergeable: control.metadata.mergeable,
         headRefOid: control.metadata.headRefOid,
+        baseRefOid: control.metadata.baseRefOid,
+        reviewDecision: control.rollupReview,
+        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
         statusCheckRollup: control.rollup,
       } } } };
     } else {

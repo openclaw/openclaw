@@ -37,10 +37,15 @@ const RollupCheckSchema = z.object({
   checkSuite: optionalNullable(
     z.object({
       databaseId: optionalNumber,
+      status: optionalString,
+      conclusion: optionalNullable(z.string()),
       workflowRun: optionalNullable(
         z.object({
           databaseId: optionalNumber,
           event: optionalString,
+          displayTitle: optionalString,
+          file: optionalNullable(z.object({ path: z.string() })),
+          runAttempt: optionalNumber,
           workflow: optional(z.object({ databaseId: optionalNumber })),
         }),
       ),
@@ -69,10 +74,19 @@ export const RollupPageSchema = z
     state: optionalString,
     mergeable: optional(z.union([z.boolean(), z.string()])),
     headRefOid: optionalString,
+    baseRefOid: optionalString,
+    reviewDecision: optionalNullable(z.string()),
+    reviewThreads: optional(
+      z.object({
+        nodes: z.array(z.object({ isResolved: z.boolean() })),
+        pageInfo: z.object({ hasNextPage: z.boolean() }),
+      }),
+    ),
     statusCheckRollup: optionalNullable(RollupPayloadSchema),
   })
   .catch({});
 const RollupResponseSchema = z.object({
+  errors: z.array(z.never()).optional(),
   data: z.object({
     repository: z.object({ pullRequest: RollupPageSchema.nullish() }).nullish(),
   }),
@@ -85,7 +99,8 @@ export type RollupPage = z.infer<typeof RollupPageSchema>;
 export const isOptionalCancelledCheck = (check: RollupCheck) =>
   check.kind === "CheckRun" && check.conclusion === "CANCELLED" && check.isRequired === false;
 
-const ROLLUP_QUERY = `query($owner:String!,$name:String!,$pr:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){state mergeable headRefOid statusCheckRollup{state contexts(first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{kind:__typename ... on CheckRun{name status conclusion isRequired(pullRequestNumber:$pr) databaseId checkSuite{databaseId workflowRun{databaseId event workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}`;
+const rollupQuery = (admission: boolean) =>
+  `query($owner:String!,$name:String!,$pr:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){state mergeable headRefOid ${admission ? "baseRefOid reviewDecision reviewThreads(first:100){nodes{isResolved} pageInfo{hasNextPage}}" : ""} statusCheckRollup{state contexts(first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{kind:__typename ... on CheckRun{name status conclusion isRequired(pullRequestNumber:$pr) databaseId checkSuite{databaseId ${admission ? "status conclusion" : ""} workflowRun{databaseId event ${admission ? "displayTitle runAttempt file{path}" : ""} workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}`;
 const SUMMARY_QUERY = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){state mergeable headRefOid statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}`;
 
 export function collectRollupContexts(
@@ -112,6 +127,9 @@ export function collectRollupContexts(
     }
     if (
       page.headRefOid !== firstPage.headRefOid ||
+      page.baseRefOid !== firstPage.baseRefOid ||
+      page.reviewDecision !== firstPage.reviewDecision ||
+      JSON.stringify(page.reviewThreads) !== JSON.stringify(firstPage.reviewThreads) ||
       page.statusCheckRollup?.state !== firstPage.statusCheckRollup?.state ||
       contexts.totalCount !== firstContexts.totalCount
     ) {
@@ -136,6 +154,7 @@ function readGraphqlRollup(
   deadline: number,
   details: boolean,
   readOptions: ReadOptions,
+  admission: boolean,
 ) {
   const [owner, name] = repo.split("/");
   const fetchPage = (cursor: string | null) => {
@@ -143,7 +162,7 @@ function readGraphqlRollup(
       "api",
       "graphql",
       "-f",
-      `query=${details ? ROLLUP_QUERY : SUMMARY_QUERY}`,
+      `query=${details ? rollupQuery(admission) : SUMMARY_QUERY}`,
       "-f",
       `owner=${owner}`,
       "-f",
@@ -409,12 +428,16 @@ export function createPrRollupReader(
   repo: string,
   readPr: (deadline: number) => RollupPage,
   readOptions: ReadOptions,
+  admission = false,
 ) {
   let rest = false;
   return (deadline: number, details = true) => {
     if (!rest) {
       try {
-        return { page: readGraphqlRollup(pr, repo, deadline, details, readOptions), details };
+        return {
+          page: readGraphqlRollup(pr, repo, deadline, details, readOptions, admission),
+          details,
+        };
       } catch (error) {
         if (!isGraphqlQuotaExhausted(error)) {
           throw error;
