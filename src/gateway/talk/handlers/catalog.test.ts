@@ -328,6 +328,9 @@ describe("talk.catalog handler", () => {
       globalRevision.mockReturnValue(1);
       config = {
         ...config,
+        tools: {
+          media: { models: [{ provider: "unrelated", model: "vision", capabilities: ["image"] }] },
+        },
         plugins: {
           ...config.plugins,
           entries: { ...config.plugins?.entries, unrelatedChannel: { enabled: true } },

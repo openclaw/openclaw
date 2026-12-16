@@ -311,6 +311,32 @@ it("serves the last catalog during one slow refresh and publishes its late succe
   expect(readiness).toHaveBeenCalledTimes(2);
 });
 
+it("keeps a single discovery slot through route changes and publishes only the latest route", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  let cfg: OpenClawConfig = { plugins: { enabled: false } };
+  const context = { getRuntimeConfig: () => cfg };
+  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const pending = createDeferred<boolean>();
+  const readiness = vi.fn(async () => true).mockReturnValueOnce(pending.promise);
+  registry.providers = [speechProvider(readiness)];
+  const initial = read();
+  await vi.advanceTimersByTimeAsync(6000);
+  expectWarming(await initial);
+  for (const provider of ["first", "second", "latest"]) {
+    cfg = { plugins: { enabled: false }, talk: { transcription: { provider } } };
+    const next = read();
+    await vi.advanceTimersByTimeAsync(0);
+    expectWarming(await next);
+  }
+  expect(readiness).toHaveBeenCalledTimes(1);
+  pending.resolve(false);
+  await vi.advanceTimersByTimeAsync(0);
+  const result = await read();
+  expectCatalog(result, "transcription", { activeProvider: "latest" });
+  expectCatalog(result, "speech", { providers: [{ configured: true }] });
+  expect(readiness).toHaveBeenCalledTimes(2);
+});
+
 it("retries failed cold discovery after its backoff", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const cfg: OpenClawConfig = { plugins: { enabled: false } };

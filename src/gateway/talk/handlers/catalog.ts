@@ -27,6 +27,7 @@ import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapsh
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { isUnresolvedSecretInputError } from "../../../config/types.secrets.js";
+import { resolveConfiguredMediaEntryCapabilities } from "../../../media-understanding/entry-capabilities.js";
 import { resolveProviderRawConfig } from "../../../plugin-sdk/provider-selection-runtime.js";
 import { getCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { getPluginRegistryVersion } from "../../../plugins/runtime-state.js";
@@ -92,6 +93,7 @@ type TalkCatalogEntry = {
   revision?: readonly unknown[];
   refreshAfter: number;
   pending?: Promise<void>;
+  superseded?: boolean;
   ready?: Promise<void>;
 };
 const talkCatalogs = new WeakMap<object, Map<string, TalkCatalogEntry>>();
@@ -286,7 +288,9 @@ function readTalkCatalog(
     config.plugins?.entries?.["voice-call"]?.config?.streaming,
     config.agents?.defaults?.voiceModel,
     config.tools?.media?.audio,
-    config.tools?.media?.models,
+    (config.tools?.media?.models ?? []).filter(
+      (model) => resolveConfiguredMediaEntryCapabilities(model)?.includes("audio") ?? true,
+    ),
   ];
   if (
     !entry ||
@@ -294,6 +298,12 @@ function readTalkCatalog(
     dictationSettingsChanged(entry, config) ||
     entry.profileChange?.()
   ) {
+    if (entry?.pending) {
+      // Keep the admission slot until every hook settles, even past the deadline.
+      entry.superseded = true;
+      entry.snapshot = undefined;
+      return entry;
+    }
     if (!entry && entries.size >= 64) {
       const oldest = [...entries].find(([, candidate]) => !candidate.pending);
       if (!oldest) {
@@ -385,7 +395,7 @@ function readTalkCatalog(
             { inheritRequestScope: false },
           ),
         );
-        if (!lifetime?.aborted) {
+        if (!lifetime?.aborted && !retained.superseded) {
           retained.profileChange = watchDictationProfiles(snapshot, owners, config);
           retained.snapshot = snapshot;
           retained.snapshotConfig = config;
@@ -401,7 +411,14 @@ function readTalkCatalog(
       }
     }).finally(() => {
       retained.pending = undefined;
-      if (!retained.snapshot) {
+      if (retained.superseded && !lifetime?.aborted) {
+        entries.delete(key);
+        try {
+          readTalkCatalog(context, context.getRuntimeConfig(), params);
+        } catch {
+          context.logGateway?.warn("talk.catalog could not schedule a replacement refresh");
+        }
+      } else if (!retained.snapshot) {
         retained.refreshAfter = Date.now() + 1_000;
       }
     });
@@ -703,7 +720,11 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
   try {
     const config = context.getRuntimeConfig();
     const respondCatalog = (resolvedParams: TalkCatalogParams) => {
-      const catalog = readTalkCatalog(context, config, resolvedParams)?.snapshot;
+      const current = context.getRuntimeConfig();
+      const catalog =
+        resolvedParams.sessionKey && current !== config && !isDeepStrictEqual(current, config)
+          ? undefined
+          : readTalkCatalog(context, current, resolvedParams)?.snapshot;
       if (catalog) {
         respond(
           true,
