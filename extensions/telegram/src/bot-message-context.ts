@@ -53,7 +53,10 @@ import {
   resolveTelegramReactionVariant,
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
-import { resolveTelegramTopicNameCacheScope, type TelegramTopicNameSource } from "./topic-name-cache.js";
+import {
+  resolveTelegramTopicNameCacheScope,
+  type TelegramTopicNameSource,
+} from "./topic-name-cache.js";
 
 export type {
   BuildTelegramMessageContextParams,

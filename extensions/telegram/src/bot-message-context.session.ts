@@ -677,7 +677,8 @@ export async function buildTelegramInboundContextPayload(
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
-      ThreadLabel: !isGroup && threadSpec.scope === "dm" ? prior?.topicName ?? topicName : undefined,
+      ThreadLabel:
+        !isGroup && threadSpec.scope === "dm" ? (prior?.topicName ?? topicName) : undefined,
       ThreadLabelSource: !isGroup && threadSpec.scope === "dm" ? topicNameSource : undefined,
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);

@@ -494,7 +494,9 @@ describe("Telegram recorded session destinations", () => {
       setTelegramPluginStateRuntimeForTests();
       const reopened = await createBot(false, true, cfg, true);
       await receive(reopened, {
-        ...commandMessage("Finish review"), chat, ...topic,
+        ...commandMessage("Finish review"),
+        chat,
+        ...topic,
         ...(quoted ? { reply_to_message: { ...topicReply(quoted, 77), chat } } : {}),
       });
       if (quoted) {

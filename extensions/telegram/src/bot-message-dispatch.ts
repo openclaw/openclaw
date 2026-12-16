@@ -559,7 +559,9 @@ export const dispatchTelegramMessage = async (
           current?.label?.trim() ||
           current?.topicNameSource === "explicit" ||
           observed?.nameSource === "explicit" ||
-          (observed?.nameSource !== "quoted" && observed?.name !== undefined && observed.name !== topicNameBeforeLabel)
+          (observed?.nameSource !== "quoted" &&
+            observed?.name !== undefined &&
+            observed.name !== topicNameBeforeLabel)
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;

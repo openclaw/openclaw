@@ -161,8 +161,10 @@ export async function updateTopicMetadata(
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
   // A historical creation can fill a gap. Only a live event can supersede that hint.
-  const applyTitle = patch.name !== undefined &&
-    (source !== "creation" || existing?.name === undefined ||
+  const applyTitle =
+    patch.name !== undefined &&
+    (source !== "creation" ||
+      existing?.name === undefined ||
       (existing.nameSource === "quoted" && patch.nameSource !== "quoted"));
   const changes = {
     ...(patch.iconColor !== undefined ? { iconColor: patch.iconColor } : {}),
