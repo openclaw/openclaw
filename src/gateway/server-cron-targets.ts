@@ -29,11 +29,11 @@ import {
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { activeCronJobNoticeIds } from "../cron/active-jobs.js";
+import { activeCronJobNoticeIds, isCronJobActive } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
-import type { CronServiceDeps } from "../cron/service/state.js";
+import type { CronServiceDeps, DeferredNoticePickup } from "../cron/service/state.js";
 import {
   canReceiveDeferredSessionEvents,
   noticeExposureThroughMs,
@@ -301,7 +301,7 @@ export function createGatewayCronTargetResolver(
     job: CronStoredJob,
     incoming?: {
       id: string;
-      pacedNoticeIds?: Set<string>;
+      runNoticeIds?: Set<string>;
       notice: Omit<Notice, "conversation">;
       expectedTarget?: SessionEventTarget;
       assertCurrent: () => void;
@@ -490,7 +490,7 @@ export function createGatewayCronTargetResolver(
         const conversation = conversationFor(job, target, generation);
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
-          const paced = incoming?.pacedNoticeIds;
+          const paced = job.pacing ? incoming?.runNoticeIds : undefined;
           const belongsToRun = paced && (id === incoming?.id || paced.has(id));
           return enqueueAutomationSystemEvent(
             notice.text,
@@ -517,6 +517,7 @@ export function createGatewayCronTargetResolver(
                         target.generation,
                         belongsToRun ? job.state.runningReceiptId : undefined,
                       ]),
+                      onCoalesced: (existingId) => incoming?.runNoticeIds?.add(existingId),
                       assertCurrent: () => {
                         receiver.assertCurrent();
                         assertSessionEventTargetCurrent(target);
@@ -767,7 +768,7 @@ export function createGatewayCronTargetResolver(
                 liveRequesters.set(key, live);
               }
               await store.register(id, notice, { assertCurrent: incoming.assertCurrent });
-              incoming.pacedNoticeIds?.add(id);
+              incoming.runNoticeIds?.add(id);
             } catch (error) {
               withdrawAutomationSystemEvents("durableKey", id);
               releaseRequesters(key, [id]);
@@ -805,10 +806,8 @@ export function createGatewayCronTargetResolver(
     const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
-      pacedNoticeIds:
-        job.pacing &&
-        job.state.runningAtMs !== undefined &&
-        (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
+      runNoticeIds:
+        job.state.runningAtMs !== undefined && (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
           ? activeCronJobNoticeIds(job.id)
           : undefined,
       notice: {
@@ -1056,17 +1055,47 @@ export function createGatewayCronTargetResolver(
     },
     rescheduleDeferredSessionEvents(
       jobId: string,
-      from: number | ReadonlySet<string>,
-      toMs: number,
+      from: number | ReadonlySet<string> | undefined,
+      to: DeferredNoticePickup,
       overflowForJobCreatedAtMs?: number,
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
         const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
-        for (const { key: id, value } of await store.entries()) {
-          const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
-          if (matches || cancelled?.has(id)) {
+        const { toMs, edit, hookTo } =
+          typeof to === "number" ? { toMs: to, edit: undefined, hookTo: to } : to;
+        const saved = await store.entries();
+        const entries = edit
+          ? saved.filter(({ value }) => !isParkedOverflow(edit.previousJob, value))
+          : saved;
+        const previousJob = edit?.previousJob;
+        let moveFrom = edit ? edit.nowMs + 1 : -1;
+        if (edit && (edit.previousJob.state.nextRunAtMs ?? Infinity) <= edit.nowMs) {
+          let latestPickup = -1;
+          for (const { key: id, value } of entries) {
+            if (value.revision !== undefined && waitingForRun(edit.previousJob, key, id, value)) {
+              latestPickup = Math.max(latestPickup, value.notBeforeRunAtMs);
+            }
+          }
+          moveFrom = Math.min(edit.nowMs, latestPickup);
+        }
+        const runningAtMs =
+          previousJob?.state.runningAtMs ??
+          (previousJob && isCronJobActive(jobId) ? previousJob.state.nextRunAtMs : undefined);
+        for (const { key: id, value } of entries) {
+          const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
+          const pickup = hook ? hookTo : toMs;
+          const matches =
+            hook && previousJob
+              ? waitingForRun(previousJob, key, id, value) &&
+                value.notBeforeRunAtMs >= moveFrom &&
+                value.notBeforeRunAtMs > (runningAtMs ?? -1) &&
+                value.notBeforeRunAtMs !== pickup
+              : typeof from === "number"
+                ? value.notBeforeRunAtMs === from
+                : from?.has(id);
+          if (pickup !== undefined && (matches || cancelled?.has(id))) {
             const observed = await store.observe(id);
             if (!observed.value) {
               continue;
@@ -1077,7 +1106,7 @@ export function createGatewayCronTargetResolver(
               action: "set",
               value: {
                 ...notice,
-                notBeforeRunAtMs: toMs,
+                notBeforeRunAtMs: pickup,
                 ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
               },
             });

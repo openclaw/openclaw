@@ -34,7 +34,7 @@ import {
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
 import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
-import { resolveDeferredReceiverRunAt } from "./wake.js";
+import { rescheduleDeferredNotices } from "./wake.js";
 
 function hasRepeatingChecks(job: CronStoredJob) {
   return isJobEnabled(job) && isRecurringTimeSchedule(job.schedule) && job.trigger?.once !== true;
@@ -196,27 +196,17 @@ export async function persistUpdatedJob(params: {
     },
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
-  const toMs = committedJob.state.nextRunAtMs;
   if (discardAll || (!wasEnabled && pending)) {
     await discardCommittedJobNotices(state, committedJob.id, "live");
   } else if (
     touchesReceiver &&
     wasEnabled &&
     isTimeScheduledJob(previousJob) &&
-    isTimeScheduledJob(committedJob) &&
     (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
-      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing)) &&
-    toMs !== undefined
+      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing) ||
+      !isDeepStrictEqual(previousJob.activeHours, committedJob.activeHours))
   ) {
-    const fromMs =
-      resolveDeferredReceiverRunAt(
-        previousJob,
-        params.jobMutationSnapshot.nowMs,
-        params.jobMutationSnapshot.scheduler?.config.userTimezone,
-      ) ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined && fromMs !== toMs) {
-      await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
-    }
+    await rescheduleDeferredNotices(state, committedJob, previousJob);
   }
   return committedJob;
 }

@@ -99,7 +99,11 @@ type AutomationNoticeOwner = {
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
-  coalescing?: { key: string; assertCurrent: () => void };
+  coalescing?: {
+    key: string;
+    assertCurrent: () => void;
+    onCoalesced?: (durableKey: string) => void;
+  };
 };
 
 const turnOwners = resolveGlobalSingleton(
@@ -487,6 +491,9 @@ export function enqueueAutomationSystemEvent(
         continue;
       }
       coalescing.assertCurrent();
+      if (previous.durableKey) {
+        coalescing.onCoalesced?.(previous.durableKey);
+      }
       return "coalesced";
     }
   }
