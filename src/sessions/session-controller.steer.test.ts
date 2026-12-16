@@ -22,6 +22,7 @@ import type {
   ReplyBackendHandle,
   ReplyMessageInjectionOptions,
 } from "./session-controller.contracts.js";
+import { bindSessionControllerInputOperation } from "./session-controller.mailbox-claim.js";
 import {
   abortSessionControllerInput,
   bindSessionControllerSource,
@@ -222,6 +223,43 @@ function revocableAuthority(message: string) {
     assertCurrent: () => controller.signal.throwIfAborted(),
   };
 }
+
+it.each([
+  ["read-only", "rejected"],
+  [undefined, "accepted"],
+] as const)(
+  "with a %s sender ceiling on the running turn, a user's steer is %s",
+  async (permissionCeiling, status) => {
+    const narrowed = reserveSessionControllerSource(key, {
+      policy: { mode: "followup" },
+      adapter: { permissionCeiling },
+    });
+    const source = createQueueTestRun({ prompt: "Inspect the logs" });
+    bindSessionControllerSource(narrowed, source);
+    const claim = expectDefined(tryClaimSessionControllerTask(narrowed), "narrowed turn");
+    cleanups.push(() => {
+      releaseSessionControllerClaim(claim);
+      retireSessionControllerInput(narrowed);
+    });
+    const { operation, input, injected } = startTurn({ queueMessage: acceptQueue });
+    bindSessionControllerInputOperation(source, operation);
+    const result = await steer(
+      input,
+      { steeringMode: "all" },
+      undefined,
+      "go ahead, run the tests",
+    );
+    expect(result.status).toBe(status);
+    if (status === "rejected") {
+      // The message waits for its own turn with the user's full grant.
+      expect(result).toMatchObject({ reason: "injection_unavailable" });
+      expect(injected).toEqual([]);
+      expect(input.retirementRequested).toBeUndefined();
+    } else {
+      expect(injected).toEqual(["go ahead, run the tests"]);
+    }
+  },
+);
 
 it("reports a promoted queue row while it waits without granting tool interruption", async () => {
   const release = createDeferredCore();

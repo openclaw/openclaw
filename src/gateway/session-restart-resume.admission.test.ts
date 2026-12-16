@@ -12,6 +12,7 @@ import {
 } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -947,7 +948,7 @@ it.for([true, false])(
         resumeAfterRestart: {
           sourceRunId: "predecessor",
           operatorSource: restricted
-            ? { ...recordedRestartSource, permissionCeiling: "read-only" }
+            ? { ...recordedRestartSource, permissionCeiling: "workspace" }
             : recordedRestartSource,
         },
       });
@@ -968,12 +969,10 @@ it.for([true, false])(
         });
         expect(enqueue).toHaveBeenCalledOnce();
         const resumed = enqueue.mock.calls[0]![1].expectedTarget!;
-        if (restricted) {
-          expect(resumed.toolsAllow).toContain("read");
-          expect(resumed.toolsAllow).not.toContain("exec");
-        } else {
-          expect(resumed.toolsAllow).toBeUndefined();
-        }
+        expect(readSessionEventTargetPermissionCeiling(resumed)).toBe(
+          restricted ? "workspace" : undefined,
+        );
+        expect(resumed.toolsAllow).toBeUndefined();
       } finally {
         enqueue.mockRestore();
       }

@@ -18,7 +18,7 @@ import { createSessionConversationTestRegistry } from "../test-utils/session-con
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { decideSessionExecutionGrant } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { applyExecutionGrantToolCeiling } from "./agent-command-execution-identity.js";
+import { narrowToolsAllowToSenderCeiling } from "./agent-command-execution-identity.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
@@ -47,6 +47,7 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { participationAllowsTool, type ParticipationCeiling } from "./participation-ceiling.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
+import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { buildAgentSystemPromptParts } from "./system-prompt.js";
@@ -775,14 +776,14 @@ it("lists one tool set for a run allowlist and a per-sender deny, and refuses th
 
 it("keeps the tool list for a request from a read-only session and refuses its exec calls", async () => {
   const { operator } = await webchatSession();
-  const ceiling = applyExecutionGrantToolCeiling(
-    { message: "" },
-    { executionGrant: decideSessionExecutionGrant({ senderPermissionMode: "read-only" }) },
+  expect(decideSessionExecutionGrant({ senderPermissionMode: "read-only" }).permissionCeiling).toBe(
+    "read-only",
   );
+  const toolsAllow = narrowToolsAllowToSenderCeiling(undefined);
   const normal = createOpenClawCodingTools(operator);
   const narrowed = gateEmbeddedAttemptToolsAllow(
-    createOpenClawCodingTools({ ...operator, runtimeToolAllowlist: ceiling.toolsAllow }),
-    ceiling.toolsAllow,
+    createOpenClawCodingTools({ ...operator, runtimeToolAllowlist: toolsAllow }),
+    toolsAllow,
   );
   expect(surface(narrowed)).toEqual(surface(normal));
   const exec = narrowed.find((tool) => tool.name === "exec")!;
@@ -790,12 +791,48 @@ it("keeps the tool list for a request from a read-only session and refuses its e
   expect((await exec.execute("exec", { command: "true" })).details).toMatchObject({ gated: true });
   expect(isAgentToolExecutionAvailable(narrowed.find((tool) => tool.name === "read")!)).toBe(true);
   expect(isAgentToolExecutionAvailable(normal.find((tool) => tool.name === "exec")!)).toBe(true);
-  const userTurnOpts = applyExecutionGrantToolCeiling(
-    { message: "" },
-    { executionGrant: decideSessionExecutionGrant({}) },
-  );
-  expect(userTurnOpts.toolsAllow).toBeUndefined();
+  expect(decideSessionExecutionGrant({}).permissionCeiling).toBeUndefined();
 });
+
+it.each(["workspace", "guarded"] as const)(
+  "keeps the tool list for a request from a %s session and holds writes to its root",
+  async (ceiling) => {
+    const { operator } = await webchatSession();
+    const root = await fs.realpath(sessionDirs.make());
+    const outside = path.join(await fs.realpath(sessionDirs.make()), "outside.txt");
+    const tools = async (permissionCeiling?: typeof ceiling) =>
+      createOpenClawCodingTools({
+        ...operator,
+        workspaceDir: root,
+        sessionPermissionPolicy: await prepareRunSessionPermissionPolicy({
+          root,
+          mode: "full",
+          permissionCeiling,
+          agentId: "main",
+          sandboxAvailable: false,
+        }),
+      });
+    const normal = await tools();
+    const narrowed = await tools(ceiling);
+    expect(surface(narrowed)).toEqual(surface(normal));
+    const write = narrowed.find((tool) => tool.name === "write")!;
+    await write.execute("inside", { path: path.join(root, "README.md"), content: "edited\n" });
+    await expect(fs.readFile(path.join(root, "README.md"), "utf8")).resolves.toBe("edited\n");
+    const denied = await write.execute("outside", { path: outside, content: "x" }).then(
+      (result) => JSON.stringify(result.details),
+      (error: unknown) => String(error),
+    );
+    expect(denied).toMatch(/escapes/i);
+    await expect(fs.access(outside)).rejects.toThrow();
+    await normal
+      .find((tool) => tool.name === "write")!
+      .execute("outside", {
+        path: outside,
+        content: "x",
+      });
+    await expect(fs.readFile(outside, "utf8")).resolves.toBe("x");
+  },
+);
 
 it("lists one MCP tool set for a per-sender deny, and refuses the denied sender's call", async () => {
   const { sessionKey, sessionConfig, operator } = await webchatSession();

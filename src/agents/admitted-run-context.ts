@@ -95,7 +95,7 @@ export function decideSessionExecutionGrant(params: {
  * the fixed read-only tool allowlist instead.
  */
 export function readPolicyPermissionCeiling(
-  admittedRunContext: AdmittedRunContext | undefined,
+  admittedRunContext: Pick<AdmittedRunContext, "executionGrant"> | undefined,
 ): SessionPermissionMode | undefined {
   const ceiling = admittedRunContext?.executionGrant?.permissionCeiling;
   return ceiling === "read-only" ? undefined : ceiling;
