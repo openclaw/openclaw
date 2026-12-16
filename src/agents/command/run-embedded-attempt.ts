@@ -319,10 +319,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
             subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
             explicitSubagentLaunch:
-              params.prepared.isSubagentLane && hasExplicitRunOverride && liveSwitchRetries === 0,
-            hasAutoFallbackProvenance: hasExplicitRunOverride
-              ? false
-              : hasStoredAutoFallbackProvenance,
+              params.prepared.commandRuntimeContext?.nativeSubagentLaunch &&
+              hasExplicitRunOverride &&
+              liveSwitchRetries === 0,
+            hasAutoFallbackProvenance: !hasExplicitRunOverride && hasStoredAutoFallbackProvenance,
           }));
 
       const fallbackRuntimeState: { originRuntime?: "cli" | "embedded" } = {};

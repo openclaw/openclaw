@@ -95,11 +95,11 @@ export function resolveModelFallbackAvailability(params: {
     return modelFallbackAvailabilityFromModels(params.modelFallbacksOverride, "explicit");
   }
   const hiddenSubagent = isSubagentSessionKey(params.sessionKey);
+  const launch = hiddenSubagent && params.subagentSpawnLineage && params.explicitSubagentLaunch;
   const canUseConfiguredFallbacks =
-    (hiddenSubagent && params.subagentSpawnLineage && params.explicitSubagentLaunch) ||
     params.modelOverrideSource === "auto" ||
     (params.modelOverrideSource === undefined && params.hasAutoFallbackProvenance === true);
-  let hasSessionModelOverride = params.hasSessionModelOverride;
+  let hasSessionModelOverride = params.hasSessionModelOverride && !launch;
   if (hasSessionModelOverride && !canUseConfiguredFallbacks) {
     if (!params.selectedModel) {
       return { kind: "disabled_by_model_override" };
@@ -114,11 +114,10 @@ export function resolveModelFallbackAvailability(params: {
     }
     hasSessionModelOverride = false;
   }
-  const useSubagentFallbacks = hasSessionModelOverride
-    ? hiddenSubagent || params.subagentSpawnLineage === true
-    : !hiddenSubagent &&
-      params.subagentSpawnLineage === true &&
-      params.modelOverrideSource !== "user";
+  const useSubagentFallbacks = hiddenSubagent
+    ? launch || hasSessionModelOverride
+    : params.subagentSpawnLineage &&
+      (hasSessionModelOverride || params.modelOverrideSource !== "user");
   const fallbacksOverride = useSubagentFallbacks
     ? resolveSubagentSpawnModelFallbacksOverride(params.cfg, params.agentId)
     : resolveAgentModelFallbacksOverride(params.cfg, params.agentId);

@@ -76,6 +76,7 @@ type Scenario = {
   name: string;
   cli?: boolean;
   inherited?: boolean;
+  exhaustDefaults?: boolean;
   visible?: false;
   model?: string;
   configuredProfile?: boolean;
@@ -128,7 +129,10 @@ async function startProvider(scenario: Scenario) {
         if (
           child &&
           !title &&
-          (model === "strict" || (model === "primary" && primaryRateLimited))
+          (model === "strict" ||
+            (scenario.exhaustDefaults
+              ? model === "backup"
+              : model === "primary" && primaryRateLimited))
         ) {
           response.writeHead(429, { "content-type": "application/json" });
           const type = "rate_limit_exceeded";
@@ -234,6 +238,7 @@ async function withProofGateway(
           ? `${PRIMARY}@${PROFILE}`
           : PRIMARY;
       const ladder = { primary, fallbacks: [BACKUP] };
+      const useDefaults = scenario.inherited || scenario.exhaustDefaults;
       const childLadder =
         !scenario.cli && (scenario.inherited || scenario.emptyFallbacks || scenario.directAgent);
       const params = { transport: "sse", openaiWsWarmup: false };
@@ -242,7 +247,7 @@ async function withProofGateway(
           defaults: {
             workspace: home.workspaceDir,
             skipBootstrap: true,
-            model: scenario.cli ? CHILD_BACKUP : scenario.inherited ? ladder : undefined,
+            model: scenario.cli ? CHILD_BACKUP : useDefaults ? ladder : undefined,
             models: Object.fromEntries(
               [PRIMARY, STRICT, BACKUP, CHILD_BACKUP].map((ref) => [
                 ref,
@@ -260,7 +265,7 @@ async function withProofGateway(
                 : undefined,
             },
           },
-          ...(!scenario.cli && !scenario.inherited ? { entries: { main: { model: ladder } } } : {}),
+          ...(!scenario.cli && !useDefaults ? { entries: { main: { model: ladder } } } : {}),
         },
         models: {
           mode: "replace",
@@ -387,7 +392,20 @@ const scenarios: Scenario[] = [
     backup: "child-backup",
   },
   { name: "hidden explicit empty chain", visible: false, emptyFallbacks: true, model: PRIMARY },
-  { name: "hidden explicit inherited chain", visible: false, model: PRIMARY, backup: "backup" },
+  { name: "hidden explicit agent chain", visible: false, model: PRIMARY, backup: "backup" },
+  {
+    name: "hidden launch exhausts defaults",
+    visible: false,
+    model: STRICT,
+    exhaustDefaults: true,
+    backup: "primary",
+  },
+  {
+    name: "hidden direct subagent lane pin",
+    visible: false,
+    directAgent: true,
+    directModel: STRICT,
+  },
   { name: "hidden automatic child chain", visible: false, inherited: true, backup: "child-backup" },
   { name: "direct agent distinct child ladder", directAgent: true, backup: "child-backup" },
   { name: "direct agent empty child ladder", directAgent: true, emptyFallbacks: true },
@@ -530,6 +548,7 @@ describe("sessions_spawn model fallback through the Gateway", () => {
             sessionKey: childKey,
             message: `Return exactly ${SUCCESS}. ${WORKER}`,
             idempotencyKey: followupRunId,
+            ...(scenario.visible === false ? { lane: "subagent" } : {}),
             ...(scenario.directModel ? { model: scenario.directModel } : {}),
           });
           expect(followup).toMatchObject({ status: "accepted", runId: followupRunId });
@@ -560,7 +579,11 @@ describe("sessions_spawn model fallback through the Gateway", () => {
           .filter((request) => request.child);
         const childModels = childRequests.map((request) => request.model);
         expect(terminal).toMatchObject({ status: scenario.backup ? "ok" : "error" });
-        const failedModel = scenario.model === STRICT ? "strict" : "primary";
+        if (scenario.exhaustDefaults) {
+          expect(childModels).toEqual(["strict", "backup", "primary"]);
+        }
+        const failedModel =
+          (scenario.directModel ?? scenario.model) === STRICT ? "strict" : "primary";
         if (scenario.model === STRICT) {
           expect(entry).toMatchObject({
             providerOverride: "proof-primary",
