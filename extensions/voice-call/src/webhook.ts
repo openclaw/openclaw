@@ -21,7 +21,7 @@ import {
 } from "../api.js";
 import type { OpenClawPluginApi } from "../api.js";
 import { readCallSessionCreation } from "./call-session-creation.js";
-import { resolveCallToolPolicyCeilingSessionKey } from "./call-tool-policy-ceiling.js";
+import { readCallToolPolicyCeilingSessionKey } from "./call-tool-policy-ceiling.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -872,10 +872,7 @@ export class VoiceCallWebhookServer {
         senderIsOwner: call.direction === "inbound" ? false : undefined,
         agentId: resolveCallAgentId(call),
         sessionCreation: readCallSessionCreation(call),
-        toolPolicyCeilingSessionKey: await resolveCallToolPolicyCeilingSessionKey(
-          this.manager,
-          call,
-        ),
+        toolPolicyCeilingSessionKey: readCallToolPolicyCeilingSessionKey(call),
         transcript: call.transcript,
         userMessage,
         onEarlyText: speakResponse,

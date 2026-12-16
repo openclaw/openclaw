@@ -53,8 +53,6 @@ vi.mock("./manager.js", () => ({
     initialize = mocks.managerInitialize;
     stop = mocks.managerStop;
     getCall = mocks.managerGetCall;
-    getActiveCalls = () => [];
-    getCallHistory = async () => [];
   },
 }));
 
