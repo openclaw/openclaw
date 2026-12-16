@@ -1505,6 +1505,10 @@ class NodeRuntime internal constructor(
   }
 
   private fun completeOperatorConnection() {
+    talkMode.invalidateConfig()
+    if (voiceReplySpeakerLazy.isInitialized()) {
+      voiceReplySpeaker.invalidateConfig()
+    }
     updateStatus {
       operatorConnectionProblem = null
       operatorConnected = true
@@ -1523,9 +1527,6 @@ class NodeRuntime internal constructor(
       refreshBrandingFromGateway()
       refreshWakeWordsFromGateway()
       refreshExecApprovalsFromGateway()
-      if (voiceReplySpeakerLazy.isInitialized()) {
-        voiceReplySpeaker.refreshConfig()
-      }
     }
   }
 

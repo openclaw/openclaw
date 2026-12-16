@@ -65,8 +65,7 @@ internal object TalkModeGatewayConfigParser {
             ?.get("provider")
             .asStringOrNull()
             ?: talk?.get("provider").asStringOrNull()
-        )
-          ?.trim()
+        )?.trim()
           ?.lowercase(Locale.ROOT)
           ?.takeIf(String::isNotEmpty),
       speechLocale = normalizeSpeechLocaleTag(talk?.get("speechLocale").asStringOrNull()),

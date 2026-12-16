@@ -3256,7 +3256,7 @@ class TalkModeManager internal constructor(
     }
   }
 
-  private fun invalidateConfig() {
+  internal fun invalidateConfig() {
     configCache.updateAndGet { it.copy(loaded = false) }
   }
 
