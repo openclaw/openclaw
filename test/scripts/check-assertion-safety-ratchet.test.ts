@@ -128,13 +128,13 @@ describe("check-assertion-safety-ratchet", () => {
     const create = vi
       .spyOn(nativeTypeScript, "createNativeTypeScriptParser")
       .mockImplementation((options) => {
-        const parser = createParser(options);
-        const parse = parser.parseSourceFiles;
-        parser.parseSourceFiles = (batch) => {
+        const batchParser = createParser(options);
+        const parse = batchParser.parseSourceFiles;
+        batchParser.parseSourceFiles = (batch) => {
           unparsedSources -= batch.length;
           return parse(batch);
         };
-        return parser;
+        return batchParser;
       });
     try {
       expect(currentCounts(root)).toEqual(
