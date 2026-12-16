@@ -2182,8 +2182,10 @@ a plain directory; the next update converts it again.
 
 A successful update removes an unselected release only when no open update run
 names it, no running Gateway holds its lease under `releases/.leases`, and
-neither the release nor the link changed in the last 24 hours. `openclaw update
-status` lists the active and retained releases.
+neither the release nor the link changed in the last 24 hours. The same cleanup
+also runs when the Gateway starts, and it removes staging directories that an
+interrupted update left under `releases/` once they are 24 hours old. `openclaw
+update status` lists the active and retained releases.
 
 A matching installed version skips core replacement but still converges plugins. Core updates also
 refresh core-command completion; full plugin-command completion rebuilds remain explicit
