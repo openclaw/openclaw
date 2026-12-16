@@ -11,6 +11,7 @@ import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash.generated.js";
+import { DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./model-profiles/deepseek-v4-pro.generated.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 
 const baseProfileId = "openclaw/base";
@@ -162,53 +163,77 @@ describe("OpenClaw model profiles", () => {
     ).toBe(baseProfileId);
   });
 
-  it("binds DeepSeek V4 Flash only to its direct embedded chat identity", () => {
-    const context = {
+  it.each([
+    {
+      modelId: "deepseek-v4-flash",
+      profileId: "openclaw/deepseek-v4-flash",
+      profile: DEEPSEEK_V4_FLASH_MODEL_PROFILE,
+    },
+    {
+      modelId: "deepseek-v4-pro",
+      profileId: "openclaw/deepseek-v4-pro",
+      profile: DEEPSEEK_V4_PRO_MODEL_PROFILE,
+    },
+  ])(
+    "binds $modelId only to its direct embedded DeepSeek chat identity",
+    ({ modelId, profileId, profile }) => {
+      const context = {
+        ...selectedContext,
+        providerId: "deepseek",
+        canonicalModelId: modelId,
+        wireModelId: modelId,
+      };
+      const { resolved } = resolveBuiltInModelProfile(context);
+      expect(resolved.profileId).toBe(profileId);
+      expect(resolved.selection.source).toBe("model");
+      expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([baseProfileId, profileId]);
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId,
+        packIdentity: "openclaw/built-in",
+        inherited: false,
+      });
+      for (const other of [
+        { providerId: "openrouter" },
+        { canonicalModelId: "deepseek-v4-flash-vision-exp" },
+        { canonicalModelId: "deepseek-flash" },
+        { canonicalModelId: `${modelId}:preview` },
+        { canonicalModelId: `${modelId}-preview` },
+        { runtime: "codex" },
+      ] as const) {
+        expect(resolveBuiltInModelProfile({ ...context, ...other }).resolved.profileId).toBe(
+          baseProfileId,
+        );
+      }
+      const portable = prepareAgentProfileRegistryV2({
+        schemaVersion: 2,
+        profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), profile],
+        bindings: [{ selector: { canonicalModelId: modelId }, profileId }],
+      });
+      expect(
+        resolveAgentProfileV2(
+          portable,
+          { ...context, task: "transcription" },
+          { fallbackProfileId: baseProfileId },
+        ).profileId,
+      ).toBe(baseProfileId);
+    },
+  );
+
+  it("selects canonical DeepSeek V4 Pro even with Flash on the wire", () => {
+    const { resolved } = resolveBuiltInModelProfile({
       ...selectedContext,
       providerId: "deepseek",
-      canonicalModelId: "deepseek-v4-flash",
+      canonicalModelId: "deepseek-v4-pro",
       wireModelId: "deepseek-v4-flash",
-    };
-    const { resolved } = resolveBuiltInModelProfile(context);
-    expect(resolved.profileId).toBe("openclaw/deepseek-v4-flash");
-    expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
-      baseProfileId,
-      "openclaw/deepseek-v4-flash",
-    ]);
-    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+    });
+    expect(resolved.profileId).toBe("openclaw/deepseek-v4-pro");
+    expect(resolved.selection.source).toBe("model");
     expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId: "openclaw/deepseek-v4-flash",
+      profileId: "openclaw/deepseek-v4-pro",
       packIdentity: "openclaw/built-in",
       inherited: false,
     });
-    for (const other of [
-      { providerId: "openrouter" },
-      { canonicalModelId: "deepseek-v4-pro" },
-      { canonicalModelId: "deepseek-v4-flash-vision-exp" },
-      { canonicalModelId: "deepseek-flash" },
-      { runtime: "codex" },
-    ] as const) {
-      expect(resolveBuiltInModelProfile({ ...context, ...other }).resolved.profileId).toBe(
-        baseProfileId,
-      );
-    }
-    const portable = prepareAgentProfileRegistryV2({
-      schemaVersion: 2,
-      profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), DEEPSEEK_V4_FLASH_MODEL_PROFILE],
-      bindings: [
-        {
-          selector: { canonicalModelId: context.canonicalModelId },
-          profileId: "openclaw/deepseek-v4-flash",
-        },
-      ],
-    });
-    expect(
-      resolveAgentProfileV2(
-        portable,
-        { ...context, task: "transcription" },
-        { fallbackProfileId: baseProfileId },
-      ).profileId,
-    ).toBe(baseProfileId);
   });
 
   it.each([
