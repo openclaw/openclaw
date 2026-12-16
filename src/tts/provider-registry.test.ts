@@ -137,7 +137,7 @@ describe("speech provider registry", () => {
     const cfg = { agents: { defaults: { voiceModel } } };
     mocks.listSpeechProviders.mockReturnValue(inventory);
     const candidates = resolveTtsProviderCandidates("google", cfg);
-    expect(candidates.map(({ provider, voiceModel }) => [provider, voiceModel?.model])).toEqual([
+    expect(candidates.map((item) => [item.provider, item.voiceModel?.model])).toEqual([
       ["google", "google-speech"],
       ["elevenlabs", "eleven_multilingual_v2"],
       ["elevenlabs", "eleven_flash_v2"],
