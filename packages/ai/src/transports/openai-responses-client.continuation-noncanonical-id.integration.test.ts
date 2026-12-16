@@ -1,10 +1,12 @@
 import { createServer, type Server } from "node:http";
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { listenLoopback } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { bindModelInputMessage, modelDictationRecording } from "./dictation.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
 import * as fixtures from "./openai-responses-prompt-observer.test-support.js";
@@ -110,10 +112,57 @@ async function run(
   return stream.result();
 }
 
-describe("HTTP continuation across a non-canonical replayed tool-call id (loopback server, no SDK mocking)", () => {
+describe("HTTP continuation on a custom Responses endpoint (loopback server, no SDK mocking)", () => {
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((server) => server.close()));
     cleanupSessionResources();
+  });
+
+  it("keeps recordings out of stored continuation and resumes chaining on text turns", async () => {
+    const server = new ScriptedResponsesServer(
+      [1, 2, 3, 4].map((n) => textCompletedFrame(`resp_${n}`, `answer ${n}`)),
+    );
+    const model = customEndpointModel(await server.listen());
+    model.catalogInput = ["text", "audio"];
+    const sessionId = "recorded-continuation";
+    const stream = createOpenAIResponsesTransportStreamFn();
+    const messages: Context["messages"] = [];
+    for (const clip of ["YQ==", "Yg==", undefined, undefined]) {
+      const user = fixtures.userMessage("same question", messages.length + 1);
+      const options = {
+        apiKey: "test-key",
+        sessionId,
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+        transport: "sse" as const,
+        onPayload: (payload: unknown) => {
+          assert(isRecord(payload));
+          return { ...payload, store: true };
+        },
+      };
+      if (clip) {
+        modelDictationRecording.set(options, {
+          matchesInput: bindModelInputMessage(user),
+          take: () => clip,
+          onCompleted() {},
+        });
+      }
+      const result = await (
+        await stream(model, { messages: [...messages, user] }, options)
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      messages.push(user, result);
+    }
+    expect(server.requests.map((r) => [r.store, r.previous_response_id])).toEqual([
+      [false, undefined],
+      [false, undefined],
+      [true, undefined],
+      [true, "resp_3"],
+    ]);
+    expect(
+      server.requests.map((r) =>
+        JSON.stringify(r.input).match(/data:audio\/wav;base64,[A-Za-z0-9+/=]+/g),
+      ),
+    ).toEqual([["data:audio/wav;base64,YQ=="], ["data:audio/wav;base64,Yg=="], null, null]);
   });
 
   it("reshapes, matches, and restores a raw non-canonical call_id/id pair on continuation", async () => {

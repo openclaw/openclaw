@@ -153,7 +153,8 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        if (modelDictationRecording.get(options) && (websocketMode || persistent)) {
+        const recording = modelDictationRecording.get(options);
+        if (recording && (websocketMode || persistent)) {
           throw new Error("Dictation audio requires a standard HTTP Responses turn.");
         }
         const encodeBody = prepareResponsesBody(model, websocketMode ? undefined : options);
@@ -315,6 +316,7 @@ function createResponsesTransportExecutor(config: {
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
         const httpContinuationEligible =
           config.httpContinuation &&
+          !recording &&
           !websocketMode &&
           !getAiTransportHost().requiresManagedTransport(model) &&
           (nativeEndpoint || resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
@@ -625,7 +627,7 @@ function createResponsesTransportExecutor(config: {
             continuationClaim.commit(continuationBaseline, terminal, dispatchedPreviousResponseId);
           }
           if (terminal) {
-            modelDictationRecording.get(options)?.onCompleted();
+            recording?.onCompleted();
           }
         } catch (error) {
           finishWebSocket?.({ keep: false });

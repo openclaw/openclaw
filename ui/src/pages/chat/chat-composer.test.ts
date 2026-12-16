@@ -659,7 +659,6 @@ it("automatically includes unchanged dictation only on eligible sessions", async
     state.microphonePicker!,
     vi.fn(),
   ).onRecording;
-  expect(record).toBeDefined();
   record?.(view.props.draft, "audio");
   const status = () => view.query(".agent-chat__dictation-delivery")?.textContent;
   await waitForSolid(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
