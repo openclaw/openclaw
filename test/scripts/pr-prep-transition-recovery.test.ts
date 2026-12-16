@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   createBaselineFixture,
@@ -24,11 +24,15 @@ const ruleFiles = [
   ".gitignore",
   "docs/.gitignore",
   ".saved-excludes",
+  ".rule-config",
   "settings/git/ignore",
   "settings/.config/git/ignore",
 ];
 function createFixture(root: string, rules: string[] = []) {
   const f = createBaselineFixture(root, 2, "IMPORTANT", (repo) => {
+    if (rules.includes(".rule-config")) {
+      writeFileSync(join(repo, ".active-patterns"), "/docs/added.md\n");
+    }
     for (const path of rules.filter((path) => path !== ".gitignore")) {
       mkdirSync(dirname(join(repo, path)), { recursive: true });
       writeFileSync(join(repo, path), "# original rules\n");
@@ -42,9 +46,10 @@ function createFixture(root: string, rules: string[] = []) {
   writeFileSync(join(f.repo, paths[2]!), added);
   f.git(f.repo, "add", "--", paths[2]!);
   for (const path of rules) {
+    const rule = path === "docs/.gitignore" ? "!added.md\n" : "/docs/added.md\n";
     appendFileSync(
       join(f.repo, path),
-      path === "docs/.gitignore" ? "!added.md\n" : "/docs/added.md\n",
+      path === ".rule-config" ? "[core]\nexcludesFile = .active-patterns\n" : rule,
     );
     paths.push(path);
   }
@@ -135,6 +140,11 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     ["root and nested rules", [".gitignore", "docs/.gitignore"]],
     ["nested rule alone", ["docs/.gitignore"]],
     ["configured excludes", [".saved-excludes"]],
+    ["active include", [".rule-config"]],
+    ["conditional include", [".rule-config"]],
+    ["global config", [".rule-config"]],
+    ["XDG through symlink/..", ["settings/git/ignore"]],
+    ["HOME through symlink/..", ["settings/.config/git/ignore"]],
     ["XDG default", ["settings/git/ignore"]],
     ["HOME default", ["settings/.config/git/ignore"]],
   ] as const)(
@@ -142,13 +152,27 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     (kind, selectedRules) => {
       const { f, missing, zero, addition, plan, select, run, authority } = withRules();
       const options: NodeJS.ProcessEnv = {};
+      const settings = join(f.worktree, "settings");
+      let configHome = settings;
+      if (kind.endsWith("through symlink/..")) {
+        const child = join(settings, "child");
+        mkdirSync(child);
+        const alias = join(f.root, "config-alias");
+        symlinkSync(child, alias);
+        configHome = alias + "/..";
+      }
       if (kind === "configured excludes") {
         f.prepGit("config", "core.excludesFile", ".saved-excludes");
-      } else if (kind === "XDG default") {
-        options.XDG_CONFIG_HOME = join(f.worktree, "settings");
-      } else if (kind === "HOME default") {
+      } else if (kind === "active include" || kind === "conditional include") {
+        const key = kind === "active include" ? "include.path" : "includeIf.onbranch:other.path";
+        f.prepGit("config", key, relative(join(f.repo, ".git"), join(f.worktree, ".rule-config")));
+      } else if (kind === "global config") {
+        options.GIT_CONFIG_GLOBAL = join(f.worktree, ".rule-config");
+      } else if (kind.startsWith("XDG")) {
+        options.XDG_CONFIG_HOME = configHome;
+      } else if (kind.startsWith("HOME")) {
         options.XDG_CONFIG_HOME = "";
-        options.HOME = join(f.worktree, "settings");
+        options.HOME = configHome;
       }
       for (const path of selectedRules) {
         writeFileSync(join(f.worktree, path), "");
@@ -173,47 +197,53 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     },
   );
 
-  it("preserves absent and empty preimages, repairs target bytes, then lets the bound preparation finish", () => {
-    const {
-      f,
-      missing,
-      zero,
-      addition,
-      added,
-      backup,
-      authority,
-      run,
-      args,
-      target,
-      rawIndex,
-      journal,
-      baseline,
-    } = fixture();
-    const ordinary = f.run("prepare-baseline-refresh", args, { GIT_OPTIONAL_LOCKS: "0" });
-    expect(ordinary.status).not.toBe(0);
-    expect(ordinary.stderr).toMatch(/neither its journaled source nor target/u);
-    const repaired = run();
-    expect(repaired.status, repaired.stderr).toBe(0);
-    authority();
-    expect(readFileSync(missing, "utf8")).toBe("resolved against " + baseline + "\n");
-    expect(readFileSync(zero)).toEqual(readFileSync(missing));
-    expect(readFileSync(addition)).toEqual(added);
-    expect(readdirSync(join(backup, "before")).toSorted()).toEqual(["1", "2"]);
-    for (const name of ["1", "2"]) {
-      expect(readFileSync(join(backup, "before", name))).toHaveLength(0);
-    }
-    expect(readFileSync(join(backup, "index.before"))).toEqual(rawIndex);
-    expect(readFileSync(join(backup, "journal.before"))).toEqual(journal);
-    const inode = lstatSync(missing).ino;
-    const repeated = run();
-    expect(repeated.status, repeated.stderr).toBe(0);
-    expect(repeated.stdout).toContain("already_repaired");
-    expect(repeated.stdout).toMatch(/"replaced"\s*:\s*0\b/u);
-    expect(lstatSync(missing).ino).toBe(inode);
-    f.pass("prepare-baseline-refresh", args);
-    expect(f.prepGit("rev-parse", "HEAD")).toBe(target);
-    expect(existsSync(f.local("review-transition.json"))).toBe(false);
-  });
+  it.each(["default", "below a regular file"])(
+    "preserves preimages and completes bound preparation with excludes %s",
+    (where) => {
+      const {
+        f,
+        missing,
+        zero,
+        addition,
+        added,
+        backup,
+        authority,
+        run,
+        args,
+        target,
+        rawIndex,
+        journal,
+        baseline,
+      } = fixture();
+      if (where === "below a regular file") {
+        f.prepGit("config", "core.excludesFile", join(zero, "ignore"));
+      }
+      const ordinary = f.run("prepare-baseline-refresh", args, { GIT_OPTIONAL_LOCKS: "0" });
+      expect(ordinary.status).not.toBe(0);
+      expect(ordinary.stderr).toMatch(/neither its journaled source nor target/u);
+      const repaired = run();
+      expect(repaired.status, repaired.stderr).toBe(0);
+      authority();
+      expect(readFileSync(missing, "utf8")).toBe("resolved against " + baseline + "\n");
+      expect(readFileSync(zero)).toEqual(readFileSync(missing));
+      expect(readFileSync(addition)).toEqual(added);
+      expect(readdirSync(join(backup, "before")).toSorted()).toEqual(["1", "2"]);
+      for (const name of ["1", "2"]) {
+        expect(readFileSync(join(backup, "before", name))).toHaveLength(0);
+      }
+      expect(readFileSync(join(backup, "index.before"))).toEqual(rawIndex);
+      expect(readFileSync(join(backup, "journal.before"))).toEqual(journal);
+      const inode = lstatSync(missing).ino;
+      const repeated = run();
+      expect(repeated.status, repeated.stderr).toBe(0);
+      expect(repeated.stdout).toContain("already_repaired");
+      expect(repeated.stdout).toMatch(/"replaced"\s*:\s*0\b/u);
+      expect(lstatSync(missing).ino).toBe(inode);
+      f.pass("prepare-baseline-refresh", args);
+      expect(f.prepGit("rev-parse", "HEAD")).toBe(target);
+      expect(existsSync(f.local("review-transition.json"))).toBe(false);
+    },
+  );
 
   it.each([
     ["last preimage", "Selected empty file was replaced or edited: docs/added.md"],

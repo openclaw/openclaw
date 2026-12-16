@@ -216,11 +216,17 @@ function ruleLocation(path) {
   try {
     return fs.realpathSync.native(path);
   } catch (error) {
+    if (error.code === "ENOTDIR") {
+      return null;
+    }
     if (error.code !== "ENOENT") {
       throw error;
     }
   }
   const parent = ruleLocation(dirname(path));
+  if (parent === null) {
+    return null;
+  }
   if (stat(path)?.isSymbolicLink()) {
     const link = fs.readlinkSync(path);
     return ruleLocation(isAbsolute(link) ? link : parent + "/" + link);
@@ -228,10 +234,58 @@ function ruleLocation(path) {
   return join(parent, basename(path));
 }
 
-function refuseIgnoreSources(selected, cwd) {
+const pathDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function optionalPathMetadata(args) {
+  try {
+    return pathDecoder.decode(git(args));
+  } catch (error) {
+    if (error.status === 1 && !error.stdout?.length && !error.stderr?.length) {
+      return "";
+    }
+    throw error;
+  }
+}
+
+function configSources(common, admin) {
+  const sources = [join(common, "config"), join(admin, "config.worktree")];
+  for (const variable of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]) {
+    const paths = optionalPathMetadata(["var", variable]);
+    if (paths) {
+      sources.push(...paths.slice(0, -1).split("\n"));
+    }
+  }
+  // Query only include path metadata. Even an empty or missing include can
+  // introduce core.excludesFile when restored. Conditional declarations count too.
+  const includes = optionalPathMetadata([
+    "config",
+    "get",
+    "--includes",
+    "--show-origin",
+    "--null",
+    "--all",
+    "--regexp",
+    "--type=path",
+    "^(include\\.path|includeif\\..*\\.path)$",
+  ]).split("\0");
+  for (let i = 0; i + 1 < includes.length; i += 2) {
+    const origin = includes[i];
+    const path = includes[i + 1];
+    if (isAbsolute(path)) {
+      sources.push(path);
+    } else if (origin.startsWith("file:") && path) {
+      // Git resolves relative includes from their declaring file.
+      sources.push(dirname(origin.slice(5)) + "/" + path);
+    }
+  }
+  return sources;
+}
+
+function refuseIgnoreSources(selected, cwd, common, admin) {
+  // Keep symlink/.. components for the filesystem, as Git does.
   const configHome =
-    process.env.XDG_CONFIG_HOME || (process.env.HOME && join(process.env.HOME, ".config"));
-  const fallback = configHome ? join(configHome, "git/ignore") : "";
+    process.env.XDG_CONFIG_HOME || (process.env.HOME && process.env.HOME + "/.config");
+  const fallback = configHome ? configHome + "/git/ignore" : "";
   const value = git([
     "config",
     "--null",
@@ -240,15 +294,22 @@ function refuseIgnoreSources(selected, cwd) {
     "--get",
     "core.excludesFile",
   ]);
-  const excludes = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-    value.subarray(0, -1),
-  );
-  const rules = [text("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")];
+  const excludes = pathDecoder.decode(value.subarray(0, -1));
+  const rules = [
+    text("rev-parse", "--path-format=absolute", "--git-path", "info/exclude"),
+    ...configSources(common, admin),
+  ];
   if (excludes) {
-    rules.push(isAbsolute(excludes) ? excludes : cwd + "/" + excludes);
+    rules.push(excludes);
   }
   const key = (path) => path.normalize("NFD").toLowerCase();
-  const locations = new Set(rules.map((path) => key(ruleLocation(path))));
+  const locations = new Set();
+  for (const path of new Set(rules)) {
+    const location = ruleLocation(isAbsolute(path) ? path : cwd + "/" + path);
+    if (location !== null) {
+      locations.add(key(location));
+    }
+  }
   for (const path of selected) {
     if (basename(path).toLowerCase() === ".gitignore" || locations.has(key(join(cwd, path)))) {
       throw new Error("Preparation recovery cannot select a Git ignore source: " + path);
@@ -348,7 +409,7 @@ export function recoverPreparationFiles(
   }
   checkCustody();
   const selected = plan.entries.map((entry) => entry.path);
-  refuseIgnoreSources(selected, cwd);
+  refuseIgnoreSources(selected, cwd, common, admin);
   // Replay refuses ignored, untracked files at transition paths before it updates the index.
   const ignored = git([
     "--literal-pathspecs",

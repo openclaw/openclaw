@@ -434,8 +434,9 @@ removes the backup. Keep it until the original PR operation completes.
 ### Recover selected files in an interrupted preparation checkout
 
 For a pending `prep` journal on `pr-<PR>-prep`, the same command accepts a
-version-2 plan. Keep the version-1 identity fields and reason. Replace its
-single `path` and `workingEntry` with a nonempty `entries` array. For example:
+version-2 plan. Set `headRef` to the full branch reference `refs/heads/pr-<PR>-prep`.
+Keep the other version-1 identity fields and reason. Replace the single `path`
+and `workingEntry` with a nonempty `entries` array. For example:
 
 ```json
 [
@@ -461,12 +462,16 @@ inode and each empty file’s original identity and mode. The plan records absen
 itself is interrupted, its private `.pending-*` directory is incomplete;
 preserve it when inspecting the result.
 
-Recovery refuses a batch containing a root or nested `.gitignore`, the repository’s
-`info/exclude`, or the active `core.excludesFile` (including Git’s default
-`$XDG_CONFIG_HOME/git/ignore` or `$HOME/.config/git/ignore`). It checks the
-entire selection before publishing a backup or installing any file, even when
-the proposed rules would allow every addition. Selected ignored, untracked
-files also refuse recovery. Recovery installs only the selected target bytes. After an interruption,
+Recovery refuses the whole batch before publishing a backup or installing a
+file if it selects a root or nested `.gitignore`, the repository’s
+`info/exclude`, or the active excludes file. Git uses `core.excludesFile`
+when set and otherwise reads `$XDG_CONFIG_HOME/git/ignore` or
+`$HOME/.config/git/ignore`. Recovery also refuses selected Git configuration
+files and declared include targets, including conditional includes. Restoring
+their contents could change which files Git ignores. Selected ignored,
+untracked files remain ineligible.
+
+Recovery installs only the selected target bytes. After an interruption,
 repeat the exact sealed command. It verifies the archive and remaining
 preimages before continuing. Once installation of a missing file starts, a
 retry can finish it only if the destination still exists as the same hard
