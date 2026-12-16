@@ -398,8 +398,9 @@ describe("sessions_send dispatch admission", () => {
     expect(callGateway.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
     const [event] = drainSystemEvents(targetSessionKey);
     expect(event).toContain(
-      `This request came from session ${requesterSessionKey}, which runs in Read only.`,
+      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
     );
+    expect(event).not.toContain("tools are limited");
     expect(event).toContain("build finished");
   });
 

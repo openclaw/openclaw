@@ -110,22 +110,26 @@ the sender's mode:
 
 - The send still succeeds. The target sees a short note that says which session
   asked and that tools are limited to what the sender's mode allows.
-- The target keeps its tool list and system prompt; each call is checked against
-  the sender's mode. A **Guarded** sender's request runs with Guarded rules: it can
+- On the built-in runtime the target keeps its tool list and system prompt; each
+  call is checked against the sender's mode. A **Guarded** sender's request runs with Guarded rules: it can
   edit files in the workspace root and asks for approval before commands run. A
   **Workspace** sender's request runs with the same Guarded rules, because a
   Workspace turn without a sandbox would drop the command tool from the list.
 - A **Read only** sender's request may call only `read`, `ls`, web search and
   fetch, memory reads, session list and history, skill reads, and tool search,
   and its file reads stay inside the workspace root. Other calls return the usual
-  "not allowed" result. The same tool set applies to every narrower sender when
-  the target runs through ACP, a CLI backend, or an agent runtime plugin, whose
-  own tools do not follow OpenClaw permission modes.
+  "not allowed" result.
+- When the target runs through ACP or an agent runtime plugin, every narrower
+  sender's request uses that same tool set. A CLI backend target runs the request
+  with that exact tool set and no native tools, so its tool list differs for that
+  turn; a CLI backend that cannot limit its tools to an exact set refuses the
+  request and the turn reports the error.
 - `mode: "steer"` arrives as a separate queued turn instead of joining the
   target's running turn. While that turn runs, messages from the user or from
   broader sessions wait and run next with their own permissions.
 - `mode: "notify"` stays passive: the notice reaches the target's next turn as
-  context labeled with the same note. It does not limit that turn's tools.
+  context labeled with the session it came from. It does not limit that turn's
+  tools.
 - A run interrupted by a Gateway restart resumes under the same mode.
 - The user's own messages to the target, sends from Full access sessions or
   sessions with no mode, and sends to the sender's own child sessions are
