@@ -407,7 +407,15 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
-  it.for(["single DM", "combined text", "group", "forward", "album"] as const)(
+  it.for([
+    "single DM",
+    "combined text",
+    "group",
+    "forward",
+    "album",
+    "slash path",
+    "shortened fragment",
+  ] as const)(
     "refreshes pre-flush edits for $0 without dispatching late edits",
     async (kind, { signal }) => {
       const { monitor } = await createMonitor({
@@ -426,11 +434,18 @@ describe("Telegram durable ingress coalescing", () => {
       });
       useIngressTimers();
       const photo = kind === "album";
+      const fragment = kind === "shortened fragment";
+      const originalText = fragment ? `${"x".repeat(4093)}fix` : "Friday";
+      const editedText = fragment
+        ? `${"x".repeat(3993)}fix`
+        : kind === "slash path"
+          ? "Check the config in /etc/openclaw"
+          : "Monday";
       const original = photo
         ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
         : kind === "forward"
           ? forwardedTextUpdate({ updateId: 701, messageId: 1, text: "Friday" })
-          : textUpdate({ updateId: 701, messageId: 1, text: "Friday" });
+          : textUpdate({ updateId: 701, messageId: 1, text: originalText });
       const message = {
         ...original.message,
         ...(kind === "group"
@@ -442,23 +457,30 @@ describe("Telegram durable ingress coalescing", () => {
         edited_message: {
           ...message,
           edit_date: message.date,
-          ...(photo ? { caption: text } : { text }),
+          ...(photo
+            ? { caption: text }
+            : {
+                text,
+                ...(fragment && text === editedText
+                  ? { entities: [{ type: "bold" as const, offset: 3993, length: 3 }] }
+                  : {}),
+              }),
         },
       });
       monitor.start();
       try {
         await monitor.admit({ ...original, message });
         await monitor.waitForIdle();
-        if (kind === "combined text" || kind === "forward" || photo) {
+        if (kind !== "single DM" && kind !== "group") {
           const second = photo
             ? photoUpdate({ updateId: 702, messageId: 2, caption: "Keep this" })
             : kind === "forward"
               ? forwardedTextUpdate({ updateId: 702, messageId: 2, text: "Keep this" })
-              : textUpdate({ updateId: 702, messageId: 2, text: "Keep this" });
+              : textUpdate({ updateId: 702, messageId: 2, text: fragment ? "ture" : "Keep this" });
           await monitor.admit(second);
           await monitor.waitForIdle();
         }
-        await monitor.admit(edit(704, "Monday"));
+        await monitor.admit(edit(704, editedText));
         await monitor.waitForIdle();
         await monitor.admit(edit(703, "Sunday"));
         await monitor.waitForIdle();
@@ -468,7 +490,11 @@ describe("Telegram durable ingress coalescing", () => {
         const turn = await withinTest(dispatched, signal);
         await monitor.waitForDeferredClaims();
         expect(turn.RawBody).toBe(
-          kind === "single DM" || kind === "group" ? "Monday" : "Monday\nKeep this",
+          kind === "single DM" || kind === "group"
+            ? editedText
+            : fragment
+              ? `${"x".repeat(3993)}**fix**ture`
+              : `${editedText}\nKeep this`,
         );
         if (photo) {
           expect(turn.media).toHaveLength(2);
@@ -484,29 +510,69 @@ describe("Telegram durable ingress coalescing", () => {
     },
   );
 
-  it.for(["command", "unauthorized sender"] as const)(
+  it.for(["command", "inline directive", "routed model alias", "unauthorized sender"] as const)(
     "keeps the buffered original for a pre-flush $0 edit",
     async (kind, { signal }) => {
       const { monitor } = await createMonitor({
         config: {
-          channels: { telegram: { dmPolicy: "allowlist", allowFrom: ["111"] } },
+          agents: {
+            entries: {
+              main: {},
+              routed: { models: { "openai/gpt-test": { alias: "route-model" } } },
+            },
+          },
+          bindings: [
+            {
+              agentId: "routed",
+              match: { channel: "telegram", peer: { kind: "group", id: "-111" } },
+            },
+            { agentId: "main", match: { channel: "telegram", accountId: "default" } },
+          ],
+          messages: { groupChat: { visibleReplies: "automatic" } },
+          channels: {
+            telegram: {
+              dmPolicy: "allowlist",
+              allowFrom: ["111"],
+              groupPolicy: "allowlist",
+              groupAllowFrom: ["111"],
+              groups: { "*": { requireMention: false } },
+            },
+          },
         },
       });
       useIngressTimers();
       const original = textUpdate({ updateId: 711, messageId: 1, text: "Friday" });
+      const message = {
+        ...original.message,
+        ...(kind === "routed model alias"
+          ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
+          : {}),
+      };
+      const mention = `@${telegramBotInfoForTest.username}`;
       monitor.start();
       try {
-        await monitor.admit(original);
+        await monitor.admit({ ...original, message });
         await monitor.waitForIdle();
         await monitor.admit({
           update_id: 712,
           edited_message: {
-            ...original.message,
-            edit_date: original.message.date,
-            text: kind === "command" ? "/reset" : "Monday",
+            ...message,
+            edit_date: message.date,
+            text:
+              kind === "command"
+                ? "/reset"
+                : kind === "inline directive"
+                  ? "/etc/openclaw /think high"
+                  : kind === "routed model alias"
+                    ? `${mention} /route-model`
+                    : "Monday",
             ...(kind === "command"
               ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
-              : { from: { id: 222, is_bot: false, first_name: "Other" } }),
+              : kind === "unauthorized sender"
+                ? { from: { id: 222, is_bot: false, first_name: "Other" } }
+                : kind === "routed model alias"
+                  ? { entities: [{ type: "mention" as const, offset: 0, length: mention.length }] }
+                  : {}),
           },
         });
         await monitor.waitForIdle();
@@ -515,6 +581,9 @@ describe("Telegram durable ingress coalescing", () => {
         const turn = await withinTest(dispatched, signal);
         await monitor.waitForDeferredClaims();
         expect(turn.RawBody).toBe("Friday");
+        if (kind === "routed model alias") {
+          expect(turn.SessionKey).toMatch(/^agent:routed:/);
+        }
         expect(turn.CommandSource).toBeUndefined();
         expect(downstreamTurns).toHaveBeenCalledOnce();
         expect(runtimeErrors).toEqual([]);

@@ -30,6 +30,41 @@ export function hasControlCommand(
 
 export { hasControlCommand as isControlCommandMessage };
 
+export async function hasExecutableCommand(
+  text: string,
+  cfg: OpenClawConfig,
+  options: CommandNormalizeOptions & { channel: string; agentId?: string },
+): Promise<boolean> {
+  const body = normalizeControlCommandBody(text, options);
+  if (isBangCommandInput(body) || hasNormalizedControlCommand(body, cfg)) {
+    return true;
+  }
+  if (!body.startsWith("/")) {
+    return false;
+  }
+  const [plugins, directives, inline, aliases] = await Promise.all([
+    import("../plugins/plugin-command-runtime.js"),
+    import("./reply/directive-handling.parse.js"),
+    import("./reply/reply-inline.js"),
+    import("./reply/get-reply-model-aliases.js"),
+  ]);
+  if (
+    plugins.matchPluginCommandInvocation(plugins.createPluginCommandRuntime(), body, {
+      channel: options.channel,
+    })
+  ) {
+    return true;
+  }
+  const parsed = directives.parseInlineSessionDirectives(body, {
+    modelAliases: aliases.listCommandModelAliases(cfg, options.agentId, body),
+  });
+  return (
+    directives.hasSessionDirectives(parsed) ||
+    parsed.hasStatusDirective ||
+    inline.extractInlineSimpleCommand(parsed.cleaned) !== null
+  );
+}
+
 export function isSessionBoundaryCommandText(
   text?: string,
   options?: CommandNormalizeOptions,

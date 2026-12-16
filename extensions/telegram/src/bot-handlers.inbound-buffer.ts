@@ -50,6 +50,7 @@ export type TelegramInboundMediaHydration =
   | { kind: "retry"; error: unknown };
 
 export type TelegramDebounceEntry = {
+  agentId: string;
   ctx: TelegramContext;
   msg: Message;
   allMedia: TelegramMediaRef[];
@@ -190,7 +191,9 @@ export function createTelegramInboundBuffers({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
-            const refreshed = await Promise.all(bufferedEntries.map(refreshBufferedMessage));
+            const refreshed = await Promise.all(
+              bufferedEntries.map((entry) => refreshBufferedMessage(entry, entry.agentId)),
+            );
             const entries = await hydrateBufferedMedia(refreshed, participants);
             const first = entries[0];
             const last = entries.at(-1);
@@ -205,7 +208,12 @@ export function createTelegramInboundBuffers({
                   messages,
                   last.debounceLane === "forward"
                     ? "\n"
-                    : (previous) => ((previous.text?.length ?? 0) >= 4000 ? "" : "\n"),
+                    : (previous) => {
+                        const previousEntry = bufferedEntries.find(
+                          (entry) => entry.msg.message_id === previous.message_id,
+                        );
+                        return previousEntry && isNearLimit(previousEntry) ? "" : "\n";
+                      },
                 )
               : undefined;
             const allMedia = batched ? entries.flatMap((entry) => entry.allMedia) : first.allMedia;

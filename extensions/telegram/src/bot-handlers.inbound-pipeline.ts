@@ -203,6 +203,7 @@ export function createTelegramInboundPipeline({
       dispatchDedupeClaims = dispatchDedupe.claims;
       await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
       const mediaInput = {
+        agentId: sessionState.agentId,
         authorizationCfg: gate.context.cfg,
         ctx: syntheticContext,
         msg: normalizedMsg,
@@ -382,6 +383,7 @@ export function createTelegramInboundPipeline({
           })
         : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({
+        agentId: sessionState.agentId,
         ctx: syntheticContext,
         msg: normalizedMsg,
         allMedia,

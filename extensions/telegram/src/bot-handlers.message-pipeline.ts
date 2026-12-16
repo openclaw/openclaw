@@ -1,6 +1,7 @@
 import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
-import { shouldComputeCommandAuthorized } from "openclaw/plugin-sdk/command-detection";
+import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
+import { hasExecutableCommand } from "openclaw/plugin-sdk/command-detection";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
@@ -44,7 +45,10 @@ import {
   resolveTelegramMessageThreadSpec,
   resolveTelegramPrimaryMedia,
 } from "./bot/helpers.js";
-import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
+import {
+  renderTelegramCommandSource,
+  renderTelegramTextEntities,
+} from "./bot/inbound-text-entities.js";
 import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
@@ -197,23 +201,29 @@ export function createTelegramMessagePipeline({
   };
   const refreshBufferedMessage = async <T extends { ctx: TelegramContext; msg: Message }>(
     entry: T,
+    agentId: string,
   ): Promise<T> => {
     const msg = await readMessageEdit(entry.msg);
     if (!msg || msg === entry.msg) {
       return entry;
     }
-    const commandOptions = { botUsername: entry.ctx.me?.username };
-    if (
-      [entry.msg, msg].some((source) => {
-        const { text, entities } = getTelegramTextParts(source);
-        return (
-          entities.some((entity) => entity.type === "bot_command" && entity.offset === 0) ||
-          shouldComputeCommandAuthorized(text, readConfig(), commandOptions) ||
-          isAbortRequestText(text, commandOptions)
-        );
-      })
-    ) {
-      return entry;
+    const commandOptions = {
+      botUsername: entry.ctx.me?.username,
+      channel: "telegram",
+      agentId,
+    };
+    for (const source of [entry.msg, msg]) {
+      const parts = getTelegramTextParts(source);
+      const text = projectChannelCommandText(
+        renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
+      );
+      if (
+        parts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0) ||
+        isAbortRequestText(text, commandOptions) ||
+        (await hasExecutableCommand(text, readConfig(), commandOptions))
+      ) {
+        return entry;
+      }
     }
     return { ...entry, msg, ctx: buildSyntheticContext(entry.ctx, msg) };
   };

@@ -1,5 +1,6 @@
 export {
   hasControlCommand,
+  hasExecutableCommand,
   hasInlineCommandTokens,
   isControlCommandMessage,
   shouldComputeCommandAuthorized,
