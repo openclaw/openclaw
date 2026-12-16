@@ -1,4 +1,4 @@
-import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import type { StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -15,6 +15,7 @@ import { CHECKPOINT_INSTRUCTION_MARKER } from "../sessions/compaction/checkpoint
 import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
+import { transformTransportMessages } from "../transport-message-transform.js";
 import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
   createOpenClawCodingToolsMock,
@@ -109,7 +110,7 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
     }).response;
   };
   const host = createAiTransportHost({
-    ...getAiTransportHost(),
+    transformTransportMessages,
     buildModelFetch: () => captureFetch,
   });
   const transport = createOpenAIResponsesTransportStreamFn();
