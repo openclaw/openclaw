@@ -62,6 +62,10 @@ const AUTOMATIONS_GUIDANCE = [
   "If `automations` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.",
 ].map((line) => JSON.stringify(`${line}\n`).slice(1, -1));
 
+export function hasAutomationsGuidance(request: WireRequest): boolean {
+  return AUTOMATIONS_GUIDANCE.every((fragment) => request.system.split(fragment).length === 2);
+}
+
 function fixtureUserTexts(serialized: string | undefined): string[] {
   const message: {
     role?: string;
@@ -512,6 +516,10 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             .slice(before)
             .find(({ request }) => isHumanFixtureInput(request, message));
           expect(human, `step ${step} did not reach the provider as a human input`).toBeDefined();
+          expect(
+            hasAutomationsGuidance(human!.request),
+            `step ${step} human input is missing automation guidance`,
+          ).toBe(true);
           humanRequests.add(human!.request);
         }
         seen.push(

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WireRequest } from "./helpers/fake-model-transports.js";
 import {
   automationsGuidanceChange,
+  hasAutomationsGuidance,
   historyChange,
   instructionChange,
   isSilentTurnMerge,
@@ -226,6 +227,23 @@ describe("prefix changes", () => {
       expect(automationsGuidanceChange(previous, partial, direction).change).toMatch(/^system /);
     },
   );
+
+  it("requires complete guidance on a human input even when missing guidance is unchanged", () => {
+    const summary = "- automations: Schedule/wake automations (call it automations, never cron)";
+    const hint =
+      "If `automations` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.";
+    const system = (text: string) => JSON.stringify([{ text }]);
+    const absent = request(["automatic"]);
+    const missingHuman = request(["automatic", "human"]);
+    expect(prefixChange(absent, missingHuman)).toBeUndefined();
+    expect(hasAutomationsGuidance(missingHuman)).toBe(false);
+    const restored = { ...missingHuman, system: system(`${summary}\n${hint}\n`) };
+    expect(hasAutomationsGuidance(restored)).toBe(true);
+    expect(hasAutomationsGuidance({ ...restored, system: system(`${summary}\n`) })).toBe(false);
+    expect(
+      hasAutomationsGuidance({ ...restored, system: system(`${summary}\n${hint}\n${hint}\n`) }),
+    ).toBe(false);
+  });
 
   it("composes a validated instruction refresh with a silent-turn merge", () => {
     const message = (...text: string[]) =>
