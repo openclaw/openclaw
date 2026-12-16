@@ -386,7 +386,7 @@ public final class OpenClawChatViewModel {
     /// Key of the stored draft now buffered in `input`/`attachments`; nil while unresolved or loading.
     var composerDraftKey: String?
     /// Stored position of each composer attachment; one without a position still pins this model.
-    var composerDraftAttachmentPositions: [OpenClawPendingAttachment.ID: Int] = [:]
+    var composerDraftStorage = DraftStorage()
     @ObservationIgnored
     var composerDraftSync = ComposerDraftSync()
     @ObservationIgnored

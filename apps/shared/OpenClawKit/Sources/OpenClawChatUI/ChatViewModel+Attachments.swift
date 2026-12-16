@@ -286,7 +286,7 @@ extension OpenClawChatViewModel {
         attachmentOwnerIsActive() ||
             isSendingAttachmentDraft ||
             attachmentStagingCount > 0 ||
-            attachments.contains { composerDraftAttachmentPositions[$0.id] == nil }
+            attachments.contains { composerDraftStorage.positions[$0.id] == nil }
     }
 
     func canCreateSessionForImmediateSwitch() -> Bool {

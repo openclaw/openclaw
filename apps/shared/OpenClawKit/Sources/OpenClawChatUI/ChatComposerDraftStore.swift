@@ -155,34 +155,13 @@ extension OpenClawChatSQLiteTranscriptCache {
         }
     }
 
-    func moveNewChatDraft(from source: String, to destination: String, positions: [Int]) async -> Bool {
-        await self.writeComposerDraft("agent switch") { db, gatewayID in
-            try db.execute(
-                sql: """
-                INSERT INTO composer_drafts(gateway_id, draft_key, text, revision, updated_at)
-                SELECT gateway_id, ?, text, revision, updated_at FROM composer_drafts
-                WHERE gateway_id = ? AND draft_key = ?
-                """,
-                arguments: [destination, gatewayID, source])
-            for position in positions {
-                try db.execute(
-                    sql: """
-                    UPDATE composer_draft_attachments SET draft_key = ?
-                    WHERE gateway_id = ? AND draft_key = ? AND position = ?
-                    """,
-                    arguments: [destination, gatewayID, source, position])
-            }
-            try db.execute(
-                sql: "DELETE FROM composer_drafts WHERE gateway_id = ? AND draft_key = ?",
-                arguments: [gatewayID, source])
-        }
-    }
-
-    /// Touches `composer_drafts` only; attachment blobs are never rewritten.
-    /// Two composers on one key (macOS windows) are last writer wins.
-    /// False means the row was not written, so the caller still owns the text.
     @discardableResult
-    func saveComposerDraftText(key: String, text: String, revision: UInt64) async -> Bool {
+    func saveComposerDraftText(
+        key: String,
+        text: String,
+        revision: UInt64,
+        movingFrom source: (key: String, positions: [Int])? = nil) async -> Bool
+    {
         await self.writeComposerDraft("text save") { db, gatewayID in
             try db.execute(
                 sql: """
@@ -194,6 +173,19 @@ extension OpenClawChatSQLiteTranscriptCache {
                     updated_at = excluded.updated_at
                 """,
                 arguments: [gatewayID, key, text, Int64(bitPattern: revision), Date().timeIntervalSince1970])
+            if let source {
+                for position in source.positions {
+                    try db.execute(
+                        sql: """
+                        UPDATE composer_draft_attachments SET draft_key = ?
+                        WHERE gateway_id = ? AND draft_key = ? AND position = ?
+                        """,
+                        arguments: [key, gatewayID, source.key, position])
+                }
+                try db.execute(
+                    sql: "DELETE FROM composer_drafts WHERE gateway_id = ? AND draft_key = ?",
+                    arguments: [gatewayID, source.key])
+            }
             try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
         }
     }

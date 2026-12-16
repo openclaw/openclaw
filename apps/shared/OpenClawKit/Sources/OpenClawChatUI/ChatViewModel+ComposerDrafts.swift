@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Durable drafts: the client-state store owns each session's draft, and
 /// `input`/`attachments` buffer only the visible key. Text with no stored
@@ -6,6 +7,13 @@ import Foundation
 /// that failed) stays in `draftsBySession` for this launch.
 extension OpenClawChatViewModel {
     static let composerDraftSaveDelay: Duration = .milliseconds(300)
+
+    @MainActor
+    @Observable
+    final class DraftStorage {
+        var key: String?
+        var positions: [OpenClawPendingAttachment.ID: Int] = [:]
+    }
 
     struct ComposerDraftSync {
         var loading: (key: String, consumedThrough: UInt64?)?
@@ -28,8 +36,7 @@ extension OpenClawChatViewModel {
         let input: String
         let excerpt: OpenClawChatReplyTarget?
         let attachments: [OpenClawPendingAttachment]
-        let positions: [OpenClawPendingAttachment.ID: Int]
-        let key: String?
+        let storage: DraftStorage
         let revision: UInt64
     }
 
@@ -38,8 +45,7 @@ extension OpenClawChatViewModel {
             input: self.input,
             excerpt: self.replyTarget?.isExcerpt == true ? self.replyTarget : nil,
             attachments: self.attachments,
-            positions: self.composerDraftAttachmentPositions,
-            key: self.composerDraftKey,
+            storage: self.composerDraftStorage,
             revision: self.composerRevisionsBySession[self.visibleComposerKey, default: 0])
     }
 
@@ -55,24 +61,13 @@ extension OpenClawChatViewModel {
     func restoreNewChatComposer(_ composer: NewChatComposer) {
         self.replyTarget = composer.excerpt
         self.applyComposerDraft(text: composer.input, attachments: composer.attachments)
-        guard let source = composer.key, let key = self.durableComposerDraftKey, let store = self.composerDraftStore
+        guard let source = composer.storage.key, let key = self.durableComposerDraftKey, self.composerDraftStore != nil
         else { return }
         self.cancelComposerDraftLoad()
         self.composerDraftKey = key
         self.composerRevisionsBySession[key] = composer.revision
-        self.composerDraftAttachmentPositions = composer.positions
-        guard source != key else { return }
-        let positions = Array(composer.positions.values)
-        if !positions.isEmpty { self.beginAttachmentStaging() }
-        self.chainComposerDraftWrite { [weak self] in
-            let moved = await store.moveNewChatDraft(from: source, to: key, positions: positions)
-            guard let self else { return }
-            if !moved, self.composerDraftKey == key {
-                self.composerDraftAttachmentPositions = [:]
-                self.flushComposerDraftText()
-            }
-            if !positions.isEmpty { self.endAttachmentStaging() }
-        }
+        self.composerDraftStorage = composer.storage
+        if source != key { self.saveVisibleComposerDraft() }
     }
 
     /// The presenter has kept the same editor across a transport replacement. Both late keystrokes
@@ -145,7 +140,7 @@ extension OpenClawChatViewModel {
         self.cancelComposerDraftLoad()
         self.composerDraftSync.pendingText = nil
         self.composerDraftSync.savedRevision = nil
-        self.composerDraftAttachmentPositions = [:]
+        self.composerDraftStorage = DraftStorage()
         self.composerDraftSync.insertingAttachmentIDs = []
         self.composerDraftKey = nil
         // A tile still preparing or failed belongs to the chat being left; its read is dropped.
@@ -164,7 +159,7 @@ extension OpenClawChatViewModel {
     public func flushComposerDraftText() {
         self.saveVisibleComposerDraft()
         guard let key = self.composerDraftKey, !self.isTransportDetached else { return }
-        for attachment in self.attachments where self.composerDraftAttachmentPositions[attachment.id] == nil {
+        for attachment in self.attachments where self.composerDraftStorage.positions[attachment.id] == nil {
             self.persistComposerDraftAttachment(attachment, key: key)
         }
     }
@@ -188,8 +183,11 @@ extension OpenClawChatViewModel {
                 .draftForSessionSwitch(currentDraft: self.input)
         }
         self.composerDraftSync.pendingText = (revision, text, true)
+        let storage = self.composerDraftStorage
         self.chainComposerDraftWrite { [weak self] in
-            let saved = await store.saveComposerDraftText(key: key, text: text, revision: revision)
+            let source = storage.key.flatMap { $0 == key ? nil : (key: $0, positions: Array(storage.positions.values)) }
+            let saved = await store.saveComposerDraftText(key: key, text: text, revision: revision, movingFrom: source)
+            if saved { storage.key = key }
             guard let self else { return }
             if self.composerDraftKey == key, self.composerDraftSync.pendingText?.revision == revision {
                 self.composerDraftSync.pendingText = saved ? nil : (revision, text, false)
@@ -228,12 +226,13 @@ extension OpenClawChatViewModel {
         attachments: [OpenClawPendingAttachment]) async -> OpenClawChatComposerDraftConsumption?
     {
         guard self.composerDraftKey == key else { return nil }
+        let storage = self.composerDraftStorage
         self.flushComposerDraftText()
         await self.composerDraftWrites?.value
         return OpenClawChatComposerDraftConsumption(
-            draftKey: key,
+            draftKey: storage.key ?? key,
             revision: revision,
-            attachmentPositions: attachments.compactMap { self.composerDraftAttachmentPositions[$0.id] })
+            attachmentPositions: attachments.compactMap { storage.positions[$0.id] })
     }
 
     func retireSubmittedSuggestionDraft(
@@ -288,7 +287,7 @@ extension OpenClawChatViewModel {
         }
         guard self.composerDraftKey == key else { return }
         let consumed = Set(consumption.attachmentPositions)
-        self.composerDraftAttachmentPositions = self.composerDraftAttachmentPositions
+        self.composerDraftStorage.positions = self.composerDraftStorage.positions
             .filter { !consumed.contains($0.value) }
     }
 
@@ -381,7 +380,7 @@ extension OpenClawChatViewModel {
                     }
                     for (attachment, row) in zip(moved, stored) {
                         if self.attachments.contains(where: { $0.id == attachment.id }) {
-                            self.composerDraftAttachmentPositions[attachment.id] = row.position
+                            self.composerDraftStorage.positions[attachment.id] = row.position
                         } else {
                             await store.deleteComposerDraftAttachment(key: key, position: row.position)
                         }
@@ -425,12 +424,13 @@ extension OpenClawChatViewModel {
         guard let store = self.composerDraftStore, !self.isTransportDetached,
               let key = self.composerDraftKey
         else { return }
+        let storage = self.composerDraftStorage
         let currentIDs = Set(self.attachments.map(\.id))
         for attachment in previous where !currentIDs.contains(attachment.id) {
-            guard let position = self.composerDraftAttachmentPositions.removeValue(forKey: attachment.id)
+            guard let position = self.composerDraftStorage.positions.removeValue(forKey: attachment.id)
             else { continue }
             self.chainComposerDraftWrite {
-                await store.deleteComposerDraftAttachment(key: key, position: position)
+                await store.deleteComposerDraftAttachment(key: storage.key ?? key, position: position)
             }
         }
         let previousIDs = Set(previous.map(\.id))
@@ -451,18 +451,23 @@ extension OpenClawChatViewModel {
             durationSeconds: attachment.durationSeconds)
         let id = attachment.id
         let revision = self.composerRevisionsBySession[key, default: 0]
+        let storage = self.composerDraftStorage
         self.chainComposerDraftWrite { [weak self] in
-            let result = await store.insertComposerDraftAttachment(key: key, attachment: stored, revision: revision)
+            let storedKey = storage.key ?? key
+            let result = await store.insertComposerDraftAttachment(
+                key: storedKey,
+                attachment: stored,
+                revision: revision)
             // After a switch the row stays with the draft it was added to.
             guard let self, self.composerDraftKey == key else { return }
             self.composerDraftSync.insertingAttachmentIDs.remove(id)
             switch result {
             case let .inserted(position):
                 if self.attachments.contains(where: { $0.id == id }) {
-                    self.composerDraftAttachmentPositions[id] = position
+                    self.composerDraftStorage.positions[id] = position
                     self.applyDeferredExternalStateIfReady()
                 } else {
-                    await store.deleteComposerDraftAttachment(key: key, position: position)
+                    await store.deleteComposerDraftAttachment(key: storedKey, position: position)
                 }
             case .draftFull:
                 self.attachments.removeAll { $0.id == id }
@@ -538,7 +543,8 @@ extension OpenClawChatViewModel {
             return attachment
         }
         let typedAttachments = self.attachments
-        self.composerDraftAttachmentPositions = positions
+        self.composerDraftStorage.key = key
+        self.composerDraftStorage.positions = positions
         self.composerDraftKey = key
         if text != typed {
             history.resetNavigation()
