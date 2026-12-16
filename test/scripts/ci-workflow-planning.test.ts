@@ -577,6 +577,7 @@ function renderCiGateEnvironment(
     reuse_browser_extension_build: "false",
     reuse_control_ui_i18n_setup: "false",
     shared_sdk_declarations: "false",
+    share_docker_package: "false",
     compatibility_target: "false",
     release_scope: "full",
     ...context.preflightOutputs,
@@ -2873,6 +2874,7 @@ describe("ci workflow guards", () => {
         repository: "openclaw/openclaw",
         runAttempt: 1,
         preflightOutputs: manifest.outputs,
+        steps: { shared_package: { outputs: {} } },
       };
       for (const job of ["checks-node-compat"]) {
         const expression = workflow.jobs[job].if;
@@ -13747,6 +13749,7 @@ describe("ci workflow guards", () => {
       "android-screenshots",
       "android-access-native",
       "docker-seed-e2e",
+      "docker-seed-e2e-shared",
       "published-driver-update",
       "postgres-conformance",
       "schema-reader-floor",
@@ -14281,6 +14284,7 @@ describe("ci workflow guards", () => {
           "ios-screenshot-capture",
           "ios-screenshot-evidence",
           "android-screenshots",
+          "docker-seed-e2e-shared",
         ].includes(job)
           ? false
           : selected;
@@ -14798,4 +14802,23 @@ it.each([
     scopeEnv: { OPENCLAW_CI_RUN_SKILLS_PYTHON: "true" },
   });
   expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(expected);
+});
+
+it.skipIf(process.platform === "win32").each([
+  { shared: false, result: "success", exit: 0 },
+  { shared: false, result: "failure", exit: 1 },
+  { shared: false, result: "skipped", exit: 1 },
+  { shared: true, result: "success", exit: 0 },
+  { shared: true, result: "failure", exit: 1 },
+  { shared: true, result: "skipped", exit: 1 },
+])("requires the selected Docker lane: %j", ({ shared, result, exit }) => {
+  const results = renderCiGateEnvironment(
+    { preflightOutputs: { share_docker_package: String(shared) } },
+    {
+      "docker-seed-e2e": shared ? "skipped" : result,
+      "docker-seed-e2e-shared": shared ? result : "skipped",
+    },
+  );
+  const outcome = runCiGateFixture(results);
+  expect(outcome.status, `${outcome.stdout}\n${outcome.stderr}`).toBe(exit);
 });

@@ -37,6 +37,7 @@ import { prepareSessionTranscriptHydration } from "../../config/sessions/session
 import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createDiagnosticTraceContextFromActiveScope } from "../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { Model } from "../../llm/types.js";
 import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -196,6 +197,7 @@ export async function prepareWorkerTurnPrompt(params: {
     const assembled = await prepareHarnessContextEnginePrompt({
       registerSystemPromptTransform: prompt.registerSystemPromptTransform,
       ...contextEngineTurn,
+      beforePrompt: scheduledNoticePrompt(turn.runId),
       ...transcriptPolicy,
       agentId,
       messages: params.history,
