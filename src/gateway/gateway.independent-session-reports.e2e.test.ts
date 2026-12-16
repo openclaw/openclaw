@@ -209,8 +209,9 @@ it("sends only the selected agent's independent worker messages as the owner", a
   assert(isRecord(direct?.["__openclaw"]));
   const owner = direct["__openclaw"].senderIdentity;
   expect(owner).toMatchObject({ type: "profile", id: expect.any(String) });
+  expect(messages[1]?.provenance).toEqual({ kind: "external_user", sourceTool: "sessions_send" });
   for (const row of messages) {
-    expect(row.provenance).toEqual({ kind: "external_user" });
+    expect(row.provenance).toMatchObject({ kind: "external_user" });
     expect(row["__openclaw"]).toMatchObject({ senderIdentity: owner });
     expect(row.senderSession).toBeUndefined();
     expect(row.senderLabel ?? "").not.toMatch(/^Forwarded/);

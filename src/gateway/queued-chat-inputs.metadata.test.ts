@@ -40,7 +40,6 @@ import {
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
-import { handleTrustedInternalChatSend } from "./server-methods/chat-send-handler.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
@@ -377,6 +376,8 @@ it.each(["allowed", "worker opening", "different sender", "revoked device"] as c
     const created = await createFixture();
     await using fixture = created.fixture;
     if (change === "worker opening") {
+      const { handleTrustedInternalChatSend } =
+        await import("./server-methods/chat-send-handler.js");
       fixture.client.internal!.agentToolCaller = {
         agentId: "research",
         sessionKey: "agent:research:dashboard:parent",

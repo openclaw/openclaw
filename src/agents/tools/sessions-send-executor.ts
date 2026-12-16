@@ -465,7 +465,9 @@ export async function executeSessionsSend(
               opts.sandboxed,
             )
           : undefined;
-      const inputProvenance = workerMessageOwner ? { kind: "external_user" as const } : forwarded;
+      const inputProvenance = workerMessageOwner
+        ? { kind: "external_user" as const, sourceTool: forwarded.sourceTool }
+        : forwarded;
       let dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);
       let targetAcpMeta = await readAcpSessionMetaForEntryAsync({
         sessionKey: targetSession.canonicalKey,

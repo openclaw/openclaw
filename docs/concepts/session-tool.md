@@ -146,8 +146,8 @@ Ask the selected agent directly in a top-level chat you created as the owner.
 Leave `user` out of both tools. The opening `message` in `sessions_create` and
 later `sessions_send` messages from that chat to its independent workers appear
 as your messages. The worker keeps its parent link, sandbox, tool limits and
-permission mode. Session creation and delivery records still identify the
-responsible agent internally.
+permission mode. The worker's session record still names the agent that
+created it.
 
 Other agents, supervised tasks, unrelated chats, notifications and requests
 from a sandbox or another session keep their usual attribution. Steering the
