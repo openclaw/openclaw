@@ -70,6 +70,18 @@ function executeScheduler(
     if (state.deps.cronEnabled) {
       const subscribe = !connection.lease && command.type === "cron.schedulerRefresh";
       connection.lease = lease;
+      if (subscribe) {
+        try {
+          await lease.ready;
+        } catch (error) {
+          connection.lease = undefined;
+          connection.nativeLost = true;
+          if (connections.get(state) === connection) {
+            recoverCronScheduler(state);
+          }
+          throw error;
+        }
+      }
       const result = await lease.execute(
         subscribe
           ? { type: "cron.schedulerRefresh", input: { ...command.input, subscribe } }
@@ -153,6 +165,7 @@ export async function startCronScheduler(
   state: CronServiceState,
   skipJobIds: ReadonlySet<string>,
   waitForStartupRuns = true,
+  resumeDormant = false,
 ): Promise<void> {
   if (connections.has(state)) {
     return;
@@ -180,7 +193,7 @@ export async function startCronScheduler(
   };
   const connection: ActorConnection = {
     assertCurrent: () => context.admission.assertCurrent(),
-    lease: state.deps.cronEnabled ? acquireLease() : undefined,
+    lease: state.deps.cronEnabled && !resumeDormant ? acquireLease() : undefined,
     acquireLease,
     channel,
     channelName,
@@ -236,7 +249,7 @@ export async function startCronScheduler(
     await connection.lease?.ready;
     const observedRevision = getCronJobsStoreRevision(storeKey);
     const result = await executeScheduler(state, connection, {
-      type: "cron.schedulerStart",
+      type: resumeDormant ? "cron.schedulerRefresh" : "cron.schedulerStart",
       input: {
         storeKey,
         channelName,
@@ -315,7 +328,7 @@ function recoverCronScheduler(state: CronServiceState): void {
         lost.assertCurrent();
         connections.delete(state);
         try {
-          await startCronScheduler(state, new Set(), false);
+          await startCronScheduler(state, new Set(), false, !lost.lease);
         } catch (error) {
           if (!connections.has(state)) {
             connections.set(state, lost);
