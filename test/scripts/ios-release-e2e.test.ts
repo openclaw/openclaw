@@ -794,6 +794,7 @@ describe("release qualification workflow authority", () => {
     ["invalid SHA", { target: "main" }, false],
     ["invalid mode", { mode: "unknown" }, false],
     ["functional pair", { capabilities: true, mode: "compare" }, true],
+    ["non-manual functional pair", { capabilities: true, mode: "compare", event: "push" }, false],
     [
       "functional pair with a stable client",
       { capabilities: true, mode: "compare", client: "b".repeat(40) },
@@ -819,7 +820,7 @@ describe("release qualification workflow authority", () => {
         GITHUB_REPOSITORY: repository,
         GITHUB_REF: ref,
         GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/ios-release-e2e.yml@${ref}`,
-        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_EVENT_NAME: "event" in options ? options.event : "workflow_dispatch",
         TARGET_SHA: target,
         CLIENT_SHA: "client" in options ? options.client : "",
         CLIENT_RELEASE_TAG: "client" in options ? "v2026.12.1" : "",
@@ -828,6 +829,16 @@ describe("release qualification workflow authority", () => {
       },
     });
     expect(execution.status === 0).toBe(admitted);
+    const clocks = Object.fromEntries(
+      readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
+    );
+    expect(Number(clocks["capability-deadline-ms"]) - Number(clocks.epoch) * 1000).toBe(
+      75 * 60_000,
+    );
+    expect(workflow.on.workflow_call.inputs.capability_fidelity).toBeUndefined();
     expect(readFileSync(path.join(root, "env"), "utf8")).toContain(
       `GATEWAY_SELECTION_DIR=${root}/ios-release-gateway-selection\n`,
     );
@@ -995,6 +1006,7 @@ process.exitCode = 23;
           TARGET_SHA: target,
           E2E_MODE: "stock",
           CAPABILITY_FIDELITY: capabilities ? "1" : "0",
+          CAPABILITY_DEADLINE_MS: "1800000000000",
         },
       });
       expect(execution.status, execution.stderr).toBe(23);
@@ -1006,7 +1018,7 @@ process.exitCode = 23;
       );
       expect(observed.args).toEqual(
         capabilities
-          ? ["--target-sha", target, "--output", proof]
+          ? ["--target-sha", target, "--output", proof, "--deadline-ms", "1800000000000"]
           : flow === "qualification"
             ? [
                 "--mode",
@@ -1061,65 +1073,93 @@ it("retains bounded Swift build locations without paths or diagnostic contents",
     operation: "native-build",
     code: "exit",
     exitCode: 65,
-    context: ["build-failed", "swift-location:Example.swift:42"],
+    context: ["build-failed", "swift-compiler-error"],
   });
 });
 
-it("redacts unclassified Xcode errors and bounds their retained output", () => {
-  const output =
-    "xcodebuild: error: unavailable input /Users/example/project " +
-    "https://example.com/private user@example.com ghp_123456789 192.0.2.1";
-  const error = new OperationError("native-build", "exit", 65, output);
-  expect(error.diagnostic.context.join("\n")).toContain("xcodebuild: error: unavailable input");
-  expect(error.diagnostic.context.join("\n")).not.toMatch(/Users|example|ghp_|192\.0\.2/);
-  for (const value of [
-    "Authorization: Bearer opaque-private-credential",
-    'secret="two private words"',
-  ]) {
-    const secret = new OperationError("native-build", "exit", 65, `xcodebuild: error: ${value}`);
-    expect(secret.diagnostic.context.join("\n")).toContain("xcodebuild: error:");
-    expect(secret.diagnostic.context.join("\n")).not.toMatch(/opaque|private|words/);
-  }
-  const many = new OperationError(
-    "native-build",
-    "exit",
-    65,
-    Array.from({ length: 20 }, (_, index) => `error: ${index} ${"x".repeat(400)}`).join("\n"),
-  );
-  expect(many.diagnostic.context).toHaveLength(8);
-  expect(many.diagnostic.context.every((line) => line.length <= 314)).toBe(true);
+it("retains only fixed tags for arbitrary native diagnostics", () => {
+  const arbitrary = [
+    "xcodebuild: error: private-host.internal 2001:db8::19",
+    "secret=opaque-credential https://example.com/private user@example.com",
+    "arbitrary prose and an unknown identifier",
+    ...Array.from({ length: 20 }, (_, index) => `error: private-${index}`),
+  ].join("\n");
+  expect(new OperationError("native-build", "exit", 65, arbitrary).diagnostic.context).toEqual([
+    "xcode-output-unclassified",
+  ]);
+  expect(summarizeXcodeFailure(arbitrary)).toEqual(["xcode-output-unclassified"]);
+  expect(
+    new OperationError(
+      "native-build",
+      "exit",
+      65,
+      "/private/private-host.internal.swift:42:1: error: secret",
+    ).diagnostic.context,
+  ).toEqual(["swift-compiler-error"]);
   expect(new OperationError("native-build", "exit", 65).diagnostic.context).toEqual([
     "xcode-output-empty",
   ]);
 });
 
-it("retains only fixed capability outcomes ahead of path-redacted assertion lines", () => {
-  const summary = summarizeXcodeFailure(
-    "OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control\n" +
-      "OPENCLAW_CAPABILITY_RESULT notifications failed:private-value\n" +
-      "/Users/example/project/Test.swift:51: error: private assertion\n" +
-      Array.from({ length: 20 }, (_, index) => `error: diagnostic ${index}`).join("\n"),
-  );
-  expect(summary[0]).toBe(
-    "xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control",
-  );
-  expect(summary).toHaveLength(8);
-  for (const phase of ["initial-settings", "initial-state-unexpected"]) {
+it("preserves exact capability phases without retaining surrounding native text", () => {
+  for (const phase of [
+    "initial-settings",
+    "initial-state-unexpected",
+    "schedule-control-timeout",
+    "schedule-control-rejected",
+    "schedule-delivered-control-timeout",
+    "schedule-delivered-control-rejected",
+    "schedule-delivery-timeout",
+    "schedule-delivery-rejected",
+  ]) {
     expect(
-      summarizeXcodeFailure(`OPENCLAW_CAPABILITY_RESULT notifications failed:${phase}`),
+      summarizeXcodeFailure(
+        `private-host.internal: OPENCLAW_CAPABILITY_RESULT notifications failed:${phase} 2001:db8::19`,
+      ),
     ).toEqual([`xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:${phase}`]);
   }
-
-  expect(summary.join("\n")).not.toMatch(/private-value|Users\/example/);
   expect(
     summarizeXcodeFailure("OPENCLAW_CAPABILITY_RESULT notifications failed:private-value"),
   ).toEqual([]);
   expect(
-    summarizeXcodeFailure(
-      "OPENCLAW_CAPABILITY_RESULT notifications failed:delivery private-trailing-value",
-    ),
+    summarizeXcodeFailure("OPENCLAW_CAPABILITY_RESULT notifications failed:delivery secret"),
   ).toEqual(["xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:delivery"]);
+  expect(
+    summarizeXcodeFailure(
+      "** BUILD FAILED ** private-host.internal\n** BUILD FAILED ** 2001:db8::19",
+    ),
+  ).toEqual(["xcode-message:build-failed"]);
 });
+
+it.each([
+  ["expired", "1", "timeout"],
+  ["malformed", "not-a-time", "unsupported"],
+])(
+  "rejects a %s capability deadline before native setup and still writes proof",
+  (_name, deadline, code) => {
+    const output = path.join(tempDirs.make("ios-capability-deadline-"), "proof.json");
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "scripts/ios-simulator-capabilities.ts",
+        "--target-sha",
+        "0".repeat(40),
+        "--output",
+        output,
+        "--deadline-ms",
+        deadline,
+      ],
+      { encoding: "utf8", timeout: 15_000 },
+    );
+    expect([child.error, child.signal, child.status], child.stderr).toEqual([undefined, null, 1]);
+    const proof = JSON.parse(readFileSync(output, "utf8"));
+    expect(proof).toMatchObject({ status: "failed", trials: [], errors: [`native-test:${code}`] });
+    expect(proof.nativeBuildMs).toBeUndefined();
+    expect(proof.xcode).toBeUndefined();
+  },
+);
 
 it.each(["buildOnly", "gatewayOnly"] as const)(
   "rejects capability mode combined with %s before creating resources",

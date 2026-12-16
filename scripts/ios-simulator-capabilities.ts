@@ -4,13 +4,17 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { OperationError, operationError } from "./ios-release-e2e.js";
 import { createNativeDependencies } from "./lib/ios-release-e2e-native.js";
-import { runSimulatorCapabilities } from "./lib/ios-simulator-capabilities.js";
+import {
+  resolveCapabilityExecutionBudget,
+  runSimulatorCapabilities,
+} from "./lib/ios-simulator-capabilities.js";
 
 async function main() {
   const { values } = parseArgs({
     options: {
       "target-sha": { type: "string" },
       output: { type: "string" },
+      "deadline-ms": { type: "string" },
     },
   });
   const targetSha = values["target-sha"];
@@ -20,8 +24,7 @@ async function main() {
   const output = path.resolve(values.output);
   const abort = new AbortController();
   const cancel = () => abort.abort();
-  const deadline = setTimeout(cancel, 75 * 60_000);
-  deadline.unref();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   const proof: Record<string, unknown> = {
@@ -50,6 +53,8 @@ async function main() {
   };
   let cleanup: (() => Promise<void>) | undefined;
   try {
+    deadline = setTimeout(cancel, resolveCapabilityExecutionBudget(values["deadline-ms"]));
+    deadline.unref();
     const native = await createNativeDependencies({
       mode: "compare",
       targetSha,
@@ -74,7 +79,7 @@ async function main() {
       proof.status = "failed";
       (proof.errors as string[]).push(operationError("cleanup", error).message);
     }
-    clearTimeout(deadline);
+    if (deadline) clearTimeout(deadline);
     process.removeListener("SIGINT", cancel);
     process.removeListener("SIGTERM", cancel);
     await writeProof();

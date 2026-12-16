@@ -110,18 +110,23 @@ private enum SimulatorCapabilityProbe {
         guard case .provisional = status else { throw Failure(phase: "authorization-status") }
 
         let deliveredID = "openclaw-fidelity-delivered-\(UUID().uuidString)"
+        let deliveredControlID = "openclaw-fidelity-delivered-control-\(UUID().uuidString)"
         let pendingID = "openclaw-fidelity-pending-\(UUID().uuidString)"
-        let identifiers = [deliveredID, pendingID]
+        let identifiers = [deliveredID, deliveredControlID, pendingID]
         defer {
             center.removePendingNotificationRequests(withIdentifiers: identifiers)
             center.removeDeliveredNotifications(withIdentifiers: identifiers)
         }
         let pending = self.request(identifier: pendingID, delay: 3600)
+        let deliveredControl = self.request(identifier: deliveredControlID, delay: 1)
         let delivery = self.request(identifier: deliveredID, delay: 1)
         try await self.schedule(pending, phase: "schedule-control", adapter: adapter)
+        try await self.schedule(deliveredControl, phase: "schedule-delivered-control", adapter: adapter)
         try await self.schedule(delivery, phase: "schedule-delivery", adapter: adapter)
         try await self.wait("delivery") {
-            await adapter.deliveredNotifications().contains { $0.identifier == deliveredID }
+            let delivered = await adapter.deliveredNotifications()
+            return delivered.contains { $0.identifier == deliveredID }
+                && delivered.contains { $0.identifier == deliveredControlID }
         }
         try Task.checkCancellation()
         await adapter.removePendingNotificationRequests(withIdentifiers: [deliveredID])
@@ -130,11 +135,13 @@ private enum SimulatorCapabilityProbe {
             let delivered = await adapter.deliveredNotifications()
             let pending = await center.pendingNotificationRequests()
             return !delivered.contains { $0.identifier == deliveredID }
+                && delivered.contains { $0.identifier == deliveredControlID }
                 && !pending.contains { $0.identifier == deliveredID }
                 && pending.contains { $0.identifier == pendingID }
         }
         try Task.checkCancellation()
-        await adapter.removePendingNotificationRequests(withIdentifiers: [pendingID])
+        await adapter.removePendingNotificationRequests(withIdentifiers: [pendingID, deliveredControlID])
+        await adapter.removeDeliveredNotifications(withIdentifiers: [deliveredControlID])
         try await self.wait("cleanup") {
             let delivered = await adapter.deliveredNotifications()
             let pending = await center.pendingNotificationRequests()
@@ -148,16 +155,22 @@ private enum SimulatorCapabilityProbe {
         phase: String,
         adapter: LiveNotificationCenter) async throws
     {
-        try await self.perform(phase) {
-            do {
-                try await adapter.add(request)
-                try Task.checkCancellation()
-            } catch {
-                await adapter.removePendingNotificationRequests(withIdentifiers: [request.identifier])
-                await adapter.removeDeliveredNotifications(withIdentifiers: [request.identifier])
-                throw error
-            }
-        }
+        try Task.checkCancellation()
+        try await AsyncTimeout.withTimeout(
+            seconds: 10,
+            onTimeout: { Failure(phase: "\(phase)-timeout") },
+            operation: {
+                do {
+                    try Task.checkCancellation()
+                    try await adapter.add(request)
+                    try Task.checkCancellation()
+                } catch {
+                    await adapter.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                    await adapter.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                    if error is CancellationError { throw error }
+                    throw Failure(phase: "\(phase)-rejected")
+                }
+            })
     }
 
     private static func perform<Value: Sendable>(

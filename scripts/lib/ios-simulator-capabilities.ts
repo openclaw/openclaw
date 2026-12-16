@@ -6,6 +6,28 @@ import {
 } from "../ios-release-e2e.js";
 import { requireExactTestResults, summarizeTestResultShape } from "./ios-test-results.mjs";
 
+export function resolveCapabilityExecutionBudget(
+  deadline: string | undefined,
+  now = Date.now(),
+): number {
+  const maximum = 75 * 60_000;
+  if (deadline === undefined) {
+    return maximum;
+  }
+  if (!/^[0-9]{1,16}$/u.test(deadline)) {
+    throw new OperationError("native-test", "unsupported");
+  }
+  const epoch = Number(deadline);
+  if (!Number.isSafeInteger(epoch) || !Number.isSafeInteger(now)) {
+    throw new OperationError("native-test", "unsupported");
+  }
+  const remaining = epoch - now;
+  if (remaining <= 0) {
+    throw new OperationError("native-test", "timeout");
+  }
+  return Math.min(maximum, remaining);
+}
+
 export const IOS_SIMULATOR_CAPABILITY_SUITE = "OpenClawUITests/SimulatorCapabilityFidelityUITests";
 export const IOS_SIMULATOR_CAPABILITY_TESTS = [
   `${IOS_SIMULATOR_CAPABILITY_SUITE}/testNetworkPathAndLoopback`,

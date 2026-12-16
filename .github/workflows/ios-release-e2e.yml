@@ -20,9 +20,6 @@ on:
       resource_diagnostics:
         type: boolean
         default: true
-      capability_fidelity:
-        type: boolean
-        default: false
   workflow_dispatch:
     inputs:
       target_sha:
@@ -76,7 +73,9 @@ jobs:
           export PROOF_PATH="$RUNNER_TEMP/ios-release-e2e-proof.json"
           echo "PROOF_PATH=$PROOF_PATH" >> "$GITHUB_ENV"
           echo "GATEWAY_SELECTION_DIR=$RUNNER_TEMP/ios-release-gateway-selection" >> "$GITHUB_ENV"
-          echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+          start_epoch="$(date +%s)"
+          echo "epoch=$start_epoch" >> "$GITHUB_OUTPUT"
+          echo "capability-deadline-ms=$(( (start_epoch + 75 * 60) * 1000 ))" >> "$GITHUB_OUTPUT"
           python3 - <<'PY'
           import json, os, re
           sha = os.environ["TARGET_SHA"]
@@ -93,7 +92,7 @@ jobs:
           PY
           [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
           [[ "$E2E_MODE" == stock || "$E2E_MODE" == compare ]] || exit 1
-          [[ "$CAPABILITY_FIDELITY" != 1 || ( -z "$CLIENT_SHA" && -z "$CLIENT_RELEASE_TAG" ) ]] || exit 1
+          [[ "$CAPABILITY_FIDELITY" != 1 || ( "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$CLIENT_SHA" && -z "$CLIENT_RELEASE_TAG" ) ]] || exit 1
           if [[ -n "$CLIENT_SHA" || -n "$CLIENT_RELEASE_TAG" ]]; then
             [[ -n "$CLIENT_SHA" && -n "$CLIENT_RELEASE_TAG" ]] || exit 1
           fi
@@ -202,6 +201,10 @@ jobs:
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           pnpm check:workflows
           pnpm deadcode:unused-files
+          pnpm protocol:check
+          node --import ./scripts/tsx.mjs scripts/native-app-i18n.ts baseline --write
+          node --import ./scripts/tsx.mjs scripts/native-app-i18n.ts verify
+          git diff --exit-code -- apps/.i18n/native-source.json
 
       - name: Select Xcode and install pinned native tools
         shell: bash
@@ -239,10 +242,12 @@ jobs:
         env:
           OPENCLAW_CI_SIMSLIM_BINARY: ${{ steps.simslim.outputs.binary }}
           OPENCLAW_IOS_RESOURCE_DIAGNOSTICS: ${{ inputs.resource_diagnostics && '1' || '0' }}
+          CAPABILITY_DEADLINE_MS: ${{ steps.start.outputs.capability-deadline-ms }}
         run: |
           if [[ "$CAPABILITY_FIDELITY" == 1 ]]; then
             node --import ./scripts/tsx.mjs scripts/ios-simulator-capabilities.ts \
-              --target-sha "$TARGET_SHA" --output "$PROOF_PATH"
+              --target-sha "$TARGET_SHA" --output "$PROOF_PATH" \
+              --deadline-ms "$CAPABILITY_DEADLINE_MS"
             exit
           fi
           client_args=()

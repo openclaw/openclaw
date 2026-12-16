@@ -6,7 +6,6 @@ import {
   collectNestedErrorCandidates,
   extractErrorCodeOrErrno,
 } from "@openclaw/normalization-core/error-coercion";
-import { redactSupportDiagnosticLine } from "../src/logging/diagnostic-support-redaction.js";
 import { requireExactTestResults } from "./lib/ios-test-results.mjs";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 
@@ -73,78 +72,60 @@ type Diagnostic = {
   context: string[];
 };
 
+const XCODE_FAILURE_MARKERS: [string, string][] = [
+  ["unable to find a destination", "destination-unavailable"],
+  ["could not resolve package dependencies", "package-resolution-failed"],
+  ["build failed", "build-failed"],
+  ["test failed", "test-failed"],
+  ["permission denied", "permission-denied"],
+  ["no space left", "disk-full"],
+  ["connection refused", "connection-refused"],
+];
+
 export function summarizeXcodeFailure(output: string): string[] {
   const lines = output
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
-  const generalLines = lines.filter((line) => !line.includes("OPENCLAW_CAPABILITY_RESULT"));
-  const errors = generalLines.filter((line) =>
-    /error:|fatal:|failed|recorded an issue|could not|unable/iu.test(line),
-  );
   const capabilityResults = lines.flatMap((line) => {
     const result = line.match(
-      /\bOPENCLAW_CAPABILITY_RESULT (?:network|notifications) (?:passed|unexpected|failed:(?:loopback-input|network-path|loopback-response|initial-settings|initial-state-unexpected|authorization|authorization-denied|authorization-status|schedule-control|schedule-delivery|delivery|targeted-removal|cleanup|cancelled|probe))(?=\s|$)/u,
+      /\bOPENCLAW_CAPABILITY_RESULT (?:network|notifications) (?:passed|unexpected|failed:(?:loopback-input|network-path|loopback-response|initial-settings|initial-state-unexpected|authorization|authorization-denied|authorization-status|schedule-control|schedule-delivery|schedule-control-timeout|schedule-control-rejected|schedule-delivered-control-timeout|schedule-delivered-control-rejected|schedule-delivery-timeout|schedule-delivery-rejected|delivery|targeted-removal|cleanup|cancelled|probe))(?=\s|$)/u,
     );
-    return result ? [result[0]] : [];
+    return result ? [`xcode-message:${result[0]}`] : [];
   });
-  return [
-    ...new Set([
-      ...capabilityResults,
-      ...(errors.length ? errors : generalLines).slice(-8).map((line) =>
-        redactSupportDiagnosticLine(
-          line
-            .replace(
-              /\b(token|password|secret|authorization|api[_-]?key|access[_-]?key)\s*[:=].*/giu,
-              "$1=<redacted>",
-            )
-            .replace(/\b(?:https?|file):\/\/\S+/giu, "<url>")
-            .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/gu, "<ip>"),
-          { env: {}, stateDir: "" },
-          300,
-        ),
-      ),
-    ]),
-  ]
-    .slice(0, 8)
-    .map((line) => `xcode-message:${line}`);
+  const general = lines.filter((line) => !line.includes("OPENCLAW_CAPABILITY_RESULT")).join("\n");
+  const tags = XCODE_FAILURE_MARKERS.filter(([match]) => general.toLowerCase().includes(match)).map(
+    ([, tag]) => `xcode-message:${tag}`,
+  );
+  if (general && tags.length === 0) {
+    tags.push("xcode-output-unclassified");
+  }
+  return [...new Set([...capabilityResults, ...tags])].slice(0, 8);
 }
 
 export class OperationError extends Error {
   diagnostic: Diagnostic;
   constructor(operation: Operation, code: OperationCode, exitCode?: number, output = "") {
     super(`${operation}:${code}`);
-    const markers: [string, string][] = [
-      ["unable to find a destination", "destination-unavailable"],
-      ["could not resolve package dependencies", "package-resolution-failed"],
-      ["build failed", "build-failed"],
-      ["test failed", "test-failed"],
-      ["permission denied", "permission-denied"],
-      ["no space left", "disk-full"],
-      ["connection refused", "connection-refused"],
-    ];
     this.diagnostic = {
       operation,
       code,
       ...(Number.isInteger(exitCode) && exitCode! >= 0 && exitCode! <= 255 ? { exitCode } : {}),
-      context: markers
-        .filter(([match]) => output.toLowerCase().includes(match))
-        .map(([, tag]) => tag),
+      context: XCODE_FAILURE_MARKERS.filter(([match]) => output.toLowerCase().includes(match)).map(
+        ([, tag]) => tag,
+      ),
     };
     if (operation === "native-build") {
-      const locations = [
-        ...output.matchAll(
-          /(?:^|\n)[^\n]*\/([A-Za-z0-9_.+-]+\.swift):([1-9][0-9]{0,5}):(?:[0-9]+:)? error:/gu,
-        ),
-      ].map((match) => `${match[1]}:${match[2]}`);
-      this.diagnostic.context.push(
-        ...[...new Set(locations)].slice(0, 8).map((location) => `swift-location:${location}`),
-      );
+      if (/(?:^|\n)[^\n]*\.swift:[1-9][0-9]{0,5}:(?:[0-9]+:)? error:/u.test(output)) {
+        this.diagnostic.context.push("swift-compiler-error");
+      }
       if (code === "exit" && this.diagnostic.context.length === 0) {
         this.diagnostic.context.push(...summarizeXcodeFailure(output));
         if (this.diagnostic.context.length === 0)
-          this.diagnostic.context.push("xcode-output-empty");
+          this.diagnostic.context.push(
+            output.trim() ? "xcode-output-unclassified" : "xcode-output-empty",
+          );
       }
     }
     if (operation === "native-test") {

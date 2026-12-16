@@ -41,13 +41,16 @@ final class SimulatorCapabilityFidelityUITests: XCTestCase {
         expectation(
             for: NSPredicate(format: "value == %@ OR value BEGINSWITH %@", "passed", "failed:"),
             evaluatedWith: result)
-        waitForExpectations(timeout: mode == "notifications" ? 150 : 90)
+        waitForExpectations(timeout: mode == "notifications" ? 160 : 90)
         let value = result.value as? String ?? "unexpected"
         let knownResults: Set = [
             "passed", "failed:loopback-input", "failed:network-path", "failed:loopback-response",
             "failed:initial-settings", "failed:initial-state-unexpected",
             "failed:authorization", "failed:authorization-denied", "failed:authorization-status",
             "failed:schedule-control", "failed:schedule-delivery", "failed:delivery",
+            "failed:schedule-control-timeout", "failed:schedule-control-rejected",
+            "failed:schedule-delivered-control-timeout", "failed:schedule-delivered-control-rejected",
+            "failed:schedule-delivery-timeout", "failed:schedule-delivery-rejected",
             "failed:targeted-removal", "failed:cleanup", "failed:cancelled", "failed:probe",
         ]
         let reported = knownResults.contains(value) ? value : "unexpected"

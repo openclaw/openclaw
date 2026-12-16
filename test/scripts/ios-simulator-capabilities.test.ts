@@ -3,6 +3,7 @@ import { OperationError, type TrialDependencies } from "../../scripts/ios-releas
 import {
   IOS_SIMULATOR_CAPABILITY_TESTS,
   runSimulatorCapabilities,
+  resolveCapabilityExecutionBudget,
 } from "../../scripts/lib/ios-simulator-capabilities.js";
 
 function passingResults() {
@@ -54,6 +55,27 @@ function fixture(failure?: "test" | "cleanup") {
   };
   return { dependencies, events, measure };
 }
+
+describe("simulator capability execution deadline", () => {
+  it("charges setup time to the original workflow budget", () => {
+    const started = 1_800_000_000_000;
+    const deadline = String(started + 75 * 60_000);
+    expect(resolveCapabilityExecutionBudget(deadline, started + 20 * 60_000)).toBe(55 * 60_000);
+    expect(resolveCapabilityExecutionBudget(deadline, started + 74 * 60_000)).toBe(60_000);
+  });
+
+  it("rejects exhausted or malformed budgets and never extends the standalone limit", () => {
+    const now = 1_800_000_000_000;
+    for (const value of [String(now), String(now - 1)]) {
+      expect(() => resolveCapabilityExecutionBudget(value, now)).toThrow("native-test:timeout");
+    }
+    for (const value of ["", "not-a-date", "1e15", "9999999999999999"]) {
+      expect(() => resolveCapabilityExecutionBudget(value, now)).toThrow("native-test:unsupported");
+    }
+    expect(resolveCapabilityExecutionBudget(String(now + 90 * 60_000), now)).toBe(75 * 60_000);
+    expect(resolveCapabilityExecutionBudget(undefined, now)).toBe(75 * 60_000);
+  });
+});
 
 describe("simulator capability pair", () => {
   it("preserves native operation identity and sanitized failure evidence", async () => {
