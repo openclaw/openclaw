@@ -1,9 +1,6 @@
 import { chromium, type BrowserContextOptions, type Page } from "playwright";
-import {
-  installMockGateway,
-  resolvePlaywrightChromiumExecutablePath,
-  startControlUiE2eServer,
-} from "../test-helpers/control-ui-e2e.ts";
+import { inject } from "vitest";
+import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { TEST_LINK_READER } from "../test-helpers/link-reader.ts";
 
 export const readerUrl = "https://forge.example/items/42";
@@ -49,9 +46,10 @@ export async function withLinkReader(
   contextOptions: BrowserContextOptions = {},
 ) {
   const server = await startControlUiE2eServer();
-  const browser = await chromium.launch({
-    executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
-  });
+  const { executablePath, wsEndpoint } = inject("controlUiE2eChromium");
+  const browser = wsEndpoint
+    ? await chromium.connect(wsEndpoint)
+    : await chromium.launch({ executablePath });
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     ...contextOptions,
