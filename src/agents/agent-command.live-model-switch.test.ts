@@ -106,10 +106,6 @@ const state = vi.hoisted(() => ({
     (_cfg?: unknown, _agentId?: string): string[] | undefined => undefined,
   ),
   hasLegacyAutoFallbackWithoutOriginMock: vi.fn((_entry: unknown) => false),
-  isModelSelectionLockedMock: vi.fn(
-    (entry: unknown) =>
-      (entry as { modelSelectionLocked?: boolean } | undefined)?.modelSelectionLocked === true,
-  ),
   applyModelOverrideToSessionEntryMock: vi.fn((_params: unknown) => ({ updated: false })),
   repairProviderWrappedModelOverrideMock: vi.fn((_params: unknown) => ({ updated: false })),
   resolveAutoFallbackPrimaryProbeMock: vi.fn((_params: unknown) => undefined as unknown),
@@ -467,17 +463,10 @@ vi.mock("../runtime.js", () => ({
   },
 }));
 
-vi.mock("../sessions/model-overrides.js", () => ({
+vi.mock("../sessions/model-overrides.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sessions/model-overrides.js")>()),
   applyModelOverrideToSessionEntry: (params: unknown) =>
     state.applyModelOverrideToSessionEntryMock(params),
-  isModelSelectionLocked: (entry: unknown) => state.isModelSelectionLockedMock(entry),
-  MODEL_SELECTION_LOCKED_MESSAGE: "Model selection is locked for this session.",
-  ModelSelectionLockedError: class ModelSelectionLockedError extends Error {
-    constructor() {
-      super("Model selection is locked for this session.");
-      this.name = "ModelSelectionLockedError";
-    }
-  },
   repairProviderWrappedModelOverride: (params: unknown) =>
     state.repairProviderWrappedModelOverrideMock(params),
 }));
@@ -980,10 +969,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       routeVariants: [],
     });
     state.hasLegacyAutoFallbackWithoutOriginMock.mockReturnValue(false);
-    state.isModelSelectionLockedMock.mockImplementation(
-      (entry: unknown) =>
-        (entry as { modelSelectionLocked?: boolean } | undefined)?.modelSelectionLocked === true,
-    );
     state.applyModelOverrideToSessionEntryMock.mockReturnValue({ updated: false });
     state.resolveAutoFallbackPrimaryProbeMock.mockReturnValue(undefined);
     state.acpRunTurnMock.mockImplementation(async (params: unknown) => {
@@ -1370,7 +1355,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       modelSelectionLocked: true,
       skillsSnapshot: { prompt: "", skills: [], version: 0 },
     });
-    state.isModelSelectionLockedMock.mockReturnValue(true);
 
     await expect(runBasicAgentCommand()).rejects.toMatchObject({
       name: "ModelSelectionLockedError",
@@ -1399,7 +1383,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         state.runtimeConfigMock = {
           agents: { defaults: { models: state.defaultRuntimeConfig.agents.defaults.models } },
         };
-        state.isModelSelectionLockedMock.mockReturnValue(true);
       } else {
         state.resolvedSessionKeyMock = legacy
           ? "agent:main:plugin-owned"
@@ -2944,7 +2927,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
             : await runInitialFallbackAttempt(params);
           if (locked) {
             expectDefined(store["agent:main:main"], "probe session").modelSelectionLocked = true;
-            state.isModelSelectionLockedMock.mockReturnValue(true);
           } else {
             store["agent:main:main"] = createCommandSessionFixture({
               updatedAt: Date.now(),
