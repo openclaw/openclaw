@@ -135,10 +135,16 @@ const otherSessionMessages = 200;
 
 type BenchPane = HTMLElement & {
   sessionKey: string;
-  transcriptLoading: boolean;
+  transcriptLoading?: boolean;
   loadingOlder: boolean;
   historyIntentTimer: number | null;
-  state?: { chatMessages: unknown[] };
+  updateComplete: Promise<unknown>;
+  state?: {
+    chatMessages: unknown[];
+    client: unknown;
+    connectionEpoch: number;
+    connected?: boolean;
+  };
 };
 type ProbeResult = {
   before: number;
@@ -371,7 +377,12 @@ async function readBuildId(dir: string) {
   return /EMBEDDED_CACHE_VERSION = "([^"]+)"/u.exec(source)?.[1] ?? null;
 }
 
-async function waitForHistoryQuiet(page: Page, inFlight: () => number, settleMs: number) {
+async function waitForHistoryQuiet(
+  page: Page,
+  inFlight: () => number,
+  settleMs: number,
+  isReady?: (remainingMs: number) => Promise<boolean>,
+) {
   const deadline = Date.now() + pageTimeoutMs;
   const quiet = () =>
     page.evaluate(() => {
@@ -382,9 +393,17 @@ async function waitForHistoryQuiet(page: Page, inFlight: () => number, settleMs:
     });
   for (let settled = 0; settled < 2;) {
     if (Date.now() > deadline) {
-      throw new Error("Older history did not become quiet");
+      throw new Error(
+        isReady
+          ? "Injected message persistence did not settle"
+          : "Older history did not become quiet",
+      );
     }
-    if (inFlight() === 0 && (await quiet())) {
+    if (
+      (!isReady || (await isReady(Math.max(1, deadline - Date.now())))) &&
+      inFlight() === 0 &&
+      (await quiet())
+    ) {
       settled += 1;
       await sleep(settled === 1 ? settleMs : 0);
     } else {
@@ -609,15 +628,119 @@ async function runBranchActions(
   };
   const inject = async (phase: string) => {
     const marker = `${key} ${phase}`;
-    const result = await client.request<{ messageId: string }>("chat.inject", {
-      sessionKey: key,
-      message: marker,
-    });
-    if (!result.messageId) {
-      throw new Error("Injection did not return its message identity");
+    const owner = await page.evaluateHandle((expectedSessionKey) => {
+      const pane = document.querySelector<BenchPane>(
+        "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
+      );
+      const state = pane?.state;
+      if (
+        !pane ||
+        pane.sessionKey !== expectedSessionKey ||
+        !state?.client ||
+        state.connected !== true ||
+        typeof state.connectionEpoch !== "number"
+      ) {
+        throw new Error("Injection has no current pane owner");
+      }
+      const paneClient = state.client;
+      const epoch = state.connectionEpoch;
+      const assertCurrent = () => {
+        if (
+          !pane.isConnected ||
+          pane !==
+            document.querySelector(
+              "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
+            ) ||
+          pane.state !== state ||
+          state.client !== paneClient ||
+          state.connectionEpoch !== epoch ||
+          state.connected !== true ||
+          pane.sessionKey !== expectedSessionKey
+        ) {
+          throw new Error("Injection pane owner changed before persistence settled");
+        }
+      };
+      let commitStarted = false;
+      let commitSettled = false;
+      let commitFailed = false;
+      let commitError: unknown;
+      // Playwright treats a returned Promise as truthy; its polling predicate must stay synchronous.
+      const isCommitted = (messageId: string, sequence: number) => {
+        assertCurrent();
+        if (!commitStarted) {
+          commitStarted = true;
+          Promise.resolve(pane.updateComplete).then(
+            () => {
+              try {
+                assertCurrent();
+                commitSettled = true;
+              } catch (error) {
+                commitFailed = true;
+                commitError = error;
+              }
+            },
+            (error: unknown) => {
+              commitFailed = true;
+              commitError = error;
+            },
+          );
+        }
+        if (commitFailed) {
+          throw new Error("Injection commit fence failed", { cause: commitError });
+        }
+        return (
+          commitSettled &&
+          pane.transcriptLoading === false &&
+          state.chatMessages.some((message) => {
+            const metadata = (message as { __openclaw?: { id?: unknown; seq?: unknown } } | null)?.[
+              "__openclaw"
+            ];
+            return metadata?.id === messageId && metadata.seq === sequence;
+          })
+        );
+      };
+      return { assertCurrent, isCommitted };
+    }, key);
+    let outcome: { marker: string; messageId: string };
+    try {
+      const readPersistence = rpc.capturePersistence(key);
+      const result = await client.request<{ messageId: string }>("chat.inject", {
+        sessionKey: key,
+        message: marker,
+      });
+      if (!result.messageId) {
+        throw new Error("Injection did not return its message identity");
+      }
+      await activePane().getByText(marker, { exact: false }).first().waitFor({ state: "visible" });
+      // Injected text arrives before persistence notification and its history reconciliation.
+      await waitForHistoryQuiet(page, rpc.inFlight, 0, async (remainingMs) => {
+        const sequence = readPersistence(result.messageId);
+        if (sequence === undefined) {
+          await owner.evaluate((owned) => owned.assertCurrent());
+          return false;
+        }
+        const committed = await page.waitForFunction(
+          ({ owned, messageId, sequence: expectedSequence }) =>
+            owned.isCommitted(messageId, expectedSequence),
+          { owned: owner, messageId: result.messageId, sequence },
+          { timeout: remainingMs },
+        );
+        await committed.dispose();
+        return readPersistence(result.messageId) === sequence;
+      });
+      outcome = { marker, messageId: result.messageId };
+    } catch (error) {
+      try {
+        await owner.dispose();
+      } catch (cleanupError) {
+        console.warn(
+          `[history-depth] failed to release injection handle: ${formatErrorMessage(cleanupError)}`,
+        );
+      }
+      throw error;
     }
-    await activePane().getByText(marker, { exact: false }).first().waitFor({ state: "visible" });
-    return { marker, messageId: result.messageId };
+    await owner.dispose();
+    return outcome;
   };
   try {
     await finish("cold-open", bootMs);

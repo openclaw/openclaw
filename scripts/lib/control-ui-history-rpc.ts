@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page, WebSocket } from "playwright";
 
 type HistoryEvent = {
+  order: number;
   socketId: number;
   event: string;
   phase: string;
@@ -20,6 +21,8 @@ type HistoryEvent = {
 };
 
 export type HistoryRpc = {
+  sentOrder: number;
+  receivedOrder?: number;
   socketId: number;
   id: string;
   sessionKey: string;
@@ -54,6 +57,7 @@ export function trackHistoryRpc(
   }> = [];
   let eventsComplete = true;
   let nextSocketId = 0;
+  let order = 0;
   const pending = new Set<HistoryRpc>();
   const observers = new Map<WebSocket, () => void>();
   const observeSocket = (socket: WebSocket) => {
@@ -93,6 +97,7 @@ export function trackHistoryRpc(
         return;
       }
       const record: HistoryRpc = {
+        sentOrder: ++order,
         socketId,
         id: frame.id,
         sessionKey: String(params.sessionKey ?? params.key),
@@ -134,6 +139,7 @@ export function trackHistoryRpc(
           return;
         }
         const event: HistoryEvent = {
+          order: ++order,
           socketId,
           event: frame.event,
           phase,
@@ -189,6 +195,7 @@ export function trackHistoryRpc(
         record.method === "chat.history" ? body : (initial?.payload ?? {})
       ) as Record<string, unknown>;
       record.receivedAt = Date.now();
+      record.receivedOrder = ++order;
       record.ok = frame.ok === true;
       record.responseBytes = Buffer.byteLength(text);
       record.branches = Array.isArray(body.branches) ? body.branches.length : undefined;
@@ -232,6 +239,63 @@ export function trackHistoryRpc(
     sockets,
     get eventsComplete() {
       return eventsComplete;
+    },
+    capturePersistence: (sessionKey: string) => {
+      const live = sockets.filter(
+        (socket) => socket.closedAt === undefined && socket.disposedAt === undefined,
+      );
+      if (!options.traceEvents || !eventsComplete || live.length !== 1) {
+        throw new Error("Persistence observation requires one live traced connection");
+      }
+      const socket = live[0]!;
+      const startOrder = order;
+      return (messageId: string): number | undefined => {
+        if (
+          !eventsComplete ||
+          socket.closedAt !== undefined ||
+          socket.disposedAt !== undefined ||
+          sockets.at(-1) !== socket
+        ) {
+          throw new Error("Persistence observation lost its connection or complete trace");
+        }
+        const arrivals = events.filter(
+          (event) =>
+            event.order > startOrder &&
+            event.socketId === socket.socketId &&
+            event.sessionKey === sessionKey,
+        );
+        if (
+          arrivals.some(
+            (event) =>
+              (event.event === "session.message" ||
+                (event.event === "sessions.changed" && event.eventPhase === "message")) &&
+              (event.messageId === undefined || event.messageSeq === undefined),
+          )
+        ) {
+          throw new Error("Persistence observation received an uncorrelated message notification");
+        }
+        const persisted = arrivals.find(
+          (event) => event.event === "session.message" && event.messageId === messageId,
+        );
+        if (!persisted) {
+          return undefined;
+        }
+        // A read sent before publication may return later without reconciling that event.
+        const refreshes = records.filter(
+          (read) =>
+            read.socketId === socket.socketId &&
+            read.sessionKey === sessionKey &&
+            read.method === "chat.history" &&
+            read.sentOrder > persisted.order,
+        );
+        if (refreshes.some((read) => read.ok === false)) {
+          throw new Error("Persistence observation history refresh failed");
+        }
+        const refreshed = refreshes.find(
+          (read) => read.ok === true && read.receivedOrder !== undefined,
+        );
+        return refreshed ? persisted.messageSeq : undefined;
+      };
     },
     inFlight: () => pending.size,
     dispose: () => {

@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { Page } from "playwright";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { trackHistoryRpc } from "../../scripts/lib/control-ui-history-rpc.ts";
 
 const sessionKey = "agent:main:history-proof";
@@ -239,3 +239,69 @@ it("marks overflowing connection metadata incomplete without growing the trace",
   tracker.dispose();
   expect(page.listenerCount("websocket")).toBe(0);
 });
+
+it("requires a successful same-socket history request issued after the exact persisted event", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  const page = new EventEmitter();
+  const tracker = trackHistoryRpc(page as unknown as Pick<Page, "on" | "off">, {
+    sessionKeys: [sessionKey],
+    traceEvents: true,
+  });
+  try {
+    const socket = new EventEmitter();
+    page.emit("websocket", socket);
+    frame(socket, "framesent", { id: "old", method: "chat.history", params: { sessionKey } });
+    const readPersistence = tracker.capturePersistence(sessionKey);
+    frame(socket, "framereceived", {
+      type: "event",
+      event: "session.message",
+      payload: { sessionKey, messageId: "committed", messageSeq: 7 },
+    });
+    frame(socket, "framereceived", { id: "old", ok: true, payload: { messages: [] } });
+    expect(readPersistence("committed")).toBeUndefined();
+    frame(socket, "framesent", { id: "new", method: "chat.history", params: { sessionKey } });
+    expect(readPersistence("committed")).toBeUndefined();
+    frame(socket, "framereceived", { id: "new", ok: true, payload: { messages: [] } });
+    expect(readPersistence("another-message")).toBeUndefined();
+    expect(readPersistence("committed")).toBe(7);
+    expect(tracker.records[0]?.sentAt).toBe(tracker.events[0]?.receivedAt);
+  } finally {
+    tracker.dispose();
+    now.mockRestore();
+  }
+});
+
+it.each(["reconnect", "close", "anonymous", "failed refresh"] as const)(
+  "rejects a %s while waiting for correlated persistence",
+  (change) => {
+    const page = new EventEmitter();
+    const tracker = trackHistoryRpc(page as unknown as Pick<Page, "on" | "off">, {
+      sessionKeys: [sessionKey],
+      traceEvents: true,
+    });
+    const socket = new EventEmitter();
+    page.emit("websocket", socket);
+    const readPersistence = tracker.capturePersistence(sessionKey);
+    if (change === "reconnect") {
+      page.emit("websocket", new EventEmitter());
+    } else if (change === "close") {
+      socket.emit("close");
+    } else if (change === "anonymous") {
+      frame(socket, "framereceived", {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey, phase: "message" },
+      });
+    } else {
+      frame(socket, "framereceived", {
+        type: "event",
+        event: "session.message",
+        payload: { sessionKey, messageId: "committed", messageSeq: 7 },
+      });
+      frame(socket, "framesent", { id: "failed", method: "chat.history", params: { sessionKey } });
+      frame(socket, "framereceived", { id: "failed", ok: false });
+    }
+    expect(() => readPersistence("committed")).toThrow(/Persistence observation/);
+    tracker.dispose();
+  },
+);

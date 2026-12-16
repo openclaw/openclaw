@@ -116,13 +116,17 @@ Each observation records these phases, identified by conversation and RPC ID:
 2. Switch A to B through the sidebar, then return B to A. Only the return is
    labelled warm; two panes remain below the retained-pane capacity of three.
 3. Persist a final message with `chat.inject` before any Versions interest and
-   wait for that text to render. This measures persisted injection, not provider
-   generation.
+   wait for its exact persistence notification, subsequent successful history
+   read, and committed message ID/sequence on the unchanged pane, client and
+   connection epoch. This work remains inside the measured injection phase;
+   there is no additional quiet-time padding. It measures fully observed
+   persisted injection, not provider generation or the early visible text.
 4. Open the session menu, then activate its Versions submenu with real input.
    Reopen Versions after its first result; this phase proves ready-result reuse.
    Concurrent request deduplication has separate owner regression coverage.
 5. Persist another final message while Versions is observed and wait for the
-   refreshed list.
+   same persistence/commit fence and the refreshed list. Missing correlation,
+   anonymous notifications and connection or pane replacement fail the sample.
 
 The candidate must send zero `sessions.branches.list` requests during cold open,
 switching, warm return, the unobserved final, or opening the surrounding menu;
