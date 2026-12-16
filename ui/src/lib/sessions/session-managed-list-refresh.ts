@@ -160,7 +160,7 @@ export function createSessionManagedListRefresh(
     }
     const previous = entry.snapshot.result;
     const agentId = entry.query.agentId;
-    const observed = observations.accept(result, entry.snapshot, host.readState().result, agentId);
+    const observed = observations.accept(result, entry.snapshot, agentId);
     const nextResult =
       observed && next.append && requestParams.offset && previous
         ? appendSessionResults(previous, observed)

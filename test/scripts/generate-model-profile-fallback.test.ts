@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
@@ -121,6 +123,40 @@ it("keeps an unassociated chat profile host-only", async () => {
   const outputs = await generateModelProfileModules([["FAST", cacheSource]]);
   expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(true);
   expect(outputs.has("extensions/synthetic/model-profiles/cache.generated.ts")).toBe(false);
+});
+
+function setBuiltinLevel(plugin: string, leafName: string, level: string) {
+  const source = `extensions/${plugin}/model-profiles/${leafName}.yml`;
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...profile, spec: { ...profile.spec, common: common({ reasoning: { level } }) } });
+  return `src/agents/model-profiles/${profile.metadata.name}.generated.ts`;
+}
+
+it.each([
+  ["google", "gemini-4-argon", "high"],
+  ["google", "gemini-3-5-flash", "off"],
+  ["minimax", "m3", "max"],
+  ["qwen", "token-plan-thinking-only", "medium"],
+  ["vllm", "nemotron-3-super", "high"],
+  ["meta", "muse-wonder-1.0", "adaptive"],
+  ["meta", "muse-spark-1.3", "off"],
+])("rejects %s/%s when the provider would discard %s", async (plugin, name, level) => {
+  files.clear();
+  setBuiltinLevel(plugin, name, level);
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Unsupported default thinking level for",
+  );
+});
+
+it("keeps alternate supported levels and defaults normalized by the provider", async () => {
+  files.clear();
+  const binary = setBuiltinLevel("vllm", "nemotron-3-super", "low");
+  const muse = setBuiltinLevel("meta", "muse-spark-1.3", "minimal");
+  const flash = setBuiltinLevel("qwen", "qwen-3-8-flash", "high");
+  const outputs = await generateModelProfileModules();
+  expect(outputs.get(binary)).toContain('"level":"low"');
+  expect(outputs.get(muse)).toContain('"level":"minimal"');
+  expect(outputs.get(flash)).toContain('"level":"high"');
 });
 
 it("requires a scoped leaf from the owning plugin", async () => {

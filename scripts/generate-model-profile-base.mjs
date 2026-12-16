@@ -18,6 +18,13 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {import("./generate-model-profile-base.mjs").ProfileSource} ProfileSource */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
+
+const museDefault = /** @type {const} */ ({
+  provider: "meta",
+  runtime: "muse",
+  defaultThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+});
 
 // Keep the inventory explicit. Adding a YAML file alone must not publish a
 // default or expose a new built-in profile.
@@ -26,10 +33,18 @@ const profileSources = /** @type {const} */ ([
   [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis" },
+    { provider: "azure-speech", task: "speech-synthesis", language: true },
   ],
-  ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
-  ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
+  [
+    "GOOGLE_GEMINI_3_5_FLASH",
+    "extensions/google/model-profiles/gemini-3-5-flash.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
+  [
+    "GOOGLE_GEMINI_4_ARGON",
+    "extensions/google/model-profiles/gemini-4-argon.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
   [
     "GOOGLE_BATCH_TRANSCRIPTION",
     "extensions/google/model-profiles/batch-transcription.yml",
@@ -44,6 +59,11 @@ const profileSources = /** @type {const} */ ([
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
+  ],
+  [
+    "GRADIUM_SPEECH",
+    "extensions/gradium/model-profiles/speech.yml",
+    { provider: "gradium", task: "speech-synthesis", target: "host" },
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
@@ -114,6 +134,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_REALTIME_TRANSCRIPTION",
+    "extensions/mistral/model-profiles/realtime-transcription.yml",
+    {
+      provider: "mistral",
+      task: "transcription",
+      classId: "openclaw:mistral-realtime-transcription",
+      segmentation: "provider",
+    },
+  ],
+  [
     "AMAZON_BEDROCK_CLAUDE",
     "extensions/amazon-bedrock/model-profiles/claude.yml",
     {
@@ -129,13 +159,23 @@ const profileSources = /** @type {const} */ ([
     "extensions/vydra/model-profiles/speech.yml",
     { provider: "vydra", task: "speech-synthesis" },
   ],
+  [
+    "MINIMAX_SPEECH",
+    "extensions/minimax/model-profiles/speech.yml",
+    { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
+  ],
+  ["VERCEL_CLAUDE_OPUS_4_6", "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml"],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
     "extensions/microsoft/model-profiles/speech.yml",
     { provider: "microsoft", task: "speech-synthesis" },
   ],
-  ["MINIMAX_M3", "extensions/minimax/model-profiles/m3.yml"],
+  [
+    "MINIMAX_M3",
+    "extensions/minimax/model-profiles/m3.yml",
+    { provider: "minimax", defaultThinkingLevels: ["adaptive"] },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "DEEPINFRA_ANTHROPIC",
@@ -145,13 +185,19 @@ const profileSources = /** @type {const} */ ([
   [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
-    { provider: "volcengine", task: "speech-synthesis" },
+    { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
   ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
-    { provider: "deepinfra", task: "speech-synthesis" },
+    {
+      provider: "deepinfra",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/deepinfra/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   [
     "DEEPSEEK_V4_FLASH",
@@ -168,7 +214,11 @@ const profileSources = /** @type {const} */ ([
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
   ],
-  ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
+  [
+    "VLLM_NEMOTRON_3_SUPER",
+    "extensions/vllm/model-profiles/nemotron-3-super.yml",
+    { provider: "vllm", defaultThinkingLevels: ["off", "low"] },
+  ],
   [
     "XAI_REALTIME_CONVERSATION",
     "extensions/xai/model-profiles/realtime-conversation.yml",
@@ -186,10 +236,19 @@ const profileSources = /** @type {const} */ ([
     "extensions/xiaomi/model-profiles/speech.yml",
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
+  ["XIAOMI_MIMO_2_6_PRO", "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
-  ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
+  [
+    "QWEN_TOKEN_PLAN_THINKING_ONLY",
+    "extensions/qwen/model-profiles/token-plan-thinking-only.yml",
+    {
+      provider: "qwen-token-plan",
+      classId: "openclaw:qwen-token-plan-thinking-only",
+      defaultThinkingLevels: ["low"],
+    },
+  ],
   [
     "INWORLD_SPEECH",
     "extensions/inworld/model-profiles/speech.yml",
@@ -198,12 +257,12 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_TOKEN_PLAN_GLM_5", "extensions/qwen/model-profiles/token-plan-glm-5.yml"],
   ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
-  ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
-  ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml"],
+  ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml", museDefault],
+  ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
-    { provider: "openrouter", task: "speech-synthesis" },
+    { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
   ],
 ]);
 
@@ -250,8 +309,10 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
     if (
-      association.outputFormats &&
-      (!outputFormat || !association.outputFormats.includes(outputFormat))
+      association.outputFormats !== undefined &&
+      (!Array.isArray(association.outputFormats) ||
+        !outputFormat ||
+        !association.outputFormats.includes(outputFormat))
     ) {
       throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
     }
@@ -356,21 +417,22 @@ function projectAudioDefaults(association, behavior) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Resource} profile
  * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
- * @param {AudioDefaultsAssociation | ChatFallbackAssociation} association
+ * @param {AudioDefaultsAssociation | ChatFallbackAssociation | ChatDefaultAssociation} association
  */
 function resolvePluginLeaf(profile, prepared, association) {
   const { provider, classId } = association;
   const task = "task" in association ? association.task : "chat";
+  const runtime = ("runtime" in association && association.runtime) || "embedded";
   const kind = task === "chat" ? "profile fallback" : "audio profile";
   const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
   const validClass =
     classId === undefined
-      ? task === "speech-synthesis"
+      ? task === "speech-synthesis" || "defaultThinkingLevels" in association
       : classId.length > 0 && classId === classId.trim();
   const classScope = classId === undefined ? {} : { classes: [classId] };
   const applicability = {
     providers: [provider],
-    runtimes: ["embedded"],
+    runtimes: [runtime],
     tasks: [task],
     ...classScope,
   };
@@ -379,7 +441,7 @@ function resolvePluginLeaf(profile, prepared, association) {
   }
   const resolved = resolveAgentProfileV2(
     prepared,
-    { providerId: provider, runtime: "embedded", task, ...classScope },
+    { providerId: provider, runtime, task, ...classScope },
     { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
   );
   if (
@@ -527,6 +589,14 @@ export async function generateModelProfileModules(sources = profileSources) {
   const manifestDefaults = [];
   for (const { exportStem, source, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
+    const hostTarget = `${profileDir}/${name}.generated.ts`;
+    const hostScalar = manifestDefault && "target" in manifestDefault;
+    if (
+      hostScalar &&
+      (manifestDefault.task !== "speech-synthesis" || manifestDefault.target !== "host")
+    ) {
+      throw new Error(`Invalid profile defaults target: ${source}`);
+    }
     if (manifestDefault && !("model" in manifestDefault)) {
       const audio = "task" in manifestDefault;
       const kind = audio ? "audio profile" : "profile fallback";
@@ -548,37 +618,42 @@ export async function generateModelProfileModules(sources = profileSources) {
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
-      const target = source.replace(/\.yml$/, ".generated.ts");
-      if (outputs.has(target)) {
-        throw new Error(`Duplicate model profile output ${target} from ${source}`);
-      }
       const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
-      const { suffix, value } = audio
-        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
-        : chatFallback(resolved, manifestDefault.fallback);
-      outputs.set(
-        target,
-        await formatDefaultTable(
+      if ("defaultThinkingLevels" in manifestDefault) {
+        const { value } = chatFallback(resolved, "defaultThinkingLevel");
+        if (!manifestDefault.defaultThinkingLevels.some((level) => level === value)) {
+          throw new Error(`Unsupported default thinking level for ${resolved.profileId}: ${value}`);
+        }
+      } else {
+        const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
+        if (outputs.has(target)) {
+          throw new Error(`Duplicate model profile output ${target} from ${source}`);
+        }
+        const { suffix, value } = audio
+          ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
+          : chatFallback(resolved, manifestDefault.fallback);
+        outputs.set(
           target,
-          [
-            header,
-            `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
-            "",
-          ].join("\n"),
-        ),
-      );
-      // Standalone calls need the same scalar as the prepared host profile.
-      // Only audio leaves are private to the plugin.
-      if (audio) {
-        continue;
+          await formatDefaultTable(
+            target,
+            [
+              header,
+              `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
+              "",
+            ].join("\n"),
+          ),
+        );
+        // Audio consumers use only the scalar table. Chat fallbacks also need the host profile.
+        if (audio) {
+          continue;
+        }
       }
     }
-    const target = `${profileDir}/${name}.generated.ts`;
-    if (outputs.has(target)) {
-      throw new Error(`Duplicate model profile output ${target} from ${source}`);
+    if (outputs.has(hostTarget)) {
+      throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
     outputs.set(
-      target,
+      hostTarget,
       [
         header,
         'import type { AgentProfileV2Resource } from "agentprofiles";',

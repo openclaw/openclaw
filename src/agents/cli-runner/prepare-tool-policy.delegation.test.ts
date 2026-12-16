@@ -1,4 +1,8 @@
 import { expect, it } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createClaudeMcpCliBackend } from "../cli-backends.test-support.js";
+import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
+import { resolveAgentHarnessSessionExecutionRestriction } from "../harness/execution-environment.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
@@ -224,3 +228,103 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
     undefined,
   );
 });
+
+const sandboxConfig: OpenClawConfig = {
+  agents: { defaults: { sandbox: { mode: "all" } } },
+  tools: { sandbox: { tools: { alsoAllow: ["group:web"] } } },
+};
+const sandboxSearch = makeInput(
+  {
+    params: { agentId: "coder", config: sandboxConfig },
+    resolveManagedNativeTools: () => ["Agent", "Workflow", "WebSearch"],
+  },
+  ordinary,
+);
+
+it.each<[string, Overrides, string[], string?]>([
+  ["optional sandbox", {}, ["WebSearch"]],
+  [
+    "full permissions",
+    { params: { sessionEntry: { ...session, permissionMode: "full" } } },
+    ["WebSearch"],
+  ],
+  [
+    "guarded permissions",
+    { params: { sessionEntry: { ...session, permissionMode: "guarded" } } },
+    [],
+  ],
+  ["node commands", { params: { execOverrides: { host: "node" } } }, []],
+  ["caller cap", { params: { toolsAllow: ["read", "web_search"] } }, []],
+  ["another CLI", { backendId: "fixture-cli" }, []],
+  ["side question", { isSideQuestion: true }, []],
+  [
+    "workspace-only",
+    {
+      params: {
+        config: {
+          ...sandboxConfig,
+          tools: { ...sandboxConfig.tools, fs: { workspaceOnly: true } },
+        },
+      },
+    },
+    [],
+  ],
+  [
+    "required sandbox",
+    { params: { sessionEntry: { ...session, sandbox: "required" } } },
+    [],
+    "sandbox-required",
+  ],
+  [
+    "sandbox execution target",
+    {
+      params: {
+        config: { ...sandboxConfig, tools: { ...sandboxConfig.tools, exec: { host: "sandbox" } } },
+      },
+    },
+    [],
+    "sandbox-required",
+  ],
+])(
+  "preserves sandboxed CLI search and admission for %s",
+  async (_name, overrides, native, reason) => {
+    const request = makeInput(overrides, sandboxSearch);
+    const result = await resolveCliRuntimeToolPolicy(request);
+    expect(result.params.cliToolAvailability?.native).toEqual(native);
+    const backend = { ...createClaudeMcpCliBackend(), id: request.backendId, bundleMcp: true };
+    const restriction = resolveAgentHarnessSessionExecutionRestriction({
+      harness: cliRuntimeExecutionMetadata(backend, {
+        nativeTools: result.nativeExecutionTools,
+      }),
+      cfg: result.params.config ?? {},
+      agentId: request.policyAgentId,
+      sessionKey: request.policySessionKey!,
+      entry: result.params.sessionEntry ?? session,
+    });
+    expect(restriction?.reason).toBe(reason);
+  },
+);
+
+it.each([
+  ["claude-cli", ["WebSearch"]],
+  ["claude-cli", ["WebSearch", "Read"]],
+  ["fixture-cli", ["WebSearch"]],
+] as const)(
+  "does not classify %s native tools %j as sandbox mediation",
+  async (id, nativeTools) => {
+    const result = await resolveCliRuntimeToolPolicy(
+      makeInput(
+        {
+          backendId: id,
+          params: { cliToolAvailability: { native: [...nativeTools], openClaw: [] } },
+        },
+        ordinary,
+      ),
+    );
+    const backend = { ...createClaudeMcpCliBackend(), id, bundleMcp: true };
+    expect(
+      cliRuntimeExecutionMetadata(backend, { nativeTools: result.nativeExecutionTools })
+        .toolExecutionMediated,
+    ).toBe(false);
+  },
+);

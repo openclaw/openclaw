@@ -19,39 +19,27 @@ const enrichmentFields = [
   "activitySummary",
 ] as const;
 
-type Sample = Pick<GatewaySessionRow, "snapshotAt" | "updatedAt">;
+type Sample = Pick<GatewaySessionRow, "snapshotAt" | "updatedAt"> & { revision: number };
 
-function isNewerSample(
-  current: Sample,
-  offered: Sample,
-  currentRevision: number,
-  offeredRevision: number,
-) {
-  if (current.snapshotAt !== undefined && offered.snapshotAt !== undefined) {
-    const currentAt = Math.max(current.snapshotAt, current.updatedAt ?? -Infinity);
-    const offeredAt = Math.max(offered.snapshotAt, offered.updatedAt ?? -Infinity);
-    if (currentAt !== offeredAt) {
-      return offeredAt > currentAt;
-    }
-    if (current.snapshotAt !== offered.snapshotAt) {
-      return offered.snapshotAt > current.snapshotAt;
+function newerThan(a: Sample, b: Sample) {
+  if (a.snapshotAt !== undefined && b.snapshotAt !== undefined) {
+    const delta =
+      Math.max(a.snapshotAt, a.updatedAt ?? -Infinity) -
+      Math.max(b.snapshotAt, b.updatedAt ?? -Infinity);
+    if (delta || a.snapshotAt !== b.snapshotAt) {
+      return delta ? delta > 0 : a.snapshotAt > b.snapshotAt;
     }
   }
-  if (
-    current.updatedAt != null &&
-    offered.updatedAt != null &&
-    current.updatedAt !== offered.updatedAt
-  ) {
-    return offered.updatedAt > current.updatedAt;
-  }
-  return offeredRevision >= currentRevision;
+  return a.updatedAt != null && b.updatedAt != null && a.updatedAt !== b.updatedAt
+    ? a.updatedAt > b.updatedAt
+    : a.revision >= b.revision;
 }
 
 export function createSessionRowProvenance() {
   type Observation = {
-    revision: number;
+    facts: Sample;
+    children: Sample;
     archived?: boolean | "all";
-    childSample?: Sample & { revision: number };
     agentId: string | null;
     identity?: string | null;
     cleared?: ReadonlySet<string>;
@@ -80,24 +68,27 @@ export function createSessionRowProvenance() {
     }
     return key;
   };
-  const rowRevision = (row: GatewaySessionRow) => observations.get(row)?.revision ?? 0;
-  const childSample = (row: GatewaySessionRow) =>
-    observations.get(row)?.childSample ?? {
-      snapshotAt: row.snapshotAt,
-      updatedAt: row.updatedAt,
-      revision: rowRevision(row),
-    };
+  const rowRevision = (row: GatewaySessionRow) => observations.get(row)?.facts.revision ?? 0;
+  const sample = ({ snapshotAt, updatedAt }: GatewaySessionRow, revision = 0): Sample => ({
+    snapshotAt,
+    updatedAt,
+    revision,
+  });
   const observeReadRow = (
     row: GatewaySessionRow,
     revision: number,
     agentId?: string | null,
     archived?: boolean | "all",
+    snapshotAt?: number,
   ) => {
+    const previous = observations.get(row);
+    const facts = sample(row, revision);
+    facts.snapshotAt = snapshotAt ?? previous?.facts.snapshotAt ?? row.snapshotAt;
     observations.set(row, {
-      revision,
+      facts,
+      children: previous?.children ?? facts,
       agentId: owner(row, agentId),
-      archived: archived ?? observations.get(row)?.archived,
-      childSample: observations.get(row)?.childSample,
+      archived: archived ?? previous?.archived,
     });
   };
   return {
@@ -127,7 +118,9 @@ export function createSessionRowProvenance() {
       ) {
         return current;
       }
-      const newer = isNewerSample(current, offered, rowRevision(current), rowRevision(offered))
+      const held = observations.get(current);
+      const incoming = observations.get(offered);
+      const newer = newerThan(incoming?.facts ?? sample(offered), held?.facts ?? sample(current))
         ? offered
         : current;
       const older = newer === offered ? current : offered;
@@ -156,26 +149,23 @@ export function createSessionRowProvenance() {
           Object.assign(next, { [field]: olderValues[field] });
         }
       }
-      const held = observations.get(current);
-      const incoming = observations.get(offered);
-      let children = newer;
-      if (held?.archived !== undefined && incoming?.archived !== undefined) {
-        if (held.archived !== incoming.archived) {
-          children = current;
-        } else if (held.childSample || incoming.childSample) {
-          children = isNewerSample(
-            held.childSample ?? current,
-            incoming.childSample ?? offered,
-            held.childSample?.revision ?? held.revision,
-            incoming.childSample?.revision ?? incoming.revision,
-          )
-            ? offered
-            : current;
-        }
-        if (children.childSessions === undefined) {
-          delete next.childSessions;
-        } else {
-          next.childSessions = children.childSessions;
+      const scoped = held?.archived !== undefined && incoming?.archived !== undefined;
+      const different = scoped && held.archived !== incoming.archived;
+      let observation = observations.get(newer);
+      if (scoped) {
+        const fromOffer = !different && newerThan(incoming.children, held.children);
+        const links = fromOffer ? offered : current;
+        if (links !== newer) {
+          if (links.childSessions) {
+            next.childSessions = links.childSessions;
+          } else {
+            delete next.childSessions;
+          }
+          observation = {
+            ...(newer === offered ? incoming : held),
+            archived: held.archived,
+            children: fromOffer ? incoming.children : held.children,
+          };
         }
       }
       if (next.swarm && older.swarm) {
@@ -193,22 +183,12 @@ export function createSessionRowProvenance() {
         };
       }
       const result =
-        next.snapshotAt === current.snapshotAt && isShallowEqualSessionRow(next, current)
+        (different || next.snapshotAt === current.snapshotAt) &&
+        isShallowEqualSessionRow(next, current)
           ? current
           : next;
-      const observation = observations.get(newer);
       if (observation) {
-        const childObservation = observations.get(children);
-        observations.set(
-          result,
-          children === newer || !childObservation
-            ? observation
-            : {
-                ...observation,
-                archived: childObservation.archived,
-                childSample: childSample(children),
-              },
-        );
+        observations.set(result, observation);
       }
       return result;
     },
@@ -230,21 +210,19 @@ export function createSessionRowProvenance() {
       if (!observation) {
         return;
       }
+      const held = previous && observations.get(previous);
       const confirmed = fields.includes("childSessions");
-      const sample = confirmed
-        ? undefined
-        : previous
-          ? childSample(previous)
-          : observation.childSample;
-      if (cleared.size || sample !== observation.childSample) {
-        observations.set(row, { ...observation, cleared, childSample: sample });
-      }
-      if (confirmed && previous && isShallowEqualSessionRow(row, previous)) {
-        const held = observations.get(previous);
-        const prior = childSample(previous);
-        if (held && isNewerSample(prior, row, prior.revision, observation.revision)) {
-          observations.set(previous, { ...held, childSample: childSample(row) });
-        }
+      const facts = observation.facts;
+      const children = confirmed ? facts : (held?.children ?? observation.children);
+      observations.set(row, { ...observation, facts, cleared, children });
+      if (
+        confirmed &&
+        previous &&
+        held &&
+        newerThan(children, held.children) &&
+        isShallowEqualSessionRow(row, previous)
+      ) {
+        observations.set(previous, { ...held, children });
       }
     },
     rowRevision,
