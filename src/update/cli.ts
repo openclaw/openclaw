@@ -11,7 +11,7 @@ import {
   requestUpdateDowngradeConfirmation,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
-import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
+import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -275,8 +275,6 @@ export async function tryRunSystemServicePackageUpdate(
   opts: UpdateCommandOptions,
 ): Promise<boolean> {
   if (
-    process.platform !== "linux" ||
-    process.geteuid?.() !== 0 ||
     opts.dryRun ||
     opts.run ||
     opts.recovery ||
@@ -289,8 +287,8 @@ export async function tryRunSystemServicePackageUpdate(
   if (!root) {
     return false;
   }
-  const unit = await findSystemServiceAccountMismatch({ env: process.env, root });
-  if (!unit || !unit.serviceUser || ["root", "0"].includes(unit.serviceUser)) {
+  const unit = await findSystemServicePackageUnit(process.env, root);
+  if (!unit) {
     return false;
   }
   await updateSystemServicePackage(opts, root, unit);
