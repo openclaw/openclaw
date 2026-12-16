@@ -54,7 +54,9 @@ Reply options `isHeartbeat`, `useHeartbeatFailureCopy`, `heartbeatModelOverride`
 typing policy, and context-engine `isHeartbeat` callback parameters are also
 removed. Use ordinary admitted turns and automation configuration instead.
 
-For async plugin work, capture the destination before awaiting, then pass the opaque target to `enqueueSessionEvent`. Check the receipt's `accepted` before committing bookkeeping and `settled` before reporting completion. Use passive `enqueueSystemEvent` when no immediate turn is wanted. See [runtime session events](/plugins/sdk-runtime/state-and-system#api-runtime-system) and [Heartbeat migration](/gateway/heartbeat).
+For async plugin work, capture the destination before awaiting, then pass the opaque target to `enqueueSessionEvent`. Check the receipt's `accepted` before committing bookkeeping and `settled` before reporting completion. Use passive `enqueueSystemEvent` when no immediate turn is wanted. See [runtime session events](/plugins/sdk-runtime/state-and-system#api-runtime-system).
+
+Doctor keeps the legacy config and task migration, including its once-only delivery notice. Historical transcript recognition, public hook trigger values, and v4 compatibility RPCs and events also stay. See [Heartbeat migration](/gateway/heartbeat).
 
 ### Hosted media, global transforms, and executor controllers
 
@@ -374,7 +376,7 @@ Mappings for removed surfaces and active deprecations. A mapping does not mean t
 
     `@openclaw/codex` and `@openclaw/feishu` from `v2026.7.1-beta.5` import the retired bridge and are not supported. Upgrade affected plugins to versions that use the replacements before upgrading OpenClaw.
 
-    `openclaw/plugin-sdk/session-store-runtime` and `resolveStorePath(...)` stay supported. Pass `agentId` explicitly to scoped row operations.
+    `openclaw/plugin-sdk/session-store-runtime` and `resolveStorePath(...)` stay supported. Pass `agentId` explicitly to scoped row operations; resolving a path no longer records an agent selection for a later whole-store call.
 
     `openclaw plugins inspect --all --runtime` reports non-bundled plugins that still reference these APIs. Use `@openclaw/plugin-inspector` `0.3.17` or newer for external package scans.
 

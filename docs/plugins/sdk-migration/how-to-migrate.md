@@ -20,9 +20,9 @@ Rules that apply to every table on this page:
 
 - Await each replacement before you read or publish its result, start dependent work, or release the caller's authority.
 - Never fall back to the synchronous API after an async failure or an uncertain write. Never retry an uncertain write.
-- Deprecated methods keep their released signatures and results until removal, and warn once per plugin and capability family per process (code `DEP_SESSION_PERSISTENCE` for session persistence). Importing a module does not warn.
+- Unless a section says otherwise, deprecated methods keep their released signatures and results until removal, and warn once per plugin and capability family per process (code `DEP_SESSION_PERSISTENCE` for session persistence). Importing a module does not warn.
 - Older-host adapters can select a legacy contract only through a documented capability check before work starts.
-- None of these migrations changes schemas, stored data, retention, or update behavior.
+- The async replacements change no schemas, stored data, retention, or update behavior. The Doctor ingress and agent roster sections are the exceptions: they migrate stored state through Doctor.
 
 ## Await durable session persistence
 
@@ -227,7 +227,7 @@ The legacy callback runs once on the host before each worker mutation dispatch; 
 | `recordCommittedInput(input)`               | `await recordCommittedInputAsync(input)` | Queues the write after any enclosing transaction commits |
 | `invalidate(sessionKey)`                    | `await invalidateAsync(sessionKey)`      | Throws a migration error                                 |
 
-Removal: Later. Each legacy call emits `DEP_SESSION_PERSISTENCE`. A queued legacy recording can be lost on abrupt process exit.
+Removal: Later. Legacy calls emit `DEP_SESSION_PERSISTENCE` once per plugin and capability family per process. A queued legacy recording can be lost on abrupt process exit.
 
 `listAsync` and `dismissAsync` call `publish` synchronously with the authorized result. Send the Gateway response inside that callback without awaiting more work:
 
@@ -253,7 +253,7 @@ Await the returned promise before releasing request resources. Call `recordCommi
 | `status`           | `statusAsync`       |
 | `cancel`           | `cancelAsync`       |
 
-The synchronous methods shipped in 2026.9.8. Removal: Later, with explicit breaking-release approval. Each emits `DEP_SESSION_PERSISTENCE`. Results never include credentials.
+The synchronous methods shipped in 2026.9.8. Removal: Later, with explicit breaking-release approval. Each warns once per plugin and capability family per process with `DEP_SESSION_PERSISTENCE`, including across plugin reloads. Results never include credentials.
 
 ## Await skill-command discovery
 

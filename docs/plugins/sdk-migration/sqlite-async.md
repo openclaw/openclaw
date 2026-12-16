@@ -439,7 +439,7 @@ Read-only inspection, offline Doctor/CLI maintenance, and worker-local primitive
 - Release resources in `finally`.
 - Confirm the flow emits no synchronous SQLite deprecation warning and errors propagate without a legacy retry.
 
-Unrelated aliases, other compatibility records, and prepared SQL-free overloads keep their own contracts.
+Unrelated aliases, other compatibility records, prepared SQL-free overloads, and private implementation kernels keep their own contracts. Removing the public adapters in January does not remove live security checks or change stored data.
 
 ## Worker statement diagnostics
 
