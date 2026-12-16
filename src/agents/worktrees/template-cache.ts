@@ -206,15 +206,30 @@ async function collectTemplate(
   return removed;
 }
 
+type TemplateSortKey = Pick<WorktreeTemplateRecord, "lastUsedAt" | "createdAt" | "id">;
+export type RetiredWorktreeTemplateCursor = {
+  missing?: TemplateSortKey;
+  present?: TemplateSortKey;
+};
+
+const sortsAfter = (record: TemplateSortKey, cursor: TemplateSortKey) =>
+  record.lastUsedAt !== cursor.lastUsedAt
+    ? record.lastUsedAt > cursor.lastUsedAt
+    : record.createdAt !== cursor.createdAt
+      ? record.createdAt > cursor.createdAt
+      : record.id > cursor.id;
+
 export async function collectRetiredWorktreeTemplates(
   env: NodeJS.ProcessEnv,
   {
     admitRemoval,
     beforeRemoval,
+    cursor = {},
     ...options
   }: WorktreeFilesystemOptions & {
     admitRemoval?: (alreadyRemoved: boolean) => boolean | Promise<boolean>;
     beforeRemoval?: (alreadyRemoved: boolean) => Promise<void>;
+    cursor?: RetiredWorktreeTemplateCursor;
   },
   onError?: (error: unknown, id: string) => void,
 ): Promise<void> {
@@ -229,11 +244,14 @@ export async function collectRetiredWorktreeTemplates(
       ((await worktreePathExists(record.path).catch(() => true)) ? present : missing).push(record);
     }
   }
-  for (const [records, alreadyRemoved] of [
-    [missing, true],
-    [present, false],
+  for (const [candidates, alreadyRemoved, kind] of [
+    [missing, true, "missing"],
+    [present, false, "present"],
   ] as const) {
-    for (const record of records) {
+    const after = cursor[kind];
+    const resume = after ? candidates.findIndex((record) => sortsAfter(record, after)) : 0;
+    const start = Math.max(0, resume);
+    for (const record of [...candidates.slice(start), ...candidates.slice(0, start)]) {
       try {
         if (
           await hasTemplateReadersAsync(
@@ -248,6 +266,11 @@ export async function collectRetiredWorktreeTemplates(
         if (admitRemoval && !(await admitRemoval(alreadyRemoved))) {
           break;
         }
+        cursor[kind] = {
+          lastUsedAt: record.lastUsedAt,
+          createdAt: record.createdAt,
+          id: record.id,
+        };
         await beforeRemoval?.(alreadyRemoved);
         await collectTemplate(env, record, options, isRetiredTemplate);
       } catch (error) {

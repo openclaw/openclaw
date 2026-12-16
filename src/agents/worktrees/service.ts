@@ -95,7 +95,11 @@ import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
 import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
 import { resolveManagedWorktreeRoot } from "./storage-root.js";
-import { collectRetiredWorktreeTemplates, collectWorktreeTemplates } from "./template-cache.js";
+import {
+  collectRetiredWorktreeTemplates,
+  collectWorktreeTemplates,
+  type RetiredWorktreeTemplateCursor,
+} from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
 import type {
@@ -141,6 +145,7 @@ export class ManagedWorktreeService {
   private readonly capacity: ReturnType<typeof createWorktreeCapacityOwner>;
   private readonly cleanupDeferrals: WorktreeCleanupDeferrals = new Map();
   private readonly orphanCleanup: WorktreeOrphanCleanup = { failures: new Map() };
+  private readonly retiredTemplateCursor: RetiredWorktreeTemplateCursor = {};
   readonly maintainGit: ReturnType<typeof createWorktreeGitMaintenance>;
 
   constructor(options: ServiceOptions = {}) {
@@ -893,6 +898,7 @@ export class ManagedWorktreeService {
             commitGuard,
             admitRemoval: params.admitOrphanRemoval,
             beforeRemoval: params.beforeOrphanRemoval,
+            cursor: this.retiredTemplateCursor,
           },
           (error, id) => progress.error("templates", error, id),
         );

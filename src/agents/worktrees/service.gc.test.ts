@@ -369,6 +369,58 @@ describe("ManagedWorktreeService garbage collection", () => {
     await builder!.release();
   });
 
+  it("resumes retired template cleanup after candidates that keep failing", async () => {
+    let clock = Date.now();
+    const generations = [];
+    for (let index = 0; index < 6; index++) {
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey: `commit-${index}`,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: `commit-${index}`,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+      });
+      await template!.release();
+      generations.push(template!);
+    }
+    const failing = new Set(generations.slice(0, 4).map((template) => template.path));
+    const remove = nativeWorktreeFilesystem.remove;
+    vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
+      if (failing.has(target)) {
+        throw new Error("synthetic deletion failure");
+      }
+      return await remove(target, options);
+    });
+    const sweep = () => {
+      let slots = 4;
+      return service.collectArtifacts({
+        admitOrphanRemoval: (alreadyRetired) => alreadyRetired || slots-- > 0,
+      });
+    };
+    try {
+      expect((await sweep()).failedCount).toBe(4);
+      expect(await listTemplatesAsync(env)).toHaveLength(6);
+
+      await sweep();
+
+      const remaining = (await listTemplatesAsync(env)).map(({ id }) => id);
+      expect(remaining).not.toContain(generations[4]!.id);
+      expect(remaining).toEqual(
+        expect.arrayContaining([...generations.slice(0, 4), generations[5]!].map(({ id }) => id)),
+      );
+      await expect(fs.stat(generations[4]!.path)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
