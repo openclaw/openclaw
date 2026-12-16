@@ -57,7 +57,10 @@ const contention = () =>
     { kind: "deferred", reason: "coordinator-contention" },
     { cause: new GatewayStateOwnerContentionError("/synthetic/openclaw.sqlite") },
   );
-const owner = (run = vi.fn(async () => undefined)) => ({ run, release: vi.fn(async () => {}) });
+const owner = (run = vi.fn(async (_callback?: () => Promise<unknown>) => undefined)) => ({
+  run,
+  release: vi.fn(async () => {}),
+});
 
 describe("prepareSystemdGatewayActivation", () => {
   beforeEach(() => {
@@ -90,7 +93,12 @@ describe("prepareSystemdGatewayActivation", () => {
       paths: ["/synthetic/gamma/openclaw-agent.sqlite"],
       reason: "gamma inspection timed out",
     });
-    const acquired = owner(vi.fn(async (run: () => Promise<void>) => await run()));
+    const acquired = owner(
+      vi.fn(async (callback?: () => Promise<unknown>) => {
+        await callback?.();
+        return undefined;
+      }),
+    );
     mocks.begin.mockResolvedValue(acquired);
     mocks.fullRepair.mockResolvedValue({ changes: [], warnings: [] });
     const healthy = { agentId: "main", path: "/synthetic/main/openclaw-agent.sqlite" };
