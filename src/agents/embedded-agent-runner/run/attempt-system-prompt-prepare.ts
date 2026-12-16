@@ -30,6 +30,7 @@ import {
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
+import type { PreparedModelProfile } from "../../model-profile.types.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
 import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
@@ -67,6 +68,7 @@ type PromptTools = NonNullable<Parameters<typeof buildConfiguredAgentSystemPromp
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
+  modelProfile?: PreparedModelProfile;
   attempt: Omit<
     EmbeddedRunAttemptParams,
     | "workspaceDir"
@@ -283,9 +285,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     agentId: params.setup.sessionAgentId,
   };
   const promptContributionContext = { ...providerPromptContext, trigger: attempt.trigger };
+  const preparedProfile = params.modelProfile ? { modelProfile: params.modelProfile } : undefined;
   const promptContribution = attempt.runtimePlan
-    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(promptContributionContext)
+    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(
+        promptContributionContext,
+        preparedProfile,
+      )
     : resolveProviderSystemPromptContribution({
+        ...preparedProfile,
         provider: attempt.provider,
         config: attempt.config,
         workspaceDir: params.setup.effectiveWorkspace,
@@ -456,6 +463,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const reportInputs: Parameters<typeof buildSystemPromptReport>[0] = {
     source: "run",
     generatedAt: Date.now(),
+    modelProfile: params.modelProfile ?? attempt.runtimePlan?.modelProfile,
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
     provider: attempt.provider,

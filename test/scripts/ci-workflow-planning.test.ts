@@ -2803,9 +2803,9 @@ describe("ci workflow guards", () => {
       ) as Array<{
         vitest_max_workers: number;
       }>;
-      expect(controlRows).toHaveLength(release ? 12 : 9);
+      expect(controlRows).toHaveLength(release ? 12 : 10);
       expect(controlRows.reduce((total, row) => total + row.vitest_max_workers, 0)).toBe(
-        release ? 24 : 36,
+        release ? 24 : 40,
       );
       for (const family of [
         "run_build_artifacts",
