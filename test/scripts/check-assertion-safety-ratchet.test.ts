@@ -108,7 +108,11 @@ describe("check-assertion-safety-ratchet", () => {
       let nodes: number | undefined;
       using nativeParser = createNativeTypeScriptParser({
         observer: (phase, facts) => {
-          if (phase === "counted" && typeof facts?.nodesMaterialized === "number") {
+          if (
+            phase === "counted" &&
+            facts?.timingSample === "current" &&
+            typeof facts.nodesMaterialized === "number"
+          ) {
             nodes = facts.nodesMaterialized;
           }
         },
