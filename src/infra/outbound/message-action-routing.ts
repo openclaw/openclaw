@@ -185,6 +185,7 @@ export async function prepareMessageRoute(params: {
     args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
+    readDeliveryThreadId: channelPlugin.threading?.readDeliveryThreadId,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;

@@ -117,6 +117,19 @@ describe("Telegram registered action authority and input contracts", () => {
       custom_emoji_id: String(9000 + id),
     }));
 
+  it.each(["messageThreadId", "message_thread_id"])(
+    "delivers a native Telegram poll using %s before threadId",
+    async (key) => {
+      await invoke("poll", { ...pollInput, to: "-1001:topic:77", threadId: 77, [key]: "88" });
+      expect(requests).toEqual([
+        {
+          method: "sendPoll",
+          fields: expect.objectContaining({ chat_id: "-1001", message_thread_id: 88 }),
+        },
+      ]);
+    },
+  );
+
   it("uploads media using the selected agent without a producing session", async () => {
     cfg.agents = { ownership: "explicit", entries: { main: {}, ops: {} } };
     cfg.bindings = [{ agentId: "ops", match: { channel: "telegram", accountId: "default" } }];
@@ -924,7 +937,13 @@ describe("Telegram registered action authority and input contracts", () => {
     await updateTopicMetadata("456", 77, { name: "Paused" }, scope);
     await updateTopicMetadata("456", 78, { name: "Open" }, scope);
     cfg.channels!.telegram!.direct = { "456": { topics: { "77": { enabled: false } } } };
-    const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent: () => {} };
+    const input = {
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "456",
+      assertCurrent: () => {},
+    };
     const page = await prepareTelegramThreadListing(input);
     expect(page.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
     await page.onRegistered?.();

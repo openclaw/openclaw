@@ -47,6 +47,7 @@ import {
   resolveTelegramAccountConfig,
   type ResolvedTelegramAccount,
 } from "./accounts.js";
+import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
@@ -861,6 +862,7 @@ export const telegramPlugin = createChatChannelPlugin({
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
+    readDeliveryThreadId: readTelegramThreadId,
     resolveAutoThreadId: resolveTelegramAutoThreadId,
     resolveCurrentChannelId: ({ to, threadId }) =>
       threadId == null ? to : formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),
