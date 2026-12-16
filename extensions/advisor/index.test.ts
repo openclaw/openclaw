@@ -77,7 +77,14 @@ async function startAdvisor(
     sessionKey?: string,
   ) => {
     await subscribe.mock.calls[0]?.[0].handle(
-      { runId, seq: 1, ts: Date.now(), stream, data: { phase, ...data }, sessionKey },
+      {
+        runId,
+        seq: 1,
+        ts: Date.now(),
+        stream,
+        data: { phase, ...data },
+        ...(sessionKey && { sessionKey }),
+      },
       {
         // SAFETY: Mirrors the host owner; run-context reads are caller-typed by namespace.
         getRunContext: ((namespace: string) =>
@@ -342,7 +349,10 @@ it("retries on the next wake when the run ends under a review", async () => {
         signal?.addEventListener("abort", reject);
       }),
   );
-  const review = run.clock.advanceBy(20 * 60_000).then(run.flush);
+  const review = (async () => {
+    await run.clock.advanceBy(20 * 60_000);
+    await run.flush();
+  })();
   await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
   await run.send("lifecycle", "end");
   await review;

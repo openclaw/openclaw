@@ -34,8 +34,8 @@ type RunContext = { sessionKey: string; startedAt?: number; armed?: boolean; ski
 type Session = {
   toolCalls: number;
   since: number;
-  /** The run currently doing the task's work; undefined while the task waits. */
-  runId?: string;
+  /** A run is doing the task's work; false while the task waits. */
+  active: boolean;
   review?: AbortController;
   /** `since` before the in-flight review, restored when the run ends under it. */
   reviewSince?: number;
@@ -56,7 +56,7 @@ function endRun(session: Session | undefined, reason: string) {
       session.review = undefined;
     }
     session.reviewSince = undefined;
-    session.runId = undefined;
+    session.active = false;
     session.deadline?.cancel();
   }
 }
@@ -181,7 +181,7 @@ export default definePluginEntry({
     }
 
     function scheduleDeadline(sessionKey: string, session: Session) {
-      if (everyMs > 0 && session.runId && scheduler && !scheduler.signal.aborted) {
+      if (everyMs > 0 && session.active && scheduler && !scheduler.signal.aborted) {
         session.deadline = scheduler.schedule({
           id: `deadline:${sessionKey}`,
           atMs: session.since + everyMs,
@@ -192,7 +192,7 @@ export default definePluginEntry({
 
     function maybeReview(sessionKey: string) {
       const session = sessions.get(sessionKey);
-      if (!session?.runId || session.review || session.pending.size > 0 || !scheduler) {
+      if (!session?.active || session.review || session.pending.size > 0 || !scheduler) {
         return;
       }
       const due =
@@ -289,11 +289,9 @@ export default definePluginEntry({
         }
         const sessionKey = run.sessionKey;
         if (run.skip) {
-          // CLI runtimes can emit a heartbeat's start before its hook marks it; release the task.
-          const session = sessions.get(sessionKey);
-          if (session?.runId === event.runId) {
-            endRun(session, "scheduled_run");
-          }
+          // CLI runtimes can emit a heartbeat's start before its hook marks it, so that start may
+          // have resumed the task; release it. Heartbeats do not run while the session is busy.
+          endRun(sessions.get(sessionKey), "scheduled_run");
           return;
         }
         if (!run.armed) {
@@ -305,6 +303,7 @@ export default definePluginEntry({
               toolCalls: previous?.toolCalls ?? 0,
               since: run.startedAt,
               pending: new Set(),
+              active: false,
             });
           }
         }
@@ -313,7 +312,7 @@ export default definePluginEntry({
           return;
         }
         if (terminal) {
-          if (session.runId === event.runId) {
+          if (session.active) {
             if (event.data.aborted === true) {
               forget("run_aborted", sessionKey);
             } else {
@@ -322,8 +321,9 @@ export default definePluginEntry({
           }
           return;
         }
-        if (session.runId !== event.runId) {
-          session.runId = event.runId;
+        // Accepted: a stray event after a run ended resumes the task until the next run end.
+        if (!session.active) {
+          session.active = true;
           session.pending.clear();
           scheduleDeadline(sessionKey, session);
         }
