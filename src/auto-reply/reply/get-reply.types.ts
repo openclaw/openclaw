@@ -52,6 +52,9 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
+    readQueuedEdit?: () => Promise<string | undefined>;
+  };
   normalizeThinkingLevelOverride?: boolean;
   withCommandNativeSubagents?: <T>(
     binding: {

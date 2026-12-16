@@ -129,9 +129,10 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
   }
 
   if (scopes.has("service")) {
+    const operation = removesLocalData ? "uninstall-with-data" : "uninstall";
     if (dryRun) {
       runtime.log("[dry-run] remove gateway service");
-    } else if (!(await stopGatewayForCleanup(runtime, "uninstall"))) {
+    } else if (!(await stopGatewayForCleanup(runtime, operation))) {
       serviceSafe = false;
       failed = true;
     }

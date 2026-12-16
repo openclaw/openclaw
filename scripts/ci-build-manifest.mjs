@@ -653,7 +653,7 @@ const nodeVolumeContext =
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
-        fullPlan: () => createFullNodeTestPlan(),
+        fullPlan: (requestedConfig) => createFullNodeTestPlan({ requestedConfig }),
         environment: Object.freeze({ ...process.env }),
         eligibility: Object.freeze({
           changedPaths: Object.freeze([...changedPaths]),
@@ -758,6 +758,12 @@ let uiTestGroups =
         includePrExemptRuntimeTests:
           fullUiPullRequest || selectedTestTargets ? true : includePrExemptRuntimeTests,
         changedPaths: changedPaths ?? [],
+        ...(!uiOwnerScope.unit &&
+        !uiOwnerScope.mocked &&
+        !uiOwnerScope.realGateway &&
+        selectedTestTargets
+          ? { selectedTestTargets }
+          : {}),
         ...(uiE2eSelection ? { uiE2eFiles: uiE2eSelection.files } : {}),
       })
     : null;
@@ -771,12 +777,11 @@ if (selectedTestTargets) {
   if (!uiTestGroups) {
     throw new Error("Current PR CI requires UI target groups");
   }
-  const { controlUiE2eTestGlobs, isUiTestTarget, uiE2eRealGatewayTestFiles } = await import(
+  const { controlUiE2eTestGlobs, isUiTestTarget, isUiE2eRealGatewayTestFile } = await import(
     fromTarget("./test/vitest/vitest.ui-paths.mjs")
   );
-  const realGatewayTargets = new Set(uiE2eRealGatewayTestFiles);
   if (prUiCoverage) {
-    selectedTestTargets = selectedTestTargets.filter((file) => !realGatewayTargets.has(file));
+    selectedTestTargets = selectedTestTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   }
   const selected = new Set(selectedTestTargets);
   const selectedControlUiFiles = new Set(uiE2eSelection?.files);
@@ -798,10 +803,10 @@ if (selectedTestTargets) {
     e2e: narrowGroups(
       uiTestGroups.e2e,
       (file) =>
-        realGatewayTargets.has(file) ||
+        isUiE2eRealGatewayTestFile(file) ||
         controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)),
       (file) =>
-        realGatewayTargets.has(file)
+        isUiE2eRealGatewayTestFile(file)
           ? admitUiRealGateway && (uiOwnerScope.realGateway || selected.has(file))
           : uiE2eSelection
             ? selectedControlUiFiles.has(file)
@@ -810,13 +815,13 @@ if (selectedTestTargets) {
   };
   const uiTargets = uiTestGroups.ui.flatMap((group) => group.includePatterns);
   const e2eTargets = uiTestGroups.e2e.flatMap((group) => group.includePatterns);
-  const controlTargets = e2eTargets.filter((file) => !realGatewayTargets.has(file));
+  const controlTargets = e2eTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   runUiTests = uiTargets.length > 0;
   runControlUiE2e = controlTargets.length > 0;
   runBrowserExtensionE2e =
     uiOwnerScope.browser ||
     selected.has("extensions/browser/chrome-extension/bootstrap.chromium.test.ts");
-  runUiRealGateway = e2eTargets.some((file) => realGatewayTargets.has(file));
+  runUiRealGateway = e2eTargets.some((file) => isUiE2eRealGatewayTestFile(file));
   runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
   uiTestShardCount = Math.min(
     3,
@@ -939,8 +944,9 @@ const compactPlanMode = !isCanonicalRepository
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
-function createFullNodeTestPlan(workerShardCount = 0) {
+function createFullNodeTestPlan({ workerShardCount = 0, requestedConfig } = {}) {
   return createNodeTestPlan({
+    ...(requestedConfig ? { requestedConfig } : {}),
     includeProofTests: runProofTier,
     includeReleaseOnlyPluginShards: false,
     includeReleaseOnlyToolingShards:
@@ -1024,12 +1030,20 @@ if (runCheckPlan && proposedCheckScope?.types) {
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );
     const sourceOnlyFallback = compilerPaths.every((file) => file.startsWith("src/"));
+    const testPlannerInputs = new Set([
+      "scripts/lib/ci-node-test-capacity.mts",
+      "scripts/lib/ci-node-test-groups-codec.mts",
+      "scripts/lib/ci-node-test-inventory.mts",
+      "scripts/lib/ci-node-test-plan.mts",
+    ]);
     preserveFullChecks = !changedPaths.every((file) => {
       const facts = getChangedPathFacts(file);
       return (
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
+          (extensionLintMode === "affected" &&
+            (testPlannerInputs.has(file) || (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
@@ -1366,7 +1380,10 @@ const nodeWorkerE2eShards =
 const rawNodeTestShards = runNodeFull
   ? changedNodeTestShards
     ? changedNodeTestShards
-    : [...createFullNodeTestPlan(nodeWorkerE2eShards.length), ...nodeWorkerE2eShards]
+    : [
+        ...createFullNodeTestPlan({ workerShardCount: nodeWorkerE2eShards.length }),
+        ...nodeWorkerE2eShards,
+      ]
   : [];
 if (
   ciQualification &&
@@ -1427,6 +1444,7 @@ if (
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
 const plannedUiRealGatewayShards =
+  runUiRealGateway &&
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
   typeof uiTestPlan.createUiRealGatewayTestShards === "function"
@@ -1697,6 +1715,7 @@ const nodeTestShards = targetNodeTestShards
         shard,
         [
           "test/e2e/qa-lab/runtime/agent-sandboxed-exec-behavior.e2e.test.ts",
+          "test/e2e/qa-lab/runtime/managed-workspace-conflict-recovery.e2e.test.ts",
           "test/e2e/qa-lab/runtime/openclaw-sandbox-workspace-isolation.e2e.test.ts",
         ],
         (plan) => plan.configs?.includes("test/vitest/vitest.e2e.config.ts") ?? false,
@@ -1795,6 +1814,34 @@ if (
   }
 }
 const nodeTestNonDistShards = nodeTestShards.filter((shard) => !shard.requires_dist);
+const nodeTestNonDistMatrix = createMatrix(nodeTestNonDistShards);
+const workerSeedRunner = "blacksmith-8vcpu-ubuntu-2404";
+const workerSeedRows =
+  workflowEventName === "workflow_dispatch" &&
+  ciQualification &&
+  isCanonicalRepository &&
+  process.env.GITHUB_RUN_ATTEMPT === "1" &&
+  /^[0-9a-f]{40}$/u.test(checkoutRevision) &&
+  checkoutRevision === workflowRevision &&
+  !frozenTarget &&
+  !compatibilityTarget
+    ? nodeTestNonDistMatrix.include.filter(
+        (row) =>
+          (row.runner_label ?? row.runner) === workerSeedRunner &&
+          (row.worker_cache_preset ?? "full") === "full" &&
+          row.pretest_build_mode == null &&
+          (row.node_version == null || row.node_version === "24.x") &&
+          !["checks-node-compact-large-9", "checks-node-compact-large-5"].includes(
+            row.base_check_name ?? row.check_name,
+          ),
+      )
+    : [];
+const runNodeWorkerSeed = workerSeedRows.length >= 12;
+if (runNodeWorkerSeed) {
+  workerSeedRows.forEach((row) => {
+    row.shared_worker_seed = true;
+  });
+}
 if (compactPlanMode && nodeTestNonDistShards.length > nodeMatrixLimit) {
   throw new Error(
     `Canonical ${eventName} Node matrix has ${nodeTestNonDistShards.length} jobs, exceeding limit ${nodeMatrixLimit}`,
@@ -1963,6 +2010,21 @@ const manifest = {
   docs_only: docsOnly,
   docs_changed: docsChanged,
   run_node: runNode,
+  run_node_worker_seed: runNodeWorkerSeed,
+  node_shared_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => row.shared_worker_seed),
+  },
+  node_worker_seed_matrix: {
+    include: runNodeWorkerSeed
+      ? [
+          {
+            check_name: "prepare-shared-full-workers",
+            runner: workerSeedRunner,
+            runner_label: workerSeedRunner,
+          },
+        ]
+      : [],
+  },
   run_docker_seed_e2e: dockerSeedLanes.length > 0,
   docker_seed_lanes: dockerSeedLanes.join(" "),
   run_published_driver_update: publishedDriverUpdate,
@@ -2011,8 +2073,12 @@ const manifest = {
   channel_contracts_matrix: createContractMatrix(channelContractShards, "contracts-channels"),
   run_checks: runNodeFull,
   source_channel_test_env_json: JSON.stringify(sourceChannelTestEnv),
-  run_checks_node_core_nondist: nodeTestNonDistShards.length > 0,
-  checks_node_core_nondist_matrix: createMatrix(nodeTestNonDistShards),
+  run_checks_node_core_nondist: nodeTestNonDistMatrix.include.some(
+    (row) => !row.shared_worker_seed,
+  ),
+  checks_node_core_nondist_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => !row.shared_worker_seed),
+  },
   node_test_group_pools_json: JSON.stringify(nodeTestGroupPools),
   run_checks_node_core_dist: runNodeCoreDist,
   run_check: runCheck,

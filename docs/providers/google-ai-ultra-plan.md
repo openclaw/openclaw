@@ -92,7 +92,7 @@ Sign-in waits up to 10 minutes, which leaves time to upgrade your plan at Google
 
 <a id="staying-signed-in" />
 
-If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, OpenClaw asks you to sign in again: the row shows **Sign-in expired** with a **Sign in again** button.
+If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. After the date passes, the account badge can show **Sign-in expired**. Use **Sign in again** in the account row to renew your sign-in.
 
 Every sign-in shows Google's consent screen, so signing in again before that date starts a new grant: Google sets a new end date, currently seven days after that sign-in. You don't need to remove OpenClaw from your Google Account first.
 

@@ -137,7 +137,8 @@
 .chat-sharing-mobile__mode:focus-visible,
 .chat-sharing-mobile__permission:focus-visible,
 .chat-sharing-mobile__copy:focus-visible,
-.chat-sharing-mobile__search-toggle:focus-visible {
+.chat-sharing-mobile__search-toggle:focus-visible,
+.chat-sharing-mobile__search input:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
@@ -280,11 +281,6 @@
   font: 400 16px/20px var(--font-body);
 }
 
-.chat-sharing-mobile__search input:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
 .chat-sharing-mobile__person {
   position: relative;
   display: grid;
@@ -300,6 +296,15 @@
   display: flex;
   width: 28px;
   height: 28px;
+}
+
+.chat-sharing-mobile__tool-grants {
+  grid-column: 2 / -1;
+  padding-bottom: 8px;
+}
+
+.chat-sharing-mobile__tool-grants .chat-session-tool-grants {
+  margin: 0;
 }
 
 .chat-sharing-mobile__person-name {

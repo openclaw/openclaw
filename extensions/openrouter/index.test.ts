@@ -18,10 +18,21 @@ it("declares the provider transport so decision rows survive openai-completions 
   expect(decisionsFast?.inference?.decision).toBeDefined();
 });
 
-const { loadedCapabilities, loadCapabilities } = vi.hoisted(() => ({
+const { loadedCapabilities, loadCapabilities, generatedFallback } = vi.hoisted(() => ({
   loadedCapabilities: vi.fn(),
   loadCapabilities: vi.fn(async () => {}),
+  generatedFallback: vi.fn<() => "xhigh" | undefined>(),
 }));
+
+vi.mock("./model-profiles/deepseek-v4.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/deepseek-v4.generated.js")>();
+  return {
+    ...actual,
+    get OPENROUTER_DEEPSEEK_V4_DEFAULT_THINKING_LEVEL() {
+      return generatedFallback() ?? actual.OPENROUTER_DEEPSEEK_V4_DEFAULT_THINKING_LEVEL;
+    },
+  };
+});
 
 vi.mock("openclaw/plugin-sdk/provider-stream-family", async (importOriginal) => {
   const actual =
@@ -39,7 +50,7 @@ import {
   buildOpenrouterProvider,
   isOpenRouterProxyReasoningUnsupportedModel,
 } from "./provider-catalog.js";
-import { resolveThinkingProfile } from "./provider-policy-api.js";
+import { resolveModelProfileClasses, resolveThinkingProfile } from "./provider-policy-api.js";
 const API = "https://openrouter.ai/api/v1";
 const DEEPSEEK = "deepseek/deepseek-v4-pro";
 
@@ -200,6 +211,7 @@ describe("openrouter provider hooks", () => {
 
   let provider: Awaited<ReturnType<typeof registerSingleProviderPlugin>>;
   beforeEach(async () => {
+    generatedFallback.mockReset();
     loadedCapabilities.mockReset();
     loadCapabilities.mockClear();
     provider = await registerSingleProviderPlugin(openrouterPlugin);
@@ -456,6 +468,63 @@ describe("openrouter provider hooks", () => {
     expect(resolveThinkingProfile({ provider: "openrouter", modelId: "openai/gpt-5.4" })).toBe(
       undefined,
     );
+  });
+
+  it("shares V4 family classification without erasing or duplicating classes", () => {
+    const context = {
+      provider: "openrouter",
+      modelId: "openrouter/deepseek/deepseek-v4.1-flash-1017:nitro",
+      runtime: "embedded",
+      task: "chat" as const,
+      classes: ["caller-class"],
+    };
+    const classes = ["caller-class", "openclaw:openrouter-deepseek-v4"];
+    expect(resolveModelProfileClasses(context)).toEqual(classes);
+    expect(provider.resolveModelProfileClasses?.(context)).toEqual(classes);
+    expect(resolveModelProfileClasses({ ...context, classes })).toEqual(classes);
+    const overlap = {
+      ...context,
+      modelId: "deepseek/deepseek-v4-flash:gpt-5",
+      classes: ["openclaw:gpt-5-prompt"],
+    };
+    expect(resolveModelProfileClasses(overlap)).toBeUndefined();
+    expect(provider.resolveModelProfileClasses?.(overlap)).toBeUndefined();
+    expect(
+      resolveModelProfileClasses({ ...context, modelId: "deepseek/deepseek-v4-flash-vision-exp" }),
+    ).toBeUndefined();
+  });
+
+  it("leaves refreshed catalog effort and mandatory reasoning ahead of the fallback", () => {
+    const context = {
+      provider: "openrouter",
+      modelId: DEEPSEEK,
+      api: "openai-completions",
+      baseUrl: API,
+      agentRuntime: "openclaw",
+      modelProfileDefaultThinkingLevel: "xhigh" as const,
+    };
+    expect(resolveThinkingProfile(context)).toMatchObject({ requestedDefaultLevel: "xhigh" });
+    expect(provider.resolveThinkingProfile?.(context)).toMatchObject({
+      requestedDefaultLevel: "xhigh",
+    });
+    loadedCapabilities.mockReturnValue({
+      compat: { supportedReasoningEfforts: ["medium", "high"] },
+      thinkingLevelMap: { off: null },
+    });
+    expect(
+      provider.resolveThinkingProfile?.({
+        ...context,
+        catalogReasoningEfforts: true,
+        compat: { supportedReasoningEfforts: ["high"] },
+      }),
+    ).toEqual({ levels: [{ id: "medium" }, { id: "high" }], defaultLevel: "medium" });
+    expect(
+      provider.resolveThinkingProfile?.({
+        ...context,
+        compat: { supportsReasoningEffort: false },
+        thinkingLevelMap: { off: null },
+      }),
+    ).toEqual({ levels: [{ id: "low", label: "always on" }] });
   });
 
   it("canonicalizes stale OpenRouter /v1 config and runtime metadata", async () => {
@@ -797,6 +866,23 @@ describe("openrouter provider hooks", () => {
         ]);
       },
     );
+
+    it("uses the generated V4 fallback only for omitted standalone effort", async () => {
+      generatedFallback.mockReturnValue("xhigh");
+      const raw = standalone(deepSeekModel());
+      await raw.send({ messages: [] });
+      await raw.send({ messages: [] }, { reasoning: "off" });
+      const selected = standalone(deepSeekModel(), "high");
+      await selected.send({ messages: [] });
+      const listed = standalone(deepSeekModel({ supportedReasoningEfforts: ["high"] }));
+      await listed.send({ messages: [] });
+      expect(raw.requests.map((request) => request.reasoning)).toEqual([
+        { effort: "xhigh" },
+        { effort: "none" },
+      ]);
+      expect(selected.requests[0]?.reasoning).toEqual({ effort: "high" });
+      expect(listed.requests[0]?.reasoning).toEqual({ effort: "high" });
+    });
 
     it("preserves default-on DeepSeek replay when effort is omitted", async () => {
       const payload = await captureProviderPayload(

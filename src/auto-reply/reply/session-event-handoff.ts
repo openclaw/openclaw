@@ -6,6 +6,7 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -16,6 +17,7 @@ import {
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
+import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
@@ -441,6 +443,24 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      if (
+        options.scheduledAutomation &&
+        status === "failed" &&
+        (errorReason === "auth" || errorReason === "auth_permanent") &&
+        terminalOutcome.stopReason !== "auth-revoked" &&
+        readmission.failure === undefined &&
+        operation?.result?.kind === "failed"
+      ) {
+        const failover = findErrorProperty(operation.result.cause, (candidate) =>
+          isFailoverError(candidate) ? candidate : undefined,
+        );
+        if (failover) {
+          automationResult = {
+            ...automationResult,
+            terminalAuthRecovery: resolveCronAuthRecovery(failover),
+          };
+        }
+      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,

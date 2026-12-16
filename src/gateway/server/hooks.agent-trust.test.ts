@@ -325,6 +325,32 @@ describe("dispatchAgentHook trust handling", () => {
     expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "123456"])(
+    "refuses a disabled delivery channel before account lookup (to: %s)",
+    async (to) => {
+      loadConfigMock.mockReturnValue({
+        ...mainRosterConfig(),
+        channels: { telegram: { enabled: false } },
+      });
+      const result = await dispatchAgentHook({
+        ...buildAgentPayload("Disabled channel"),
+        deliver: true,
+        channel: "telegram",
+        to,
+        delivery: { mode: "announce", channel: "telegram", to },
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        statusCode: 400,
+        error:
+          "Channel telegram is disabled. Choose an enabled channel or ask the operator to enable this one.",
+      });
+      expect(resolveOutboundChannelPluginMock).not.toHaveBeenCalled();
+      expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("binds omitted delivery accounts to the channel default", async () => {
     runCronIsolatedAgentTurnMock.mockResolvedValueOnce({
       status: "ok",
@@ -355,7 +381,19 @@ describe("dispatchAgentHook trust handling", () => {
     );
   });
 
-  it("revalidates an explicit delivery account against queued-run config", async () => {
+  it.each([
+    {
+      change: "account removal",
+      telegram: {},
+      error: 'Unknown account "removed" for channel telegram.',
+    },
+    {
+      change: "channel disablement",
+      telegram: { enabled: false, accounts: { removed: {} } },
+      error:
+        "Channel telegram is disabled. Choose an enabled channel or ask the operator to enable this one.",
+    },
+  ] as const)("checks queued hook delivery after $change", async ({ telegram, error }) => {
     let currentConfig: OpenClawConfig = {
       ...mainRosterConfig(),
       channels: { telegram: { accounts: { removed: {} } } },
@@ -393,7 +431,7 @@ describe("dispatchAgentHook trust handling", () => {
 
       currentConfig = {
         ...mainRosterConfig(),
-        channels: { telegram: { accounts: {} } },
+        channels: { telegram },
       };
       firstGate.resolve();
       const result = await queued;
@@ -402,7 +440,7 @@ describe("dispatchAgentHook trust handling", () => {
       expect(result).toMatchObject({
         ok: false,
         statusCode: 400,
-        error: 'Unknown account "removed" for channel telegram.',
+        error,
         runId: expect.any(String),
       });
     } finally {

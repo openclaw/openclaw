@@ -483,6 +483,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   }
 
   function syncSupport(runtimeConfig: ApplicationContext["runtimeConfig"]) {
+    if (activeTab(props.admittedRoute.read()) !== "settings") {
+      return;
+    }
     const pluginId = resolveConfiguredDreaming(currentConfigObject(runtimeConfig.state)).pluginId;
     let currentSupport = supportState.value;
     if (pluginId !== pageSupportPluginId) {
@@ -549,7 +552,10 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     const unsubscribe = [
       application.gateway.subscribe(() => syncGateway(application.gateway.snapshot)),
       runtime.subscribe(() => syncSupport(application.runtimeConfig)),
-      props.admittedRoute.subscribe(publishSettings),
+      props.admittedRoute.subscribe(() => {
+        syncSupport(application.runtimeConfig);
+        publishSettings();
+      }),
     ];
     syncGateway(gateway.read().snapshot);
     return () => {

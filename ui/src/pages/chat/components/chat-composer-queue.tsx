@@ -43,6 +43,7 @@ type ChatQueueProps = {
   onQueueResume?: () => void;
   onQueueClear?: () => void;
   queuedEdit?: ChatComposerProps["queuedEdit"];
+  sendShortcut?: ChatComposerProps["sendShortcut"];
   onQueueRemove: (id: string) => void;
   onQueueCopy?: (id: string) => void;
 };
@@ -565,7 +566,9 @@ function ChatQueueItem(rowProps: {
             }
             queueMentionInputs.delete(textarea);
           }}
-          onKeyDown={(event) => handleQueueEditKeydown(event, edit())}
+          onKeyDown={(event) =>
+            handleQueueEditKeydown(event, edit(), rowProps.controls.sendShortcut)
+          }
           onCompositionEnd={recordCompositionEnd}
           onKeyUp={clearCompositionEnd}
           onBlur={clearCompositionEnd}
