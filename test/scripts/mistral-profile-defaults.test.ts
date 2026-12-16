@@ -1,15 +1,23 @@
 import { it } from "vitest";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
-it("keeps Medium's default in published metadata and the installed cold catalog", async () => {
+it.each([
+  ["mistral-medium-3-5", "medium-3-5"],
+  ["mistral-small-latest", "small-4"],
+  ["mistral-small-2603", "small-4"],
+])("keeps %s in published metadata and the installed cold catalog", async (modelId, profile) => {
   await expectPublishedProfileDefaults({
     pluginDir: "mistral",
     provider: "mistral",
     providerCatalogEntry: null,
-    installedProfiles: { "mistral-medium-3-5": "openclaw/mistral-medium-3-5" },
+    installedProfiles: {
+      "mistral-medium-3-5": "openclaw/mistral-medium-3-5",
+      "mistral-small-latest": "openclaw/mistral-small-4",
+      "mistral-small-2603": "openclaw/mistral-small-4",
+    },
     alternate: "high",
-    profileFile: "model-profiles/medium-3-5.yml",
-    modelId: "mistral-medium-3-5",
+    profileFile: `model-profiles/${profile}.yml`,
+    modelId,
     expectedDefaults: {
       "codestral-latest": undefined,
       "devstral-medium-latest": undefined,

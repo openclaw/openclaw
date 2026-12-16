@@ -313,6 +313,15 @@ const profileSources = /** @type {const} */ ([
     { provider: "mistral", model: "mistral-medium-3-5", scope: "catalog" },
   ],
   [
+    "MISTRAL_SMALL_4",
+    "extensions/mistral/model-profiles/small-4.yml",
+    {
+      provider: "mistral",
+      model: ["mistral-small-latest", "mistral-small-2603"],
+      scope: "catalog",
+    },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
@@ -511,6 +520,11 @@ const profileSources = /** @type {const} */ ([
     "DEEPSEEK_V4_PRO",
     "extensions/deepseek/model-profiles/v4-pro.yml",
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ],
+  [
+    "TENCENT_TOKENHUB_HY4",
+    "extensions/tencent/model-profiles/tokenhub-hy4.yml",
+    { provider: "tencent-tokenhub", model: ["hy4", "hy4-flash"], scope: "catalog" },
   ],
   [
     "DEEPSEEK_FLASH",

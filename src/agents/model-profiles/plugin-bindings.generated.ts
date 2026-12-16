@@ -22,6 +22,7 @@ import { META_MUSE_WONDER_1_0_MODEL_PROFILE } from "./meta-muse-wonder-1-0.gener
 import { MINIMAX_M3_MODEL_PROFILE } from "./minimax-m3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated.js";
+import { MISTRAL_SMALL_4_MODEL_PROFILE } from "./mistral-small-4.generated.js";
 import { MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE } from "./moonshot-kimi-k3-1-pro.generated.js";
 import { MOONSHOT_KIMI_K3_MODEL_PROFILE } from "./moonshot-kimi-k3.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
@@ -39,6 +40,7 @@ import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-token-plan-q
 import { QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-3-8-max.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_THINKING_ONLY_MODEL_PROFILE } from "./qwen-token-plan-thinking-only.generated.js";
+import { TENCENT_TOKENHUB_HY4_MODEL_PROFILE } from "./tencent-tokenhub-hy4.generated.js";
 import { VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE } from "./vercel-claude-opus-4-6.generated.js";
 import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
 import { XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE } from "./xiaomi-mimo-2-6-flash.generated.js";
@@ -71,6 +73,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE, { classId: "openclaw:baseten-deepseek-v4-1-flash" }],
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
   [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
+  [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-latest" }],
+  [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-2603" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
   [ZAI_GLM_54_MODEL_PROFILE, { canonicalModelId: "glm-5.4" }],
   [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
@@ -103,5 +107,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
     { canonicalModelId: "deepseek-v4-flash-vision-exp" },
   ],
   [DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
+  [TENCENT_TOKENHUB_HY4_MODEL_PROFILE, { canonicalModelId: "hy4" }],
+  [TENCENT_TOKENHUB_HY4_MODEL_PROFILE, { canonicalModelId: "hy4-flash" }],
   [DEEPSEEK_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-flash" }],
 ] as const;
