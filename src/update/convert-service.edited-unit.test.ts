@@ -13,6 +13,7 @@ it.each([
   ["converted", ""],
   ["stage-failed", "previous definition was restored: Error: failed after staging"],
   ["not-inspected", "daemon reload is pending"],
+  ["path-escaped", "ExecStart could not be changed in place"],
 ] as const)("changes only ExecStart in an edited systemd unit (%s)", async (outcome, refusal) => {
   const f = await fixture("linux");
   const runningRoot = path.join(f.env.HOME!, "lib/node_modules/openclaw");
@@ -32,7 +33,9 @@ it.each([
       "ExecStart=",
       "# mine\nIOAccounting=yes\nEnvironment=A=1 \\\n# why B\nB=2\nRestartStpes=5\nEnvironmentFile=/etc/my.env\nExecStart=\nExecStart=",
     );
-  const original = edited.replaceAll("\n", "\r\n");
+  const original = edited
+    .replace("dist/index.js", outcome === "path-escaped" ? "dist/\\index.js" : "dist/index.js")
+    .replaceAll("\n", "\r\n");
   await fs.writeFile(f.sourcePath, original);
   if (outcome === "not-inspected") {
     f.command.reloadPending = true;
