@@ -31,8 +31,8 @@ const routes = ["xiaomi", "xiaomi-token-plan"].flatMap((provider) => [
   { provider, ...mimo25Pro, sibling: mimo25 },
   { provider, ...pro, sibling: flash },
   { provider, ...flash, sibling: pro },
-  ...(provider === "xiaomi" ? [{ provider, ...ultraSpeed, sibling: pro }] : []),
 ]);
+routes.push({ provider: "xiaomi", ...ultraSpeed, sibling: pro });
 
 it.each(routes)("binds $provider/$modelId and inherits base tools", (scenario) => {
   const { provider, modelId, profileId, sibling } = scenario;
