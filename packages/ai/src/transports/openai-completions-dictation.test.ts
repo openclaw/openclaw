@@ -1,5 +1,8 @@
+import { createAssistantMessageEventStream } from "@openclaw/llm-core/event-stream";
 import { describe, expect, it, vi } from "vitest";
+import { createApiRegistry } from "../api-registry.js";
 import { streamSimpleOpenAICompletions } from "../providers/openai-completions.js";
+import { createLlmRuntime } from "../stream.js";
 import type { SimpleStreamOptions } from "../types.js";
 import { modelDictationRecording, bindModelInputMessage } from "./dictation.js";
 import {
@@ -25,6 +28,26 @@ function fixture(onPayload?: SimpleStreamOptions["onPayload"]) {
   modelDictationRecording.set(options, recording);
   return { context, options, recording };
 }
+
+it("rejects a recorded turn before dispatch when an adapter switches to Messages", () => {
+  const { context, options, recording } = fixture();
+  const registry = createApiRegistry();
+  const dispatch = vi.fn(() => createAssistantMessageEventStream());
+  registry.registerApiProvider({
+    api: "anthropic-messages",
+    stream: dispatch,
+    streamSimple: dispatch,
+  });
+  const runtime = createLlmRuntime(registry);
+  const model = {
+    ...makeCompletionsModel({ baseUrl: "http://localhost", ...audioCatalog }),
+    api: "anthropic-messages" as const,
+    compat: undefined,
+  };
+  expect(() => runtime.streamSimple(model, context, { ...options })).toThrow("Send again as text");
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(recording.take).not.toHaveBeenCalled();
+});
 
 describe.each([
   ["managed", createOpenAICompletionsTransportStreamFn()],

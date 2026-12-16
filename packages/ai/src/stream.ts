@@ -22,6 +22,7 @@ import {
   type AiTransportHost,
 } from "./host.js";
 import { cleanupSessionResources as cleanupRegisteredSessionResources } from "./session-resources.js";
+import { modelDictationRecording, supportsDictationAudio } from "./transports/dictation.js";
 
 function retainUnscopedStreamLifetime(
   stream: AssistantMessageEventStreamContract,
@@ -168,7 +169,11 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
       ? retainUnscopedStreamLifetime(started, runWithStreamHost)
       : bound;
   };
-  function resolveApiProvider(api: Api) {
+  function resolveApiProvider(model: Model, options?: object) {
+    if (modelDictationRecording.get(options) && !supportsDictationAudio(model)) {
+      throw new Error("This model cannot receive dictation audio. Send again as text.");
+    }
+    const { api } = model;
     const provider = registry.getApiProvider(api);
     if (!provider) {
       throw new Error(`No API provider registered for api: ${api}`);
@@ -182,7 +187,7 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
     options?: ProviderStreamOptions,
   ): AssistantMessageEventStreamContract {
     return startStream(() =>
-      resolveApiProvider(model.api).stream(model, context, options as StreamOptions),
+      resolveApiProvider(model, options).stream(model, context, options as StreamOptions),
     );
   }
 
@@ -199,7 +204,9 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
     context: Context,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStreamContract {
-    return startStream(() => resolveApiProvider(model.api).streamSimple(model, context, options));
+    return startStream(() =>
+      resolveApiProvider(model, options).streamSimple(model, context, options),
+    );
   }
 
   async function completeSimple<TApi extends Api>(

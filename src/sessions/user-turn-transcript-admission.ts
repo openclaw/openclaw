@@ -32,6 +32,7 @@ export type UserTurnPromptReactionSource = Readonly<{
 }>;
 
 type AdmissionOwner = {
+  confirmDictationAudioDelivery: (key: string, assertCurrent: () => void) => Promise<void>;
   markInputAccepted: () => void;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (

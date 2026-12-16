@@ -549,14 +549,6 @@ export function createUserTurnTranscriptRecorder(
       return message;
     },
     recordAudioApiKeyFailures: audioKeyFailures.record,
-    confirmDictationAudioDelivery: async (key, assertCurrent) => {
-      if (!blocked && admissionReceipt) {
-        await confirmPersistedDictationAudioDelivery(admissionReceipt, key, assertCurrent).then(
-          (confirmed) => confirmed && refreshAdmission(confirmed.admission, confirmed.message),
-          handlePersistenceError,
-        );
-      }
-    },
     resolveMessage: async () =>
       recorder.getPersistedMessage?.() ?? (await resolveMessageForPersistence()),
     assertOriginalInputCommit: params.assertOriginalInputCommit
@@ -749,6 +741,14 @@ export function createUserTurnTranscriptRecorder(
     deferredAdmission = admission;
   });
   const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
+    confirmDictationAudioDelivery: async (key, assertCurrent) => {
+      if (!blocked && admissionReceipt) {
+        await confirmPersistedDictationAudioDelivery(admissionReceipt, key, assertCurrent).then(
+          (confirmed) => confirmed && refreshAdmission(confirmed.admission, confirmed.message),
+          handlePersistenceError,
+        );
+      }
+    },
     markInputAccepted: () => {
       inputAlreadyAccepted = true;
     },

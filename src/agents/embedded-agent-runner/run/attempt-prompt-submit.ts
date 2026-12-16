@@ -9,6 +9,7 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -285,7 +286,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
               const answer = await result();
               const key = completedDictationKey;
               completedDictationKey = undefined;
-              const confirm = userTurnRecorder?.confirmDictationAudioDelivery;
+              const confirm =
+                key &&
+                userTurnRecorder &&
+                getUserTurnTranscriptAdmissionOwner(userTurnRecorder)
+                  ?.confirmDictationAudioDelivery;
               if (
                 key &&
                 confirm &&

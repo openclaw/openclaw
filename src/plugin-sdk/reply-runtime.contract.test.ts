@@ -108,6 +108,9 @@ it("exports the channel-dropped queued count for a Stop command", () => {
 });
 it("keeps internal event authority out of the public reply option types", () => {
   expectTypeOf<Options>().not.toHaveProperty("takeDictationAudio");
+  expectTypeOf<Present<Options["userTurnTranscriptRecorder"]>>().not.toHaveProperty(
+    "confirmDictationAudioDelivery",
+  );
   expectTypeOf<MsgContext>().not.toHaveProperty("RecordedInputProvenance");
   expectTypeOf<FinalizedMsgContext>().not.toHaveProperty("RecordedInputProvenance");
   type DispatchOptions = NonNullable<Parameters<typeof dispatchInboundMessage>[0]["replyOptions"]>;
