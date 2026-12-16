@@ -3,6 +3,7 @@ import path from "node:path";
 import type { ModelCatalogModel } from "@openclaw/model-catalog-core/model-catalog-types";
 import { assert, expect, it } from "vitest";
 import { generateModelProfileModules } from "../../scripts/generate-model-profile-base.mjs";
+import { PLUGIN_MODEL_PROFILE_BINDINGS } from "../../src/agents/model-profiles/plugin-bindings.generated.js";
 import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../../src/plugins/provider-manifest-defaults.generated.js";
 import type { ProfileDefaultSource } from "../../src/plugins/provider-manifest-defaults.types.js";
@@ -45,6 +46,36 @@ it("reproduces every checked-in profile and defaults module byte for byte", asyn
     expect(matches, source.profileId).toMatchObject([
       { compat: { defaultThinkingLevel: source.defaultThinkingLevel } },
     ]);
+  }
+});
+
+it("binds each catalog default to its exact host profile and model", () => {
+  for (const { profileId, model, provider } of PROVIDER_MANIFEST_MODEL_DEFAULTS) {
+    const matches = PLUGIN_MODEL_PROFILE_BINDINGS.filter(
+      ([profile, selector]) =>
+        "canonicalModelId" in selector &&
+        selector.canonicalModelId === model &&
+        profile.appliesTo?.providers?.includes(provider),
+    );
+    expect(matches.map(([{ metadata }]) => `${metadata.namespace}/${metadata.name}`)).toEqual([
+      profileId,
+    ]);
+  }
+});
+
+it("shares one profile across exact Muse selectors and excludes audio tables", () => {
+  const bindings = PLUGIN_MODEL_PROFILE_BINDINGS.filter(
+    ([profile]) => profile.metadata.name === "meta-muse-spark-standard",
+  );
+  expect(new Set(bindings.map(([profile]) => profile)).size).toBe(1);
+  expect(bindings.map(([, selector]) => selector)).toEqual([
+    { canonicalModelId: "muse-spark-1.3-contributor" },
+    { canonicalModelId: "muse-spark-1.2" },
+    { canonicalModelId: "muse-spark-1.2-contributor" },
+    { canonicalModelId: "muse-spark-1.1" },
+  ]);
+  for (const [profile] of PLUGIN_MODEL_PROFILE_BINDINGS) {
+    expect(profile.appliesTo?.tasks).toEqual(["chat"]);
   }
 });
 
