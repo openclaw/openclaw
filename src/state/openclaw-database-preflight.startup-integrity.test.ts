@@ -27,6 +27,7 @@ import * as integrity from "../infra/sqlite-integrity.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { updateRunLedgerSchema } from "../infra/update-run-write.js";
 import { readAgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
+import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import {
   supportedVersions,
