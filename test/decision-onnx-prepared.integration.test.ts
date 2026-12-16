@@ -130,11 +130,11 @@ it("runs the registered native ONNX worker and joins cancellation before replace
     const batch = { state: { type: "text" as const, text: "world" }, questions };
     // Check refusal before the first successful call. Reuse of a warm worker would
     // otherwise hide an unwanted dispatch from the process count.
-    const target = { provider: "onnx", modelId };
+    const profileModel = { provider: "onnx", modelId };
     const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
     const rejectUnsupported = async () => {
       for (const reasoning of ["on", "off"] as const) {
-        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning }, target));
+        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning }, profileModel));
         const pending = runtime.evaluateV2(batch, harness.decisionOptions());
         await expect(pending).rejects.toThrow(
           `does not support model profile fixture/decision reasoning "${reasoning}"`,
@@ -225,7 +225,7 @@ it("runs the registered native ONNX worker and joins cancellation before replace
     await rejectUnsupported();
     expect(classifications()).toHaveLength(0);
     expect(usage).toHaveLength(3);
-    resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "auto" }, target));
+    resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "auto" }, profileModel));
     expect(await runtime.evaluateV2(batch, harness.decisionOptions())).toEqual(first);
     expect(resolve.mock.results.at(-1)?.value).toMatchObject({
       behavior: { reasoning: "auto" },
@@ -233,7 +233,7 @@ it("runs the registered native ONNX worker and joins cancellation before replace
         "/behavior/decision/reasoning": { profileId: "fixture/defaults", inherited: true },
       },
     });
-    resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "on" }, target));
+    resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "on" }, profileModel));
     const explicit = await runtime.evaluateV2(
       batch,
       harness.decisionOptions({ reasoning: "auto" }),
