@@ -8,6 +8,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import {
   buildMinimalGatewayHelloOkPayload,
   closeMinimalGatewayServer,
@@ -224,6 +225,46 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       },
     );
   });
+
+  it.for([false, true])(
+    "stops following a Gateway-owned update when the CLI is interrupted (json=%s)",
+    async (json, { signal }) => {
+      await withWireGateway({}, async (peer) => {
+        peer.output.status = "running";
+        peer.output.phase = "validating";
+        const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+        const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        process.exitCode = undefined;
+        const polls = () => peer.requests.filter((method) => method === "update.runs.get").length;
+        const update = peer.update({ json });
+        try {
+          await waitForFast(() => expect(polls()).toBeGreaterThan(0));
+          const drained = waitForSignalExitBarriers("SIGINT");
+          const stopped = await Promise.race([
+            update.then(() => true),
+            sleep(1_000).then(() => false),
+          ]);
+          expect(stopped).toBe(true);
+          await withinTest(drained, signal);
+          const seen = polls();
+          await sleep(100);
+          expect(polls()).toBe(seen);
+          expect(process.exitCode).toBeUndefined();
+          if (json) {
+            expect(peer.json).toEqual([peer.output]);
+          } else {
+            expect(peer.json).toEqual([]);
+            const lines = [...log.mock.calls, ...error.mock.calls].map(([line]) => String(line));
+            expect(lines.join("\n")).toContain(`Update ${peer.runId} keeps running in the Gateway`);
+            expect(lines.join("\n")).not.toContain("did not finish in time");
+          }
+        } finally {
+          peer.output.status = "succeeded";
+          await update.catch(() => undefined);
+        }
+      });
+    },
+  );
 
   it("does not start a local update when the dispatched Gateway request loses its connection", async () => {
     await withWireGateway(

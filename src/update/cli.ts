@@ -5,6 +5,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
+import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
@@ -35,6 +36,7 @@ import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -74,12 +76,18 @@ function requireUpdateBudget(deadline: ReleaseUpdateDeadline): number {
 async function callGatewayBeforeDeadline<T>(
   deadline: ReleaseUpdateDeadline,
   request: Omit<CallGatewayOptions, "signal">,
+  interrupt?: AbortSignal,
 ): Promise<T> {
   const remaining = requireUpdateBudget(deadline);
   const controller = new AbortController();
   const cancelDeadline = scheduleAbsoluteDeadline(deadline.at, () =>
     controller.abort(deadline.expired),
   );
+  const abortOnInterrupt = () => controller.abort(interrupt?.reason);
+  interrupt?.addEventListener("abort", abortOnInterrupt, { once: true });
+  if (interrupt?.aborted) {
+    abortOnInterrupt();
+  }
   try {
     return await callGateway<T>({
       ...request,
@@ -92,10 +100,11 @@ async function callGatewayBeforeDeadline<T>(
     });
   } catch (error) {
     if (controller.signal.aborted && isAbortError(error)) {
-      throw deadline.expired;
+      throw interrupt?.aborted ? error : deadline.expired;
     }
     throw error;
   } finally {
+    interrupt?.removeEventListener("abort", abortOnInterrupt);
     cancelDeadline();
   }
 }
@@ -298,6 +307,27 @@ export async function tryRunSystemServicePackageUpdate(
 }
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
+  const interrupt = new AbortController();
+  const finished = createDeferredCore();
+  const releaseExitGate = registerSignalExitGate(finished.promise, () => interrupt.abort());
+  try {
+    await runReleaseUpdate(opts, interrupt.signal);
+  } finally {
+    releaseExitGate();
+    finished.resolve();
+  }
+}
+
+class UpdateFollowInterrupted extends Error {
+  constructor(
+    readonly runId: string,
+    readonly record: UpdateRunRecord | undefined,
+  ) {
+    super(`Stopped following update ${runId}`);
+  }
+}
+
+async function runReleaseUpdate(opts: ReleaseUpdateOptions, interrupt: AbortSignal): Promise<void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
@@ -398,7 +428,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   try {
     let restartConnection: RestartConnection | null | undefined;
     const result = request
-      ? await followRun(request.runId, request.connection, opts.json, deadline)
+      ? await followRun(request.runId, request.connection, opts.json, deadline, interrupt)
       : await updateWithoutGateway(opts, deadline, installStatus, async () => {
           if (opts.restart) {
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
@@ -420,7 +450,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
+        record =
+          (await followRun(record.runId, connection, opts.json, deadline, interrupt)) ?? record;
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -438,10 +469,20 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       const retry = await requestGatewayUpdate(target, opts, deadline, record);
       if (retry) {
         request = retry;
-        record = await followRun(retry.runId, retry.connection, opts.json, deadline);
+        record = await followRun(retry.runId, retry.connection, opts.json, deadline, interrupt);
       }
     }
   } catch (error) {
+    if (error instanceof UpdateFollowInterrupted) {
+      if (opts.json) {
+        defaultRuntime.writeJson(error.record ?? { status: "unknown", runId: error.runId });
+      } else {
+        defaultRuntime.log(
+          `Update ${error.runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`,
+        );
+      }
+      return;
+    }
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
   }
@@ -652,21 +693,32 @@ async function followRun(
   connection: RestartConnection,
   json: boolean,
   deadline: ReleaseUpdateDeadline,
+  interrupt: AbortSignal,
 ): Promise<UpdateRunRecord | undefined> {
   let lastLine = "";
   let record: UpdateRunRecord | undefined;
   while (remainingUpdateBudget(deadline) > 0) {
+    if (interrupt.aborted) {
+      throw new UpdateFollowInterrupted(runId, record);
+    }
     try {
       record =
         (
-          await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
-            ...connection,
-            method: "update.runs.get",
-            params: { runId },
-            timeoutMs: 10_000,
-          })
+          await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(
+            deadline,
+            {
+              ...connection,
+              method: "update.runs.get",
+              params: { runId },
+              timeoutMs: 10_000,
+            },
+            interrupt,
+          )
         ).run ?? undefined;
     } catch (error) {
+      if (interrupt.aborted) {
+        throw new UpdateFollowInterrupted(runId, record);
+      }
       if (error === deadline.expired) {
         break;
       }
@@ -699,7 +751,18 @@ async function followRun(
         return record;
       }
     }
-    await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)));
+    try {
+      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
+        signal: interrupt,
+      });
+    } catch (error) {
+      if (!interrupt.aborted) {
+        throw error;
+      }
+    }
+  }
+  if (interrupt.aborted) {
+    throw new UpdateFollowInterrupted(runId, record);
   }
   return record;
 }

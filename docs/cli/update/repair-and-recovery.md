@@ -332,6 +332,11 @@ wait. The updater then recovers and reports the interruption before it exits. An
 update that has not finished activating rolls back and restarts the previous
 Gateway; a Gateway that already came up on the new version stays running.
 
+When a running Gateway owns the update, Ctrl-C or `SIGTERM` stops only the CLI's
+progress display, which exits with the signal's status and says the update keeps
+running. The Gateway finishes preparing and restarts into the new release; use
+`openclaw update status` to see the result.
+
 If the updater itself is killed, `openclaw update repair` restarts the Gateway the
 update stopped. It may first report that state is undergoing offline maintenance
 while a surviving Doctor process finishes; retry when that process exits. Run
