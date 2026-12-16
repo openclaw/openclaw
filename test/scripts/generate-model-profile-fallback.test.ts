@@ -255,6 +255,7 @@ it.each([
   ["minimax", "m3", "max"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
+  ["zai", "glm-binary", "high"],
   ["zai", "glm-5-2", "medium"],
   ["zai", "glm-5-3", "medium"],
   ["meta", "muse-wonder-1.0", "adaptive"],
@@ -280,6 +281,7 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
 });
 
 it.each([
+  { slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
   { slug: "glm-5-2", ids: ["glm-5.2"] },
   { slug: "glm-5-3", ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"] },
 ])(
