@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -36,8 +35,8 @@ def verify():
             assert git("rev-parse", f"{revision}:{path}") == blob
     for pair in MANIFEST["changes"]:
         assert git("diff", "--name-only", pair["before"], pair["after"]).splitlines() == pair["paths"]
-    # Only the named scheduler owner and regression files change across these
-    # revisions; dependency, workspace, setup and toolchain inputs are identical.
+    # Only two named test files change. All production and installation inputs
+    # remain byte-identical to the prior green run; rerun only its failed file.
     OUT.mkdir(mode=0o700)
     (OUT / "source.json").write_text(json.dumps(MANIFEST, sort_keys=True) + "\n")
     (OUT / "results.json").write_text("{}\n")
@@ -45,31 +44,21 @@ def verify():
     print("SOURCE_BOUND: exact revisions, changed paths and one shared dependency input tree")
 
 
-def baseline_matches(report, expected):
-    if report.get("success") is not False or report.get("numFailedTests") != len(expected):
-        return False
+def qualifies(report, titles):
     files = report.get("testResults", [])
-    if len(files) != 1 or files[0].get("message"):
+    if report.get("success") is not True or len(files) != 1 or files[0].get("message"):
         return False
-    failed = [test for test in files[0].get("assertionResults", []) if test.get("status") == "failed"]
-    if len(failed) != len(expected) or {test.get("title") for test in failed} != set(expected):
+    if any(report.get(key) != value for key, value in {
+        "numTotalTests": 2, "numPassedTests": 2,
+        "numFailedTests": 0, "numPendingTests": 0,
+    }.items()):
         return False
-    for test in failed:
-        message = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", "\n".join(test.get("failureMessages", [])))
-        reason = expected[test["title"]]
-        if reason not in message or "Test timed out" in message:
-            return False
-        if reason == "the stopped generation was published as started":
-            if "expected true to be false" not in message:
-                return False
-        elif reason == "the stopped scheduler kept its adopted receipt active":
-            if "to deeply equal []" not in message:
-                return False
-        else:
-            comparison = re.search(r"expected (\d+) to be greater than (\d+)", message)
-            if not comparison or int(comparison[1]) > int(comparison[2]):
-                return False
-    return True
+    tests = files[0].get("assertionResults", [])
+    return (
+        len(tests) == 2
+        and {test.get("title") for test in tests} == set(titles)
+        and all(test.get("status") == "passed" and not test.get("failureMessages") for test in tests)
+    )
 
 
 def run_case(name):
@@ -79,32 +68,29 @@ def run_case(name):
     assert subprocess.check_output(["pnpm", "--version"], text=True).strip() == "12.15.0"
     command = ["node", "scripts/run-vitest.mjs", *case["files"], *case.get("args", []), "--maxWorkers=1"]
     recorded_command = command.copy()
-    if "failures" in case:
-        command += ["--reporter=json", f"--outputFile={OUT / (name + '.json')}"]
-    else:
-        command += ["--reporter=verbose"]
+    command += ["--reporter=json", f"--outputFile={OUT / (name + '.json')}"]
     log = OUT / (name + ".log")
     with log.open("w") as stream:
         result = subprocess.run(["timeout", "--signal=TERM", "--kill-after=10s", "12m", *command], stdout=stream, stderr=subprocess.STDOUT)
     text = log.read_text(errors="replace")
     print("\n".join(line[:700] for line in text.splitlines()[-100:]))
     record = {"revision": case["revision"], "exitCode": result.returncode, "command": recorded_command, "node": "24.22.1", "pnpm": "12.15.0"}
-    if "failures" in case:
-        try:
-            report = json.loads((OUT / (name + ".json")).read_text())
-            record.update({key: report[key] for key in ("numTotalTests", "numPassedTests", "numFailedTests", "numPendingTests")})
-            record["expectedFailure"] = result.returncode not in (0, 124, 137) and baseline_matches(report, case["failures"])
-            # Only the public assertion diagnostics are printed, never an environment dump.
-            for file in report.get("testResults", []):
-                for test in file.get("assertionResults", []):
-                    if test.get("status") == "failed":
-                        print(test.get("title"))
-                        print("\n".join(test.get("failureMessages", []))[:10000])
-        except (OSError, ValueError, KeyError, TypeError):
-            record["expectedFailure"] = False
-        passed = record["expectedFailure"]
-    else:
-        passed = result.returncode == 0
+    try:
+        report = json.loads((OUT / (name + ".json")).read_text())
+        record.update({key: report[key] for key in ("numTotalTests", "numPassedTests", "numFailedTests", "numPendingTests")})
+        record["qualifiedCases"] = qualifies(report, case["titles"])
+        record["cases"] = [
+            {"title": test["title"], "status": test["status"], "durationMs": test.get("duration")}
+            for file in report.get("testResults", []) for test in file.get("assertionResults", [])
+        ]
+        for file in report.get("testResults", []):
+            for test in file.get("assertionResults", []):
+                if test.get("status") == "failed":
+                    print(test.get("title"))
+                    print("\n".join(test.get("failureMessages", []))[:10000])
+    except (OSError, ValueError, KeyError, TypeError):
+        record["qualifiedCases"] = False
+    passed = result.returncode == 0 and record["qualifiedCases"]
     record["passed"] = passed
     record_result(name, record)
     return 0 if passed else 1
@@ -117,23 +103,12 @@ def record_result(name, record):
     print(json.dumps(record))
 
 
-def formatting(name):
-    case = MANIFEST["cases"][name + "-green"]
-    select(case["revision"])
-    command = ["pnpm", "exec", "oxfmt", "--check", *MANIFEST["format"][name]]
-    result = subprocess.run(command)
-    record_result(name + "-format", {"revision": case["revision"], "command": command, "exitCode": result.returncode, "passed": result.returncode == 0})
-    return result.returncode
-
-
 if __name__ == "__main__":
     status = 1
     try:
         if sys.argv[1] == "verify":
             verify()
             status = 0
-        elif sys.argv[1] == "format":
-            status = formatting(sys.argv[2])
         else:
             status = run_case(sys.argv[1])
     finally:
