@@ -8,7 +8,10 @@ import {
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { isNixMode } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
-import { isDisplayOnlyConfigChange } from "../config/runtime-config-snapshot-match.js";
+import {
+  isDisplayOnlyConfigChange,
+  projectDisplayConfigChange,
+} from "../config/runtime-config-snapshot-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
@@ -503,11 +506,8 @@ export async function finishGatewayStartup(params: {
             baseSnapshot?.valid &&
             isDisplayOnlyConfigChange(baseSnapshot.sourceConfig, sourceConfig)
           ) {
-            runtimeConfig = {
-              ...baseSnapshot.runtimeConfig,
-              ui: sourceConfig.ui,
-              meta: sourceConfig.meta,
-            };
+            runtimeConfig = { ...baseSnapshot.runtimeConfig };
+            projectDisplayConfigChange(runtimeConfig, baseSnapshot.sourceConfig, sourceConfig);
             copyConfigResolutionFacts(baseSnapshot.runtimeConfig, runtimeConfig);
           }
           const candidate = await prepareReloadCandidate({

@@ -27,6 +27,7 @@ import type {
   RuntimeAuthProfileStore,
 } from "../agents/auth-profiles/types.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
+import { projectDisplayConfigChange } from "../config/runtime-config-snapshot-match.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -966,16 +967,7 @@ export function prepareSecretsRuntimeDisplaySnapshot(
   }
   const snapshot = getActiveSecretsRuntimeSnapshotState()!;
   snapshot.sourceConfig = cloneConfigWithResolutionFacts(params.config);
-  if (params.config.ui === undefined) {
-    delete snapshot.config.ui;
-  } else {
-    snapshot.config.ui = snapshot.sourceConfig.ui;
-  }
-  if (params.config.meta === undefined) {
-    delete snapshot.config.meta;
-  } else {
-    snapshot.config.meta = snapshot.sourceConfig.meta;
-  }
+  projectDisplayConfigChange(snapshot.config, activeSnapshot.sourceConfig, snapshot.sourceConfig);
   return snapshot;
 }
 

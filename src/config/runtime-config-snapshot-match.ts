@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { getConfigResolutionFacts, serializeConfigResolutionFacts } from "./resolution-facts.js";
+import { projectSetupConfigChanges } from "./source-value-projection.js";
 import type { OpenClawConfig } from "./types.js";
 
 export function stableConfigStringify(value: unknown): string {
@@ -53,8 +54,9 @@ export function isDisplayOnlyConfigChange(
   sourceConfig: OpenClawConfig,
   config: OpenClawConfig,
 ): boolean {
+  const sameEntries = isDeepStrictEqual(sourceConfig.agents?.entries, config.agents?.entries);
   if (
-    isDeepStrictEqual(sourceConfig.ui, config.ui) ||
+    (sameEntries && isDeepStrictEqual(sourceConfig.ui, config.ui)) ||
     !isDeepStrictEqual(
       serializeConfigResolutionFacts(sourceConfig),
       serializeConfigResolutionFacts(config),
@@ -64,7 +66,43 @@ export function isDisplayOnlyConfigChange(
   }
   const runtimeInputs = ({ ui: _ui, meta, ...rest }: OpenClawConfig) => {
     const { lastTouchedVersion: _lastTouchedVersion, ...runtimeMeta } = meta ?? {};
+    const entries = rest.agents?.entries;
+    if (!sameEntries && entries) {
+      rest.agents = {
+        ...rest.agents,
+        entries: Object.fromEntries(
+          Object.entries(entries).map(([id, { name: _name, identity: _identity, ...entry }]) => [
+            id,
+            entry,
+          ]),
+        ),
+      };
+    }
     return { ...rest, meta: runtimeMeta };
   };
   return isDeepStrictEqual(runtimeInputs(sourceConfig), runtimeInputs(config));
+}
+
+export function projectDisplayConfigChange(
+  runtime: OpenClawConfig,
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): void {
+  if (!isDeepStrictEqual(before.agents?.entries, after.agents?.entries)) {
+    runtime.agents = projectSetupConfigChanges(
+      { agents: runtime.agents },
+      { agents: before.agents },
+      { agents: after.agents },
+    ).agents;
+  }
+  if (after.ui === undefined) {
+    delete runtime.ui;
+  } else {
+    runtime.ui = after.ui;
+  }
+  if (after.meta === undefined) {
+    delete runtime.meta;
+  } else {
+    runtime.meta = after.meta;
+  }
 }

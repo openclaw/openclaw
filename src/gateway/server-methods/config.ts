@@ -42,7 +42,7 @@ import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
 } from "../../secrets/runtime.js";
-import { diffGatewayConfigPaths } from "../config-diff.js";
+import { agentIdFromDisplayPath, diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
 import {
   listConfigReloadRefinementPrefixes,
@@ -709,7 +709,19 @@ export const configHandlers: GatewayRequestHandlers = {
     }
     const writeConfig = validatedSubmission.validationCandidate;
     const validatedConfig = validatedSubmission.config;
-    if (restoredChangedPaths.every(isHashlessPatchLwwPath)) {
+    if (
+      restoredChangedPaths.every((path) => {
+        if (isHashlessPatchLwwPath(path)) {
+          return true;
+        }
+        const id = agentIdFromDisplayPath(path);
+        return (
+          id !== undefined &&
+          Object.hasOwn(sourceConfig.agents?.entries ?? {}, id) &&
+          Object.hasOwn(validatedConfig.agents?.entries ?? {}, id)
+        );
+      })
+    ) {
       copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
     }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({

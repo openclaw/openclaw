@@ -3,6 +3,12 @@ import * as talk from "../config/talk.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
 
+export function agentIdFromDisplayPath(path: string): string | undefined {
+  return /^agents\.entries\.([^.]+)\.(?:name|identity(?:\.(?:name|theme|emoji|avatar))?)$/.exec(
+    path,
+  )?.[1];
+}
+
 function collectConfigDiffPaths(
   prev: unknown,
   next: unknown,
