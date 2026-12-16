@@ -442,22 +442,7 @@ it("admits a saved legacy unit only on the matching profile's discovered user se
   await expect(admit(current, current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
   environment.OPENCLAW_SYSTEMD_UNIT = current;
   await expect(admit(legacy, legacy)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT in the service file");
-  expect(() =>
-    servicePlan.assertGatewayServiceManagementAllowedForUpdate(
-      { ...callerOverrides, OPENCLAW_SYSTEMD_UNIT: legacy },
-      {
-        command: { programArguments, environment },
-        systemdInstallation: {
-          kind: "user",
-          user: {
-            scope: "user",
-            unitName: current,
-            unitPath: resolveSystemdUnitPath({ HOME: home, ...environment }),
-          },
-        },
-      },
-    ),
-  ).toThrow("Unset OPENCLAW_SYSTEMD_UNIT in your shell");
+  await expect(admit(current, legacy)).rejects.toThrow("Unset OPENCLAW_SYSTEMD_UNIT in your shell");
   environment.OPENCLAW_SYSTEMD_UNIT = "openclaw-other.service";
   await expect(admit(environment.OPENCLAW_SYSTEMD_UNIT)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
 });

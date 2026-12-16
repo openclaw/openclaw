@@ -510,102 +510,31 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 
 ### Recover an older Linux user service
 
-If an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`, reinstall the service as its owner.
-**This briefly stops the Gateway.** Save the printed path. The backup covers only the service file.
+Use these steps as the service owner only if an older updater rejects a matching
+`OPENCLAW_SYSTEMD_UNIT`. Replace `work` with your profile. **The Gateway will be offline during reinstall.**
 
-Use this for one enabled user service with `gateway --port` in its startup command, the usual
-[configuration directory](/cli/gateway/service#manage-the-gateway-service) and no custom settings or drop-ins.
-Replace `work` with your profile. If a system service also manages it, ask the administrator which to keep.
-
-```bash
-(
-  set -eu
-  unset OPENCLAW_SYSTEMD_UNIT
-  profile=work
-  case "$profile" in default|gateway|gateway-*|node|node-*) exit 1 ;; esac
-  unit="openclaw-$profile.service"
-  current="openclaw-gateway-$profile.service"
-  installed=$(systemctl --system list-unit-files --type=service --no-legend --full)
-  loaded=$(systemctl --system list-units --all --type=service --no-legend --full --plain)
-  while read -r name _; do
-    case "$name" in
-      "$unit"|"$current"|"${unit%.service}@"*|"${current%.service}@"*)
-        echo "System service $name found. Leave the user service in place."
-        exit 1 ;;
-    esac
-  done <<< "$installed"$'\n'"$loaded"
-  test "$(systemctl --user is-enabled "$unit")" = enabled
-  dropins=$(systemctl --user show -p DropInPaths --value "$unit")
-  test -z "$dropins"
-  file=$(systemctl --user show --property=FragmentPath --value "$unit")
-  test "$file" = "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
-  [[ -f "$file" && ! -L "$file" ]]
-  [[ ! -e "${file%/*}/$current" && ! -L "${file%/*}/$current" ]]
-  grep -Fxq 'Environment=OPENCLAW_SERVICE_KIND=gateway' "$file"
-  grep -Fxq "Environment=OPENCLAW_PROFILE=$profile" "$file"
-  grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$unit" "$file"
-  test "$(systemctl --user show --property=LoadState --value "$current")" = not-found
-  test "$(systemctl --user show --property=ActiveState --value "$current")" = inactive
-  start=$(systemctl --user show --property=ExecStart --value "$unit")
-  [[ $start =~ " gateway --port "([1-9][0-9]{0,4})([[:space:]]|$) ]]
-  port=${BASH_REMATCH[1]}
-  (( port <= 65535 ))
-  backup=$(mktemp -d "$HOME/openclaw-unit-backup.XXXXXXXX")
-  printf 'Moving %s to %s\n' "$file" "$backup"
-  systemctl --user disable --now "$unit"
-  mv -- "$file" "$backup/"
-  systemctl --user daemon-reload
-  openclaw --profile "$profile" gateway install --port "$port"
-  OPENCLAW_GATEWAY_PORT="$port" openclaw --profile "$profile" update
-  openclaw --profile "$profile" gateway status --require-rpc
-)
-```
-
-If no path appears, check the profile, service file and startup port. If the service stopped
-but the unchanged original is still in place, confirm the backup is empty and no replacement
-exists. Run `systemctl --user enable --now openclaw-work.service` with your service name
-and check `openclaw --profile work gateway status --require-rpc`.
+1. **Check the service.** Run `unset OPENCLAW_SYSTEMD_UNIT` and
+   `systemctl --user cat openclaw-work.service`. Continue only for one enabled,
+   unmodified user service in the [usual directory](/cli/gateway/service#manage-the-gateway-service)
+   with no drop-ins. Confirm the saved profile and unit name. Stop if you also find
+   `openclaw-gateway-work.service` or a system service under either name, including instances.
+2. **Save the port and back up.** Read `--port` from the startup command before stopping.
+   Set `port=19789` with your actual port. If you cannot confirm it, stop.
+   Back up your state and save a copy of the unit file outside systemd’s search path.
+3. **Reinstall.** Run `systemctl --user disable --now openclaw-work.service`.
+   Move the original file out of the unit directory, run `systemctl --user daemon-reload`,
+   then `openclaw --profile work gateway install --port "$port"`.
+4. **Verify and update.** Check that only `openclaw-gateway-work.service` is installed
+   and `openclaw --profile work gateway status --require-rpc` succeeds on the original port.
+   Run `OPENCLAW_GATEWAY_PORT="$port" openclaw --profile work update` and repeat the status check.
 
 #### Restore the service after a failed reinstall
 
-Use the printed backup path and the same profile **only before the update starts**.
-Even a disabled replacement takes priority. Move it only if this attempt created it
-and it’s unchanged. If a system service took over or you’re unsure, leave both files alone.
-
-```bash
-(
-  set -eu
-  unset OPENCLAW_SYSTEMD_UNIT
-  profile=work
-  backup="$HOME/openclaw-unit-backup.XXXXXXXX"
-  dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-  unit="openclaw-$profile.service"
-  current="openclaw-gateway-$profile.service"
-  [[ -f "$backup/$unit" && ! -L "$backup/$unit" ]]
-  [[ ! -e "$dir/$unit" && ! -L "$dir/$unit" ]]
-  test ! -L "$dir/$current"
-  systemctl --user daemon-reload
-  if test -e "$dir/$current"; then
-    test -f "$dir/$current"
-    test "$dir/$current" -nt "$backup"
-    test "$(systemctl --user show --property=FragmentPath --value "$current")" = "$dir/$current"
-    grep -Fxq 'Environment=OPENCLAW_SERVICE_KIND=gateway' "$dir/$current"
-    grep -Fxq "Environment=OPENCLAW_PROFILE=$profile" "$dir/$current"
-    grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$current" "$dir/$current"
-    systemctl --user disable --now "$current"
-    mv -n -- "$dir/$current" "$backup/"
-    systemctl --user daemon-reload
-  fi
-  test "$(systemctl --user show --property=LoadState --value "$current")" = not-found
-  test "$(systemctl --user show --property=ActiveState --value "$current")" = inactive
-  cp -p -- "$backup/$unit" "$dir/$unit"
-  systemctl --user daemon-reload
-  systemctl --user enable --now "$unit"
-)
-```
-
-Once the Gateway starts, run `openclaw --profile work gateway status --require-rpc`
-with your profile and `OPENCLAW_SYSTEMD_UNIT` unset.
+**Only before the update starts**, disable and stop any replacement created by this attempt.
+Even a disabled replacement takes priority. Move its file aside only if it is unchanged
+and you know it belongs to this attempt. If another service took over or you are unsure, stop.
+Restore the saved original to its old path, run `systemctl --user daemon-reload`, then
+`systemctl --user enable --now openclaw-work.service`. Repeat the status and port checks.
 
 ### Unattended repair on your own inference
 
