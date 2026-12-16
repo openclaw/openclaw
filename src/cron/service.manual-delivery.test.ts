@@ -42,7 +42,7 @@ it.each([
     newWindow,
     reloadLegacyState,
     replacementStart?: string,
-    paused: boolean = false,
+    paused?: boolean,
   ) =>
     withOpenClawTestState(
       { layout: "state-only", prefix: "openclaw-cron-manual-delivery-" },
