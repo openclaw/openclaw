@@ -665,6 +665,23 @@ describe("exec approvals CLI", () => {
       expectedError:
         "Invalid exec approvals JSON (agents entry #1.mcpTools[0].addedAt: expected a non-negative number).",
     },
+    {
+      label: "misspelled nested allowlist rule field",
+      payload: {
+        agents: {
+          main: { allowlist: [{ pattern: "/usr/bin/echo", argPatern: "=args:abc" }] },
+        },
+      },
+      expectedError:
+        "Invalid exec approvals JSON (agents entry #1.allowlist[0]: contains unsupported fields).",
+    },
+    {
+      label: "misspelled nested agent policy field",
+      payload: {
+        agents: { main: { secuity: "deny" } },
+      },
+      expectedError: "Invalid exec approvals JSON (agents entry #1: contains unsupported fields).",
+    },
   ])(
     "rejects $label in approvals set before saving or touching existing policy",
     async ({ payload, expectedError }) => {

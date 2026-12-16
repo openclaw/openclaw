@@ -113,11 +113,12 @@ const authoredExecAllowlistEntrySchema = z
   .transform((value): ExecAllowlistEntry =>
     typeof value === "string" ? { pattern: value } : value,
   );
-const authoredExecApprovalsSchema = createExecApprovalsSchema(
-  authoredExecAllowlistEntrySchema,
-  false,
-  authoredExecApprovalPolicySchema,
-).fileSchema;
+const { agentSchema: authoredExecAgentSchema, fileSchema: authoredExecApprovalsSchema } =
+  createExecApprovalsSchema(
+    authoredExecAllowlistEntrySchema,
+    false,
+    authoredExecApprovalPolicySchema,
+  );
 const legacyExecApprovalsSchema = createExecApprovalsSchema(
   legacyExecAllowlistEntrySchema,
   true,
@@ -319,12 +320,77 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
 const authoredTopLevelKeys = new Set(Object.keys(authoredExecApprovalsSchema.shape));
 const authoredSocketKeys = new Set(Object.keys(persistedExecApprovalsSocketSchema.shape));
 const authoredPolicyKeys = new Set(Object.keys(authoredExecApprovalPolicySchema.shape));
+const authoredAgentKeys = new Set(Object.keys(authoredExecAgentSchema.shape));
+const authoredAllowlistEntryKeys = new Set(Object.keys(authoredExecAllowlistObjectSchema.shape));
+const authoredMcpToolKeys = new Set(Object.keys(persistedExecMcpToolSchema.shape));
 
 function hasUnsupportedKey(
   record: Record<string, unknown>,
   knownKeys: ReadonlySet<string>,
 ): boolean {
   return Object.keys(record).some((key) => !knownKeys.has(key));
+}
+
+function damerauLevenshteinWithin(left: string, right: string, maxDistance: number): boolean {
+  if (Math.abs(left.length - right.length) > maxDistance) {
+    return false;
+  }
+  const rows = left.length + 1;
+  const cols = right.length + 1;
+  const dp = new Int32Array(rows * cols);
+  for (let i = 0; i < rows; i += 1) {
+    dp[i * cols] = i;
+  }
+  for (let j = 0; j < cols; j += 1) {
+    dp[j] = j;
+  }
+  for (let i = 1; i < rows; i += 1) {
+    let rowMin = maxDistance + 1;
+    for (let j = 1; j < cols; j += 1) {
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+      let cell = Math.min(
+        (dp[(i - 1) * cols + j] ?? 0) + 1,
+        (dp[i * cols + j - 1] ?? 0) + 1,
+        (dp[(i - 1) * cols + j - 1] ?? 0) + cost,
+      );
+      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
+        cell = Math.min(cell, (dp[(i - 2) * cols + j - 2] ?? 0) + 1);
+      }
+      dp[i * cols + j] = cell;
+      if (cell < rowMin) {
+        rowMin = cell;
+      }
+    }
+    if (rowMin > maxDistance) {
+      return false;
+    }
+  }
+  return (dp[left.length * cols + right.length] ?? maxDistance + 1) <= maxDistance;
+}
+
+function hasMisspelledKnownKey(
+  record: Record<string, unknown>,
+  knownKeys: ReadonlySet<string>,
+): boolean {
+  for (const key of Object.keys(record)) {
+    if (knownKeys.has(key)) {
+      continue;
+    }
+    const lowerKey = key.toLowerCase();
+    for (const known of knownKeys) {
+      const lowerKnown = known.toLowerCase();
+      if (lowerKey === lowerKnown) {
+        return true;
+      }
+      if (known.length >= 4 && key.length >= 3) {
+        const maxDistance = known.length >= 6 ? 2 : 1;
+        if (damerauLevenshteinWithin(lowerKey, lowerKnown, maxDistance)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function findUnsupportedAuthoredKeyLocation(candidate: ExecApprovalsFile): string | undefined {
@@ -342,6 +408,31 @@ function findUnsupportedAuthoredKeyLocation(candidate: ExecApprovalsFile): strin
     hasUnsupportedKey(candidate.defaults as Record<string, unknown>, authoredPolicyKeys)
   ) {
     return "defaults";
+  }
+  if (isRecord(candidate.agents)) {
+    for (const [index, [, agentValue]] of Object.entries(candidate.agents).entries()) {
+      if (!isRecord(agentValue)) {
+        continue;
+      }
+      const agentLocation = `agents entry #${index + 1}`;
+      if (hasMisspelledKnownKey(agentValue, authoredAgentKeys)) {
+        return agentLocation;
+      }
+      if (Array.isArray(agentValue.allowlist)) {
+        for (const [ruleIndex, rule] of agentValue.allowlist.entries()) {
+          if (isRecord(rule) && hasMisspelledKnownKey(rule, authoredAllowlistEntryKeys)) {
+            return `${agentLocation}.allowlist[${ruleIndex}]`;
+          }
+        }
+      }
+      if (Array.isArray(agentValue.mcpTools)) {
+        for (const [grantIndex, grant] of agentValue.mcpTools.entries()) {
+          if (isRecord(grant) && hasMisspelledKnownKey(grant, authoredMcpToolKeys)) {
+            return `${agentLocation}.mcpTools[${grantIndex}]`;
+          }
+        }
+      }
+    }
   }
   return undefined;
 }
