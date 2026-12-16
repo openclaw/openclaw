@@ -39,7 +39,6 @@ import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
-  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_GLM52_CLOUD_MODEL_ID,
@@ -705,12 +704,24 @@ export default definePluginEntry({
         }),
       },
       ...providerHooks,
+      // Models Ollama Cloud serves beyond the bundled defaults resolve before discovery has run.
+      prepareDynamicModel: async ({ provider, modelId, providerConfig }) => {
+        if (OLLAMA_CLOUD_DEFAULT_MODELS.some((model) => model.id === modelId)) {
+          return undefined;
+        }
+        const cloudProvider = buildStaticOllamaCloudProvider();
+        return await resolveRequestedDynamicOllamaModel({
+          provider,
+          modelId,
+          providerConfig: {
+            ...cloudProvider,
+            baseUrl: providerConfig?.baseUrl?.trim() || cloudProvider.baseUrl,
+          },
+        });
+      },
       resolveDynamicModel: ({ provider, modelId }) => {
         const cloudProvider = buildStaticOllamaCloudProvider();
-        const retired = OLLAMA_CLOUD_RETIRED_MODELS.find((entry) => entry.id === modelId);
-        const model =
-          cloudProvider.models?.find((entry) => entry.id === modelId) ??
-          (retired ? buildDefaultOllamaCloudModelDefinition(retired) : undefined);
+        const model = cloudProvider.models?.find((entry) => entry.id === modelId);
         return model
           ? toDynamicOllamaModel({ provider, providerConfig: cloudProvider, model })
           : undefined;

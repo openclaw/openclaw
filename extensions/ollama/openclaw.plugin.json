@@ -306,55 +306,25 @@
       {
         "provider": "ollama-cloud",
         "model": "minimax-m2.7",
-        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Use ollama-cloud/minimax-m3.",
+        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
         "when": { "baseUrlHosts": ["ollama.com"] }
       },
       {
         "provider": "ollama-cloud",
         "model": "minimax-m2.7:cloud",
-        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Use ollama-cloud/minimax-m3.",
-        "when": { "baseUrlHosts": ["ollama.com"] }
-      },
-      {
-        "provider": "ollama-cloud",
-        "model": "minimax-m2.7-cloud",
-        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Use ollama-cloud/minimax-m3.",
+        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
         "when": { "baseUrlHosts": ["ollama.com"] }
       },
       {
         "provider": "ollama-cloud",
         "model": "mistral-large-3:675b",
-        "reason": "Ollama retired Mistral Large 3 675B on 2026-11-09. Use ollama-cloud/minimax-m3.",
-        "when": { "baseUrlHosts": ["ollama.com"] }
-      },
-      {
-        "provider": "ollama-cloud",
-        "model": "mistral-large-3:675b:cloud",
-        "reason": "Ollama retired Mistral Large 3 675B on 2026-11-09. Use ollama-cloud/minimax-m3.",
-        "when": { "baseUrlHosts": ["ollama.com"] }
-      },
-      {
-        "provider": "ollama-cloud",
-        "model": "mistral-large-3:675b-cloud",
-        "reason": "Ollama retired Mistral Large 3 675B on 2026-11-09. Use ollama-cloud/minimax-m3.",
+        "reason": "Ollama retired Mistral Large 3 675B on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
         "when": { "baseUrlHosts": ["ollama.com"] }
       },
       {
         "provider": "ollama-cloud",
         "model": "nemotron-3-nano:30b",
-        "reason": "Ollama retired Nemotron 3 Nano 30B on 2026-11-09. Use ollama-cloud/minimax-m3.",
-        "when": { "baseUrlHosts": ["ollama.com"] }
-      },
-      {
-        "provider": "ollama-cloud",
-        "model": "nemotron-3-nano:30b:cloud",
-        "reason": "Ollama retired Nemotron 3 Nano 30B on 2026-11-09. Use ollama-cloud/minimax-m3.",
-        "when": { "baseUrlHosts": ["ollama.com"] }
-      },
-      {
-        "provider": "ollama-cloud",
-        "model": "nemotron-3-nano:30b-cloud",
-        "reason": "Ollama retired Nemotron 3 Nano 30B on 2026-11-09. Use ollama-cloud/minimax-m3.",
+        "reason": "Ollama retired Nemotron 3 Nano 30B on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
         "when": { "baseUrlHosts": ["ollama.com"] }
       }
     ]

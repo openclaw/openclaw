@@ -572,7 +572,6 @@ export async function resolveRecommendedStarterModel(params: {
   endpoint: string;
   apiKey: string;
   auditContext: string;
-  candidateModelIds?: readonly string[];
   fetchGuard?: LiveModelCatalogFetchGuard;
   signal?: AbortSignal;
 }): Promise<string | undefined> {
@@ -604,10 +603,6 @@ export async function resolveRecommendedStarterModel(params: {
     params.config,
     providerId,
   );
-  const modelId = recommended?.find(
-    (id) =>
-      served.includes(id) &&
-      (params.candidateModelIds === undefined || params.candidateModelIds.includes(id)),
-  );
+  const modelId = recommended?.find((id) => served.includes(id));
   return modelId ? `${providerId}/${modelId}` : undefined;
 }

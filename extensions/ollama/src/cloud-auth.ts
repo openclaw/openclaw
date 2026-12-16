@@ -6,21 +6,12 @@ import {
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
-  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_API_KEY,
-  isHostedOllamaCloud,
   isOllamaCloudOrigin,
 } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 
 const OLLAMA_CLOUD_DEFAULT_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`;
-const OLLAMA_CLOUD_COMPATIBLE_STARTER_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_RETIRED_MODELS[0].id}`;
-const OLLAMA_CLOUD_STARTER_MODEL_IDS = OLLAMA_CLOUD_DEFAULT_MODELS.map((model) => model.id);
-
-function routesAwayFromOllamaCloud(baseUrl: string | undefined): boolean {
-  const trimmed = baseUrl?.trim();
-  return trimmed !== undefined && trimmed.length > 0 && !isOllamaCloudOrigin(trimmed);
-}
 
 export function createOllamaCloudAuthMethod() {
   return createProviderApiKeyAuthMethod({
@@ -38,25 +29,21 @@ export function createOllamaCloudAuthMethod() {
           "ollama-local is only for local Ollama hosts."
         : undefined,
     defaultModel: OLLAMA_CLOUD_DEFAULT_MODEL_REF,
+    // Pick the first model OpenClaw's hosted catalog recommends that this key can use, so a
+    // retirement needs a catalog update rather than a release.
     resolveDefaultModel: async ({ apiKey, config, signal }) => {
-      const provider = findNormalizedProviderValue(
-        config.models?.providers,
-        OLLAMA_CLOUD_PROVIDER_ID,
+      const baseUrl = readProviderBaseUrl(
+        findNormalizedProviderValue(config.models?.providers, OLLAMA_CLOUD_PROVIDER_ID),
       );
-      if (
-        routesAwayFromOllamaCloud(readProviderBaseUrl(provider)) ||
-        provider?.models?.some((model) => routesAwayFromOllamaCloud(model.baseUrl))
-      ) {
+      if (baseUrl && !isOllamaCloudOrigin(baseUrl)) {
+        // A custom endpoint's key never goes to ollama.com.
         const configuredModelId = readConfiguredProviderCatalogEntries({
           config,
           providerId: OLLAMA_CLOUD_PROVIDER_ID,
         })[0]?.id;
-        if (configuredModelId) {
-          return `${OLLAMA_CLOUD_PROVIDER_ID}/${configuredModelId}`;
-        }
-        return isHostedOllamaCloud(readProviderBaseUrl(provider))
-          ? OLLAMA_CLOUD_DEFAULT_MODEL_REF
-          : OLLAMA_CLOUD_COMPATIBLE_STARTER_MODEL_REF;
+        return configuredModelId
+          ? `${OLLAMA_CLOUD_PROVIDER_ID}/${configuredModelId}`
+          : OLLAMA_CLOUD_DEFAULT_MODEL_REF;
       }
       return (
         (await resolveRecommendedStarterModel({
@@ -65,7 +52,6 @@ export function createOllamaCloudAuthMethod() {
           endpoint: `${OLLAMA_CLOUD_BASE_URL}/v1/models`,
           apiKey,
           auditContext: "ollama-cloud-onboarding-model-discovery",
-          candidateModelIds: OLLAMA_CLOUD_STARTER_MODEL_IDS,
           ...(signal ? { signal } : {}),
         })) ?? OLLAMA_CLOUD_DEFAULT_MODEL_REF
       );
