@@ -565,6 +565,11 @@ the package with `openclaw plugins install npm:<package>` and update any explici
 stub repair, run `openclaw doctor --fix` on `2026.9.7` before upgrading. Current
 `openclaw.plugin.json` manifests and npm package installation remain supported.
 
+For Telegram, Doctor refuses a legacy `dm` object. For Matrix, it refuses
+`dm.policy: "trusted"`. This applies to both channel and account settings.
+Follow the intermediate upgrade that Doctor names. Other
+[Matrix DM policies](/channels/matrix#access-and-policy) still use nested `dm` settings.
+
 Discord `voice.tts.<provider>` blocks and guild-channel `allow` and `agentId`
 settings are also retired, including account overrides. Doctor preserves the
 original config and names the affected path. Install `2026.9.7`, run
@@ -1470,6 +1475,7 @@ against the current SQLite owners before the import can rename profiles.
     | `session.idleMinutes`                                                                            | `session.reset.idleMinutes`                                                  |
     | `messages.responsePrefix` with explicit channel blocks                                           | copied to configured channel/account `responsePrefix`; global fallback retained for implicit/custom channels |
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
+    | Discord, Google Chat and Slack `dm.policy` and `dm.allowFrom` | `dmPolicy` and `allowFrom` at the same channel or account scope. Doctor leaves conflicting values in place for review. |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |
     | TTS speaker fields `voice`/`voiceName`/`voiceId`                                                 | `speakerVoice`/`speakerVoiceId`                                              |
     | `channels.<id>.tts.<provider>` / `channels.<id>.accounts.<accountId>.tts.<provider>` (all channels except Discord)                                          | `...tts.providers.<provider>`                                                |
