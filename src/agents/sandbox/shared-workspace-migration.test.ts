@@ -1201,6 +1201,8 @@ it("preserves an expressly configured legacy custom bind", async () => {
 
 it.each([
   "exact",
+  "exact-trailing-workdir",
+  "exact-primary-override",
   "ancestor",
   "unverified",
   "secondary-unverified",
@@ -1238,13 +1240,15 @@ it.each([
       {
         Type: "bind",
         Source:
-          sourceKind === "exact" || sourceKind.startsWith("secondary-")
-            ? translated
-            : sourceKind === "ancestor"
-              ? path.posix.dirname(translated)
-              : "/daemon-alias",
+          sourceKind === "exact-primary-override"
+            ? "/custom-workspace"
+            : sourceKind.startsWith("exact") || sourceKind.startsWith("secondary-")
+              ? translated
+              : sourceKind === "ancestor"
+                ? path.posix.dirname(translated)
+                : "/daemon-alias",
         Destination: "/workspace",
-        RW: true,
+        RW: sourceKind !== "exact-primary-override",
       },
       { Type: "bind", Source: `${translated}/skills`, Destination: "/workspace/skills", RW: false },
       {
@@ -1254,6 +1258,11 @@ it.each([
         RW: false,
       },
     ];
+    if (sourceKind === "exact-trailing-workdir") {
+      config.agents!.defaults!.sandbox!.docker = { workdir: "/workspace/" };
+    } else if (sourceKind === "exact-primary-override") {
+      config.agents!.defaults!.sandbox!.docker = { binds: ["/custom-workspace:/workspace/:ro"] };
+    }
     if (sourceKind.startsWith("secondary-")) {
       let secondary = "/daemon-alias";
       if (sourceKind === "secondary-parent") {
@@ -1269,7 +1278,7 @@ it.each([
       }
       mounts.push({ Type: "bind", Source: secondary, Destination: "/secondary", RW: false });
     }
-    const retained = sourceKind === "exact" || sourceKind === "secondary-configured";
+    const retained = sourceKind.startsWith("exact") || sourceKind === "secondary-configured";
     expect((await prepare())?.workspaceDir).toBe(layout.workspaceDir);
     expect(legacyExists).toBe(retained);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(retained ? 0 : 1);

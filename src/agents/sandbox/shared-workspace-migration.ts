@@ -20,7 +20,7 @@ import {
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
-import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
+import { resolveDockerSourceNamespace, type InspectedSandboxMount } from "./docker-mount-source.js";
 import {
   getSandboxHostPathPolicyKey,
   resolveSandboxHostPathViaExistingAncestor,
@@ -44,6 +44,7 @@ import {
   retireLegacySharedWorkspaceRuntime,
 } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
+import { normalizeMountContainerPath } from "./workspace-mounts.js";
 
 export async function createManagedSandboxWorkspaceDirectory(params: {
   rootDir: string;
@@ -467,7 +468,7 @@ export async function assertLegacySharedWorkspaceRetired(
         return [
           {
             source: getSandboxHostPathPolicyKey(bind.host),
-            destination: path.posix.normalize(bind.container),
+            destination: normalizeMountContainerPath(bind.container),
             readOnly: bind.options.split(",").includes("ro"),
           },
         ];
@@ -493,7 +494,7 @@ export async function assertLegacySharedWorkspaceRetired(
           ) {
             intentionalSources.push({
               source: daemonSource(resolveSandboxHostPathViaExistingAncestor(configuredWorkspace)),
-              destination: path.posix.normalize(dockerConfig.workdir),
+              destination: normalizeMountContainerPath(dockerConfig.workdir),
               readOnly: false,
             });
           }
@@ -509,6 +510,13 @@ export async function assertLegacySharedWorkspaceRetired(
           readOnly: true,
         });
       }
+      const isIntentionalMount = (mount: InspectedSandboxMount) =>
+        intentionalSources.some(
+          (intentional) =>
+            intentional.source === runtimeSource(mount.source) &&
+            intentional.destination === normalizeMountContainerPath(mount.destination) &&
+            (!intentional.readOnly || !mount.writable),
+        );
       const ownsRequestedWorkspace =
         params.workspaceDir !== undefined &&
         layoutOwner?.entry.sessionKey === params.scopeKey &&
@@ -521,9 +529,9 @@ export async function assertLegacySharedWorkspaceRetired(
           state.mounts.some(
             (mount) =>
               mount.type === "bind" &&
-              runtimeSource(mount.source) === sources[0] &&
-              path.posix.normalize(mount.destination) ===
-                path.posix.normalize(dockerConfig?.workdir ?? params.cfg.docker.workdir),
+              (runtimeSource(mount.source) === sources[0] || isIntentionalMount(mount)) &&
+              normalizeMountContainerPath(mount.destination) ===
+                normalizeMountContainerPath(dockerConfig?.workdir ?? params.cfg.docker.workdir),
           ));
       if (
         !state.mounts.some((mount) => {
@@ -539,14 +547,7 @@ export async function assertLegacySharedWorkspaceRetired(
           ) {
             return false;
           }
-          if (
-            intentionalSources.some(
-              (intentional) =>
-                intentional.source === sourceKey &&
-                intentional.destination === path.posix.normalize(mount.destination) &&
-                (!intentional.readOnly || !mount.writable),
-            )
-          ) {
+          if (isIntentionalMount(mount)) {
             return false;
           }
           const comparisonSource = verifiedSource ?? sourceKey;
