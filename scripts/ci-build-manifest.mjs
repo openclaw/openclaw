@@ -510,8 +510,11 @@ const includeReleaseOnlyUiTests =
     compatibilityTarget ||
     changedPaths === null);
 const compactUiE2e = supportsUiE2eProjects && !includeReleaseOnlyUiTests;
+// Full main coverage needs ten Control UI shards to stay below the step deadline.
 let uiE2eJobCount = compactUiE2e
-  ? 10
+  ? mainValidation
+    ? 11
+    : 10
   : supportsUiE2eProjects
     ? 13
     : usesHostedRunnerProfile
@@ -648,12 +651,19 @@ process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = testRuntimeMode;
 const nodeSelectionMode = process.env.OPENCLAW_CI_NODE_SELECTION === "full" ? "full" : "aggressive";
 const nodeSelectionReasons = [];
 let selectedTestTargets;
+let nodeVolumeBaseline;
 const nodeVolumeContext =
   runtimePullRequest && changedPaths !== null
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
-        fullPlan: (requestedConfig) => createFullNodeTestPlan({ requestedConfig }),
+        fullPlan: (requestedConfig) => {
+          nodeVolumeBaseline ??=
+            typeof nodeTestPlan.createNodeTestVolumeBaseline === "function"
+              ? nodeTestPlan.createNodeTestVolumeBaseline(fullNodeTestPlanOptions())
+              : (config) => createFullNodeTestPlan({ requestedConfig: config });
+          return nodeVolumeBaseline(requestedConfig);
+        },
         environment: Object.freeze({ ...process.env }),
         eligibility: Object.freeze({
           changedPaths: Object.freeze([...changedPaths]),
@@ -944,8 +954,8 @@ const compactPlanMode = !isCanonicalRepository
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
-function createFullNodeTestPlan({ workerShardCount = 0, requestedConfig } = {}) {
-  return createNodeTestPlan({
+function fullNodeTestPlanOptions({ workerShardCount = 0, requestedConfig } = {}) {
+  return {
     ...(requestedConfig ? { requestedConfig } : {}),
     includeProofTests: runProofTier,
     includeReleaseOnlyPluginShards: false,
@@ -965,7 +975,10 @@ function createFullNodeTestPlan({ workerShardCount = 0, requestedConfig } = {}) 
         ? undefined
         : nodeMatrixLimit - workerShardCount,
     runnerBackend: nodeRunnerBackend,
-  });
+  };
+}
+function createFullNodeTestPlan(options = {}) {
+  return createNodeTestPlan(fullNodeTestPlanOptions(options));
 }
 let changedNodeTestShards = null;
 /** @type {string | undefined} */
@@ -1043,7 +1056,9 @@ if (runCheckPlan && proposedCheckScope?.types) {
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
           (extensionLintMode === "affected" &&
-            (testPlannerInputs.has(file) || (facts.isRootTestSource && isTestFileTarget(file)))) ||
+            (testPlannerInputs.has(file) ||
+              (file.endsWith(".json") && compilerPaths.includes(file)) ||
+              (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
@@ -1707,6 +1722,7 @@ const nodeTestShards = targetNodeTestShards
           "test/scripts/pr-baseline-signing.test.ts",
           "test/scripts/pr-baseline-successor.test.ts",
           "test/scripts/pr-correction-continuation.test.ts",
+          "test/scripts/pr-orphan-refs.test.ts",
         ],
         (plan) =>
           ["agentic-agents-support", "agentic-agents-core-runtime"].includes(
