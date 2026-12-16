@@ -94,6 +94,11 @@ describe("edit tool", () => {
   it.each([
     ["label = “hello” world\n", 'label = "hello" ', 'label = "hi" ', 'label = "hi" world\n'],
     ["alt_port = 8080\nport = 80\n", "port = 80 ", "port = 443", "alt_port = 8080\nport = 443\n"],
+    ["“Hello” \n“Hello”!\n", '"Hello" ', '"Hi" ', '"Hi" \n“Hello”!\n'],
+    ["foo\u00a0\nfoobar\n", "foo ", "bar", "bar\nfoobar\n"],
+    ["“Hello”   \n“Hello”!\n", '"Hello" ', '"Hi" ', '"Hi"   \n“Hello”!\n'],
+    ["“Hello” ", '"Hello" ', '"Hi" ', '"Hi" '],
+    ["foo\t\n", "foo ", "bar", "bar\t\n"],
   ])("respects fuzzy whitespace in %j", async (original, oldText, newText, expected) => {
     await expectEdit(original, [{ oldText, newText }], expected);
   });
