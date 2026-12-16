@@ -71,9 +71,8 @@ import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
 const chipUnreadQuery = {
   source: "agent-roster",
   rowMode: "sidebar",
-  archivedFilter: "all",
+  unreadAgentsOnly: true,
   excludeDock: true,
-  limit: 300,
   backgroundOnly: true,
 } satisfies SessionListScope;
 
@@ -101,10 +100,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   sessionResultsByAgent: Record<string, SessionsListResult> = {};
 
-  get chipUnreadRows(): readonly GatewaySessionRow[] | undefined {
+  get chipUnreadAgentIds(): readonly string[] | undefined {
     const { sessions } = this.context;
     return this.stopChipUnread && sessions.captureConnectionScope()
-      ? sessions.listSnapshot(chipUnreadQuery).result?.sessions
+      ? sessions.listSnapshot(chipUnreadQuery).result?.unreadAgentIds
       : undefined;
   }
 
@@ -299,10 +298,21 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.stopChipUnread = undefined;
       if (chipUnread) {
         const { sessions } = this.context;
-        this.stopChipUnread = sessions.subscribeList(
-          chipUnreadQuery,
-          this.requestSessionDataUpdate,
-        );
+        let previous = sessions.listSnapshot(chipUnreadQuery).result?.unreadAgentIds;
+        this.stopChipUnread = sessions.subscribeList(chipUnreadQuery, ({ result }) => {
+          const ids = result?.unreadAgentIds;
+          if (
+            ids === previous ||
+            (ids &&
+              previous &&
+              ids.length === previous.length &&
+              ids.every((id, i) => id === previous?.[i]))
+          ) {
+            return;
+          }
+          previous = ids;
+          this.requestSessionDataUpdate();
+        });
         void sessions.refreshList(chipUnreadQuery);
       }
     }

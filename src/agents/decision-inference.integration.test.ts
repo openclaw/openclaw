@@ -2,10 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { decisionBatchV1ToV2 } from "../decisions/compatibility.js";
+import type { PrepareDecisionState } from "../decisions/execution-types.js";
 import type { DecisionProviderContextV2 } from "../decisions/provider-context.js";
 import type { DecisionProviderV1 } from "../decisions/provider-types.js";
 import type { DecisionRuntimeV2 } from "../decisions/runtime-types.js";
@@ -13,6 +15,7 @@ import {
   evaluateDecision,
   evaluateDecisionV2,
   evaluateDecisionV2InRegistry,
+  evaluateDecisionV2Operation,
 } from "../decisions/runtime.js";
 import * as legacy from "../decisions/runtime.test-support.js";
 import type { DecisionBatchResultV2, DecisionBatchV2 } from "../decisions/types-v2.js";
@@ -920,6 +923,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
     entries: {
       main: { modelProfile: "openclaw/base" },
       sage: {},
+      automatic: { modelProfile: "auto" },
       router: { decisionModel: `clawrouter/${routerModel}`, modelProfile: "auto" },
     },
   };
@@ -979,6 +983,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       result: { answers: { q: { answer: null, probabilityTrue: 0.51 } } },
     };
     await expect(run("main")).resolves.toMatchObject(abstention);
+    await expect(run("automatic")).resolves.toMatchObject(abstention);
     const resolve = vi
       .spyOn(builtIn, "resolveBuiltInModelProfile")
       .mockImplementation(
@@ -997,12 +1002,14 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       content: "synthetic evidence",
       question: { id: "q", kind: "yesno", instructions: "q" },
     };
-    expect(requests).toStrictEqual([
+    const sageRequests = [
+      { url: sage, body },
       { url: sage, body },
       { url: sage, body: { ...body, reasoning: "on" } },
       { url: sage, body: { ...body, reasoning: "off" } },
       { url: sage, body: { ...body, reasoning: "auto" } },
-    ]);
+    ];
+    expect(requests).toStrictEqual(sageRequests);
 
     resolve.mockImplementation(
       decisionProfiles(
@@ -1023,7 +1030,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
         { profileId: "fixture/decision", reason: "fixture/decision:missing:wireModelId" },
       ],
     });
-    expect(requests.slice(4)).toStrictEqual([
+    expect(requests.slice(sageRequests.length)).toStrictEqual([
       { url: router + "/catalog", body: undefined },
       {
         url: router + "/native/openai/v1/decisions",
@@ -1035,6 +1042,130 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       },
     ]);
   });
+});
+
+function localSystemOneBody(model: string) {
+  return {
+    model,
+    state: "synthetic evidence",
+    questions: { q: { type: "noul", instructions: null } },
+  };
+}
+
+it.each(["hosted", "custom"])("binds TypeSafe Jev facts to the %s route", async (route) => {
+  const hosted = route === "hosted";
+  const baseUrl = hosted ? "https://api.typesafe.ai/v1" : "https://systemone.fixture.invalid/v1";
+  const root = roots.make("decision-typesafe-route-");
+  fs.mkdirSync(path.join(root, "bundled"));
+  const model = "jev-1.13.0";
+  const cfg = harness.decisionConfig(root, `typesafe/${model}`, {
+    load: { paths: [fileURLToPath(new URL("../../extensions/typesafe", import.meta.url))] },
+    entries: { typesafe: { enabled: true } },
+  });
+  cfg.models = {
+    providers: { typesafe: { baseUrl, apiKey: "synthetic-typesafe-key", models: [] } },
+  };
+  await harness.withDecisionServer(
+    () => ({
+      status: 200,
+      body: {
+        model,
+        answers: { q: { type: "noul", noul: 0.37 } },
+        usage: { input_tokens: 3, output_tokens: 1 },
+      },
+    }),
+    async ({ mockFetch, requests }) => {
+      mockFetch(baseUrl + "/systemone");
+      const env = harness.decisionEnv(root, { OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION });
+      await withEnvAsync(env, async () => {
+        const registry = await harness.activateDecisionRegistry(cfg);
+        await using prepared = await harness.prepareDecisionRuntime(cfg, "typesafe", model);
+        if (hosted) {
+          expect(prepared.snapshot.modelCatalog.entries).toContainEqual(
+            expect.objectContaining({ provider: "typesafe", id: model }),
+          );
+        } else {
+          expect(prepared.snapshot.modelCatalog.entries).toStrictEqual([]);
+        }
+        const prepareState = vi.fn<PrepareDecisionState>(async () => "synthetic evidence");
+        const text = await evaluateDecisionV2Operation(
+          textBatch("placeholder"),
+          harness.decisionOptions(),
+          registry,
+          cfg,
+          undefined,
+          undefined,
+          undefined,
+          { prepareState },
+        );
+        expect(text.outcome).toMatchObject({
+          status: "ok",
+          result: { answers: { q: { type: "boolean", probabilityTrue: 0.37 } } },
+        });
+        expect(prepareState).toHaveBeenCalledWith(
+          hosted
+            ? {
+                image: {
+                  maxBytes: 4194304,
+                  mimeTypes: ["image/png", "image/jpeg"],
+                  remoteUrls: false,
+                },
+                maxRequestTokens: 64000,
+                maxStateAndQuestionTokens: 32000,
+              }
+            : undefined,
+          expect.any(AbortSignal),
+        );
+        expect(text.usageFacts?.preparedBilling).toStrictEqual({
+          provider: "typesafe",
+          model,
+          billing: hosted
+            ? {
+                unit: "tokens",
+                source: "provider-docs",
+                usdPerMillion: { input: 0.042, output: 0 },
+              }
+            : undefined,
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.url).toBe(baseUrl + "/systemone");
+        expect(requests[0]?.headers.get("authorization")).toBe("Bearer synthetic-typesafe-key");
+        const questions = { q: { type: "noul" } };
+        expect(requests[0]?.body).toStrictEqual(
+          hosted ? { model, state: "synthetic evidence", questions } : localSystemOneBody(model),
+        );
+        expect(requests[0]?.headers.has("TypeSafe-Danger-Zone-Images")).toBe(false);
+
+        const image = await evaluateDecisionV2InRegistry(
+          {
+            state: { type: "image", dataUri: "data:image/png;base64,AA==" },
+            questions: textBatch().questions,
+          },
+          harness.decisionOptions(),
+          registry,
+          cfg,
+        );
+        if (!hosted) {
+          expect(image).toEqual(harness.unavailable("unsupported-input"));
+          expect(requests).toHaveLength(1);
+          return;
+        }
+        expect(image.status).toBe("ok");
+        expect(requests).toHaveLength(2);
+        expect(requests[1]?.headers.get("TypeSafe-Danger-Zone-Images")).toBe("true");
+        const body = requests[1]?.body;
+        if (!isRecord(body) || typeof body.state !== "string") {
+          throw new Error("Expected an image reference in the System One request");
+        }
+        expect(body).toStrictEqual({
+          model,
+          state: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          questions,
+          assets: { [body.state]: { type: "image", format: "png", data_base64: "AA==" } },
+        });
+      });
+    },
+  );
 });
 
 it.each([false, true])("runs uncatalogued TypeSafe decision_evaluate (key %s)", async (withKey) => {
@@ -1107,6 +1238,8 @@ it.each([false, true])("runs uncatalogued TypeSafe decision_evaluate (key %s)", 
             url: origin + "/v1/systemone",
             body: { model, questions: { q: { type: "noul" } } },
           });
+          expect(requests[0]?.body).toStrictEqual(localSystemOneBody(model));
+          expect(requests[0]?.headers.has("TypeSafe-Danger-Zone-Images")).toBe(false);
           expect(requests[0]?.headers.get("authorization")).toBeNull();
         },
       );
@@ -1186,6 +1319,7 @@ it("runs both SDK versions through the source TypeSafe plugin, prepared auth, an
               harness.unavailable("unsupported-input"),
             );
           }
+          expect(received).toHaveLength(2);
           for (const rejection of [413, 422]) {
             status = rejection;
             expect(await evaluate()).toMatchObject(harness.unavailable("unsupported-input"));
@@ -1193,6 +1327,8 @@ it("runs both SDK versions through the source TypeSafe plugin, prepared auth, an
           expect(received).toHaveLength(4);
           for (const request of received) {
             expect(request.headers.get("authorization")).toBeNull();
+            expect(request.headers.has("TypeSafe-Danger-Zone-Images")).toBe(false);
+            expect(request.body).toStrictEqual(localSystemOneBody("kev-latest"));
             expect(request.url).toBe(baseUrl + "/v1/systemone");
             expect(request.body).toMatchObject({
               model: "kev-latest",

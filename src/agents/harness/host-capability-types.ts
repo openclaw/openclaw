@@ -31,7 +31,9 @@ type AgentHarnessPreparedEnvironment = Readonly<{
 }>;
 
 type AgentHarnessToolSurfaceOptions = Omit<
-  import("../agent-tools.options.js").PluginCodingToolsOptions,
+  NonNullable<
+    Parameters<(typeof import("../agent-tools.js"))["createOpenClawCodingToolsAsync"]>[0]
+  >,
   "operationalRunInstance"
 >;
 

@@ -5,7 +5,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   getAdvertisedScopedMcpCatalog,
@@ -152,7 +151,7 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   agentAccountId?: string | null;
   messageChannel?: string | null;
   reservedToolNames?: Iterable<string>;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
   policyContext?: Omit<ConversationCapabilityProfileParams, "runtimeToolAllowlist">;
   autoApproveCodexAppServerApprovals?: boolean;

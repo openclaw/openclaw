@@ -116,11 +116,25 @@ describe("SystemAgentChatEngine wizard", () => {
       },
     );
     const engine = createWizardEngine();
-    expect((await engine.handle("connect telegram")).text).toContain("1. Pairing");
-    expect((await engine.handle("1e0")).text).toContain("I could not match that answer.");
+    const select = await engine.handle("connect telegram");
+    expect(select.text).toContain("1. Pairing");
+    expect(await engine.handle("1e0")).toMatchObject({
+      text: expect.stringContaining(
+        "That answer doesn’t match any option for this step.\nDM mode\n1. Pairing\n2. Open\nReply with a number.",
+      ),
+      wizardInputPending: true,
+      step: { id: expectDefined(select.step?.id, "expected the select step") },
+    });
     expect(runs).toEqual([]);
-    expect((await engine.handle("1")).text).toContain("1. Alerts");
-    expect((await engine.handle("0x1")).text).toContain("I could not match that answer.");
+    const multiselect = await engine.handle("1");
+    expect(multiselect.text).toContain("1. Alerts");
+    expect(await engine.handle("0x1")).toMatchObject({
+      text: expect.stringContaining(
+        "That answer doesn’t match any option for this step.\nFeatures\n1. Alerts\n2. Logs\nReply with numbers",
+      ),
+      wizardInputPending: true,
+      step: { id: expectDefined(multiselect.step?.id, "expected the multiselect step") },
+    });
     expect(await engine.handle("1,2")).toHaveProperty(
       "text",
       expect.stringContaining("telegram is configured"),
@@ -132,7 +146,10 @@ describe("SystemAgentChatEngine wizard", () => {
     useTempStateDir();
     const { engine, prompt: reply } = await startWizard(tokenWizard(true), { surface: "cli" });
     expect(reply.text).toContain("Sensitive input is not accepted");
-    expect(reply.text).toContain("openclaw channels add --channel telegram");
+    expect(reply.text).toContain(
+      "Say `open channel wizard` to open the masked terminal wizard for telegram, or run `openclaw channels add --channel telegram` later.",
+    );
+    expect(reply.wizardInputPending).toBeUndefined();
     expect(reply.sensitive).toBeUndefined();
 
     const handoff = await engine.handle("open channel wizard");

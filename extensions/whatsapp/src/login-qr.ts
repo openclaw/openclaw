@@ -441,7 +441,8 @@ export async function startWebLoginWithQr(
   if (qrVersion === 0) {
     await resetActiveLogin(account.accountId);
     return {
-      message: "Failed to capture the active WhatsApp QR. Ask me to generate a new one.",
+      message:
+        "The WhatsApp QR code is no longer available. Start a new login to get another code.",
     };
   }
 
@@ -496,7 +497,7 @@ export async function waitForWebLogin(
     return {
       connected: false,
       code: "qr-expired",
-      message: "The login QR expired. Ask me to generate a new one.",
+      message: "The WhatsApp QR code expired. Start a new login to get another code.",
     };
   }
   const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 120_000, 1000);
@@ -559,7 +560,8 @@ export async function waitForWebLogin(
   return {
     connected: false,
     code: "wait-timeout",
-    message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
+    message:
+      "OpenClaw couldn’t confirm the WhatsApp connection yet. Check again, or get a new QR code if it expired.",
   };
 }
 

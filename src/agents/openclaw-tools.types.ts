@@ -5,7 +5,6 @@ import type { ConversationReadInvocationOrigin } from "../channels/plugins/conve
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
@@ -69,7 +68,7 @@ export type OpenClawSharedToolsOptions = {
   hasCurrentInboundAudio?: () => boolean;
   hasRepliedRef?: { value: boolean };
   allowGatewaySubagentBinding?: boolean;
-  runtimeToolAllowlist?: ToolGrant;
+  runtimeToolAllowlist?: string[];
   fixedToolListing?: boolean;
   githubPublicationAvailable?: boolean;
   sessionProjectMoveEligible?: boolean;

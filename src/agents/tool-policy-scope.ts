@@ -1,4 +1,9 @@
-import { type ToolGrant, toolGrantNames, toolGrantPolicy } from "../shared/tool-grant.js";
+import {
+  type ToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+  toolGrantPolicy,
+} from "../shared/tool-grant.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { readToolAllowlistIntersection, toolPolicyRestrictsTools } from "./tool-policy.js";
 
@@ -12,7 +17,10 @@ export function resolveRequestedToolPolicy(params: {
   toolsAllow?: ToolGrant;
 }): { allow?: string[]; deny?: string[] } | undefined {
   const runtimeRestrictions =
-    params.toolsAllow && (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow]);
+    params.toolsAllow &&
+    (isExactToolGrant(params.toolsAllow)
+      ? [params.toolsAllow]
+      : (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow]));
   return params.disableTools ||
     runtimeRestrictions?.some((allow) => toolGrantNames(allow).length === 0)
     ? { deny: ["*"] }

@@ -124,6 +124,7 @@ Reference videos and Wan 2.6 reference-to-video images still require remote
         providers: {
           alibaba: {
             baseUrl: "https://dashscope.aliyuncs.com",
+            models: [],
           },
         },
       },

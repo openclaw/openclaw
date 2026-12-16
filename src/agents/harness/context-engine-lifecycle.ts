@@ -346,6 +346,7 @@ export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
     activeTurn?: AgentMessage[];
+    registerSystemPromptTransform?: (transform: (prompt: string) => string) => void;
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
     warn: (message: string) => void;
@@ -406,15 +407,16 @@ export async function prepareHarnessContextEnginePrompt(
       bounded = prepareAssembly({ messages: pipelineMessages, estimatedTokens: 0 });
     }
     const authority = bounded.promptAuthority ?? "assembled";
+    const { systemPromptAddition } = bounded;
+    const compose = (systemPrompt: string) =>
+      prependSystemPromptAdditionAfterCacheBoundary({ systemPrompt, systemPromptAddition });
+    if (systemPromptAddition) {
+      params.registerSystemPromptTransform?.(compose);
+    }
     return {
       estimateFixedRequest: initial.estimateFixedRequest,
       messages: activeTurn ? bounded.messages.concat(activeTurn) : bounded.messages,
-      systemPrompt: bounded.systemPromptAddition
-        ? prependSystemPromptAdditionAfterCacheBoundary({
-            systemPrompt: initial.systemPrompt,
-            systemPromptAddition: bounded.systemPromptAddition,
-          })
-        : initial.systemPrompt,
+      systemPrompt: compose(initial.systemPrompt),
       contextEnginePromptAuthority: authority,
       ...(authority === "preassembly_may_overflow"
         ? { unwindowedContextEngineMessagesForPrecheck: preassemblyMessages }

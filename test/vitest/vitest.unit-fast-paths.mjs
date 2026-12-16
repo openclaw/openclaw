@@ -375,7 +375,7 @@ function collectRepoTestFiles(cwd, selected) {
         .filter((file) => /^(?:src|packages|test)\//u.test(file) && file.endsWith(".test.ts"))
     : selected?.every((file) => file.endsWith(".test.ts"))
       ? selected
-      : roots
+      : (selected ?? roots)
           .flatMap((directory) => walkFiles(path.join(cwd, directory)))
           .map((file) => normalizeRepoPath(path.relative(cwd, file)));
   walkedTestFilesByCwd.set(key, files);

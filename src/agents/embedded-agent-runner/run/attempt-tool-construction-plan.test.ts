@@ -7,6 +7,11 @@ import {
   shouldCreateBundleLspRuntimeForAttempt,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
+import {
+  resolveHostToolConstructionPlan,
+  shouldCreateBundleLspRuntimeForGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "./attempt-tool-grant.js";
 
 type EmbeddedAttemptToolConstructionPlan = ReturnType<
   typeof resolveEmbeddedAttemptToolConstructionPlan
@@ -150,7 +155,7 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
 
 describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
   it("limits a normalized exact read grant to core tools", () => {
-    const plan = resolveEmbeddedAttemptToolConstructionPlan({
+    const plan = resolveHostToolConstructionPlan({
       toolsAllow: { mode: "exact", allow: [" READ "] },
     });
     expect(plan.codingToolConstructionPlan).toMatchObject({
@@ -291,7 +296,7 @@ describe("shouldCreateBundleMcpRuntimeForAttempt", () => {
     expect(mcp(["bundle-mcp"])).toBe(true);
     expect(mcp(["strict__strict_probe"])).toBe(true);
     const check = (allow: string[]) =>
-      shouldCreateBundleMcpRuntimeForAttempt({
+      shouldCreateBundleMcpRuntimeForGrant({
         toolsEnabled: true,
         toolsAllow: { mode: "exact", allow },
         resolveConfiguredMcpNamespaces: () => ["strict__"],
@@ -310,7 +315,7 @@ describe("shouldCreateBundleLspRuntimeForAttempt", () => {
     expect(lsp(["memory_search"])).toBe(false);
     expect(lsp(["lsp_hover_typescript"])).toBe(true);
     const check = (allow: string[]) =>
-      shouldCreateBundleLspRuntimeForAttempt({
+      shouldCreateBundleLspRuntimeForGrant({
         toolsEnabled: true,
         toolsAllow: { mode: "exact", allow },
       });

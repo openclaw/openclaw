@@ -2,9 +2,10 @@ import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtim
 import type { SpeechVoiceOption } from "openclaw/plugin-sdk/speech-core";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/speech-provider";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
+import { INWORLD_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEFAULT_INWORLD_BASE_URL = "https://api.inworld.ai";
-export const DEFAULT_INWORLD_VOICE_ID = "Sarah";
+export const DEFAULT_INWORLD_VOICE_ID = INWORLD_SPEECH_DEFAULTS.voice;
 export const DEFAULT_INWORLD_MODEL_ID = "inworld-tts-1.5-max";
 
 const INWORLD_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;

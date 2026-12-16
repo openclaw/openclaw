@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import "./dynamic-tool-build.test-support.js";
 import path from "node:path";
+import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sdk/agent-harness";
 import {
@@ -8,6 +8,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   createMockPluginRegistry,
@@ -34,7 +35,6 @@ import {
 import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
 import { createBridge } from "./dynamic-tools.test-support.js";
 import {
-  type CodexTestToolOptions,
   createCodexTestHostCapabilities,
   setCodexTestToolFactory,
 } from "./host-capability.test-support.js";
@@ -61,9 +61,10 @@ const {
 
 let tempDir: string;
 let workspaceDir: string;
-let params: EmbeddedRunAttemptParams;
+let params: EmbeddedRunAttemptParams & ToolGrantOptions;
 const hostCapabilityClosers: Array<() => void> = [];
 
+type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
 const retainedOwnerConfig = {
   agents: {
     entries: {
@@ -104,7 +105,7 @@ function buildTools(options: Parameters<typeof buildDynamicToolsForTest>[2] = {}
 }
 
 function mockTools(names: string[] = [], extra: AnyAgentTool[] = []) {
-  const factory = vi.fn((_options: CodexTestToolOptions) => [
+  const factory = vi.fn((_options: ToolOptions) => [
     ...names.map(createRuntimeDynamicTool),
     ...extra,
   ]);
@@ -201,7 +202,7 @@ it.each([true, false])("requires native paired-node execution: %s", async (nativ
   if (native) {
     await declareWebChatSource(params);
   }
-  const factory = vi.fn((options: CodexTestToolOptions) =>
+  const factory = vi.fn((options: Parameters<typeof createOpenClawCodingTools>[0]) =>
     native
       ? [
           ...createOpenClawCodingTools(options).filter((tool) => tool.name === "message"),

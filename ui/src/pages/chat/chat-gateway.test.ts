@@ -2,7 +2,6 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/src/schema/error-codes.js";
-import { buildChatAbortMessage } from "../../../../src/gateway/chat-abort-message.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -157,7 +156,12 @@ it("replaces only the stopped reply when its saved row arrives after a browser r
   receive(live, "aborted", {
     runId,
     seq: 2,
-    message: { ...buildChatAbortMessage(runId, text), timestamp: 123 },
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      timestamp: 123,
+      __openclaw: { runId, idempotencyKey: "stopped:assistant" },
+    },
   });
   expect(live.chatMessages).toHaveLength(3);
   const prepared = await createSnapshotRecord(live.sessionKey, {

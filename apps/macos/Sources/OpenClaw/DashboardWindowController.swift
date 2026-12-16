@@ -103,8 +103,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     }
 
     var gatewaySnapshot: DashboardGatewaySnapshot?
-    var notificationPermission = "notDetermined"
-    var notificationTestOutcome: TestNotificationOutcome?
+    var notificationStatus = DashboardNotificationsSnapshot(permission: "notDetermined", test: nil)
     private(set) var notificationSourceID: String {
         get { self.documentHost.sourceID }
         set { self.documentHost.sourceID = newValue }

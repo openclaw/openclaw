@@ -63,7 +63,6 @@ function expectConsumerRejected(result: Inspection, ...files: string[]) {
 }
 const legacy = `
 /** @deprecated Use the worker API; removal follows a stable deprecation window. */
-export function ${first}(): number;
 export function ${first}() { return 1; }
 `;
 const owner = `
@@ -103,6 +102,74 @@ function fromReceiver(
 function kernelResult(source: string, consumer?: string, file = secondFile) {
   return inspectKernel({ [file]: source, ...(consumer ? { "src/consumer.ts": consumer } : {}) });
 }
+
+it("batches independent alias resolutions before classifying callers", () => {
+  const observed = new Map<string, number>();
+  const consumers = Array.from({ length: 257 }, (_, index) => `src/consumer-${index}.ts`);
+  const result = inspectDatabaseWorkerBoundaries(
+    process.cwd(),
+    new Map([
+      [legacyFile, legacy],
+      ...consumers.map((file, index): [string, string] => [
+        file,
+        `import { ${first} as renamed${index} } from './plugin-sdk/sqlite-runtime-legacy.js'; renamed${index}();`,
+      ]),
+    ]),
+    undefined,
+    undefined,
+    false,
+    (phase, facts) => {
+      if (typeof facts?.requestCount === "number") {
+        observed.set(phase, facts.requestCount);
+      }
+    },
+  );
+  expect(result.violations).toHaveLength(consumers.length);
+  for (const file of consumers) {
+    expect(result.violations).toContainEqual(expect.stringContaining(`${file}:1:`));
+  }
+  const requests = observed.get("caller-classification")! - observed.get("reference-prefetch")!;
+  console.info("alias classification requests", requests);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThan(16);
+});
+
+it("batches shorthand values without losing callback escapes", () => {
+  const observed = new Map<string, number>();
+  const callbacks = Array.from({ length: 257 }, () => "  { oldQuery },").join("\n");
+  const result = inspectDatabaseWorkerBoundaries(
+    process.cwd(),
+    new Map([
+      [legacyFile, legacy],
+      [
+        "src/consumer.ts",
+        `import { ${first} as oldQuery } from './plugin-sdk/sqlite-runtime-legacy.js';
+export const callbacks = [
+${callbacks}
+];`,
+      ],
+      ["src/unrelated.ts", "function oldQuery() {} export const callbacks = [{ oldQuery }];"],
+      ["src/unresolved.ts", "export const callbacks = [{ oldQuery }];"],
+    ]),
+    undefined,
+    undefined,
+    false,
+    (phase, facts) => {
+      if (typeof facts?.requestCount === "number") {
+        observed.set(phase, facts.requestCount);
+      }
+    },
+  );
+  expect(result.violations).toHaveLength(257);
+  expect(result.violations.every((violation) => violation.startsWith("src/consumer.ts:"))).toBe(
+    true,
+  );
+  expect(result.operations.has(legacyFile)).toBe(false);
+  const requests = observed.get("caller-classification")! - observed.get("reference-prefetch")!;
+  console.info("shorthand classification requests", requests);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThan(16);
+});
 
 it("retains deprecated-only operations through pure reexports and type-only references", () => {
   const result = inspect({
@@ -894,6 +961,7 @@ export function ${first}() { return read(); }`,
     expect(phases).toEqual([
       "inputs",
       "project",
+      "sources-prefetch",
       "sources-registration",
       "closure-expansion",
       "binding-forwarding",

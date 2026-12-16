@@ -39,11 +39,11 @@ import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
+import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  shouldCreateBundleLspRuntimeForAttempt,
-  shouldCreateBundleMcpRuntimeForAttempt,
-} from "./attempt-tool-construction-plan.js";
+  shouldCreateBundleLspRuntimeForGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "./attempt-tool-grant.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -158,7 +158,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     });
     return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
   };
-  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
+  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForGrant({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
@@ -227,7 +227,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   let bundleLspRuntime: Awaited<ReturnType<typeof createBundleLspToolRuntime>> | undefined;
   try {
     phases.mark("attempt.bundle-tools.lsp");
-    const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
+    const bundleLspEnabled = shouldCreateBundleLspRuntimeForGrant({
       toolsEnabled: auxiliaryToolsEnabled,
       toolsAllow: bundleLspAllow,
     });

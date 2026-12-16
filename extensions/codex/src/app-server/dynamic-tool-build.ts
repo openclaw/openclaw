@@ -1,6 +1,5 @@
 import {
   AgentHarnessPreflightError,
-  applyEmbeddedAttemptToolsAllow,
   buildAgentHookContextChannelFields,
   buildEmbeddedAttemptToolRunContext,
   embeddedAgentLog,
@@ -15,7 +14,10 @@ import {
   type AgentMessage,
   type RuntimeToolSchemaDiagnostic,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  applyEmbeddedToolGrant,
+  applyGatewayToolPolicy,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveCodexScheduledToolProjectionFactory } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isToolAllowed } from "openclaw/plugin-sdk/sandbox";
@@ -69,9 +71,15 @@ import {
 import { filterCodexVisionTools } from "./vision-tools.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
-type OpenClawCodingToolsOptions = Parameters<typeof createCodexHostToolSurface>[1];
+type OpenClawCodingToolsOptions = NonNullable<
+  Parameters<
+    (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"]
+  >[0]
+>;
 
-type OpenClawDynamicTool = Awaited<ReturnType<typeof createCodexHostToolSurface>>[number];
+type OpenClawCodingToolsFactory =
+  (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
+type OpenClawDynamicTool = Awaited<ReturnType<OpenClawCodingToolsFactory>>[number];
 type OpenClawSandboxContext = Awaited<ReturnType<typeof resolveSandboxContext>>;
 type CodexDynamicToolBuildEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
@@ -190,6 +198,7 @@ export async function buildDynamicTools(
       agentId: input.sessionAgentId,
       policyAgentId: input.policyAgentId,
       ...toolRunContext,
+      runtimeToolAllowlist: params.exactToolGrant?.allow ?? toolRunContext.runtimeToolAllowlist,
       getCurrentUserMessages: () => {
         const consumed = input.getConsumedUserMessages?.();
         if (consumed) {
@@ -388,16 +397,16 @@ export async function buildDynamicTools(
       nativeWebSearchAllowed =
         webSearchPlan.kind === "native-hosted" &&
         webSearchPolicy.allowed &&
-        applyEmbeddedAttemptToolsAllow(
+        applyEmbeddedToolGrant(
           [{ name: "web_search" }],
-          toolRunContext.runtimeToolAllowlist,
+          params.exactToolGrant ?? toolRunContext.runtimeToolAllowlist,
         ).length > 0 &&
         !isCodexMemoryFlushRun(params);
     }
     input.onPersistentWebSearchPolicyResolved?.(persistentWebSearchAllowed);
-    const filteredTools = applyEmbeddedAttemptToolsAllow(
+    const filteredTools = applyEmbeddedToolGrant(
       visionFilteredTools,
-      toolRunContext.runtimeToolAllowlist,
+      params.exactToolGrant ?? toolRunContext.runtimeToolAllowlist,
       {
         toolMeta: getPluginToolMeta,
         toolAliases: (tool) => {
