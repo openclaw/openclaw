@@ -202,7 +202,8 @@ struct ChatActivityChildren {
         }
         if held.status == "queued", held.startedAt == nil, let previousEnd = held.endedAt {
             if incoming.isFinished, let end = row.endedAt, end <= previousEnd { return nil }
-            if row.status == "queued", (row.startedAt ?? 0) <= previousEnd {
+            if !incoming.isFinished, (row.startedAt ?? 0) <= previousEnd {
+                guard row.status == "queued" else { return nil }
                 row.startedAt = nil
                 row.endedAt = previousEnd
                 row.runtimeMs = nil

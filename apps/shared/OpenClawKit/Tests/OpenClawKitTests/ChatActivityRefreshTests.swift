@@ -228,8 +228,18 @@ struct ChatActivityRefreshTests {
         #expect(children.roster.first?.isWorking == true)
         #expect(children.roster.first?.startedAt == nil)
         children.receive(.init(rows: [queued], isComplete: true))
+        var running = queued
+        running.status = "running"
+        running.endedAt = nil
+        children.receive(.init(rows: [running], isComplete: false))
+        #expect(children.rows[queued.key]?.status == "queued")
         children.receive(.init(rows: [finished], isComplete: true))
         #expect(children.roster.first?.isWorking == true)
+        var started = children
+        running.startedAt = 160
+        started.receive(.init(rows: [running], isComplete: true))
+        #expect(started.roster.first?.startedAt == 160)
+        #expect(started.rows[queued.key]?.status == "running")
         finished.status = "killed"
         finished.endedAt = 180
         children.receive(.init(rows: [finished], isComplete: true))
