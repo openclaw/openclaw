@@ -14,14 +14,11 @@ export type PrivateComposerDraft = {
 };
 
 export function reviewPrivateComposerDraft(params: PrivateComposerDraft): Promise<boolean> {
-  return withPromiseModalHost(
-    { signal: params.signal, value: false },
-    ({ render, finish }) => {
-      if (params.signal.aborted || !params.isCurrent()) {
-        finish(false);
-        return;
-      }
-      render(() => <PrivateComposerRecoveryDialog {...params} finish={finish} />);
-    },
-  );
+  return withPromiseModalHost({ signal: params.signal, value: false }, ({ render, finish }) => {
+    if (params.signal.aborted || !params.isCurrent()) {
+      finish(false);
+      return;
+    }
+    render(() => <PrivateComposerRecoveryDialog {...params} finish={finish} />);
+  });
 }
