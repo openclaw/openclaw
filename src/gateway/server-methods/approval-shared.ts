@@ -50,7 +50,6 @@ import { assertValidParams, type Validator } from "./validation.js";
 
 export {
   bindApprovalReviewerDeviceIds,
-  listVisiblePendingApprovalRequests,
   resolvePendingApprovalRecord,
   respondPendingApprovalLookupError,
 } from "./approval-record-lookup.js";
