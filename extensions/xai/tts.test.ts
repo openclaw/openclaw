@@ -177,6 +177,66 @@ describe("xai tts", () => {
         ...overrides,
       };
     }
+    it.each([
+      [{}, "eve"],
+      [{ voice: " custom-voice " }, "custom-voice"],
+      [{ voiceId: " rex ", voice: "ara" }, "rex"],
+      [{ voiceId: " ", voice: "ara" }, "eve"],
+    ] as const)("sends the resolved voice for %j", async (config, expected) => {
+      const providerConfig = provider.resolveConfig?.({
+        cfg: {},
+        timeoutMs: 5_000,
+        rawConfig: { providers: { xai: { apiKey: "xai-key", ...config } } },
+      });
+      expect(providerConfig?.voiceId).toBe(expected);
+      audioResponse();
+      const result = await provider.synthesize(request({ providerConfig }));
+      expect(result).toMatchObject({
+        outputFormat: "mp3",
+        fileExtension: ".mp3",
+        voiceCompatible: false,
+      });
+      expect(await capturedRequest().json()).toEqual({
+        text: "hello",
+        voice_id: expected,
+        language: "en",
+        output_format: { codec: "mp3" },
+      });
+    });
+
+    it.each([
+      [undefined, undefined, undefined, "eve"],
+      ["ara", undefined, undefined, "ara"],
+      ["ara", "leo", undefined, "leo"],
+      ["ara", "leo", "custom-voice", "custom-voice"],
+    ] as const)(
+      "applies TTS %s, Talk %s and request %s in order",
+      async (base, talk, override, expected) => {
+        const context = { cfg: {}, timeoutMs: 5_000 };
+        const xai = { apiKey: "xai-key", voiceId: base, responseFormat: "wav" };
+        const talkProviderConfig = { voiceId: talk };
+        const resolved = provider.resolveTalkConfig?.({
+          ...context,
+          baseTtsConfig: { providers: { xai } },
+          talkProviderConfig,
+        });
+        const providerConfig = provider.resolveConfig?.({
+          ...context,
+          rawConfig: { providers: { xai: resolved } },
+        });
+        const providerOverrides = provider.resolveTalkOverrides?.({
+          talkProviderConfig,
+          params: { voiceId: override },
+        });
+        audioResponse();
+        await provider.synthesize(request({ providerConfig, providerOverrides }));
+        expect(await capturedRequest().json()).toMatchObject({
+          voice_id: expected,
+          output_format: { codec: "wav" },
+        });
+      },
+    );
+
     it("streams alaw when requested by a compatible caller", async () => {
       const created = new Promise<InstanceType<typeof FakeWebSocket>>((resolve) => {
         FakeWebSocket.onCreate = resolve;
@@ -186,6 +246,7 @@ describe("xai tts", () => {
       );
       const ws = await created;
       expect(new URL(ws.url ?? "").searchParams.get("codec")).toBe("alaw");
+      expect(new URL(ws.url ?? "").searchParams.get("voice")).toBe("eve");
       ws.emit("open");
       const result = await pending;
       expect(result?.outputFormat).toBe("alaw");
@@ -253,6 +314,12 @@ describe("xai tts", () => {
       await provider.synthesize(request({ cfg, providerConfig: {}, target: "voice-note" }));
       expect(resolveKey).toHaveBeenCalledWith({ provider: "xai", cfg });
       expect(capturedRequest().headers.get("authorization")).toBe("Bearer oauth-bearer");
+      expect(await capturedRequest().json()).toEqual({
+        text: "hello",
+        voice_id: "eve",
+        language: "en",
+        output_format: { codec: "mp3" },
+      });
     });
   });
 
