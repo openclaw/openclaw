@@ -171,11 +171,13 @@ describe("runMessageAction core send routing", () => {
         },
         dryRun: true,
       });
-    await expect(invoke("channel:100000000000000001", "100000000000000002")).resolves.toMatchObject({
-      action: "sticker",
-      dryRun: true,
-      to: "channel:100000000000000001",
-    });
+    await expect(invoke("channel:100000000000000001", "100000000000000002")).resolves.toMatchObject(
+      {
+        action: "sticker",
+        dryRun: true,
+        to: "channel:100000000000000001",
+      },
+    );
     await expect(invoke("channel:100000000000000002", "100000000000000001")).rejects.toMatchObject({
       reasonCode: "message_cross_context_denied",
       policyRef: "message-cross-context:target",

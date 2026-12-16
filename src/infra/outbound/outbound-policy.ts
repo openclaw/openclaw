@@ -28,11 +28,14 @@ function normalizeTarget(channel: ChannelId, raw: string): string | undefined {
   return normalizeTargetForProvider(channel, raw) ?? raw.trim();
 }
 
-function isCrossContextTarget(params: {
-  channel: ChannelId;
-  target: string;
-  toolContext?: ChannelThreadingToolContext;
-}, threading: ChannelThreadingAdapter | undefined): boolean {
+function isCrossContextTarget(
+  params: {
+    channel: ChannelId;
+    target: string;
+    toolContext?: ChannelThreadingToolContext;
+  },
+  threading: ChannelThreadingAdapter | undefined,
+): boolean {
   if (
     params.toolContext &&
     threading?.matchesToolContextTarget?.({
@@ -190,7 +193,10 @@ export function enforceCrossContextPolicy(params: {
   }
   if (
     !target ||
-    !isCrossContextTarget({ channel: params.channel, target, toolContext: params.toolContext }, threading)
+    !isCrossContextTarget(
+      { channel: params.channel, target, toolContext: params.toolContext },
+      threading,
+    )
   ) {
     return;
   }

@@ -1,4 +1,7 @@
-import { type ChannelMessageActionName, resolveChannelMessageActionFacts } from "./message-action-names.js";
+import {
+  type ChannelMessageActionName,
+  resolveChannelMessageActionFacts,
+} from "./message-action-names.js";
 import type { ChannelThreadingAdapter } from "./types.core.js";
 
 const threadCommands = {
