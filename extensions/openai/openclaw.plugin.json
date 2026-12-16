@@ -620,6 +620,7 @@
     }
   ],
   "contracts": {
+    "webSearchProviders": ["openai"],
     "decisionProviders": ["openai"],
     "speechProviders": ["openai"],
     "realtimeTranscriptionProviders": ["openai"],

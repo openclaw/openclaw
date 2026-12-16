@@ -52,6 +52,7 @@ import {
   resolveOperatorRolePolicy,
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
+import { readPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -487,6 +488,8 @@ async function invokeGatewayToolWithSignal(
   );
   const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
   const authProfileId = sessionEntry?.authProfileOverride;
+  const nativeToolDelegates = readPluginSessionWorkAuthority()?.nativeToolDelegates;
+  const delegatedModel = nativeToolDelegates?.[toolName]?.modelSelection;
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -498,7 +501,11 @@ async function invokeGatewayToolWithSignal(
         sessionPermissionPolicy,
         preparedSessionWorkspaceDir: sessionWorkspace,
         agentId: selectedAgentId,
-        webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
+        modelProvider: delegatedModel?.provider,
+        modelId: delegatedModel?.model,
+        webSearchModelSelection:
+          delegatedModel ?? (sessionModel && { ...sessionModel, authProfileId }),
+        nativeToolDelegates,
         messageProvider: params.messageChannel,
         accountId: params.accountId,
         agentTo: params.agentTo,

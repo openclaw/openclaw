@@ -539,7 +539,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             }
             if (
               message.method === "tools/call" &&
-              requestContext.nativeCronCreatorToolAllowlist === null
+              (requestContext.nativeCronCreatorToolAllowlist === null ||
+                requestContext.nativeToolAuthority === null)
             ) {
               if (shouldSendJsonRpcResponse(message)) {
                 responses.push(
@@ -608,6 +609,17 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
+                callerIdentity.captureNativeToolDelegate = (toolName: string) => {
+                  const name = normalizeConcreteToolName(toolName);
+                  if (
+                    scopedTools.delegatedTools?.some(
+                      (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
+                    )
+                  ) {
+                    return requestContext.nativeToolDelegates?.[name];
+                  }
+                  return undefined;
+                };
                 callerIdentity.assertToolAllowed = (toolName: string) => {
                   if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
                     throw new Error(

@@ -701,3 +701,43 @@ describe("session resource admission", () => {
     await expect(test.prepare()).rejects.toThrow("Session access changed");
   });
 });
+
+it("admits only the captured native delegate while keeping direct hidden calls denied", async () => {
+  const test = fixture(["operator.sessions.write"], "alice");
+  test.client.internal!.syntheticClient = true;
+  const binding = {
+    executor: { kind: "cli" as const, id: "claude-cli" },
+    modelSelection: { provider: "anthropic", model: "selected-model" },
+  };
+  const capture = vi.fn((): typeof binding | undefined => binding);
+  mocks.ambient = {
+    agentId: "main",
+    sessionKey: key,
+    operationalRunInstance: { runId: "native-run", instanceId: "native-instance" },
+    gatewayContextResolver: () => test.context,
+    assertToolAllowed: () => {
+      throw new Error("hidden tool is not callable");
+    },
+    captureNativeToolDelegate: capture,
+  };
+  const request = {
+    policy: { mode: "write" as const, requiredTool: "web_search", allowOwnSessionScope: true },
+    requestParams: { sessionKey: key, agentId: "main" },
+    client: test.client,
+    context: test.context,
+    ownSessionOnly: false,
+  };
+  await expect(prepareGatewaySessionAccessAuthority(request)).rejects.toThrow(/not callable/);
+  const prepared = await prepareGatewaySessionAccessAuthority({
+    ...request,
+    nativeToolDelegate: binding,
+  });
+  const authority = hold(prepared.authority);
+  expect(authority.target.sessionId).toBe("session-1");
+  expect(() => authority.assertCurrent()).not.toThrow();
+  await expect(
+    prepareGatewaySessionAccessAuthority({ ...request, nativeToolDelegate: { ...binding } }),
+  ).rejects.toThrow(/Session access changed/);
+  capture.mockReturnValue(undefined);
+  expect(() => authority.assertCurrent()).toThrow(/Session access changed/);
+});

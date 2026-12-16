@@ -236,6 +236,7 @@ export async function executeCliProcess(params: {
     runParams.publishContext &&
     !runParams.sessionManager &&
     !runParams.isolatedCompletion &&
+    runParams.executionMode !== "native-tool" &&
     runParams.executionMode !== "side-question"
       ? createCliContextPublisher(runParams.publishContext)
       : undefined;

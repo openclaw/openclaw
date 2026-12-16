@@ -564,6 +564,28 @@ Omit the checkpoint to preserve the stored value, or return `null` for the
 checkpoint when compaction invalidates it. Return `{ ok: true, compacted: false }`
 when the command skipped compaction. Include an optional `reason` to explain the skip in chat.
 
+### Bounded native tool delegation
+
+A backend with `toolAvailabilityEnforcement: "execution-args"` can register
+`nativeToolDelegates`, keyed by the OpenClaw tool each native operation implements.
+Each definition declares `nativeTools`, a `maxTurns` bound, `prepare(args)` and
+`readResult(results)`. Only tools in the turn's final, policy-approved native
+selection can be delegated. Register an entry only when the backend can execute
+it in isolation and return results from native tool events, not generated prose.
+
+The host runs these operations with `executionMode: "native-tool"`, an exact
+native-only `toolAvailability`, and `nativeToolMaxTurns`. The backend must provide controlled `executeV2` execution and enforce
+those limits, disable session persistence and unrelated integrations, and retain
+the selected account and model. The host admits one tracked native tool call per
+operation; repeated permission checks for that same call do not consume another
+call. Cancellation uses the ordinary runner signal.
+This is separate from isolated completion, whose empty-tool contract is unchanged.
+
+A native replacement stays out of the model's managed-tool catalog and cannot be
+called directly through its MCP bridge. Service-session work can retain an admitted
+native execution binding in its existing receipt; recovery reauthorizes that work
+without selecting a different search provider or account.
+
 ## MCP tool bridge
 
 CLI backends do not receive OpenClaw tools by default. If the CLI can consume

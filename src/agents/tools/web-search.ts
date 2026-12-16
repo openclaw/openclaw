@@ -1,5 +1,8 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { WebSearchProviderToolExecutionContext } from "../../plugins/web-provider-types.js";
+import type {
+  WebSearchProviderToolDefinition,
+  WebSearchProviderToolExecutionContext,
+} from "../../plugins/web-provider-types.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebSearchMetadata } from "../../secrets/runtime-web-tools.types.js";
@@ -86,6 +89,7 @@ export function createWebSearchTool(options?: {
   lateBindRuntimeConfig?: boolean;
   modelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
   assertInvocationCurrent?: () => void;
+  nativeExecutor?: WebSearchProviderToolDefinition["execute"];
 }): AnyAgentTool | null {
   if (options?.enabled === false || isWebSearchDisabled(options?.config)) {
     return null;
@@ -113,23 +117,36 @@ export function createWebSearchTool(options?: {
       if (isWebSearchDisabled(config)) {
         throw new Error("web_search is disabled.");
       }
-      if (providerSelectionId) {
+      if (providerSelectionId && !options?.nativeExecutor) {
         assertSecretOwnerAvailable(
           "capability",
           runtimeWebSecretOwnerId("search", providerSelectionId),
         );
       }
       const toolArgs = asToolParamsRecord(args);
-      const result = await runWebSearch({
-        config,
-        agentDir: options?.agentDir,
-        sandboxed: options?.sandboxed,
-        runtimeWebSearch,
-        args: toolArgs,
-        modelSelection: options?.modelSelection,
-        assertCurrent: options?.assertInvocationCurrent,
-        signal,
-      }).catch((error: unknown) => {
+      const result = await (
+        options?.nativeExecutor
+          ? options
+              .nativeExecutor(toolArgs, {
+                signal,
+                assertCurrent: options.assertInvocationCurrent,
+                modelSelection: options.modelSelection,
+              })
+              .then((nativeResult) => ({
+                provider: options.modelSelection?.provider ?? "native",
+                result: nativeResult,
+              }))
+          : runWebSearch({
+              config,
+              agentDir: options?.agentDir,
+              sandboxed: options?.sandboxed,
+              runtimeWebSearch,
+              args: toolArgs,
+              modelSelection: options?.modelSelection,
+              assertCurrent: options?.assertInvocationCurrent,
+              signal,
+            })
+      ).catch((error: unknown) => {
         signal?.throwIfAborted();
         if (!(error instanceof WebSearchProviderError)) {
           throw error;

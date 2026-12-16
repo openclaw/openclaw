@@ -22,6 +22,7 @@ export type RunWebSearchParams = ResolveWebSearchDefinitionParams & {
   signal?: AbortSignal;
   assertCurrent?: () => void;
   modelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
+  nativeSearch?: true;
 };
 
 export type RunWebSearchResult = {

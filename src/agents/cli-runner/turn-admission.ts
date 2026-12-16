@@ -75,6 +75,7 @@ export async function runWithCliTurn(
           : undefined),
       detached: Boolean(
         params.isolatedCompletion ||
+        params.executionMode === "native-tool" ||
         (params.sessionManager && !params.sessionManager.getSessionTarget()),
       ),
     },

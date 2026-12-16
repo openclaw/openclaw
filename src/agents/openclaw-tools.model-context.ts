@@ -6,6 +6,9 @@ import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 
 export type ModelAwareToolContext = {
+  nativeToolDelegates?: Readonly<
+    Record<string, import("./native-tool-delegation.js").NativeToolDelegateBinding>
+  >;
   agentDir?: string;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   authProfileStore?: AuthProfileStore;

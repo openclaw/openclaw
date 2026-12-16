@@ -236,6 +236,9 @@ export function createCliEventHandlers(params: {
     const summary = recordToolSummary(event, event.isError);
     const firstTerminal = !summary.terminalObserved;
     summary.terminalObserved = true;
+    if (tracked && firstTerminal && stripOpenClawMcpToolPrefix(event.name) === event.name) {
+      runParams.onNativeToolResult?.(event);
+    }
     const loopbackOutcome = tracked
       ? params.toolTracking.resolveCliLoopbackTerminalOutcome(event.toolCallId)
       : undefined;
@@ -303,6 +306,7 @@ export function createCliEventHandlers(params: {
       event.name.trim() &&
       firstTerminal &&
       !runParams.isolatedCompletion &&
+      runParams.executionMode !== "native-tool" &&
       !loopbackOutcome &&
       stripOpenClawMcpToolPrefix(event.name) === event.name
     ) {

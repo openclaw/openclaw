@@ -4,6 +4,9 @@ import type { PluginServiceSessionWorkContextV1 } from "../plugins/service-sessi
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export type PluginSessionWorkAuthority = PluginServiceSessionWorkContextV1 & {
+  nativeToolDelegates?: Readonly<
+    Record<string, import("../agents/native-tool-delegation.js").NativeToolDelegateBinding>
+  >;
   pluginId: string;
   context: GatewayRequestContext;
   assertToolAllowed: (name: string) => void;

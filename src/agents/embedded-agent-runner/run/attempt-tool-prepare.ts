@@ -410,6 +410,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         watchdogAttempt: toolHookContext.watchdogAttempt,
         pluginExecutionSkillsSnapshot,
         assertInvocationCurrent: assertActive,
+        toolExecutionAllow: attempt.toolExecutionAllow,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
         spillOwner,

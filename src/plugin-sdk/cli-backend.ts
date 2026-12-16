@@ -15,6 +15,7 @@ export type {
   CliBackendMessageInjection,
   CliBackendNormalizeConfigContext,
   CliBackendNativeToolMode,
+  CliBackendNativeToolDelegate,
   CliBackendParseJsonlEvent,
   CliBackendParseJsonlEventContext,
   CliBackendParseJsonlLifecycleEvent,

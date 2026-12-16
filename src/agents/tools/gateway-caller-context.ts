@@ -95,6 +95,9 @@ type GatewayToolCallerIdentity = {
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   receiptAuthority?: SessionSourceAssertion;
   receiptAdmissions?: readonly GatewayToolCallerReceiptAdmission[];
+  captureNativeToolDelegate?: (
+    toolName: string,
+  ) => import("../native-tool-delegation.js").NativeToolDelegateBinding | undefined;
   assertToolAllowed?: (toolName: string) => void;
   workerTurnClaim?: WorkerSessionTurnClaim;
   workspaceBaseRefreshSandbox?: import("../sandbox/types.js").SandboxContext;
@@ -491,6 +494,21 @@ export async function withGatewayToolCallerIdentity<T>(
           suppliedToolAssertion(toolName);
         }
       : (inheritedToolAssertion ?? suppliedToolAssertion);
+  const captureNativeToolDelegate = (name: string) => {
+    const inheritedCapture = inheritedOwner?.captureNativeToolDelegate;
+    const suppliedCapture = identity.captureNativeToolDelegate;
+    const binding = inheritedCapture?.(name) ?? suppliedCapture?.(name);
+    if (!binding) {
+      return undefined;
+    }
+    if (inheritedOwner && !inheritedCapture?.(name)) {
+      inheritedToolAssertion?.(name);
+    }
+    if (!suppliedCapture?.(name)) {
+      suppliedToolAssertion?.(name);
+    }
+    return binding;
+  };
   const approvalSignals = [
     ...new Set([...(inheritedOwner?.approvalSignals ?? []), ...(identity.approvalSignals ?? [])]),
   ];
@@ -588,6 +606,7 @@ export async function withGatewayToolCallerIdentity<T>(
       ),
       receiptAdmissions: receiptAdmissions.length ? receiptAdmissions : undefined,
       assertToolAllowed,
+      captureNativeToolDelegate,
       approvalSignals: approvalSignals.length ? approvalSignals : undefined,
       workerTurnClaim: inheritedValue("workerTurnClaim"),
       workerTurnExecutionIdentityCapability: inheritedValue(

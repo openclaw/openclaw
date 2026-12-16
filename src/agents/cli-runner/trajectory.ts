@@ -51,6 +51,7 @@ async function prepareCliTrajectory(
   const { params } = context;
   if (
     params.isolatedCompletion ||
+    params.executionMode === "native-tool" ||
     params.controlOperation ||
     params.sessionManager ||
     params.disableTrajectory

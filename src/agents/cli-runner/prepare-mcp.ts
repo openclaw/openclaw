@@ -218,6 +218,9 @@ export function prepareCliMcpGrant(
     hostOwnedTools?: readonly string[];
     nativeAuthorityAllowed: boolean;
     projectNativeToolAuthority: ResolvedCliBackend["projectNativeToolAuthority"];
+    nativeToolDelegates?: ResolvedCliBackend["nativeToolDelegates"];
+    backendId?: string;
+    authProfileId?: string;
   },
 ) {
   const exclusiveTools = run.cliToolAvailability !== undefined || options.promptBuildRestrictsTools;
@@ -247,6 +250,30 @@ export function prepareCliMcpGrant(
       options.context && {
         ...options.context,
         toolsAllowCatalogOnly: toolsAllowCatalogOnly || undefined,
+        nativeToolDelegates:
+          projectNativeToolAuthority && run.cliToolAvailability && options.backendId
+            ? Object.fromEntries(
+                Object.entries(options.nativeToolDelegates ?? {})
+                  .filter(
+                    ([name, definition]) =>
+                      projectNativeToolAuthority(run.cliToolAvailability!.native).includes(name) &&
+                      definition.nativeTools.every((tool) =>
+                        run.cliToolAvailability!.native.includes(tool),
+                      ),
+                  )
+                  .map(([name]) => [
+                    name,
+                    {
+                      executor: { kind: "cli" as const, id: options.backendId! },
+                      modelSelection: {
+                        provider: options.context!.modelProvider!,
+                        model: options.context!.modelId!,
+                        authProfileId: options.authProfileId,
+                      },
+                    },
+                  ]),
+              )
+            : undefined,
       },
       toolsAllow,
       Boolean(projectNativeToolAuthority),

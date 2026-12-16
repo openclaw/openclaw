@@ -19,7 +19,7 @@ export async function runCliBeforeAgentReply(
 ): Promise<EmbeddedAgentRunResult | undefined> {
   const hookStartedAt = Date.now();
   const hookResult =
-    params.isolatedCompletion || params.controlOperation
+    params.isolatedCompletion || params.executionMode === "native-tool" || params.controlOperation
       ? undefined
       : await runBeforeAgentReplyForTurn({
           runId: params.runId,

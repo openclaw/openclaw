@@ -23,6 +23,7 @@ import {
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles/store-runtime.js";
 import { readGitHubPublicationConfiguration } from "./github-tool-identity-config.js";
+import { resolveNativeToolDelegate } from "./native-tool-delegation.js";
 import {
   resolveOpenClawPluginToolsForOptions,
   resolveOpenClawPluginToolsForOptionsAsync,
@@ -353,22 +354,35 @@ function* createOpenClawToolsSteps(
       : null;
   options?.recordToolPrepStage?.("openclaw-tools:pdf-tool");
   const searchContext = resolveWebSearchToolContext(resolvedConfig ?? {}, sessionAgentId, options);
+  const nativeSearch = options?.nativeToolDelegates?.web_search
+    ? resolveNativeToolDelegate({
+        config: resolvedConfig ?? {},
+        agentId: sessionAgentId,
+        toolName: "web_search",
+        timeoutMs: (resolvedConfig?.tools?.web?.search?.timeoutSeconds ?? 60) * 1000,
+        ...searchContext,
+        sessionKey: options?.agentSessionKey,
+        binding: options.nativeToolDelegates.web_search,
+      })
+    : undefined;
   let webSearchTool = createWebSearchTool({
     ...options,
     ...searchContext,
     enabled: options?.webSearchEnabled,
     runtimeWebSearch: runtimeWebTools?.search,
+    nativeExecutor: nativeSearch?.execute,
     lateBindRuntimeConfig: true,
   });
   if (webSearchTool) {
     const configured =
-      prepared.webSearchConfigured ??
-      hasConfiguredWebSearchProvider({
-        config: availabilityConfig ?? resolvedConfig,
-        agentDir: searchContext.agentDir,
-        authStore: options?.authProfileStore,
-        runtimeWebSearch: runtimeWebTools?.search,
-      });
+      Boolean(nativeSearch) ||
+      (prepared.webSearchConfigured ??
+        hasConfiguredWebSearchProvider({
+          config: availabilityConfig ?? resolvedConfig,
+          agentDir: searchContext.agentDir,
+          authStore: options?.authProfileStore,
+          runtimeWebSearch: runtimeWebTools?.search,
+        }));
     options?.onWebSearchConfiguration?.(configured);
     if (!configured) {
       webSearchTool = null;

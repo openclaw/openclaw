@@ -587,6 +587,7 @@ export async function executePreparedCliRun(
                   fastAutoOnSeconds: params.fastModeAutoOnSeconds,
                 }).enabled,
           executionMode: params.executionMode ?? "agent",
+          nativeToolMaxTurns: params.nativeToolMaxTurns,
           toolAvailability:
             params.cliToolAvailability && nodePlacement
               ? { native: params.cliToolAvailability.native, openClaw: [] }

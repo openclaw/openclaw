@@ -59,6 +59,8 @@ import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
+import type { NativeToolDelegateBinding } from "./native-tool-delegation.js";
+import { resolveNativeWebSearchRoute } from "./native-web-search.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { holdParticipationTool } from "./participation-access-hold.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
@@ -468,6 +470,27 @@ export function* assembleOpenClawCodingTools(
     }),
     isAvailable: (): boolean => turnAuthorized({ name: "message" }),
   });
+  const nativeSearchRoute = resolveNativeWebSearchRoute({
+    ...options,
+    agentId,
+    preparedRequesterPolicy: capabilityProfile.policy,
+    pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
+  });
+  const nativeToolDelegates: Readonly<Record<string, NativeToolDelegateBinding>> | undefined =
+    nativeSearchRoute.kind === "native" && options?.modelProvider && options.modelId
+      ? {
+          web_search: {
+            executor: { kind: "web-search", id: nativeSearchRoute.searchProvider },
+            modelSelection: {
+              provider: options.modelProvider,
+              model: options.modelId,
+              authProfileId: options.modelAuthProfileId,
+              api: options.modelApi,
+              baseUrl: options.modelBaseUrl,
+            },
+          },
+        }
+      : options?.nativeToolDelegates;
   const assembledTools: AnyAgentTool[] = [
     ...scheduledCoreTools,
     ...channelTools,
@@ -476,6 +499,7 @@ export function* assembleOpenClawCodingTools(
           ringZeroTools,
           yield {
             ...pluginToolOptions,
+            nativeToolDelegates,
             existingToolNames,
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
@@ -742,7 +766,7 @@ export function* assembleOpenClawCodingTools(
   });
   return finalizedTools.map(
     createCodingToolsGatewayCaller({
-      options,
+      options: { ...options, nativeToolDelegates },
       agentId: executionAgentId,
       sessionKey: executionSessionKey,
       accountId: gatewayCaller.accountId,

@@ -8,7 +8,7 @@ import {
 } from "./web-search-tool-policy.js";
 
 export type NativeWebSearchRoute =
-  | { kind: "native"; provider: string; transport: string }
+  | { kind: "native"; provider: string; transport: string; searchProvider: string }
   | { kind: "managed" }
   | { kind: "disabled"; reason: "globally_disabled" | "tool_policy_denied" };
 
@@ -44,10 +44,15 @@ export function resolveNativeWebSearchRoute(
       modelParams: params.modelParams,
     })
   ) {
-    return { kind: "native", provider, transport: params.modelApi };
+    return { kind: "native", provider, transport: params.modelApi, searchProvider: provider };
   }
   if (resolveCodexNativeSearchActivation(params).state === "native_active") {
-    return { kind: "native", provider: "openai", transport: "openai-chatgpt-responses" };
+    return {
+      kind: "native",
+      provider: "openai",
+      transport: "openai-chatgpt-responses",
+      searchProvider: "codex",
+    };
   }
   return { kind: "managed" };
 }

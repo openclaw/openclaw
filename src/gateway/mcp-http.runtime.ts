@@ -71,6 +71,7 @@ export type McpLoopbackScopedTools = {
   workspaceDir: string | undefined;
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
+  delegatedTools?: McpLoopbackTool[];
   sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
   reusable: boolean;
 };
@@ -320,13 +321,22 @@ async function constructMcpLoopbackTools(
   const sessionFacts = captureMcpCatalogSessionFacts(params);
   const {
     toolsAllow,
+    nativeToolDelegates,
     webSearchDisabled,
     excludedToolNames,
     toolSurfacePresentation: _presentation,
     ...context
   } = params.context;
+  const delegatedNames = new Set(
+    Object.keys(nativeToolDelegates ?? {}).filter(
+      (name) =>
+        params.context.nativeToolAuthority?.includes(name) &&
+        (!params.context.toolExecutionAllow ||
+          applyEmbeddedAttemptToolsAllow([{ name }], params.context.toolExecutionAllow).length > 0),
+    ),
+  );
   const excludeToolNames = new Set(NATIVE_TOOL_EXCLUDE);
-  if (webSearchDisabled) {
+  if (webSearchDisabled && !delegatedNames.has("web_search")) {
     excludeToolNames.add("web_search");
   }
   const mediatedNativeTools =
@@ -359,6 +369,9 @@ async function constructMcpLoopbackTools(
   }
   const scopeOptions: Parameters<typeof resolveGatewayScopedTools>[0] = {
     ...context,
+    nativeToolDelegates: Object.fromEntries(
+      Object.entries(nativeToolDelegates ?? {}).filter(([name]) => delegatedNames.has(name)),
+    ),
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
     getCurrentUserMessages: params.getCurrentUserMessages,
@@ -401,6 +414,11 @@ async function constructMcpLoopbackTools(
   params.assertCurrent();
   const permissionTools = scoped.permissionTools ?? scoped.tools;
   const allowedTools = resolveAllowedLoopbackHandles(permissionTools, toolsAllow, mode);
+  for (const tool of permissionTools) {
+    if (delegatedNames.has(tool.name) && isAgentToolExecutionAvailable(tool)) {
+      allowedTools.set(tool, tool);
+    }
+  }
   const tools =
     params.admittedRunContext && toolsAllow?.length
       ? permissionTools.map((tool) => {
@@ -422,7 +440,7 @@ async function constructMcpLoopbackTools(
   scoped.captureFinalToolAllowlists?.(
     new Set(
       [...allowedTools.values()]
-        .filter((tool) => schemaNames.has(tool.name))
+        .filter((tool) => schemaNames.has(tool.name) && !delegatedNames.has(tool.name))
         .flatMap(toolPolicyNames),
     ),
   );
@@ -430,8 +448,16 @@ async function constructMcpLoopbackTools(
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools: tools.filter((tool) => presentedNames.has(tool.name)),
-    toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
+    tools: tools.filter((tool) => presentedNames.has(tool.name) && !delegatedNames.has(tool.name)),
+    toolSchema: toolSchema.filter(
+      (tool) => presentedNames.has(tool.name) && !delegatedNames.has(tool.name),
+    ),
+    delegatedTools: tools.filter(
+      (tool) =>
+        presentedNames.has(tool.name) &&
+        delegatedNames.has(tool.name) &&
+        isAgentToolExecutionAvailable(tool),
+    ),
     sessionFacts,
     reusable:
       !sessionFacts && !params.nodeExecAvailability && !params.pairedComputerUseAvailability,

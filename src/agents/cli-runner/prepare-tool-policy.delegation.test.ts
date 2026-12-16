@@ -339,3 +339,50 @@ it.each([
     ).toBe(false);
   },
 );
+
+it.each([
+  { config: { tools: { deny: ["web_search"] } } },
+  { toolExecutionAllow: ["read"] },
+  { toolOverrides: { webSearch: false } },
+])(
+  "keeps native delegated execution inside conversation denials and caps: %j",
+  async (restriction) => {
+    await expect(
+      resolveCliRuntimeToolPolicy(
+        makeInput(
+          {
+            skipsTurnPreparation: true,
+            projectNativeToolAuthority: () => ["web_search"],
+            params: {
+              ...restriction,
+              executionMode: "native-tool",
+              cliToolAvailability: { native: ["WebSearch"], openClaw: [] },
+            },
+          },
+          ordinary,
+        ),
+      ),
+    ).rejects.toThrow(/conversation policy/);
+  },
+);
+
+it("runs only the admitted native operation while retaining intersected caps", async () => {
+  const request = makeInput(
+    {
+      skipsTurnPreparation: true,
+      projectNativeToolAuthority: () => ["web_search"],
+      params: {
+        executionMode: "native-tool",
+        cliToolAvailability: { native: ["WebSearch"], openClaw: [] },
+        toolExecutionAllow: ["web_search"],
+      },
+    },
+    ordinary,
+  );
+  expect((await resolveCliRuntimeToolPolicy(request)).nativeExecutionTools).toEqual(["WebSearch"]);
+  request.params.toolExecutionAllow = attachToolAllowlistIntersection(
+    ["web_search", "read"],
+    [["web_search", "read"], ["read"]],
+  );
+  await expect(resolveCliRuntimeToolPolicy(request)).rejects.toThrow(/conversation policy/);
+});

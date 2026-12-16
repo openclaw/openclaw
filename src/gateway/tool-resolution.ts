@@ -345,6 +345,7 @@ export async function resolveGatewayScopedTools(
     modelProvider: params.modelProvider,
     modelId: params.modelId,
     webSearchModelSelection: params.webSearchModelSelection,
+    nativeToolDelegates: params.nativeToolDelegates,
     modelHasVision: params.modelHasVision,
     requesterModel: params.requesterModel,
     pairedNodeComputerUse: params.pairedNodeComputerUse,

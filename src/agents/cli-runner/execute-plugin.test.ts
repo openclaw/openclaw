@@ -566,6 +566,26 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(mockCallGatewayTool).not.toHaveBeenCalled();
   });
 
+  it("admits only one tracked native invocation for a delegated operation", async () => {
+    const { context } = await createExecution({ nativeTools: ["WebSearch"] });
+    context.params.executionMode = "native-tool";
+    const decisions = await runTurn(context, async (execution) => {
+      const request = { toolName: "WebSearch", toolInput: { query: "news" } };
+      const untracked = await execution.requestToolPermission(request);
+      const parallel = await Promise.all(
+        ["first-search", "second-search"].map((toolCallId) =>
+          execution.requestToolPermission({ ...request, toolCallId }),
+        ),
+      );
+      const repeated = await execution.requestToolPermission({
+        ...request,
+        toolCallId: "first-search",
+      });
+      return [untracked, ...parallel, repeated].map((decision) => decision.behavior);
+    });
+    expect(decisions).toEqual(["deny", "allow", "deny", "allow"]);
+  });
+
   it("fences a retained permission callback as soon as its turn finishes", async () => {
     const { context } = await createExecution();
     const requestToolPermission = await runTurn(

@@ -7,7 +7,10 @@ import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolCallerSteerNarrowed,
 } from "../agents/tools/gateway-caller-context.js";
-import { mintMcpLoopbackClientGrant } from "./mcp-grant-store.js";
+import {
+  activateMcpLoopbackClientGrantCapture,
+  mintMcpLoopbackClientGrant,
+} from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http.test-support.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
@@ -143,6 +146,107 @@ it.each([false, true])(
       expect(payload.result?.isError).toBe(false);
       expect(caller?.sessionKey).toBe("agent:main:main");
       expect(resolveGatewayToolCallerSteerNarrowed(caller)).toBe(narrowed ? true : undefined);
+    } finally {
+      admission.close();
+    }
+  },
+);
+
+it.each(["web_search"])(
+  "allows delegation to an executable native replacement without exposing %s over MCP",
+  async (name) => {
+    const runId = `native-delegate-${name}`;
+    const admission = prepareAgentRunAdmission({
+      cfg: {},
+      facts: {
+        runId,
+        agentId: "main",
+        ingress: { kind: "system", boundary: "native-delegate-test", state: "present" },
+      },
+      operationalRunInstance: createOperationalRunInstanceRef(runId),
+    });
+    let caller: ReturnType<typeof getGatewayToolCallerIdentity>;
+    const execute = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "native result" }],
+    }));
+    const tool = { name, label: name, description: name, parameters: Type.Object({}), execute };
+    resolveTools.mockResolvedValue(
+      mcp.scopedToolFixture(
+        [
+          {
+            ...tool,
+            name: "plugins",
+            execute: async () => {
+              caller = getGatewayToolCallerIdentity();
+              if (!caller?.captureNativeToolDelegate?.(name)) {
+                throw new Error("Native delegate not admitted");
+              }
+              return { content: [{ type: "text" as const, text: "accepted" }] };
+            },
+          },
+          tool,
+        ],
+        "/tmp/native-delegate-test",
+      ),
+    );
+    try {
+      const grant = mintMcpLoopbackClientGrant({
+        context: {
+          sessionKey: "agent:main:main",
+          agentId: "main",
+          senderIsOwner: true,
+          toolsAllow: ["plugins"],
+          nativeToolDelegates: {
+            [name]: {
+              executor: { kind: "cli", id: "claude-cli" },
+              modelSelection: { provider: "anthropic", model: "claude-test" },
+            },
+          },
+          nativeCronCreatorToolAllowlist: null,
+          webSearchDisabled: true,
+        },
+        toolPolicyConfig: { session: { mainKey: "main" } },
+        runtimeOwnerToken: runtime().ownerToken,
+        admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
+      });
+      const captureKey = `capture-${runId}`;
+      const capture = activateMcpLoopbackClientGrantCapture({
+        token: grant.token,
+        captureKey,
+        runtimeOwnerToken: runtime().ownerToken,
+      });
+      if (!capture) {
+        throw new Error("Missing native capture");
+      }
+      capture.captureNativeToolAuthority([name]);
+      const payload = await mcp.readOkMcpPayload(
+        await mcp.sendLoopbackToolCall({
+          token: grant.token,
+          name: "plugins",
+          headers: { "x-openclaw-cli-capture-key": captureKey },
+        }),
+      );
+      expect(payload.result?.isError).toBe(false);
+      expect(() => caller?.assertToolAllowed?.(name)).toThrow(/not allowed/);
+      expect(caller?.captureNativeToolDelegate?.("read")).toBeUndefined();
+      const direct = await mcp.readOkMcpPayload(
+        await mcp.sendLoopbackToolCall({
+          token: grant.token,
+          name,
+          headers: { "x-openclaw-cli-capture-key": captureKey },
+        }),
+      );
+      expect(direct.result?.isError || direct.error).toBeTruthy();
+      expect(execute).not.toHaveBeenCalled();
+      capture.captureNativeToolAuthority([]);
+      const unavailable = await mcp.readOkMcpPayload(
+        await mcp.sendLoopbackToolCall({
+          token: grant.token,
+          name: "plugins",
+          headers: { "x-openclaw-cli-capture-key": captureKey },
+        }),
+      );
+      expect(unavailable.result?.isError).toBe(true);
     } finally {
       admission.close();
     }

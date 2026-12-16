@@ -156,7 +156,10 @@ async function runCliAgentInternal(
   try {
     const target = params.sessionTarget;
     generation =
-      target && !params.sessionManager && !params.isolatedCompletion
+      target &&
+      !params.sessionManager &&
+      !params.isolatedCompletion &&
+      params.executionMode !== "native-tool"
         ? await acquireCronRootTranscriptLease(
             chatRef({ ...target, sessionKey: params.sessionKey ?? target.sessionKey }),
             {
@@ -275,7 +278,8 @@ async function runPreparedCliAgentOwned(
         }
       : {};
   const resultContext = { context, preparedContextAgentMeta, sessionBindingDisabled };
-  const isolatedCompletion = params.isolatedCompletion === true;
+  const isolatedCompletion =
+    params.isolatedCompletion === true || params.executionMode === "native-tool";
   const controlOperation = params.controlOperation !== undefined;
   const turnSideEffectsDisabled = isolatedCompletion || controlOperation;
   const hookRunner = turnSideEffectsDisabled ? undefined : getGlobalHookRunner();
