@@ -528,15 +528,15 @@ export function writeSharedWorkspaceFilesMigrationInDatabase(
   if (prior && prior.phase !== "pending") {
     return;
   }
-  migration = {
+  const recorded = {
     ...migration,
     protectedPaths: [
       ...new Set([...(prior?.protectedPaths ?? []), ...(migration.protectedPaths ?? [])]),
     ],
   };
   const now = Date.now();
-  const reportJson = JSON.stringify(migration);
-  const status = migration.phase ?? "completed";
+  const reportJson = JSON.stringify(recorded);
+  const status = recorded.phase ?? "completed";
   recordLegacyMigrationRun(db, {
     runId: migration.key,
     startedAt: now,

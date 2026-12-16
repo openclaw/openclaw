@@ -732,6 +732,7 @@ it.each([false, true])(
   "keeps retired private directories excluded across sandbox roots: %s",
   async (otherRoot) => {
     using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
     const copyRoot = otherRoot ? path.join(state.root, "other-sandboxes") : root;
     if (otherRoot) {
       await fs.mkdir(copyRoot);

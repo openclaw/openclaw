@@ -27,6 +27,7 @@ it.each(["list", "get"] as const)(
   async (first) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       using owner = acquireSandboxGatewayOwner(state.stateDir);
+      owner.assertCurrent();
       vi.stubEnv("DOCKER_HOST", "unix:///tmp/openclaw-files-upgrade-test.sock");
       vi.stubEnv("DOCKER_CONTEXT", "");
       vi.mocked(execContainer)
