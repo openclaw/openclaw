@@ -335,11 +335,13 @@ export const dispatchTelegramMessage = async (
           direct: true,
         });
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
+        const intent = dispatchContext.topicNameSource;
         shouldLabelDmTopic =
           !entry?.label?.trim() &&
-          (dispatchContext.implicitTopicName ??
-            (topicNameBeforeLabel === "New Thread" ||
-              (!topicNameBeforeLabel && !entry?.systemSent)));
+          intent !== "explicit" &&
+          (intent === "automatic" ||
+            topicNameBeforeLabel === "New Thread" ||
+            (!intent && !topicNameBeforeLabel && !entry?.systemSent));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
