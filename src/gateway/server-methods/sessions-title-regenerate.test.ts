@@ -213,3 +213,27 @@ it("uses the selected agent for a bare key shared by two agents", async () => {
     },
   );
 });
+
+it("keeps the latest change of direction between byte-limited opening and recent pages", () =>
+  withTitleTest(async (rpc) => {
+    const replies = (prefix: string, count: number, content: string) =>
+      Array.from({ length: count }, (_, index) => ({
+        eventId: `${prefix}-${index}`,
+        message: { role: "assistant", content },
+      }));
+    await appendTranscriptMessages(scope, {
+      messages: [
+        { eventId: "clarify", message: { role: "user", content: "Check Android login" } },
+        ...replies("large", 127, "花".repeat(8000)),
+        { eventId: "switch", message: { role: "user", content: "Actually fix CSV export" } },
+        ...replies("recent", 501, "Working"),
+      ],
+    });
+    expect(await rpc()).toMatchObject([true, suggestion]);
+    const messages = suggest.mock.calls[0]?.[0].messages;
+    expect(
+      messages
+        .filter((message: { role: string }) => message.role === "user")
+        .map((message: { text: string }) => message.text),
+    ).toEqual(["Plan a garden", "Check Android login", "Actually fix CSV export"]);
+  }));

@@ -21,13 +21,15 @@ import {
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import type { SerializedJsonArray } from "../serialized-json.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
-import { readChatHistoryPaginationKey } from "../session-history-tail.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import type { TitleMessage } from "../session-title-context.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
-import { readChatHistoryPage } from "./chat-history-pages.js";
-import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
+import {
+  readChatHistoryRequestPage,
+  prepareChatHistorySessionRead,
+} from "./chat-history-session-read.js";
 import { respondError } from "./response.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -35,7 +37,8 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
-function titleMessages(messages: unknown[]): TitleMessage[] {
+function titleMessages(input: unknown[] | SerializedJsonArray): TitleMessage[] {
+  const messages = Array.isArray(input) ? input : input.materialize();
   return messages.flatMap<TitleMessage>((value) => {
     const message = asOptionalRecord(value);
     if (
@@ -58,6 +61,70 @@ function titleMessages(messages: unknown[]): TitleMessage[] {
     ).trim();
     return text ? [{ role: message.role, text }] : [];
   });
+}
+
+async function selectTitleHistory(
+  readPage: (offset: number, max: number) => ReturnType<typeof readChatHistoryRequestPage>,
+): Promise<TitleMessage[] | undefined> {
+  const tail = await readPage(0, 500);
+  if (!tail) {
+    return undefined;
+  }
+  const { totalMessages, nextOffset } = tail.responsePage;
+  const messages = titleMessages(tail.responsePage.messages);
+  if (!totalMessages || nextOffset === undefined) {
+    return messages;
+  }
+  const readOlder = async (offset: number, max: number) => {
+    const page = await readPage(offset, max);
+    if (!page) {
+      return undefined;
+    }
+    const next = page.responsePage.nextOffset ?? totalMessages;
+    if (
+      page.historyPage.windowReset ||
+      page.responsePage.totalMessages !== totalMessages ||
+      next <= offset
+    ) {
+      throw new SessionMutationAuthorizationChangedError(
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "The conversation changed. Try regenerating the title again.",
+        ),
+      );
+    }
+    return {
+      next,
+      users: titleMessages(page.responsePage.messages).filter((message) => message.role === "user"),
+    };
+  };
+  let tailOffset = nextOffset;
+  while (tailOffset < totalMessages && !messages.some((message) => message.role === "user")) {
+    const page = await readOlder(tailOffset, 500);
+    if (!page) {
+      return undefined;
+    }
+    messages.unshift(...page.users);
+    tailOffset = page.next;
+  }
+  const opening: TitleMessage[] = [];
+  let end = totalMessages;
+  while (end > tailOffset && opening.length < 2) {
+    const start = Math.max(tailOffset, end - 128);
+    const window: TitleMessage[] = [];
+    let offset = start;
+    while (offset < end) {
+      const page = await readOlder(offset, end - offset);
+      if (!page) {
+        return undefined;
+      }
+      window.unshift(...page.users);
+      offset = page.next;
+    }
+    opening.push(...window);
+    end = start;
+  }
+  return [...opening.slice(0, 2), ...messages];
 }
 
 export const sessionTitleHandlers: GatewayRequestHandlers = {
@@ -105,8 +172,8 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
         };
         assertCurrent();
         const projector = createChannelMentionProjector(context, client, canonicalKey);
-        const readPage = (max: number, offset?: number) =>
-          readChatHistoryPage(
+        const readPage = async (offset: number, max: number) => {
+          const result = await readChatHistoryRequestPage(
             {
               entry,
               sessionId: entry.sessionId,
@@ -122,59 +189,20 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
               offset,
               messageId: undefined,
             },
-            signal,
-            projector,
+            {
+              cfg,
+              method: "sessions.title.regenerate",
+              respond,
+              signal,
+              projectMentions: projector,
+            },
           );
-        const maxMessages = 500;
-        const history = await readPage(maxMessages);
-        assertCurrent();
-        const messages = titleMessages(history.messages);
-        const page = history.pagination;
-        if (
-          page &&
-          (history.anchor?.hasOlder ||
-            page.totalMessages > page.rawPageMessages ||
-            history.messages.length === maxMessages)
-        ) {
-          const recent = new Set(history.messages.map(readChatHistoryPaginationKey));
-          const opening: TitleMessage[] = [];
-          const firstRecent = readChatHistoryPaginationKey(history.messages[0]);
-          let scanned = 0;
-          while (scanned < page.totalMessages && opening.length < 2) {
-            const count = Math.min(128, page.totalMessages - scanned);
-            scanned += count;
-            const chunk = await readPage(count, page.totalMessages - scanned);
-            assertCurrent();
-            if (chunk.windowReset || chunk.pagination?.totalMessages !== page.totalMessages) {
-              respondError(
-                respond,
-                ErrorCodes.UNAVAILABLE,
-                "The conversation changed. Try regenerating the title again.",
-              );
-              return;
-            }
-            const earlier = chunk.messages.filter((message) => {
-              const messageKey = readChatHistoryPaginationKey(message);
-              if (!messageKey) {
-                return true;
-              }
-              if (recent.has(messageKey)) {
-                return false;
-              }
-              recent.add(messageKey);
-              return true;
-            });
-            opening.push(...titleMessages(earlier).filter((message) => message.role === "user"));
-            if (
-              firstRecent &&
-              chunk.messages.some(
-                (message) => readChatHistoryPaginationKey(message) === firstRecent,
-              )
-            ) {
-              break;
-            }
-          }
-          messages.unshift(...opening);
+          assertCurrent();
+          return result;
+        };
+        const messages = await selectTitleHistory(readPage);
+        if (!messages) {
+          return;
         }
         if (!messages.some((message) => message.role === "user")) {
           respondError(
