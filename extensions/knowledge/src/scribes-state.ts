@@ -3,12 +3,11 @@ import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
-  AUTOMATION_PREFIX,
-  SUPPLIED_DESCRIPTION,
   checkRunMessage,
+  previousMemorySources,
+  type MemorySource,
   SCRIBE_SESSION_TARGET,
   SCRIBES,
-  scribeById,
   scribeDeclarationKey,
   scribeLabel,
   setupIdempotencyKey,
@@ -46,8 +45,6 @@ type ScribeSession = {
 
 export type ScribeJob = {
   id: string;
-  name?: string;
-  description?: string;
   declarationKey?: string;
   agentId?: string;
   enabled: boolean;
@@ -110,6 +107,7 @@ export type ScribeSnapshot = {
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
+  memorySources?: MemorySource[];
 };
 
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
@@ -343,14 +341,6 @@ async function findSessions(host: ScribeReader, agentId: string, scribe: ScribeD
 
 const SESSION_TARGET = "session:";
 
-export function sameTools(saved: unknown, tools: readonly string[]): boolean {
-  return (
-    Array.isArray(saved) &&
-    saved.length === tools.length &&
-    tools.every((tool) => saved.includes(tool))
-  );
-}
-
 export function jobConversationKey(job: ScribeJob) {
   if (job.sessionTarget?.startsWith(SESSION_TARGET)) {
     return job.sessionTarget.slice(SESSION_TARGET.length);
@@ -381,40 +371,11 @@ async function pairScribe(
 ) {
   const sessions = keyed.length
     ? await describeTargets(host, keyed)
-    : scribeById(scribe.id)
-      ? await findSessions(host, agentId, scribe)
-      : [];
+    : await findSessions(host, agentId, scribe);
   const session = sessions.find((row) => !row.archived) ?? sessions[0];
   const job =
     keyed.find((entry) => session && jobConversationKey(entry) === session.key) ?? keyed[0];
   return { session, job };
-}
-
-const DECLARATION_PREFIX = "knowledge:scribe:";
-
-function unavailableScribes(
-  jobs: Map<string, ScribeJob[]>,
-  scribes: readonly ScribeDefinition[],
-): ScribeDefinition[] {
-  const known = new Set(scribes.map((scribe) => scribeDeclarationKey(scribe.id)));
-  return [...jobs]
-    .filter(([key]) => !known.has(key))
-    .map(([key, keyed]) => {
-      const id = key.slice(DECLARATION_PREFIX.length);
-      const name = keyed.find((job) => job.name)?.name;
-      const title = name?.startsWith(AUTOMATION_PREFIX) ? name.slice(AUTOMATION_PREFIX.length) : id;
-      const [, skill = "", plugin] =
-        SUPPLIED_DESCRIPTION.exec(keyed.find((job) => job.description)?.description ?? "") ?? [];
-      return {
-        id,
-        title,
-        skill,
-        icon: "box",
-        tone: "teal",
-        modes: [],
-        unavailable: plugin ? { plugin } : {},
-      };
-    });
 }
 
 async function findJobs(host: ScribeReader, agentId: string) {
@@ -427,7 +388,7 @@ async function findJobs(host: ScribeReader, agentId: string) {
         isRecord(job) &&
         typeof job.id === "string" &&
         typeof job.declarationKey === "string" &&
-        job.declarationKey.startsWith(DECLARATION_PREFIX)
+        job.declarationKey.startsWith("knowledge:scribe:")
       ) {
         // SAFETY: a scheduler job row; the fields the view reads are optional or checked.
         jobs.set(job.declarationKey, [...(jobs.get(job.declarationKey) ?? []), job as ScribeJob]);
@@ -534,7 +495,15 @@ function selectMemoryReport(
     unconfirmed ||= belongs === undefined;
     return belongs === true;
   };
-  const answer = parseScribeResult(messages, { answers });
+  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
+  const setup = messages[latest];
+  const metadata = isRecord(setup) ? setup["__openclaw"] : undefined;
+  const answer = {
+    memorySources: previousMemorySources(
+      isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
+    ),
+    ...parseScribeResult(messages, { answers }),
+  };
   const { index, result } = answer;
   if (!result) {
     return {
@@ -543,7 +512,6 @@ function selectMemoryReport(
       needsOlder: canReadOlder && (visible || !unconfirmed),
     };
   }
-  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
   const at = messageTime(messages[index]);
   const stoppedRetry = history.pendingInputs?.items.some(
     (item) =>
@@ -622,13 +590,11 @@ export async function loadScribes(
   agentId: string,
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
-  supplied: readonly ScribeDefinition[] = [],
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
-  const scribes = [...SCRIBES, ...supplied];
   return Promise.all(
-    [...scribes, ...unavailableScribes(jobs, scribes)].map(async (scribe) => {
+    SCRIBES.map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const unchanged = !keyed.length && previous?.find((row) => row.scribe === scribe && !row.job);
       if (unchanged) {
@@ -695,6 +661,9 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
+      if (scribe.id === "memory" && session) {
+        snapshot.memorySources = imported?.memorySources ?? [];
+      }
       if (feature && verifiesSaves(result)) {
         const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
         snapshot.savedRecords = await findSavedRecords(
@@ -705,25 +674,8 @@ export async function loadScribes(
           job ? bounds?.until : messageTime(answer.reply),
         );
       }
-      if (job?.payload?.message !== undefined && !scribe.unavailable) {
-        const check = checkRunMessage(scribe, job.payload.message, job.schedule);
-        const tools = scribe.supplied?.tools;
-        snapshot.runMessage =
-          !tools ||
-          (job.payload.toolsAllowExact === true && sameTools(job.payload.toolsAllow, tools))
-            ? check
-            : check.state === "current"
-              ? {
-                  state: "differs",
-                  current: job.payload.message,
-                  toolsAllow: tools,
-                  options: check.options,
-                }
-              : {
-                  state: "differs",
-                  current: check.state === "differs" ? check.current : job.payload.message,
-                  toolsAllow: tools,
-                };
+      if (job?.payload?.message !== undefined) {
+        snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
       }
       return snapshot;
     }),

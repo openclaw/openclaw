@@ -6,7 +6,6 @@ import type { CronRuntimeAuthority } from "../../../cron/runtime-authority.js";
 import type { CronScheduledToolCallerOrigin } from "../../../cron/scheduled-tool-policy.js";
 import type { CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
-import type { ToolGrant } from "../../../shared/tool-grant.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type { MemoryFlushToolRunContext } from "../../agent-tools.memory-flush.types.js";
 import type { AssistantErrorTranscript } from "../../assistant-error-transcript.js";
@@ -117,7 +116,7 @@ export type RunEmbeddedAgentParams = Pick<
   toolResultFormat?: ToolResultFormat;
   toolProgressDetail?: ToolProgressDetailMode;
   bootstrapContextMode?: "full" | "lightweight";
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   toolExecutionAllow?: readonly string[];
   sessionForkRequest?: SessionForkRequest;
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;

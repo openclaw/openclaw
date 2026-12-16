@@ -9,7 +9,6 @@ import { isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
 import { normalizeToolPolicyName as normalizePolicyToolName } from "../agents/tool-policy.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { redactSensitiveText } from "../logging/redact.js";
-import { type ToolGrant, isExactToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import {
   formatUnknownError,
   normalizeCronRunDiagnosticSummary,
@@ -30,10 +29,7 @@ const WEB_SEARCH_TOOL_NAME = "web_search";
 const MISSING_WEB_SEARCH_PROVIDER_DIAGNOSTIC_MESSAGE =
   "web_search tool requested in toolsAllow but no web search provider is selected. Configure one with: openclaw configure --section web, or set tools.web.search.provider.";
 
-export function toolsAllowRequestsWebSearch(toolsAllow?: ToolGrant): boolean {
-  if (isExactToolGrant(toolsAllow)) {
-    return toolsAllow.allow.includes(WEB_SEARCH_TOOL_NAME);
-  }
+export function toolsAllowRequestsWebSearch(toolsAllow?: string[]): boolean {
   const explicitAllow = (toolsAllow ?? []).filter(
     (entry) => normalizePolicyToolName(entry) !== "*",
   );
@@ -129,15 +125,11 @@ export function createCronRunDiagnosticsFromError(
 }
 
 export function createCronRunDiagnosticsFromMissingWebSearchProvider(params: {
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   hasWebSearchProvider: boolean;
   nowMs?: () => number;
 }): CronRunDiagnostics | undefined {
-  if (
-    params.hasWebSearchProvider ||
-    !params.toolsAllow ||
-    toolGrantNames(params.toolsAllow).length === 0
-  ) {
+  if (params.hasWebSearchProvider || !params.toolsAllow || params.toolsAllow.length === 0) {
     return undefined;
   }
   if (!toolsAllowRequestsWebSearch(params.toolsAllow)) {

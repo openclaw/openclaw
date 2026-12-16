@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
-import { exactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -197,6 +197,11 @@ it.each([
 );
 
 it.each<[string, Overrides, Input]>([
+  [
+    "a wildcard narrowed by a second policy",
+    { params: { toolsAllow: attachToolAllowlistIntersection(["*"], [["*"], ["read"]]) } },
+    ordinary,
+  ],
   ["delegated execution", {}, base],
   ["workspace-only", { params: { config: { tools: { fs: { workspaceOnly: true } } } } }, ordinary],
   [
@@ -228,15 +233,4 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
     withManagedNative({ params: { sessionEntry: { ...session, execHost: "node" } } }),
     undefined,
   );
-});
-
-it("offers a CLI run only the names of an exact cap", async () => {
-  const offered = async (toolsAllow: ToolGrant) =>
-    (
-      await resolveCliRuntimeToolPolicy(
-        makeInput({ params: { sessionEntry: undefined, toolsAllow } }),
-      )
-    ).params.cliToolAvailability?.openClaw;
-  expect(await offered(["write"])).toEqual(["write", "apply_patch"]);
-  expect(await offered(exactToolGrant(["write"]))).toEqual(["write"]);
 });

@@ -6,7 +6,7 @@ import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
-import { exactToolGrant, isExactToolGrant } from "../shared/tool-grant.js";
+import { isExactToolGrant } from "../shared/tool-grant.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
@@ -61,6 +61,7 @@ import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
+import { holdParticipationTool } from "./participation-access-hold.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
@@ -71,9 +72,13 @@ import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-pa
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
-import { createRuntimeToolMatcher, isRuntimeToolAllowed } from "./tool-policy-match.js";
+import { isRuntimeToolAllowed } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
-import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "./tool-policy.js";
+import {
+  DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+  expandToolGroups,
+  normalizeToolPolicyName,
+} from "./tool-policy.js";
 import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
@@ -129,9 +134,12 @@ export function* assembleOpenClawCodingTools(
     !isMemoryFlushRun && listsFixedToolSet(options?.sessionKey)
       ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
       : undefined;
-  const runtimeToolAllowlistIncludesMessage =
-    options?.runtimeToolAllowlist !== undefined &&
-    isRuntimeToolAllowed("message", options.runtimeToolAllowlist);
+  const runtimeToolAllowlistIncludesMessage = isExactToolGrant(options?.runtimeToolAllowlist)
+    ? isRuntimeToolAllowed("message", options.runtimeToolAllowlist)
+    : expandToolGroups(options?.runtimeToolAllowlist ?? []).some((toolName) => {
+        const normalized = normalizeToolPolicyName(toolName);
+        return normalized === "*" || normalized === "message";
+      });
   const sourceReplyOnly =
     capabilityProfile.policy.requesterPolicySource === "completion-handoff" &&
     options?.sourceReplyDeliveryMode === "message_tool_only";
@@ -199,6 +207,7 @@ export function* assembleOpenClawCodingTools(
   const includePluginTools = toolConstructionPlan.includePluginTools;
   const fsPolicy = {
     workspaceOnly: coreToolPolicy.workspaceOnly,
+    readOnly: coreToolPolicy.readOnly,
     ...(sessionPermissionPolicy ? { root: sessionPermissionPolicy.root } : {}),
     ...(attachmentReadRoot ? { readOnlyRoots: [attachmentReadRoot] } : {}),
   };
@@ -250,7 +259,6 @@ export function* assembleOpenClawCodingTools(
               preparedRunEnvironment: options?.exec?.preparedRunEnvironment,
               reviewer: options?.exec?.reviewer ?? execConfig.reviewer,
               participation: participationCeiling !== undefined,
-              reviewTranscript: options?.exec?.reviewTranscript,
               trigger: options?.trigger,
               node: options?.exec?.node ?? execConfig.node,
               pathPrepend: mergeGatewayAgentCliPath(
@@ -290,6 +298,7 @@ export function* assembleOpenClawCodingTools(
                 options?.swarmCollector ||
                 readSessionForkSource(options?.inputProvenance) !== undefined,
               backgroundMs: options?.exec?.backgroundMs ?? execConfig.backgroundMs,
+              runWaitsForJobs: options?.runWaitsForJobs,
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,
@@ -632,16 +641,25 @@ export function* assembleOpenClawCodingTools(
       (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
     sessionTools:
-      !participationCeiling && (handoff || fixedListing)
+      participationCeiling || handoff || fixedListing
         ? completeTurnTools(
             messageInvocationPolicy.filter(
               capabilityProfile,
               undefined,
               handoff ? "session" : "turn",
               fixedListing,
+              participationCeiling === undefined,
             ),
           )
         : undefined,
+    participation: participationCeiling
+      ? {
+          toolsBeforeParticipation: completeTurnTools(
+            messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
+          ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
+          gate: (tool, admitted) => holdParticipationTool(tool, participationCeiling, admitted),
+        }
+      : undefined,
     outsideTurnReason: handoff
       ? undefined
       : (name) =>
@@ -724,19 +742,6 @@ export function* assembleOpenClawCodingTools(
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
-  const sourceNames = () => [
-    ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
-    ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
-    isConversationToolAllowed(capabilityProfile, "web_search")
-      ? ["web_search"]
-      : []),
-  ];
-  const runGrant = options?.runtimeToolAllowlist;
-  const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
-    toolsAllow: isExactToolGrant(runGrant)
-      ? exactToolGrant(sourceNames().filter(createRuntimeToolMatcher(runGrant)))
-      : sourceNames(),
-  };
   return finalizedTools.map(
     createCodingToolsGatewayCaller({
       options,
@@ -744,8 +749,17 @@ export function* assembleOpenClawCodingTools(
       sessionKey: executionSessionKey,
       accountId: gatewayCaller.accountId,
       capabilityProfile,
+      readOnly: coreToolPolicy.readOnly,
       tools: finalizedTools,
-      sessionEventSourcePolicy,
+      sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
+        toolsAllow: [
+          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
+          ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
+          isConversationToolAllowed(capabilityProfile, "web_search")
+            ? ["web_search"]
+            : []),
+        ],
+      },
     }),
   );
 }

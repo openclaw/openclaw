@@ -10,8 +10,6 @@ import { scoreLexical, tokenizeDocument } from "./tool-search-ranking.js";
 import { ToolInputError } from "./tools/common.js";
 
 export type InstalledSkill = CodeModeSkill & {
-  pluginId?: string;
-  clawhubLink?: () => Promise<{ slug: string; registry: string } | undefined>;
   instructionDelivery?: "local" | "forwarded";
   catalogRevision?: string;
   promptListed?: boolean;

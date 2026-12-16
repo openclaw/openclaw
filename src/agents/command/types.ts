@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
 import type { PromptMode, SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
@@ -19,7 +20,6 @@ import type { CommandLaneConfiguration } from "../../process/lanes.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { ExecApprovalContinuationPromptRange } from "../bash-tools.exec-approval-output.js";
 import type { ExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
@@ -98,7 +98,7 @@ export type AgentCommandOpts = {
   senderIsOwner?: boolean;
   gitContributorProfileId?: string;
   allowModelOverride?: boolean;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   deferWorkspaceBootstrap?: true;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
@@ -183,6 +183,7 @@ export type AgentCommandOpts = {
   modelRun?: boolean;
   promptMode?: PromptMode;
   acpTurnSource?: "manual_spawn";
+  configuredAcpTarget?: ConfiguredAcpTarget;
   suppressPromptPersistence?: boolean;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };

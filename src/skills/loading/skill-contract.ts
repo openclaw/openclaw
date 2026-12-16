@@ -6,7 +6,6 @@ import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
 export type SkillResourceRootIdentity = { realPath: string; dev: string; ino: string };
 
 export interface Skill {
-  pluginId?: string;
   name: string;
   displayName?: string;
   description: string;

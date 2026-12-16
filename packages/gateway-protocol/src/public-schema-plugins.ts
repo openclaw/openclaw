@@ -22,8 +22,6 @@ export {
   PluginsListNamesResultSchema,
   PluginsListParamsSchema,
   PluginsListResultSchema,
-  PluginsRecipesParamsSchema,
-  PluginsRecipesResultSchema,
   PluginsRefreshParamsSchema,
   PluginsRefreshResultSchema,
   PluginsReloadParamsSchema,

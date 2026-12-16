@@ -20,6 +20,12 @@ export type CodexBundleMcpThreadConfig = {
 export type LoadCodexBundleMcpThreadConfigParams = {
   workspaceDir: string;
   agentId?: string;
+  oauthProjection?: {
+    agentDir?: string;
+    allowLiteralOAuthProjection: boolean;
+    onServerUnavailable?: (serverName: string, error: unknown) => void;
+    signal?: AbortSignal;
+  };
   preparationOnly?: true;
   cfg?: OpenClawConfig;
   toolsEnabled?: boolean;
@@ -27,5 +33,4 @@ export type LoadCodexBundleMcpThreadConfigParams = {
   toolsAllow?: ToolGrant;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
-  toolBindings?: Readonly<Record<string, unknown>>;
 };

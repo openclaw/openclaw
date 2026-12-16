@@ -92,11 +92,7 @@ export type PluginManifestChannelCommandDefaults = {
 };
 
 export type PluginManifestModelSupport = {
-  /**
-   */
   modelPrefixes?: string[];
-  /**
-   */
   modelPatterns?: string[];
 };
 
@@ -115,8 +111,6 @@ export type PluginManifestModelIdNormalization = {
 };
 
 export type PluginManifestProviderEndpoint = {
-  /**
-   */
   endpointClass: string;
   hosts?: string[];
   hostSuffixes?: string[];
@@ -156,11 +150,7 @@ export type PluginManifestSecretProviderIntegration = {
 export type PluginManifestActivationCapability = "provider" | "channel" | "tool" | "hook";
 
 export type PluginManifestActivation = {
-  /**
-   */
   onStartup?: boolean;
-  /**
-   */
   onProviders?: string[];
   onAgentHarnesses?: string[];
   agentHarnessesUseProviderId?: true;
@@ -183,8 +173,6 @@ export type PluginManifestSetupProvider = {
   id: string;
   authMethods?: string[];
   envVars?: string[];
-  /**
-   */
   authEvidence?: PluginManifestSetupProviderAuthEvidence[];
 };
 
@@ -210,8 +198,6 @@ export type PluginManifestSetup = {
   cliBackends?: string[];
   configMigrations?: string[];
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
-  /**
-   */
   requiresRuntime?: boolean;
 };
 
@@ -224,8 +210,6 @@ export type PluginManifestDoctorContract = {
    * Removal plan: remove the module fallback in OpenClaw 2027.1 after external plugins migrate.
    */
   sessionRouteStateOwners?: boolean;
-  /**
-   */
   stateMigrations?:
     | boolean
     | Array<{
@@ -279,33 +263,23 @@ export type PluginManifestMcpServer = Record<string, unknown> & {
 export type PluginManifestConfigLiteral = string | number | boolean | null;
 
 export type PluginManifestDangerousConfigFlag = {
-  /**
-   */
   path: string;
   equals: PluginManifestConfigLiteral;
 };
 
 export type PluginManifestSecretInputPath = {
-  /**
-   */
   path: string;
   expected?: "string";
   ownerKind?: "capability" | "route";
 };
 
 export type PluginManifestSecretInputContracts = {
-  /**
-   */
   bundledDefaultEnabled?: boolean;
   paths: PluginManifestSecretInputPath[];
 };
 
 export type PluginManifestConfigContracts = {
-  /**
-   */
   compatibilityMigrationPaths?: string[];
-  /**
-   */
   compatibilityRuntimePaths?: string[];
   dangerousFlags?: PluginManifestDangerousConfigFlag[];
   secretInputs?: PluginManifestSecretInputContracts;
@@ -322,13 +296,6 @@ export type PluginManifestTranscriptSource = {
   autoStart?: Partial<
     Record<(typeof TRANSCRIPT_SOURCE_LOCATOR_FIELDS)[number], "optional" | "required">
   >;
-};
-
-export type PluginManifestRecipe = {
-  kind: string;
-  version: number;
-  id: string;
-  spec: Record<string, unknown>;
 };
 
 export type PluginManifestBackupResource = {
@@ -358,8 +325,6 @@ export type PluginManifestDecisionModel = {
 };
 
 type PluginManifestReload = {
-  /**
-   */
   turnHandover?: boolean;
 };
 
@@ -375,27 +340,17 @@ export type PluginManifest = {
   legacyPluginIds?: string[];
   autoEnableWhenConfiguredProviders?: string[];
   kind?: PluginKind | PluginKind[];
-  /**
-   */
   memoryBackends?: boolean;
   contextEngineIds?: string[];
   reload?: PluginManifestReload;
   channels?: string[];
   channelAccountKeyPolicies?: Record<string, ChannelAccountKeyPolicy>;
   providers?: string[];
-  /**
-   */
   providerNames?: Record<string, string>;
   managesOwnAvailability?: boolean;
-  /**
-   */
   providerCatalogEntry?: string;
   capabilityCatalogEntry?: string;
-  /**
-   */
   modelSupport?: PluginManifestModelSupport;
-  /**
-   */
   modelCatalog?: ModelCatalog;
   modelPricing?: PluginManifestModelPricing;
   modelIdNormalization?: PluginManifestModelIdNormalization;
@@ -403,20 +358,12 @@ export type PluginManifest = {
   providerRequest?: PluginManifestProviderRequest;
   secretProviderIntegrations?: Record<string, PluginManifestSecretProviderIntegration>;
   cliBackends?: string[];
-  /**
-   */
   syntheticAuthRefs?: string[];
-  /**
-   */
   nonSecretAuthMarkers?: string[];
-  /**
-   */
   commandAliases?: PluginManifestCommandAlias[];
   cliCommands?: PluginManifestCliCommand[];
   providerUsageAuthEnvVars?: Record<string, string[]>;
   providerAuthAliases?: Record<string, string | { provider: string; baseUrls: string[] }>;
-  /**
-   */
   providerAuthChoices?: PluginManifestProviderAuthChoice[];
   activation?: PluginManifestActivation;
   setup?: PluginManifestSetup;
@@ -430,8 +377,6 @@ export type PluginManifest = {
   themes?: PluginManifestTheme[];
   mcpServers?: Record<string, PluginManifestMcpServer>;
   skills?: string[];
-  /**
-   */
   agentSkillsDir?: string;
   name?: string;
   description?: string;
@@ -440,12 +385,9 @@ export type PluginManifest = {
   version?: string;
   uiHints?: Record<string, PluginConfigUiHint>;
   configGroups?: ConfigUiGroup[];
-  /**
-   */
   contracts?: PluginManifestContracts;
   decisionModels?: PluginManifestDecisionModel[];
   transcriptSources?: Record<string, PluginManifestTranscriptSource>;
-  recipes?: PluginManifestRecipe[];
   mediaUnderstandingProviderMetadata?: Record<string, MediaUnderstandingProviderMetadata>;
   imageGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;
   videoGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;
@@ -523,8 +465,6 @@ export type PluginManifestProviderAuthChoice = {
   groupId?: string;
   groupLabel?: string;
   groupHint?: string;
-  /**
-   */
   onboardingFeatured?: boolean;
   optionKey?: string;
   cliFlag?: string;
@@ -536,8 +476,6 @@ export type PluginManifestProviderAuthChoice = {
   appGuidedAuth?: "oauth" | "device-code";
   credentialOnly?: boolean;
   channelLogin?: { aliases?: string[] };
-  /**
-   */
   onboardingScopes?: PluginManifestOnboardingScope[];
   appGuidedDiscovery?: boolean;
 };

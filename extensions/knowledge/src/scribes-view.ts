@@ -2,14 +2,12 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
-import { parseScribeRecipe } from "./scribe-contributions.js";
 import {
   openConfirmDialog,
   openStartDialog,
   pluginButton,
   pluginStateText,
   runCheckText,
-  scribeText,
   scribeTile,
 } from "./scribe-dialog.js";
 import {
@@ -34,8 +32,7 @@ import {
   updateScribe,
 } from "./scribes-actions.js";
 import {
-  SUPPLIED_DESCRIPTION,
-  hasEditableSettings,
+  EDITABLE_SETTINGS,
   scribeById,
   scribeLabel,
   type ScribeDefinition,
@@ -61,7 +58,7 @@ const scribeTitle = (scribe: ScribeDefinition) =>
 
 const canStart = (ui: Page, scribe: ScribeDefinition) => {
   const { canWrite, canAdmin } = ui.s.context.host.connection;
-  return Boolean(scribe.modes.length) && canWrite && (canAdmin || scribe.modes.includes("once"));
+  return canWrite && (canAdmin || scribe.modes.includes("once"));
 };
 
 const listText = (items: string[]) =>
@@ -72,15 +69,6 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
   if (schedule.kind === "cron" && schedule.expr) {
     const fields = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/.exec(schedule.expr.trim());
     const tz = schedule.tz ? ` · ${schedule.tz}` : "";
-    const hourly = /^(\d{1,2}) \* \* \* \*$/.exec(schedule.expr.trim());
-    if (hourly) {
-      const minute = Number(hourly[1]);
-      return (
-        (minute
-          ? t("knowledge.scribes.schedule.hourlyAt", { minute: String(minute).padStart(2, "0") })
-          : t("knowledge.scribes.schedule.hourly")) + tz
-      );
-    }
     if (fields) {
       const at = new Date(2000, 0, 1, Number(fields[2]), Number(fields[1]));
       const clockText = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -132,9 +120,6 @@ function activeMeta(snapshot: ScribeSnapshot) {
   }
   meta.append(dot);
   const parts: string[] = [];
-  if (snapshot.scribe.unavailable) {
-    parts.push(t("knowledge.scribes.supplied.unavailableShort"));
-  }
   if (status === "starting") {
     parts.push(t("knowledge.scribes.settingUp"));
   } else if (status === "missing") {
@@ -213,7 +198,7 @@ function detectionMeta(snapshot: ScribeSnapshot, detection: ScribeDetection, age
       ),
     );
   }
-  meta.append(chip(scribeText(scribe, "cadence")));
+  meta.append(chip(t(`knowledge.scribes.catalog.${scribe.id}.cadence`)));
   return meta;
 }
 
@@ -221,17 +206,9 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const { s, live } = ui;
   const host = s.context.host;
   const agentId = ui.viewedAgent();
-  const answer = await host
-    .request<{ recipes?: unknown }>("plugins.recipes", { kind: "knowledge.scribe" })
-    .catch(() => undefined);
-  const supplied = (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
-    (recipe) => parseScribeRecipe(recipe) ?? [],
-  );
-  const load = (previous?: readonly ScribeSnapshot[]) =>
-    loadScribes(host, agentId, ui, previous, supplied);
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
-    load(),
+    loadScribes(host, agentId, ui),
     selected && !selected.plugin
       ? Promise.resolve({})
       : detectSources(host, agentId).catch(() => ({})),
@@ -240,18 +217,15 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await load(loaded);
+      snapshots = await loadScribes(host, agentId, ui, loaded);
     }
   }
-  const snapshot = s.scribe ? snapshots.find((entry) => entry.scribe.id === s.scribe) : undefined;
+  const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);
   if (!live(n)) {
     return;
   }
-  if (!snapshot) {
-    s.scribe = "";
-  }
   const memory = snapshots.find((entry) => entry.scribe.id === "memory");
-  if (memory?.session && (!snapshot || snapshot === memory)) {
+  if (memory?.session && (!selected || snapshot === memory)) {
     const key = stopKey(agentId, memory.session.key);
     if (!s.stoppingImports.has(key) && stopRecovery(ui, key, "take")) {
       host.ui.showToast({
@@ -297,14 +271,12 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   const attempt = crypto.randomUUID();
   openStartDialog({
     scribe: snapshot.scribe,
+    memorySources: snapshot.memorySources,
     agentName,
     detection,
     canWrite: host.connection.canWrite,
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
-    ...(snapshot.scribe.supplied && {
-      schedule: scheduleText({ kind: "cron", expr: snapshot.scribe.supplied.schedule }),
-    }),
     start: async (setup, text) => {
       if (snapshot.scribe.requiredTools) {
         const { missing } = await ui.base.invoke("scribe_preflight", {
@@ -408,7 +380,7 @@ function availableRow(
   const copy = el("span", undefined, "scribe-copy");
   copy.append(
     el("span", scribeTitle(scribe), "scribe-title"),
-    el("span", scribeText(scribe, "blurb"), "scribe-blurb"),
+    el("span", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "scribe-blurb"),
     detectionMeta(snapshot, detection, agentName),
   );
   const actions = el("span", undefined, "scribe-actions");
@@ -430,7 +402,7 @@ function availableRow(
     actions.append(pluginButton(ui.s.context.host.basePath, scribe.plugin, blocked));
   }
   const startButton = button(
-    scribeText(scribe, "start"),
+    t(`knowledge.scribes.catalog.${scribe.id}.start`),
     () => start(ui, snapshot, detection),
     blocked
       ? "knowledge-button knowledge-small"
@@ -463,7 +435,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
   const heading = el("div");
   heading.append(
     el("h2", scribeTitle(scribe)),
-    el("p", scribeText(scribe, "blurb"), "knowledge-muted"),
+    el("p", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "knowledge-muted"),
   );
   const feedback = el("p", "", "knowledge-dialog-feedback");
   feedback.setAttribute("role", "status");
@@ -526,7 +498,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       ),
     );
   }
-  if (job && !scribe.unavailable && (status === "missing" || status === "failing")) {
+  if (job && (status === "missing" || status === "failing")) {
     const repair = () => repairScribe(host, snapshot, job, agentId);
     actions.append(
       replacesTurnCreated(snapshot)
@@ -585,9 +557,11 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       Boolean(session?.lastRunId || session?.activeRunIds?.length));
   if (!job && status !== "starting" && !importing) {
     const again = button(
-      status === "failing" || retryImport
-        ? t("knowledge.scribes.startAgain")
-        : scribeText(scribe, "start"),
+      t(
+        status === "failing" || retryImport
+          ? "knowledge.scribes.startAgain"
+          : `knowledge.scribes.catalog.${scribe.id}.start`,
+      ),
       () => start(ui, snapshot, detection),
       "knowledge-button knowledge-primary knowledge-small",
     );
@@ -609,7 +583,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
   const facts: [string, string | Node][] = [[t("knowledge.scribes.facts.status"), statusValue]];
   if (job) {
     const scheduleValue = el("span", scheduleText(job.schedule), "scribe-status");
-    if (status !== "missing" && !scribe.unavailable && !needsUpgrade(snapshot)) {
+    if (status !== "missing" && !needsUpgrade(snapshot)) {
       const change = button(
         "Change…",
         () =>
@@ -630,7 +604,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       scheduleValue.append(change);
     }
     facts.push(["Schedule", scheduleValue]);
-    if (hasEditableSettings(scribe) && status !== "missing") {
+    if (EDITABLE_SETTINGS.has(scribe.id) && status !== "missing") {
       facts.push(["Settings", settingsValue(ui, snapshot, job, agentId, detection)]);
     }
     facts.push(
@@ -692,21 +666,10 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
     ],
     [t("knowledge.scribes.facts.store"), storeName],
   );
-  const saved =
-    scribe.supplied && job?.description ? SUPPLIED_DESCRIPTION.exec(job.description) : undefined;
-  const skill = saved?.[1] ?? scribe.skill;
-  const plugin = saved?.[2] ?? scribe.supplied?.plugin ?? scribe.unavailable?.plugin;
-  if (skill) {
-    facts.push([
-      t("knowledge.scribes.facts.follows"),
-      plugin
-        ? t("knowledge.scribes.suppliedSkill", { skill, plugin })
-        : t("knowledge.scribes.skill", { skill }),
-    ]);
-  }
-  if (scribe.supplied && Array.isArray(job?.payload?.toolsAllow)) {
-    facts.push([t("knowledge.scribes.facts.tools"), job.payload.toolsAllow.join(", ")]);
-  }
+  facts.push([
+    t("knowledge.scribes.facts.follows"),
+    t("knowledge.scribes.skill", { skill: scribe.skill }),
+  ]);
   const readiness = neededPluginState(scribe, detection);
   if (scribe.plugin && readiness) {
     const value = el("span", undefined, "scribe-status");
@@ -750,7 +713,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
   if (job && needsUpgrade(snapshot)) {
     root.append(upgradeNotice(ui, snapshot, job, agentId));
   } else if (job && snapshot.runMessage?.state === "differs") {
-    root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage));
+    root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage.current));
   }
   root.append(grid);
   const runId = snapshot.importRunId;

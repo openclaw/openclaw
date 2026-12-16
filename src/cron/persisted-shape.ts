@@ -2,7 +2,7 @@ import {
   asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
-import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
@@ -17,29 +17,14 @@ import { decodeCronStreamOperatorSource } from "./stream-operator-source.js";
 import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronJobState } from "./types.js";
 
-export function validScribeReaderGrant(payload: Record<string, unknown>) {
-  if (payload.scribeReaders === undefined) {
-    return payload.kind !== "readerAgentTurn";
-  }
-  return (
-    (payload.kind === "agentTurn" || payload.kind === "readerAgentTurn") &&
-    isRecord(payload.scribeReaders) &&
-    payload.toolsAllowExact === true &&
-    Array.isArray(payload.toolsAllow) &&
-    payload.toolsAllow.every(
-      (name) =>
-        typeof name === "string" &&
-        (name === "skills_read" || name.startsWith("knowledge_") || name.includes("__")),
-    )
-  );
-}
-
 const CRON_STATE_TIMESTAMP_FIELDS = [
   "nextRunAtMs",
   "scheduleActivatedAtMs",
   "startupCatchupAtMs",
   "pacedNextRunAtMs",
   "forcePreservedNextRunAtMs",
+  "unreadNoticeThroughMs",
+  "exposedNoticeThroughMs",
   "queuedAtMs",
   "runningAtMs",
   "lastRunAtMs",
@@ -121,15 +106,11 @@ export function getInvalidPersistedCronJobReason(
       return "invalid-plugin-command";
     }
   }
-  const storedKind = asRecord(candidate.payload).kind;
-  const agentTurn =
-    storedKind === "agentTurn" ||
-    storedKind === "accessAgentTurn" ||
-    storedKind === "readerAgentTurn" ||
-    storedKind === "exactAgentTurn";
   if (
     candidate.cyberAccessProgram !== undefined &&
-    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) || !agentTurn)
+    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
+      (asRecord(candidate.payload).kind !== "agentTurn" &&
+        asRecord(candidate.payload).kind !== "accessAgentTurn"))
   ) {
     return "invalid-execution-policy";
   }
@@ -275,17 +256,12 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  if (!validScribeReaderGrant(payloadRecord)) {
-    return "invalid-payload";
-  }
-  if (storedKind === "exactAgentTurn" && payloadRecord.toolsAllowExact !== true) {
-    return "invalid-payload";
-  }
-  const payloadKind = agentTurn
-    ? "agentTurn"
-    : payloadRecord.kind === "operatorScript"
-      ? "script"
-      : payloadRecord.kind;
+  const payloadKind =
+    payloadRecord.kind === "accessAgentTurn"
+      ? "agentTurn"
+      : payloadRecord.kind === "operatorScript"
+        ? "script"
+        : payloadRecord.kind;
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     const stored =
       payloadKind === "pluginCommand" &&

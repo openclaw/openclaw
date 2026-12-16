@@ -3,7 +3,7 @@ export default {
     status: {
       available: "Available",
       starting: "Starting",
-      importing: "Importing",
+      importing: "Copying memories",
       waiting: "Waiting for a reply",
       stopped: "Stopped",
       on: "On",
@@ -14,8 +14,6 @@ export default {
       missing: "Session unavailable",
     },
     schedule: {
-      hourly: "Every hour, on the hour",
-      hourlyAt: "Every hour at :{minute}",
       daily: "Daily, {time}",
       weekly: "Weekly on {day}, {time}",
       weekdays: "Weekdays, {times}",
@@ -33,10 +31,10 @@ export default {
     settingUp: "Setting up in its session",
     slowReply: "The assistant didn’t reply in time.",
     stop: "Stop",
-    importStopped: "Import stopped.",
+    importStopped: "Stopped copying memories.",
     nothingStopped: "Nothing was stopped. Open the session to see what happened.",
-    stopUnconfirmed: "Couldn’t confirm whether the import stopped. Check the session.",
-    stopFailed: "Couldn’t stop the import. Try again or open the session.",
+    stopUnconfirmed: "Open the session to check whether copying stopped.",
+    stopFailed: "Couldn’t stop copying memories. Try again or open the session.",
     sessionArchived: "Its session is archived. Repair restores it.",
     sessionDeleted: "Its session was deleted. Repair starts a new one.",
     lastRunAt: "Last run {time}",
@@ -60,7 +58,7 @@ export default {
     foundMemorySize: "Found Memory on {agent} · MEMORY.md {size} KB",
     started: "Started {scribe}.",
     intro:
-      "Scribes keep {store} up to date on their own. Each one uses a session that follows a skill from Knowledge or another plugin, once or on a schedule. Open one any time to see exactly what it did.",
+      "Scribes keep {store} up to date on their own. Each one uses a session that follows a skill shipped with Knowledge, once or on a schedule. Open one any time to see exactly what it did.",
     groups: {
       on: "On · {count}",
       available: "Available · {count}",
@@ -114,7 +112,6 @@ export default {
       model: "Model",
       store: "Store",
       follows: "Follows",
-      tools: "Can use",
       source: "Source",
       ifFails: "If it fails",
     },
@@ -129,7 +126,6 @@ export default {
     notFound: "Not found",
     defaultModel: "{agent}’s default",
     skill: "{skill} skill · ships with Knowledge",
-    suppliedSkill: "{skill} skill · ships with {plugin}",
     noAlert: "No alert",
     alertAfter: {
       one: "Alert after {count} failed run",
@@ -143,14 +139,6 @@ export default {
     recentRunsFailed: "Couldn’t load recent runs. Reopen this scribe to try again.",
     openRun: "Open run",
     noResult: "No result yet. Open the session to follow along.",
-    supplied: {
-      start: "Set up…",
-      submit: "Start",
-      cadence: "Ongoing",
-      unavailable:
-        "The plugin that adds this scribe isn’t available right now. Knowledge keeps its automation, but its runs need the plugin to work. Turn the plugin back on to change its settings, or disable or turn off the scribe here.",
-      unavailableShort: "Its plugin isn’t available",
-    },
     catalog: {
       "claim-consolidation": {
         blurb:
@@ -186,11 +174,11 @@ export default {
       },
       memory: {
         blurb:
-          "Brings what Memory already knows (MEMORY.md, daily notes and Dreaming promotions) into Knowledge, once. Memory itself is left as it is.",
+          "Copy this agent’s saved memories and notes to private Knowledge. The originals stay unchanged.",
         cadence: "One time",
-        start: "Import…",
-        dialogTitle: "Import from Memory",
-        submit: "Start import",
+        start: "Copy memories…",
+        dialogTitle: "Copy memories to Knowledge",
+        submit: "Copy to Knowledge",
       },
       notion: {
         blurb:
@@ -307,10 +295,14 @@ export default {
         "Every day at 3:45 AM, after maintenance links what it can. Each run uses one agent reply to review every unlinked claim, so it uses more tokens.",
     },
     memory: {
-      notFound: "Not found in {agent}’s workspace.",
-      size: "{size} KB in {agent}’s workspace.",
-      hint: "Long-term memory in the workspace.",
-      what: "What to bring in",
+      notFound: "There’s no MEMORY.md file in {agent}’s workspace.",
+      size: "MEMORY.md is {size} KB in {agent}’s workspace.",
+      hint: "MEMORY.md holds this agent’s long-term notes.",
+      combined: "This agent’s saved memories and MEMORY.md",
+      saved: "You can copy saved memories even without this file.",
+      includeSaved: "Include this agent’s saved memories",
+      includeSavedHint: "Memories this agent saved in its memory store.",
+      what: "What to copy",
       daily: "Daily notes",
       datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",
       dreams: "Dreaming diary",

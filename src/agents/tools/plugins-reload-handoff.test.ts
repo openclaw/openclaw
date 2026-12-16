@@ -40,7 +40,6 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { projectToolGrant } from "../../shared/tool-grant.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import {
   createChannelTestPluginBase,
@@ -497,7 +496,7 @@ it.for([
               bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
               cwd: params.cwd,
               toolExecutionAllow: params.toolExecutionAllow,
-              ...projectToolGrant(params.toolsAllow),
+              toolsAllow: params.toolsAllow,
               runtimePluginToolGrant: params.runtimePluginToolGrant,
               trigger: params.trigger,
             },

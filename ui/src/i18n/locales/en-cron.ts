@@ -68,10 +68,6 @@ const enCron = {
       invalidIntervalAmount: "Invalid interval amount.",
       cronExprRequiredShort: "Cron expression required.",
       invalidStaggerAmount: "Invalid stagger amount.",
-      exactActionType:
-        "This automation can only use the tools approved for its task. Create a new automation to send a timeline message.",
-      scribeCopy:
-        "This Scribe’s approved sources are missing. Set it up again in Knowledge before copying.",
       systemEventTextRequired: "System event text required.",
       agentMessageRequiredShort: "Agent message required.",
     },
@@ -497,7 +493,7 @@ const enCron = {
         "No scratch saved yet. Saving an empty editor creates empty scratch; removing it leaves scratch unset.",
       limit: "{bytes} / {max} bytes",
       conflict:
-        "Scratch changed during editing. Your draft is preserved. Reload the latest version before saving again.",
+        "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
       redacted:
         "Sensitive content was redacted. Saving is disabled to protect the original. You can remove this scratch without revealing it.",
       saved: "Scratch saved.",

@@ -5,7 +5,7 @@ import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
-import { assertCronJobStateTimestamps, validScribeReaderGrant } from "../persisted-shape.js";
+import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
 import { createCronSourceIdentity } from "../source-schedule.js";
@@ -48,7 +48,7 @@ import {
   assertTriggerSupport,
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
-import { applyCronToolsAllowExact, mergeCronPayload } from "./payload-merge.js";
+import { mergeCronPayload } from "./payload-merge.js";
 import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
@@ -170,9 +170,6 @@ function validateFullJob(
     validateCapabilities();
   }
   assertSupportedJobSpec(job);
-  if (!validScribeReaderGrant(job.payload)) {
-    throw new Error("Scribe readers require only their exact Knowledge and source tools.");
-  }
   assertPacingSupport(job);
   assertExecutionPolicy(job);
   if (context.kind !== "declarative") {
@@ -235,6 +232,8 @@ export function createJob(
   const initialState = { ...input.state } as Partial<CronJobState>;
   delete initialState.scheduleActivatedAtMs;
   delete initialState.oneShotEnded;
+  delete initialState.unreadNoticeThroughMs;
+  delete initialState.exposedNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
@@ -483,6 +482,8 @@ export function applyJobPatch(
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
+    delete statePatch.unreadNoticeThroughMs;
+    delete statePatch.exposedNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
@@ -566,7 +567,8 @@ export function applyDeclarativeJobSpec(
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
-  const previousPayload = job.payload;
+  const previousToolsAllow = job.payload.toolsAllow;
+  const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
   const displayName = normalizeDeclarativeLabel(input.displayName, "displayName");
   if (displayName) {
     job.displayName = displayName;
@@ -609,11 +611,10 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.trigger;
   }
-  applyCronToolsAllowExact(previousPayload, input.payload, job.payload);
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
-    if (previousPayload.toolsAllow !== undefined) {
-      job.payload.toolsAllow = [...previousPayload.toolsAllow];
-      if (previousPayload.toolsAllowIsDefault === true) {
+    if (previousToolsAllow !== undefined) {
+      job.payload.toolsAllow = [...previousToolsAllow];
+      if (previousToolsAllowIsDefault === true) {
         job.payload.toolsAllowIsDefault = true;
       }
     } else if (!previouslyUsedToolRuntime) {

@@ -65,7 +65,6 @@ enum DeviceIdentityPaths {
     @TaskLocal static var scopedStateDirURL: URL?
     private static let configuredState = Mutex(DeviceIdentityStateRootState())
 
-    /// Entitlements are fixed by the code signature for the lifetime of the process.
     private static let appGroupStateDirAvailable =
         DeviceIdentityPaths.hasAppGroupEntitlement(OpenClawAppGroup.identifier)
 
@@ -102,8 +101,6 @@ enum DeviceIdentityPaths {
     }
 
     private static func stateDirOverrideURL() -> URL? {
-        // Test-scoped stores must win over the process environment. Parallel Swift tests
-        // otherwise race whenever another suite temporarily swaps OPENCLAW_STATE_DIR.
         if let scopedStateDirURL {
             return scopedStateDirURL
         }
@@ -127,10 +124,6 @@ enum DeviceIdentityPaths {
     }
 
     private static func hasAppGroupEntitlement(_ identifier: String) -> Bool {
-        // macOS resolves containerURL(forSecurityApplicationGroupIdentifier:) even without the
-        // App Groups entitlement, but macOS 15+ gates actual access behind a user consent prompt.
-        // Unentitled builds (the shipped mac app) must not depend on that container. iOS requires
-        // the entitlement for containerURL to resolve at all, so the gate is macOS-only.
         #if os(macOS) && canImport(Security)
         guard
             let task = SecTaskCreateFromSelf(nil),
@@ -169,15 +162,10 @@ enum DeviceIdentityPaths {
     static func legacyIdentitySources(
         profile: GatewayDeviceIdentityProfile) -> [LegacyIdentitySource]
     {
-        // Node doctor cannot traverse sandboxed Apple App Group/Application Support containers.
-        // Native startup therefore owns this one-time import before runtime becomes SQLite-only.
         let selectedStateDirURL = self.stateDirURL()
         let roots: [URL] = if self.scopedStateDirURL != nil || self.stateDirOverrideURL() != nil {
-            // Explicit and task-local stores must never import the machine's real identity.
             [selectedStateDirURL]
         } else {
-            // Unentitled macOS builds intentionally probe the former App Group once: shipped
-            // installs must carry their identity and auth together instead of rotating/re-pairing.
             [selectedStateDirURL, self.appGroupStateDirURL(), self.legacyStateDirURL()]
                 .compactMap(\.self)
         }
@@ -257,14 +245,12 @@ public enum DeviceIdentityStore {
         }
     }
 
-    /// Loads or creates an identity, returning nil unless its key material was durably persisted.
     public static func loadOrCreatePersisted(
         profile: GatewayDeviceIdentityProfile = .primary) -> DeviceIdentity?
     {
         try? self.loadOrCreatePersistedOrThrow(profile: profile)
     }
 
-    /// Loads or creates an identity and preserves the storage failure for callers that can report it.
     static func loadOrCreatePersistedOrThrow(
         profile: GatewayDeviceIdentityProfile = .primary) throws -> DeviceIdentity
     {

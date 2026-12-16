@@ -1,11 +1,13 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
+import { isExactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { materializeRequesterScopedMcpToolsForHarnessRunCore } from "../agent-bundle-mcp-harness.js";
 import { setBundleMcpToolServerInstructions } from "../agent-bundle-mcp-instructions.js";
 import { getAdvertisedScopedMcpCatalog } from "../agent-bundle-mcp-manager-api.js";
-import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
-import { loadSessionMcpConfig } from "../agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -16,7 +18,6 @@ import {
   applyEmbeddedAttemptToolsAllow,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { restrictScribeMcpToolOverrides, scribeMcpToolAllowed } from "../knowledge-scribe-scope.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { cliBackendLog } from "./log.js";
 import type { resolveCliNativeMcpPolicy } from "./prepare-mcp.js";
@@ -54,22 +55,17 @@ export async function prepareCliLoopbackBundleMcp(params: {
     return undefined;
   }
   const capabilityProfile = await params.resolveCapabilityProfile();
-  const toolOverrides = restrictScribeMcpToolOverrides(
-    run.toolBindings?.scribeReaders,
-    configuredServers.loaded,
-    run.toolOverrides,
-  );
   const mcpConfig = {
     workspaceDir: params.workspaceDir,
     cfg: params.config,
-    toolOverrides,
+    toolOverrides: run.toolOverrides,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
   };
-  const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
+  const resolved = loadSessionMcpConfig({
     ...mcpConfig,
     logDiagnostics: false,
   });
-  if (Object.keys(loaded.mcpServers).length === 0) {
+  if (Object.keys(resolved.loaded.mcpServers).length === 0) {
     return undefined;
   }
   const toolsAllow = params.runtimeToolsAllow ?? run.cliToolAvailability?.openClaw;
@@ -78,12 +74,10 @@ export async function prepareCliLoopbackBundleMcp(params: {
     disableTools: run.disableTools,
     toolsAllow,
     resolveConfiguredMcpNamespaces: () =>
-      Object.keys(params.config.mcp?.servers ?? {}).flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      }),
+      listSessionMcpNamespaces(
+        resolved,
+        isExactToolGrant(toolsAllow) ? undefined : Object.keys(params.config.mcp?.servers ?? {}),
+      ),
   });
   if (!enabled) {
     return undefined;
@@ -113,8 +107,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
         storeAdmission: params.storeAdmission,
         workspaceDir: params.workspaceDir,
         cfg: params.config,
-        toolOverrides,
-        toolBindings: run.toolBindings,
+        toolOverrides: run.toolOverrides,
         sessionId: run.sessionId,
         sessionKey: run.sessionKey,
         agentId: params.agentId,
@@ -160,9 +153,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
     materialized.restrictAppTools(
       applyFinalEffectiveToolPolicy({
         bundledTools: applyEmbeddedAttemptToolsAllow(
-          (materialized.appTools ?? materialized.tools).filter((tool) =>
-            scribeMcpToolAllowed(run.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
-          ),
+          materialized.appTools ?? materialized.tools,
           toolsAllow,
           { toolMeta: (tool) => getPluginToolMeta(tool) },
         ),
@@ -178,9 +169,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
     await Promise.all([materialized.dispose(), requesterScoped?.dispose()]);
   };
   return {
-    tools: [...materialized.tools, ...(requesterScoped?.tools ?? [])].filter((tool) =>
-      scribeMcpToolAllowed(run.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
-    ),
+    tools: [...materialized.tools, ...(requesterScoped?.tools ?? [])],
     takeCleanup: () => {
       owned = false;
       return dispose;

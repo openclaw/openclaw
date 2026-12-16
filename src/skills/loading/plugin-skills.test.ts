@@ -270,9 +270,7 @@ describe("resolvePluginSkillRoots", () => {
       await fs.mkdir(f.s);
     }
     f.use({ skills: symlink ? ["./skills-link"] : ["./skills", path.relative(f.p, outside)] });
-    expect(f.resolve()).toStrictEqual(
-      symlink ? [] : [{ dir: f.s, rejectHardlinks: true, pluginId: "helper" }],
-    );
+    expect(f.resolve()).toStrictEqual(symlink ? [] : [{ dir: f.s, rejectHardlinks: true }]);
   });
   it.each([false, true])("cleans generated links (active workspace=%s)", async (active) => {
     const stale = path.join(f.o, "stale-skill");
@@ -344,10 +342,9 @@ describe("resolvePluginSkillRoots", () => {
             skills: { limits: { maxSkillsLoadedPerSource } },
           },
         });
-        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill).toMatchObject({
-          description: "First",
-          pluginId: "helper",
-        });
+        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+          "First",
+        );
         expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
           bundleFormat === "agent",
         );

@@ -1,9 +1,16 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
+import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import * as toolSurfaceCore from "../agents/harness/tool-surface-bridge.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
+import * as pluginTools from "../agents/openclaw-plugin-tools.js";
 import type { OpenClawToolsOptions as CoreTools } from "../agents/openclaw-tools.types.js";
+import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
+import { createPluginOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
+import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
+import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   applyEmbeddedAttemptToolsAllow as filterRunTools,
   buildEmbeddedAttemptToolRunContext,
@@ -44,7 +51,11 @@ async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) 
 it("keeps host-owned controls out of public attempt and tool inputs", () => {
   type HookContext = NonNullable<Parameters<typeof Harness.runBeforeToolCallHook>[0]["ctx"]>;
   expectTypeOf<HookContext>().not.toHaveProperty("operationalRunInstance");
-  type ToolFacts = "recordedInputProvenance" | "requesterThinkingExplicit" | "toolPolicyScope";
+  type ToolFacts =
+    | "recordedInputProvenance"
+    | "requesterThinkingExplicit"
+    | "toolPolicyScope"
+    | "sessionEventSteerEligible";
   expectTypeOf<KeysIn<[Tools, AsyncTools, CoreTools], ToolFacts>>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<Attempts, "thinkingExplicit">>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<Attempts, "blindPrompt">>().toEqualTypeOf<never>();
@@ -57,6 +68,23 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   expectTypeOf<KeysIn<Inputs, PrivateControls>>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<[SurfaceParams], "preparedToolOverrideAllowlist">>().toEqualTypeOf<never>();
   expectTypeOf<Surface>().not.toHaveProperty("plan");
+  type Builders =
+    | typeof buildEmbeddedAttemptToolRunContext
+    | typeof resolveEmbeddedAttemptToolConstructionPlan;
+  expectTypeOf<ReturnType<Builders>["runtimeToolAllowlist"]>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  type CodingFactories = typeof createOpenClawCodingTools | typeof createOpenClawCodingToolsAsync;
+  expectTypeOf<Options<CodingFactories>["runtimeToolAllowlist"]>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  type Factories = typeof createSync | typeof createAsync;
+  type LegacyNames = readonly string[] | undefined;
+  expectTypeOf<Options<Factories>["runtimeToolAllowlist"]>().toEqualTypeOf<LegacyNames>();
+  expectTypeOf<Options<Factories>["toolsAllow"]>().toEqualTypeOf<LegacyNames>();
+  expectTypeOf<Awaited<ReturnType<Factories>>["runtimeToolAllowlist"]>().toEqualTypeOf<
+    string[] | undefined
+  >();
   type Selectors = NonNullable<NonNullable<Surface["toolSearchConfig"]>["include"]>;
   expectTypeOf<Selectors>().not.toHaveProperty("push");
   expectTypeOf<Selectors[number]>().toEqualTypeOf<Readonly<Selectors[number]>>();
@@ -170,6 +198,34 @@ it.each(["sync", "async"] as const)(
   },
 );
 
+it.each([false, true])(
+  "keeps discovery controls out of exact grants with prepared surface %s",
+  async (prepared) => {
+    const config = { tools: { codeMode: false, toolSearch: true } } as const;
+    const grant = { mode: "exact" as const, allow: ["read"] };
+    const runtime = await createAsync({
+      modelToolsEnabled: true,
+      config,
+      presentation: prepared
+        ? prepareAgentToolSurfacePresentation({
+            config,
+            toolsEnabled: true,
+            isRawModelRun: false,
+            forceDirectMessageTool: false,
+          })
+        : undefined,
+      ...(prepared ? { toolsAllow: grant } : { runtimeToolAllowlist: grant }),
+      executeTool: execute,
+    });
+    onTestFinished(runtime.cleanup);
+    const selected = filterRunTools(
+      ["read", "skills_read", "write"].map(createStubTool),
+      runtime.runtimeToolAllowlist,
+    );
+    expect(runtime.compactTools(selected).tools.map((tool) => tool.name)).toEqual(["read"]);
+  },
+);
+
 it("keeps ordinary SDK selectors inert across tool preparation and filtering", () => {
   const tools = [{ name: "read" }, { name: "skills_read" }, { name: "=read" }];
   for (const exact of [false, true]) {
@@ -184,4 +240,85 @@ it("keeps ordinary SDK selectors inert across tool preparation and filtering", (
     });
     expect(filterRunTools(tools, plan.runtimeToolAllowlist)).toEqual([tools[exact ? 0 : 2]]);
   }
+});
+
+type HostOptions = Options<typeof createOpenClawCodingToolsInternalAsync>;
+const steerFactories = {
+  sync: async (options: HostOptions) => createOpenClawCodingTools(options),
+  async: (options: HostOptions) => createOpenClawCodingToolsAsync(options),
+  internal: (options: HostOptions) => createOpenClawCodingToolsInternalAsync(options),
+};
+
+it.each([
+  ["sync", undefined],
+  ["async", undefined],
+  ["internal", true],
+] as const)("accepts wake steering eligibility only from the host (%s)", async (mode, eligible) => {
+  setRuntimeConfigSnapshot({});
+  onTestFinished(clearRuntimeConfigSnapshot);
+  let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
+  const tool = {
+    ...createStubTool("file_fetch"),
+    execute: async () => {
+      identity = getGatewayToolCallerIdentity();
+      return { content: [], details: {} };
+    },
+  };
+  using resolveSync = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptions")
+    .mockReturnValue([tool]);
+  using resolveAsync = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockResolvedValue([tool]);
+  const sessionKey = "agent:main:main";
+  const tools = await steerFactories[mode]({
+    agentId: "main",
+    sessionKey,
+    runSessionKey: sessionKey,
+    runtimeToolAllowlist: ["file_fetch"],
+    includeCoreTools: false,
+    toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
+    sessionEventSteerEligible: true,
+  });
+  await tools.find((candidate) => candidate.name === "file_fetch")?.execute("tool-call", {});
+  expect(mode === "sync" ? resolveSync : resolveAsync).toHaveBeenCalled();
+  expect(identity).toBeDefined();
+  expect(identity?.sessionEventSteerEligible).toBe(eligible);
+});
+
+it("reads host wake steering eligibility when the tool runs, after prompt narrowing", async () => {
+  setRuntimeConfigSnapshot({});
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const seen: Array<true | (() => boolean) | undefined> = [];
+  const tool = {
+    ...createStubTool("file_fetch"),
+    execute: async () => {
+      seen.push(getGatewayToolCallerIdentity()?.sessionEventSteerEligible);
+      return { content: [], details: {} };
+    },
+  };
+  using resolveAsync = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockResolvedValue([tool]);
+  const holder = { eligible: true };
+  const sessionKey = "agent:main:main";
+  const tools = await createOpenClawCodingToolsInternalAsync({
+    agentId: "main",
+    sessionKey,
+    runSessionKey: sessionKey,
+    runtimeToolAllowlist: ["file_fetch"],
+    includeCoreTools: false,
+    toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
+    sessionEventSteerEligible: () => holder.eligible,
+  });
+  const fileFetch = expectDefined(
+    tools.find((candidate) => candidate.name === "file_fetch"),
+    "file_fetch tool",
+  );
+  await fileFetch.execute("before-narrowing", {});
+  holder.eligible = false;
+  await fileFetch.execute("after-narrowing", {});
+
+  expect(resolveAsync).toHaveBeenCalled();
+  expect(seen).toEqual([true, undefined]);
 });

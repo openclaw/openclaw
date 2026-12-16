@@ -1,3 +1,7 @@
+import {
+  createPluginRegistryFixture,
+  registerTestPlugin,
+} from "openclaw/plugin-sdk/plugin-test-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -8,40 +12,41 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { ZERO_USAGE_FIXTURE } from "../../agents/test-helpers/usage-fixtures.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  captureGatewayDeviceRevocation,
-  retainGatewayDeviceRevocation,
-} from "../../gateway/device-revocation.js";
-import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
+import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import { chatRpc } from "../../gateway/server-methods/chat-rpc-fixture.test-support.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
+import { roleClient, rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as profileReader from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { clearActivePluginRegistry, setActivePluginRegistry } from "../runtime.js";
+import { createPluginRecord } from "../status.test-fixtures.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "./gateway-request-scope.js";
-import { createRuntimeLlmFacade } from "./runtime-llm-facade.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 import type {
   LlmCompleteParams,
+  LlmCompleteResult,
   LlmIsolatedAgentRuntimeCompleteParams,
 } from "./runtime-llm.types.js";
-import { withSessionActionModelTarget } from "./session-action-model-target.js";
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn<typeof CompletionRuntime.acquireSimpleCompletionModelForAgent>(),
@@ -750,78 +755,80 @@ describe("operator model policy on plugin completions", () => {
   );
 });
 
-it("binds an authorized session action through the lazy SDK without enabling overrides", async () => {
-  const llm = createRuntimeLlmFacade(() => cfg);
-  const target = {
-    pluginId: "knowledge",
-    agentId: "work",
-    sessionKey: "agent:work:main",
-    assertCurrent: vi.fn(),
-    captureOperator: async () => {
-      target.assertCurrent();
-      return captureAmbientGatewayOperatorAuthority({
-        missingBindingError: () => new Error("missing Gateway binding"),
-        retainInherited: true,
-      });
-    },
-  };
-  const run = (
-    agentId: string | undefined,
-    agents = ["work"],
-    after?: Promise<void>,
-    signal?: AbortSignal,
-  ) => {
-    const deviceRequest = captureGatewayDeviceRevocation({}, {}, () => true);
-    return withPluginRuntimeGatewayRequestScope(
-      {
-        isWebchatConnect: () => true,
-        client: {
-          ...createOperatorClient(operatorSource),
-          internal: {
-            operatorRunAuthority: createTestOperatorAuthority({
-              ...operatorSource,
-              rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents },
-              modelPolicy: preparePolicy(),
-              retain: () => retainGatewayDeviceRevocation(deviceRequest.isCurrent)!,
-              signal,
-            }),
-          },
+it.each(["key only", "explicit override", "Stop"] as const)(
+  "binds a registered plugin completion to the selected session (%s)",
+  async (scenario) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const pluginId = "knowledge";
+      const sessionKey = "agent:work:selection";
+      const config = {
+        ...rolePolicyConfig(),
+        agents: { ...cfg.agents, entries: { main: {}, work: {} } },
+        plugins: {
+          entries: { [pluginId]: { llm: { allowAgentIdOverride: scenario !== "key only" } } },
         },
-        pluginId: "knowledge",
-      },
-      async () => {
-        let modelResult!: ReturnType<typeof llm.complete>;
-        await withSessionActionModelTarget(target, () => {
-          const start = () => llm.complete({ agentId, messages: [] });
-          modelResult = after ? after.then(start) : start();
+      };
+      setRuntimeConfigSnapshot(config);
+      const client = roleClient("write", "session-writer");
+      client.connId = "writer";
+      const context = createDirectChatContext({ getRuntimeConfig: () => config });
+      const entered = createDeferredCore();
+      const resume = createDeferredCore();
+      if (scenario === "Stop") {
+        pauseExecution("direct", async (signal) => {
+          signal?.addEventListener("abort", () => resume.resolve(), { once: true });
+          entered.resolve();
+          await resume.promise;
+          signal?.throwIfAborted();
         });
-        deviceRequest.release();
-        return modelResult;
-      },
-    ).finally(deviceRequest.release);
-  };
-  expect((await run("work")).agentId).toBe("work");
-  expect((await run(" Work ")).agentId).toBe("work");
-  expect((await run(undefined, ["main"])).agentId).toBe("main");
-  expect((await run("   ", ["main"])).agentId).toBe("main");
-  expect(target.assertCurrent).toHaveBeenCalled();
-  await expect(run("other")).rejects.toThrow(/cannot override/);
-  await expectDenied(run("work", ["main"]));
-  const settled = Promise.withResolvers<void>();
-  const late = run("work", ["work"], settled.promise);
-  await Promise.resolve();
-  settled.resolve();
-  await expectDenied(late);
-  await expectDenied(run(undefined, ["main"], settled.promise));
-  await expectDenied(run("main", ["main"], settled.promise));
-  expect(mocks.acquire).toHaveBeenCalledTimes(4);
-  mocks.acquire.mockImplementation(async ({ signal }) => {
-    signal?.throwIfAborted();
-    return preparedModel();
-  });
-  const stopped = new AbortController();
-  const stopping = run("work", ["work"], undefined, stopped.signal);
-  stopped.abort(new Error("Stopped model work"));
-  await expect(stopping).rejects.toThrow("Stopped model work");
-  expect(mocks.complete).toHaveBeenCalledTimes(4);
-});
+      }
+      const { registry } = createPluginRegistryFixture(config);
+      let pending!: Promise<LlmCompleteResult>;
+      registerTestPlugin({
+        config,
+        registry,
+        record: createPluginRecord({ id: pluginId }),
+        register(api) {
+          api.session.controls.registerSessionAction({
+            id: "assess",
+            handler: ({ agentId }) => {
+              pending = api.runtime.llm.complete({ agentId, messages: [] });
+              void pending.catch(() => {});
+            },
+          });
+        },
+      });
+      setActivePluginRegistry(registry.registry);
+      try {
+        const response = await chatRpc(context, client, "plugins.sessionAction", {
+          pluginId,
+          actionId: "assess",
+          sessionKey,
+          ...(scenario === "key only" ? {} : { agentId: "work" }),
+        });
+        expect(response.slice(0, 2)).toEqual([true, { ok: true }]);
+        if (scenario === "Stop") {
+          await waitForWork(entered.promise, pending);
+          await upsertSessionEntryCore(
+            { agentId: "work", sessionKey },
+            {
+              sessionId: "selection",
+              updatedAt: 1,
+              visibility: "shared",
+            },
+          );
+          const stopped = await chatRpc(context, client, "chat.abort", { sessionKey });
+          expect(stopped.slice(0, 2)).toEqual([true, { ok: true, aborted: true, runIds: [] }]);
+          await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+          expect(mocks.complete).not.toHaveBeenCalled();
+        } else {
+          await expect(pending).resolves.toMatchObject({ agentId: "work", audit: { sessionKey } });
+        }
+      } finally {
+        resume.resolve();
+        await Promise.allSettled([pending]);
+        await clearActivePluginRegistry(registry.registry);
+      }
+    });
+  },
+);

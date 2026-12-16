@@ -32,7 +32,6 @@ import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtim
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { projectToolGrant } from "../../../shared/tool-grant.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -494,7 +493,6 @@ export async function withParkedNativeTask(
               stream = prepareEmbeddedAttemptStream({
                 attempt: {
                   ...prepared,
-                  ...projectToolGrant(prepared.toolsAllow),
                   admittedRunContext,
                   model,
                   modelRegistry: embeddedSession.modelRegistry,

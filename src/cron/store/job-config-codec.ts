@@ -33,7 +33,6 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     : undefined;
   const storedToolsAllow = stripCronPinnedExecGrant({
     toolsAllow,
-    toolsAllowExact: payload?.kind === "agentTurn" && payload.toolsAllowExact === true,
     requirement: rest.toolsAllowExecTargetRequirement,
   });
   if (
@@ -59,21 +58,14 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     ...(requiresOperatorSource && payload
       ? { payload: { ...payload, kind: "operatorScript", toolsAllow: storedToolsAllow } }
       : {}),
-    ...(payload?.kind === "agentTurn" &&
-    (payload.scribeReaders !== undefined ||
-      payload.toolsAllowExact === true ||
-      rest.cyberAccessProgram !== undefined) &&
+    ...(rest.cyberAccessProgram !== undefined &&
+    payload?.kind === "agentTurn" &&
     rest.pluginCommand === undefined
       ? {
           payload: {
             ...payload,
             ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
-            kind:
-              payload.scribeReaders !== undefined
-                ? "readerAgentTurn"
-                : payload.toolsAllowExact === true
-                  ? "exactAgentTurn"
-                  : "accessAgentTurn",
+            kind: "accessAgentTurn",
           },
         }
       : {}),
@@ -124,9 +116,7 @@ export function decodeStoredCronJobConfig(
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
-    ...((payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined) ||
-    (payload?.kind === "readerAgentTurn" && isRecord(payload.scribeReaders)) ||
-    (payload?.kind === "exactAgentTurn" && payload.toolsAllowExact === true)
+    ...(payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)

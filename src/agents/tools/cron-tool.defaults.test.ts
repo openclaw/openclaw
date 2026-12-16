@@ -17,8 +17,6 @@ const creator = {
   },
 };
 
-const savedJob = { configRevision: "saved", payload: { kind: "agentTurn" } };
-
 function job(toolsAllow: string[] | undefined = ["execute_code"]) {
   return {
     name: "Reference lookup",
@@ -34,12 +32,9 @@ it.each(["add", "update"] as const)(
     setRuntimeConfigSnapshot({ cron: { defaultTools: ["read", "read"] } });
     const input = { action, id: "routine", job: job() };
     const original = structuredClone(input);
-    if (action === "update") {
-      callGatewayMock.mockResolvedValueOnce(savedJob);
-    }
     await executeCron(input, creator);
     expect(input).toEqual(original);
-    const request = readGatewayCall(action === "update" ? 1 : 0);
+    const request = readGatewayCall();
     expect(request.method).toBe(`cron.${action}`);
     const shape = action === "add" ? request.params : request.params?.patch;
     expect(shape).toMatchObject({ payload: { toolsAllow: ["execute_code", "read"] } });
@@ -55,15 +50,10 @@ it.each([
   { action: "update", mode: undefined, toolsAllow: [] },
 ])("preserves the explicit restriction %j", async ({ action, mode, toolsAllow }) => {
   setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
-  const readsJob = action === "update" && toolsAllow.length > 0;
-  if (readsJob) {
-    callGatewayMock.mockResolvedValueOnce(savedJob);
-  }
   await executeCron({ action, id: "routine", toolsAllowMode: mode, job: job(toolsAllow) }, creator);
-  const request = readGatewayCall(readsJob ? 1 : 0);
-  const shape = action === "add" ? request.params : request.params?.patch;
+  const shape = action === "add" ? readGatewayCall().params : readGatewayCall().params?.patch;
   expect(shape).toMatchObject({ payload: { toolsAllow } });
-  expect(request.params).not.toHaveProperty("toolsAllowMode");
+  expect(readGatewayCall().params).not.toHaveProperty("toolsAllowMode");
 });
 
 it.each(["add", "update"] as const)(
@@ -72,11 +62,8 @@ it.each(["add", "update"] as const)(
     setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
     const input = { action, id: "routine", toolsAllowMode: "exact", ...job() };
     const original = structuredClone(input);
-    if (action === "update") {
-      callGatewayMock.mockResolvedValueOnce(savedJob);
-    }
     await executeCron(input, creator);
-    const request = readGatewayCall(action === "update" ? 1 : 0);
+    const request = readGatewayCall();
     const shape = action === "add" ? request.params : request.params?.patch;
     expect(shape).toMatchObject({ payload: { toolsAllow: ["execute_code"] } });
     expect(shape).not.toHaveProperty("toolsAllowMode");
@@ -126,35 +113,4 @@ it("does not grant a configured default outside the creator's executable surface
     ),
   ).rejects.toThrow('Requested automation tool "read" cannot be carried');
   expect(callGatewayMock).not.toHaveBeenCalled();
-});
-
-it("keeps defaults and related tools out of a saved exact selection", async () => {
-  setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
-  callGatewayMock.mockResolvedValueOnce({
-    configRevision: "saved",
-    payload: { kind: "agentTurn", toolsAllowExact: true, toolsAllow: ["read"] },
-  });
-  await executeCron(
-    { action: "update", id: "routine", job: job(["write"]) },
-    { ...creator, creatorToolAllowlist: ["read", "write", "apply_patch"] },
-  );
-  expect(readGatewayCall(callGatewayMock.mock.calls.length - 1)).toMatchObject({
-    method: "cron.update",
-    params: {
-      expectedConfigRevision: "saved",
-      patch: { payload: { toolsAllow: ["write"], toolsAllowExact: true } },
-    },
-  });
-});
-
-it("keeps exact creates free of defaults and policy expansion", async () => {
-  setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
-  const input = job(["write"]);
-  await executeCron(
-    { action: "add", job: { ...input, payload: { ...input.payload, toolsAllowExact: true } } },
-    { ...creator, creatorToolAllowlist: ["read", "write", "apply_patch"] },
-  );
-  expect(readGatewayCall().params).toMatchObject({
-    payload: { toolsAllow: ["write"], toolsAllowExact: true },
-  });
 });

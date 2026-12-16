@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.10",
+  "version": "2026.12.12",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -2131,6 +2131,7 @@
     "prepare": "node scripts/prepare-git-hooks.mjs",
     "prepush:ci": "bash scripts/prepush-ci.sh",
     "probe:anthropic:prompt": "node --import ./scripts/tsx.mjs scripts/anthropic-prompt-probe.ts",
+    "proof": "node --import ./scripts/tsx.mjs scripts/proof.mts",
     "prompt:snapshots:check": "node --import ./scripts/tsx.mjs scripts/generate-prompt-snapshots.ts --check",
     "prompt:snapshots:gen": "node --import ./scripts/tsx.mjs scripts/generate-prompt-snapshots.ts --write",
     "protocol:check": "pnpm protocol-registry:check && pnpm protocol:gen && node scripts/prepare-native-protocol.mjs --check && node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
@@ -2580,7 +2581,7 @@
     "@types/ws": "8.18.2",
     "@vitest/browser-playwright": "5.0.5",
     "@vitest/coverage-v8": "5.0.5",
-    "acpx": "0.21.1",
+    "acpx": "0.26.0",
     "ajv": "8.20.0",
     "apache-arrow": "21.2.0",
     "baileys": "7.0.0-rc14",
@@ -2616,7 +2617,7 @@
     "tsx": "4.23.15",
     "typescript": "7.1.0-dev.20261028.1",
     "unrun": "0.3.1",
-    "vite": "8.3.5",
+    "vite": "8.3.7",
     "vitest": "5.0.5"
   },
   "optionalDependencies": {

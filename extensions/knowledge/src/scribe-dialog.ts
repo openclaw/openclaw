@@ -3,7 +3,6 @@ import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
-import { suppliedFields } from "./scribe-supplied-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
   CONVERSATIONS_SCHEDULE,
@@ -13,7 +12,6 @@ import {
   REVIEW_WEEKLY_SCHEDULE,
   runPrompt,
   scribeLabel,
-  ongoingSetup,
   scribeSetup,
   setupPrompt,
   type ConversationScope,
@@ -22,9 +20,10 @@ import {
   type GranolaSince,
   type MemorySource,
   type ReviewSchedule,
-  type AnyScribeOptions,
   type ScribeDefinition,
+  type ScribeId,
   type ScribeMode,
+  type ScribeOptions,
   type ScribePlugin,
   type ScribeSetup,
 } from "./scribes-catalog.js";
@@ -35,28 +34,12 @@ export type StartDialogInput = {
   scribe: ScribeDefinition;
   agentName: string;
   detection: ScribeDetection;
+  memorySources?: MemorySource[];
   canWrite: boolean;
   canAdmin: boolean;
   basePath: string;
-  schedule?: string;
   start: (setup: ScribeSetup, text: string) => Promise<void>;
 };
-
-export function scribeText(
-  scribe: ScribeDefinition,
-  key: "blurb" | "cadence" | "dialogTitle" | "start" | "submit",
-) {
-  if (!scribe.supplied && !scribe.unavailable) {
-    return t(`knowledge.scribes.catalog.${scribe.id}.${key}`);
-  }
-  if (key === "dialogTitle") {
-    return scribe.title;
-  }
-  if (key === "blurb") {
-    return scribe.supplied?.blurb ?? t("knowledge.scribes.supplied.unavailable");
-  }
-  return t(`knowledge.scribes.supplied.${key}`);
-}
 
 export function scribeTile(scribe: ScribeDefinition, size = 36) {
   const tile = el("span", undefined, `knowledge-tile knowledge-tone-${scribe.tone}`);
@@ -406,16 +389,24 @@ function reviewFields(changed: () => void) {
   return { nodes: [often], options: () => ({ schedule }) };
 }
 
-function memoryFields(detection: ScribeDetection, agentName: string, changed: () => void) {
-  const sources = new Set<MemorySource>(["memory-md", "daily-notes"]);
-  const toggle = (source: MemorySource) => (checked: boolean) => {
-    if (checked) {
-      sources.add(source);
-    } else {
-      sources.delete(source);
-    }
-    changed();
-  };
+function memoryFields(
+  { detection, agentName, memorySources }: StartDialogInput,
+  changed: () => void,
+) {
+  const sources = new Set<MemorySource>(memorySources ?? defaultOptions("memory").sources);
+  const combined = memorySources === undefined;
+  const toggle =
+    (...keys: MemorySource[]) =>
+    (checked: boolean) => {
+      for (const key of keys) {
+        if (checked) {
+          sources.add(key);
+        } else {
+          sources.delete(key);
+        }
+      }
+      changed();
+    };
   const file = detection.memoryFile;
   const memoryNote =
     file === null
@@ -428,16 +419,38 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
         : t("knowledge.scribeDialog.memory.hint");
   const picks = el("fieldset", undefined, "knowledge-choices");
   picks.append(el("legend", t("knowledge.scribeDialog.memory.what")));
+  const saved = combined
+    ? undefined
+    : choice(
+        "checkbox",
+        "scribe-memory-saved",
+        t("knowledge.scribeDialog.memory.includeSaved"),
+        t("knowledge.scribeDialog.memory.includeSavedHint"),
+        !sources.has("memory-md"),
+        toggle("lancedb"),
+        sources.has("lancedb"),
+      );
   picks.append(
     choice(
       "checkbox",
       "scribe-memory-md",
-      "MEMORY.md",
-      memoryNote,
+      combined ? t("knowledge.scribeDialog.memory.combined") : "MEMORY.md",
+      combined ? `${memoryNote} ${t("knowledge.scribeDialog.memory.saved")}` : memoryNote,
       false,
-      toggle("memory-md"),
-      true,
+      (checked) => {
+        if (saved) {
+          const input = saved.querySelector("input")!;
+          input.disabled = !checked;
+          if (!checked) {
+            input.checked = false;
+          }
+        }
+        const update = saved && checked ? toggle("memory-md") : toggle("memory-md", "lancedb");
+        update(checked);
+      },
+      sources.has("memory-md"),
     ),
+    ...(saved ? [saved] : []),
     choice(
       "checkbox",
       "scribe-memory-daily",
@@ -445,7 +458,7 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       t("knowledge.scribeDialog.memory.datedHint"),
       false,
       toggle("daily-notes"),
-      true,
+      sources.has("daily-notes"),
     ),
     choice(
       "checkbox",
@@ -454,13 +467,16 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       t("knowledge.scribeDialog.memory.dreamsHint"),
       false,
       toggle("dreams"),
+      sources.has("dreams"),
     ),
   );
   return {
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "daily-notes", "dreams"] as const).filter((s) => sources.has(s)),
+      sources: (["memory-md", "lancedb", "daily-notes", "dreams"] as const).filter((s) =>
+        sources.has(s),
+      ),
     }),
   };
 }
@@ -535,26 +551,35 @@ function promptField(generate: () => string, changed: () => void) {
 
 export function openStartDialog(input: StartDialogInput) {
   const { scribe } = input;
-  const frame = dialogFrame(scribeText(scribe, "dialogTitle"), scribeTile(scribe));
+  const frame = dialogFrame(
+    t(`knowledge.scribes.catalog.${scribe.id}.dialogTitle`),
+    scribeTile(scribe),
+  );
   const effectSlot = el("div");
   const permission = el("p", "", "knowledge-muted");
   let mode: () => ScribeMode = () => scribe.modes[0]!;
-  let options: () => AnyScribeOptions = () => defaultOptions(scribe);
+  let options: () => ScribeOptions[ScribeId] = () => defaultOptions(scribe.id);
   let valid = () => true;
   let pluginReady = true;
   let starting = false;
   const submit = button(
-    scribeText(scribe, "submit"),
+    t(`knowledge.scribes.catalog.${scribe.id}.submit`),
     () => void run(),
     "knowledge-button knowledge-primary",
   );
-  const ready = () => pluginReady && (prompt.edited() ? Boolean(prompt.value().trim()) : valid());
+  const ready = () =>
+    pluginReady &&
+    (prompt.edited()
+      ? Boolean(prompt.value().trim()) && (scribe.id !== "memory" || valid())
+      : valid());
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
     submit.disabled = starting || !allowed() || !ready();
-    submit.textContent = starting
-      ? t("knowledge.scribeDialog.starting")
-      : scribeText(scribe, "submit");
+    submit.textContent = t(
+      starting
+        ? "knowledge.scribeDialog.starting"
+        : `knowledge.scribes.catalog.${scribe.id}.submit`,
+    );
     effectSlot.replaceChildren(effectText(input, mode()));
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")
@@ -562,10 +587,7 @@ export function openStartDialog(input: StartDialogInput) {
         ? ""
         : t("knowledge.scribes.needsAdmin");
   };
-  const setup = () =>
-    mode() === "ongoing"
-      ? ongoingSetup(scribe, options())
-      : scribeSetup(scribe.id, mode(), options());
+  const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
     () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
     refresh,
@@ -579,18 +601,15 @@ export function openStartDialog(input: StartDialogInput) {
     prompt.sync();
     refresh();
   };
-  frame.body.append(el("p", scribeText(scribe, "blurb"), "scribe-dialog-blurb"));
+  frame.body.append(
+    el("p", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "scribe-dialog-blurb"),
+  );
   const notice = pluginNotice(input);
   if (notice) {
     frame.body.append(notice.node);
     pluginReady = notice.ready;
   }
-  if (scribe.supplied) {
-    const fields = suppliedFields(scribe, changed, undefined, input.schedule);
-    frame.body.append(...fields.nodes);
-    mode = fields.mode;
-    options = fields.options;
-  } else if (scribe.id === "conversations") {
+  if (scribe.id === "conversations") {
     const fields = conversationFields(input.detection, changed);
     frame.body.append(...fields.nodes);
     mode = fields.mode;
@@ -621,14 +640,13 @@ export function openStartDialog(input: StartDialogInput) {
     frame.body.append(...fields.nodes);
     options = fields.options;
   } else if (scribe.id === "memory") {
-    const fields = memoryFields(input.detection, input.agentName, changed);
+    const fields = memoryFields(input, changed);
     frame.body.append(...fields.nodes);
     valid = fields.valid;
     options = fields.options;
   }
   shownMode = mode();
   prompt.sync();
-  prompt.node.open = Boolean(scribe.supplied);
   frame.body.append(prompt.node, effectSlot, permission);
   async function run() {
     if (starting || submit.disabled) {

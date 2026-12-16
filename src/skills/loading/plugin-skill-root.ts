@@ -4,7 +4,6 @@ export type PluginSkillRoot = {
 };
 
 export type ResolvedPluginSkillRoot = PluginSkillRoot & {
-  pluginId?: string;
   terminal?: true;
   linkTargets?: string[];
 };

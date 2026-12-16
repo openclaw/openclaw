@@ -29,7 +29,6 @@ import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-re
 import type { ChannelRouteRef } from "../../plugin-sdk/channel-route.js";
 import type { PluginJsonValue as SessionPluginJsonValue } from "../../plugins/host-hook-json.js";
 import type { SessionBoardFace } from "../../shared/session-types.js";
-import type { ExactToolGrant } from "../../shared/tool-grant.js";
 import type { SavedSkillPresentation } from "../../skills/library/authoring-presentation.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { TtsAutoMode } from "../types.tts.js";
@@ -51,6 +50,7 @@ import type { SessionSkillSnapshot } from "./session-prompt-types.js";
 import type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
 import type { SessionToolOverrides } from "./session-tool-overrides.js";
 import type { PendingSessionWorktree } from "./session-worktree-intent.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
 export type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
 export type { SessionToolOverrides } from "./session-tool-overrides.js";
@@ -139,6 +139,17 @@ type AcpSessionBinding = {
   acpBackendId: string;
   acpAgentId: string;
   agentSessionId: string;
+};
+
+/** A compaction checkpoint of the transcript up to `source`, generated but not yet committed. */
+export type SessionIdleSummary = {
+  /** The reply the summary was made after; any later reply makes it stale. */
+  source: TranscriptEntryAnchor;
+  route: { provider: string; model: string; authProfileId?: string };
+  /** When the prompt cache it was made on expires; a return before then keeps the full history. */
+  expiresAt: number;
+  endedAt: number;
+  result: { summary: string; firstKeptEntryId: string; tokensBefore: number; details?: unknown };
 };
 
 export type SessionContextBudgetStatus = {
@@ -344,7 +355,6 @@ type SessionEntryCore = SessionEntryProvenance &
       ownerLifecycleGeneration?: string;
       cliExecutionProvider?: string;
       toolsAllow?: string[];
-      exactToolGrant?: ExactToolGrant;
       toolsAllowIsDefault?: boolean;
       scheduledToolPolicy?: CronScheduledToolPolicy;
       toolsAllowExecTarget?: CronToolsAllowExecTarget;
@@ -413,6 +423,7 @@ type SessionEntryCore = SessionEntryProvenance &
     modelSelectionLocked?: boolean;
     agentHarnessId?: string;
     fallbackNotice?: FallbackNoticeState;
+    ultrafastFallbackNotice?: { model: string; speed: "fast" | "standard" };
     contextTokens?: number;
     contextTokensSource?: "runtime" | "runtime-configured" | "resolved" | "resolved-v1";
     contextBudgetStatus?: SessionContextBudgetStatus;
@@ -427,6 +438,11 @@ type SessionEntryCore = SessionEntryProvenance &
       pings: number;
     };
     promptCacheExpiresAt?: number;
+    /**
+     * The idle summary keep-warm made while the prompt cache was warm, kept until the session's
+     * next request applies or discards it, so a Gateway restart does not lose it.
+     */
+    idleSummary?: SessionIdleSummary;
     cliSessionIds?: Record<string, string>;
     cliSessionBindings?: Record<string, CliSessionBinding>;
     acpSessionBinding?: AcpSessionBinding;
@@ -470,6 +486,11 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  pendingFirstRunWelcome?: {
+    locale: import("../../shared/control-ui-locale.js").Locale;
+    agentName: string;
+    cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
+  };
   titleFallbackReady?: true;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;

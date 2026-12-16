@@ -1,5 +1,5 @@
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
-import { copyToolGrant } from "../../agents/tool-policy-shared.js";
+import { copyToolAllowlist } from "../../agents/tool-policy-shared.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { ReplyToolAuthorityInput } from "./reply-tool-authority.types.js";
 
@@ -7,11 +7,10 @@ export function captureReplyToolAuthorityInput(
   run: ReplyToolAuthorityInput,
 ): ReplyToolAuthorityInput {
   const handoff = run.run.trustedInternalHandoff;
-  const toolsAllow = copyToolGrant(run.toolsAllow);
   return {
     originatingChannel: run.originatingChannel,
     operatorAuthority: run.operatorAuthority,
-    toolsAllow,
+    toolsAllow: run.toolsAllow && copyToolAllowlist(run.toolsAllow),
     disableTools: run.disableTools === true,
     run: {
       sessionId: run.run.sessionId,

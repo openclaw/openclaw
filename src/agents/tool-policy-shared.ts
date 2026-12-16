@@ -67,12 +67,16 @@ export function copyToolGrant(
   if (isExactToolGrant(grant)) {
     return exactToolGrant([...grant.allow]);
   }
-  const copy = [...grant];
-  const restrictions = readToolAllowlistIntersection(grant);
+  return copyToolAllowlist(grant);
+}
+
+export function copyToolAllowlist(names: readonly string[]): string[] {
+  const copy = [...names];
+  const restrictions = readToolAllowlistIntersection(names);
   return restrictions
     ? attachToolAllowlistIntersection(
         copy,
-        restrictions.map((names) => names.slice()),
+        restrictions.map((list) => list.slice()),
       )
     : copy;
 }
@@ -98,6 +102,16 @@ export function createToolExecutionMatcher(allowNames: readonly string[]) {
 export function normalizeToolPolicyName(name: string): string {
   const normalized = normalizeLowercaseStringOrEmpty(name);
   return TOOL_NAME_ALIASES.get(normalized) ?? normalized;
+}
+
+export function findConfiguredToolAlias(entries: readonly string[] | undefined, name: string) {
+  const canonical = normalizeToolPolicyName(name);
+  if (!entries || entries.some((entry) => normalizeLowercaseStringOrEmpty(entry) === canonical)) {
+    return undefined;
+  }
+  return entries
+    .find((entry) => TOOL_NAME_ALIASES.get(normalizeLowercaseStringOrEmpty(entry)) === canonical)
+    ?.trim();
 }
 
 export function couldNormalizeToolNamePrefixToAllowedTool(

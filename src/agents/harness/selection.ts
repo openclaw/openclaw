@@ -459,7 +459,6 @@ export async function runAgentHarnessAttempt(
             params.abortSignal,
           );
           if (
-            pluginAttempt.params.exactToolGrant === undefined &&
             nativePermissions.canOfferConsent &&
             selection.ownerPluginId &&
             params.sessionKey &&
@@ -491,8 +490,7 @@ export async function runAgentHarnessAttempt(
               config: readRuntimeConfig(),
             });
           }
-          nativePermissionsConsented =
-            nativePermissions.consented && pluginAttempt.params.exactToolGrant === undefined;
+          nativePermissionsConsented = nativePermissions.consented;
           let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params
@@ -737,7 +735,10 @@ async function withoutInternalHarnessAuthority(
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
   setInputAttachmentReadAllowed: (allowed: boolean) => void;
-  setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => void;
+  setToolPolicyScope: (
+    scope: "conversation" | "turn" | undefined,
+    sessionEventSteerEligible?: boolean,
+  ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {
   if (builtIn) {

@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -182,9 +181,7 @@ async function createCaller(
       modelProvider: "fixture",
       modelId: "fixture",
     });
-    const toolsAllow = policy.runtimeToolsAllowPolicy ?? ["read", "write", "exec"];
-    assert(Array.isArray(toolsAllow), "delegation fixture uses an ordinary tool policy");
-    context.toolsAllow = toolsAllow;
+    context.toolsAllow = policy.runtimeToolsAllowPolicy ?? ["read", "write", "exec"];
     const projected = await resolveMcpLoopbackPolicyTools({
       cfg: currentConfig,
       context,

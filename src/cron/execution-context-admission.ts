@@ -18,7 +18,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
 import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
@@ -132,7 +131,7 @@ export function assembleScheduledAdmissionFacts(
     runId: string;
     agentId: string;
     runSessionKey: string;
-    toolsAllow?: ToolGrant<readonly string[]>;
+    toolsAllow?: readonly string[];
     creatorRoleSandbox?: "required" | "none";
     creatorActor?: SessionCreatedActor;
   },
@@ -357,7 +356,7 @@ export async function admitScheduledOccurrence(
 
 export function resolveCronJobToolPolicyContext(
   job: CronStoredJob,
-  toolsAllow: ToolGrant | undefined,
+  toolsAllow: string[] | undefined,
 ) {
   return resolveScheduledToolPolicyContext({
     toolsAllow,

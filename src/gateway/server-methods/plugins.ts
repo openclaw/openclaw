@@ -8,7 +8,6 @@ import {
   validatePluginsCatalogCategoriesParams,
   validatePluginsCatalogGetParams,
   validatePluginsListParams,
-  validatePluginsRecipesParams,
   validatePluginsSearchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveIsConfigReadOnly } from "../../config/paths.js";
@@ -37,7 +36,6 @@ import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-
 import { inspectManagedPlugin, listManagedPlugins } from "../../plugins/management-service.js";
 import { readManagedPluginSkill } from "../../plugins/management-skill-read.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
-import { listPluginRecipes } from "../../plugins/plugin-recipes.js";
 import { getPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
 import {
   getPluginRegistryVersion,
@@ -162,18 +160,6 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             });
           }),
         },
-        undefined,
-      );
-    },
-    (error) => errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)),
-  ),
-  "plugins.recipes": defineValidatedGatewayHandler(
-    "plugins.recipes",
-    validatePluginsRecipesParams,
-    ({ params, respond, context }) => {
-      respond(
-        true,
-        { recipes: listPluginRecipes({ config: context.getRuntimeConfig(), kind: params.kind }) },
         undefined,
       );
     },

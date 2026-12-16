@@ -328,7 +328,7 @@ type GatewayTransportContext = {
     opts?: GatewayBroadcastOpts,
   ) => void;
   nodeSendToAllSubscribed: (event: string, payload: unknown) => void;
-  nodeSubscribe: (nodeId: string, sessionKey: string, connId?: string) => void;
+  nodeSubscribe: (nodeId: string, sessionKey: string, connId?: string) => boolean;
   nodeUnsubscribe: (nodeId: string, sessionKey: string, connId?: string) => void;
   nodeUnsubscribeAll: (nodeId: string) => void;
   hasConnectedTalkNode: () => Promise<boolean>;
@@ -633,6 +633,8 @@ export type GatewayBroadcastOpts = {
   prepareSessionProjection?: PrepareSessionEventProjection;
   sessionSubscriptionVerified?: boolean;
   questionRecipient?: (client: GatewayClient) => boolean;
+  questionPending?: () => boolean;
+  ordinaryQuestionNotice?: true;
   questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;

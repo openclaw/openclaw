@@ -18,6 +18,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -3006,7 +3007,8 @@ describe("prepareCliRunContext", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  it("projects only the personal skill library for node-placed Claude", async () => {
+  it.each([false, true])("limits node Claude to skill_library (%s)", async (intersected) => {
+    const native = intersected ? [] : ["Read"];
     const skillLibraryAuthoring: SkillLibraryAuthoringCapability = {
       target: "personal",
       defaultTarget: "workspace",
@@ -3016,9 +3018,15 @@ describe("prepareCliRunContext", () => {
     };
     const resolveMcpLoopbackScopedTools = vi.fn(() => ({
       agentId: "main",
-      tools: [createCliMcpTool("skill_library", "Skill Library", "Manage personal skills")],
+      tools: [
+        createCliMcpTool("skill_library", "Skill Library", "Manage personal skills"),
+        createCliMcpTool("read", "Read", "Read a host file"),
+      ],
     }));
-    setCliRunnerPrepareTestDeps({ resolveMcpLoopbackScopedTools });
+    setCliRunnerPrepareTestDeps({
+      resolveMcpLoopbackScopedTools,
+      resolveMcpLoopbackPolicyTools: resolveMcpLoopbackScopedTools,
+    });
     const prepareExecution = vi.fn(async () => ({ toolAvailabilityEnforced: true as const }));
     setRawCliBackendForPrepareTest({
       id: "claude-cli",
@@ -3033,17 +3041,21 @@ describe("prepareCliRunContext", () => {
     const context = await fixture.prepare({
       provider: "claude-cli",
       sessionEntry: { execHost: "node", execNode: "node-a" } as never,
-      cliToolAvailability: { native: ["Read"], openClaw: ["skill_workshop", "skill_library"] },
+      ...(intersected
+        ? {
+            toolsAllow: intersectSessionEventToolsAllow(["skill_*", "read"], ["*_library", "read"]),
+          }
+        : { cliToolAvailability: { native, openClaw: ["skill_workshop", "skill_library"] } }),
       skillLibraryAuthoring,
     });
 
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
-        toolAvailability: { native: ["Read"], openClaw: ["skill_library"] },
+        toolAvailability: { native, openClaw: ["skill_library"] },
       }),
     );
     expect(context.params.cliToolAvailability).toEqual({
-      native: ["Read"],
+      native,
       openClaw: ["skill_library"],
     });
 

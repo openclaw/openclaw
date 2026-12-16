@@ -18,7 +18,6 @@ import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
-import type { ToolGrantOptions } from "../shared/tool-grant.js";
 import type { ReplyPayload } from "./reply-payload.js";
 import type { HistoryEntry } from "./reply/history.types.js";
 import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-authority.js";
@@ -128,6 +127,10 @@ type TurnAdoptionAdmission = "exclusive" | "cancel-only";
 
 export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
+  queuedMessage?: {
+    original: string;
+    read: (signal: AbortSignal) => Promise<string | undefined>;
+  };
   originatingLeafEntryId?: string | null;
   onAdopted: () => void | Promise<void>;
   onDeferred?: () => boolean | void;
@@ -158,7 +161,7 @@ export type ReasoningStreamPayload = Pick<
 
 type ProgressCallbackResult = boolean | void;
 
-export type GetReplyOptions = ToolGrantOptions & {
+export type GetReplyOptions = {
   pendingGroupHistory?: {
     owner: symbol;
     key: string;
@@ -231,6 +234,7 @@ export type GetReplyOptions = ToolGrantOptions & {
   fastModeAutoOnSecondsOverride?: number;
   bootstrapContextMode?: "full" | "lightweight";
   disableTools?: boolean;
+  toolsAllow?: string[];
   deferWorkspaceBootstrap?: true;
   /**
    * @deprecated Ignored. The tool-failure warning is delivered whenever a run ends

@@ -11,7 +11,6 @@ import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime
 import {
   createTrustedCronScheduledToolPolicy,
   normalizeCronScheduledToolCallerOrigin,
-  findCronPinnedExecGrantIndex,
   resolveCronScheduledToolPolicy,
   type CronScheduledToolPolicy,
 } from "../scheduled-tool-policy.js";
@@ -104,14 +103,9 @@ export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
-export function canRetainCronRecipientSource(
-  job: CronStoredJob,
-  recipient: string | undefined,
-  next = job,
-): boolean {
+function cronRecipientSource(job: CronStoredJob, recipient: string | undefined) {
   const sealed = job.operatorSource;
-  return Boolean(
-    recipient &&
+  return recipient &&
     !job.ownerTransferPending &&
     !job.requiresOperatorSource &&
     !job.runtimeAuthority &&
@@ -129,10 +123,38 @@ export function canRetainCronRecipientSource(
     (job.useTransferredOwnerAccount ||
       (job.sessionTarget === "isolated" && !job.sourceConversation)) &&
     sealed?.source.kind === "gateway" &&
-    sealed.source.snapshot.profileId === recipient &&
+    sealed.source.snapshot.profileId === recipient
+    ? sealed
+    : undefined;
+}
+
+export function canRetainCronRecipientSource(
+  job: CronStoredJob,
+  recipient: string | undefined,
+  next = job,
+): boolean {
+  const sealed = cronRecipientSource(job, recipient);
+  return Boolean(
+    sealed &&
     sealed.executionRevision === resolveCronOperatorExecutionRevision(job) &&
-    sealed.executionRevision === resolveCronOperatorExecutionRevision(next),
+    (next === job || sealed.executionRevision === resolveCronOperatorExecutionRevision(next)),
   );
+}
+
+export function cronOwnerDeviceSource(job: CronStoredJob) {
+  const snapshot = job.operatorSource?.source.snapshot;
+  return snapshot?.openclawIdPrincipal?.authority &&
+    snapshot.sourceIngress === "control-ui" &&
+    !snapshot.participationCeiling &&
+    !job.useTransferredOwnerAccount &&
+    !job.owner &&
+    !job.trigger &&
+    isTimeScheduledJob(job) &&
+    job.createdActor?.type === "human" &&
+    job.createdActor.source === "profile" &&
+    job.createdActor.id === job.ownerProfileId
+    ? cronRecipientSource(job, job.ownerProfileId)
+    : undefined;
 }
 
 export function resolveCronScriptCopyEditRevision(
@@ -210,6 +232,18 @@ export function reconcileCronOperatorSource(params: {
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
     }
+    if (
+      !job.enabled &&
+      previousJob &&
+      previous &&
+      previous.executionRevision !== executionRevision &&
+      cronOwnerDeviceSource(previousJob) &&
+      isDeepStrictEqual(source, previous.source) &&
+      executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+    ) {
+      job.operatorSource = previous;
+      return;
+    }
     job.operatorSource = { source, executionRevision };
     return;
   }
@@ -263,9 +297,7 @@ export function reconcileCronChannelRequesterAuthority(params: {
     previousJob !== undefined &&
     isDeepStrictEqual(previousJob.payload.toolsAllow, job.payload.toolsAllow) &&
     (previousJob.payload.toolsAllowIsDefault === true) ===
-      (job.payload.toolsAllowIsDefault === true) &&
-    (previousJob.payload.kind === "agentTurn" && previousJob.payload.toolsAllowExact === true) ===
-      (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true);
+      (job.payload.toolsAllowIsDefault === true);
   const fullSurface =
     current?.source === "final-executable-surface"
       ? current
@@ -440,10 +472,8 @@ function reconcileToolsAllowExecTarget(params: {
     return;
   }
   const toolsAllow = job.payload.toolsAllow;
-  const grantIndex = findCronPinnedExecGrantIndex(
-    toolsAllow,
-    job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true,
-  );
+  const execIndex = toolsAllow.indexOf("exec");
+  const grantIndex = execIndex === -1 && toolsAllow.includes("*") ? 0 : execIndex;
   if (params.toolsAllowExecTarget && grantIndex !== -1) {
     job.toolsAllowExecTarget = structuredClone(params.toolsAllowExecTarget);
     job.toolsAllowExecTargetRequirement = {

@@ -11,15 +11,15 @@ import {
 import { mailFields } from "./scribe-mail-fields.js";
 import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
-import { suppliedFields } from "./scribe-supplied-fields.js";
 import { needsUpgrade, updateScribe } from "./scribes-actions.js";
 import {
   defaultOptions,
   runPrompt,
-  ongoingSetup,
+  scribeSetup,
   settingsSummary,
-  type AnyScribeOptions,
   type ScribeDefinition,
+  type ScribeId,
+  type ScribeOptions,
 } from "./scribes-catalog.js";
 import type { ScribeDetection, ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 import { messageDiff } from "./scribes-updates.js";
@@ -27,15 +27,12 @@ import { messageDiff } from "./scribes-updates.js";
 type SettingsDialogInput = {
   scribe: ScribeDefinition;
   detection: ScribeDetection;
-  options: AnyScribeOptions;
-  save: (options: AnyScribeOptions) => Promise<void>;
+  options: ScribeOptions[ScribeId];
+  save: (options: ScribeOptions[ScribeId]) => Promise<void>;
 };
 
 function settingsFields(input: SettingsDialogInput, changed: () => void) {
   const { scribe, detection, options } = input;
-  if (scribe.supplied && "choices" in options) {
-    return suppliedFields(scribe, changed, options);
-  }
   if (scribe.id === "conversations" && "scope" in options) {
     return { valid: () => true, ...conversationFields(detection, changed, options) };
   }
@@ -116,10 +113,13 @@ export function settingsValue(
   const { scribe, runMessage } = snapshot;
   const host = ui.s.context.host;
   const value = el("span", undefined, "scribe-status");
-  const options = runMessage && "options" in runMessage ? runMessage.options : undefined;
-  const save = (next: AnyScribeOptions) =>
+  const options =
+    runMessage?.state === "current" || runMessage?.state === "outdated"
+      ? runMessage.options
+      : undefined;
+  const save = (next: ScribeOptions[ScribeId]) =>
     updateScribe(host, snapshot, job, agentId, {
-      runMessage: runPrompt(ongoingSetup(scribe, next, job.schedule.tz)),
+      runMessage: runPrompt(scribeSetup(scribe.id, "ongoing", next, job.schedule.tz)),
     });
   if (needsUpgrade(snapshot)) {
     value.append(
@@ -128,7 +128,7 @@ export function settingsValue(
     return value;
   }
   if (options) {
-    value.append(el("span", settingsSummary(options, scribe) ?? ""));
+    value.append(el("span", settingsSummary(options) ?? ""));
     const change = button(
       "Change…",
       () =>
@@ -153,13 +153,13 @@ export function settingsValue(
     el("span", "Run message edited by hand, so its settings can't be read", "knowledge-muted"),
   );
   if (runMessage?.state === "custom") {
-    const defaults = defaultOptions(scribe);
+    const defaults = defaultOptions(scribe.id);
     const reset = button(
       "Reset…",
       () =>
         openConfirmDialog(
           `Reset the run message for ${scribe.title}?`,
-          `Later runs follow the run message Knowledge generates with the default settings (${settingsSummary(defaults, scribe)}). These lines change; the edited message is not kept.`,
+          `Later runs follow the run message Knowledge generates with the default settings (${settingsSummary(defaults)}). These lines change; the edited message is not kept.`,
           "Reset",
           async () => {
             await save(defaults);
@@ -168,7 +168,7 @@ export function settingsValue(
           },
           messageDiff(
             job.payload?.message ?? "",
-            runPrompt(ongoingSetup(scribe, defaults, job.schedule.tz)),
+            runPrompt(scribeSetup(scribe.id, "ongoing", defaults, job.schedule.tz)),
           ),
         ),
       "knowledge-quiet knowledge-small",

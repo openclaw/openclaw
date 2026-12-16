@@ -17,7 +17,7 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
-import { withSessionActionModelTarget } from "../../plugins/runtime/session-action-model-target.js";
+import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
@@ -203,22 +203,55 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             agentId &&
             sessionKey &&
             authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
-              ? {
-                  agentId,
-                  sessionKey,
-                  pluginId,
-                  captureOperator: async () => {
-                    action.client.assertCurrent();
-                    return captureAmbientGatewayOperatorAuthority({
-                      missingBindingError: () =>
-                        new Error("Plugin model completion requires its current Gateway binding."),
-                      retainInherited: true,
-                    });
-                  },
-                }
+              ? { agentId, sessionKey }
               : undefined;
-          const result = await withSessionActionModelTarget(target, () =>
-            registration.action.handler(action),
+          const result = await withSessionActionModelScope(
+            {
+              pluginId,
+              target,
+              ownerConnId: client?.connId,
+              captureOperator: async () => {
+                action.client.assertCurrent();
+                return captureAmbientGatewayOperatorAuthority({
+                  missingBindingError: () =>
+                    new Error("Plugin model completion requires its current Gateway binding."),
+                  retainInherited: true,
+                });
+              },
+              retainSession: options.sessionMutationAuthorization?.retain,
+              resolveStopTarget: (selected) => {
+                const sharing = options.sessionMutationAuthorization?.readTargetSharing?.(selected);
+                if (sharing) {
+                  return {
+                    ...selected,
+                    storePath: sharing.storageTarget.storePath,
+                    sessionId: sharing.target?.entry.sessionId,
+                  };
+                }
+                return {
+                  prepare: async () => {
+                    const read = await (
+                      await import("../session-sharing-preparation.js")
+                    ).prepareSessionMutationFacts({
+                      ...selected,
+                      cfg: context.getRuntimeConfig(),
+                      allowMissing: true,
+                    });
+                    try {
+                      return {
+                        ...selected,
+                        storePath: read.storageTarget.storePath,
+                        sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
+                          .sessionId,
+                      };
+                    } finally {
+                      read.release();
+                    }
+                  },
+                };
+              },
+            },
+            () => registration.action.handler(action),
           );
           handlerMs += performance.now() - handlerStartedAt;
           handlerStartedAt = undefined;

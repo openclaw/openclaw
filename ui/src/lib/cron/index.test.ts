@@ -495,45 +495,6 @@ it("copies the saved script and its limits without inheriting its authority", as
   expect(create).not.toHaveProperty("owner");
 });
 
-it("refuses to copy an exact condition into a system event", async () => {
-  const { state, request } = cloneJob(
-    makeJob({
-      payload: agentPayload({ toolsAllow: ["sessions_list"], toolsAllowExact: true }),
-      trigger: { script: "return true" },
-    }),
-  );
-  Object.assign(state.cronForm, { sessionTarget: "main", payloadKind: "systemEvent" });
-  expect(await addCronJob(state)).toEqual({ saved: false });
-  expect(request.mock.calls.some(([method]) => method === "cron.add")).toBe(false);
-});
-
-it("copies complete Scribe readers without a declaration or inherited owner", async () => {
-  const payload = agentPayload({
-    toolsAllow: ["skills_read"],
-    toolsAllowExact: true,
-    scribeReaders: { pluginId: "notes", skills: ["notes"] },
-  });
-  const source = makeJob({ declarationKey: "knowledge:scribe:knowledge:p-notes", payload });
-  const original = structuredClone(source);
-  const create = await cloneJob(source).submit();
-  expect(create.payload).toEqual(payload);
-  expect(create).not.toHaveProperty("declarationKey");
-  expect(create).not.toHaveProperty("owner");
-  expect(source).toEqual(original);
-  const legacy = cloneJob({
-    ...source,
-    payload: agentPayload({ toolsAllow: ["skills_read"], toolsAllowExact: true }),
-  });
-  expect(await addCronJob(legacy.state)).toEqual({ saved: false });
-  expect(legacy.request.mock.calls.some(([method]) => method === "cron.add")).toBe(false);
-});
-
-it("keeps exact mode on a copied agent turn", async () => {
-  const payload = agentPayload({ toolsAllow: ["write"], toolsAllowExact: true });
-  const { submit } = cloneJob(makeJob({ payload }));
-  expect((await submit()).payload).toMatchObject({ toolsAllow: ["write"], toolsAllowExact: true });
-});
-
 it.each([
   ["systemEvent", agentPayload(hiddenPolicy), undefined],
   [

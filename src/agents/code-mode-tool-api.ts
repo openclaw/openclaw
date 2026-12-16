@@ -146,15 +146,15 @@ function createVariantDeclarations(params: {
     declarations.push(declaration);
     return true;
   };
-  const prefix = `__OpenClaw_${callableName}`;
-  const inputName = `${prefix}.Input`;
-  if (!append(`declare namespace ${prefix} {\ntype Input = ${input};`, input.length)) {
+  const prefix = `__OpenClaw_${callableName}_`;
+  const inputName = `${prefix}Input`;
+  if (!append(`type ${inputName} = ${input};`, input.length)) {
     return undefined;
   }
   const names: string[] = [];
   const objects: ObjectDeclaration[] = [];
   for (const [index, schema] of variants.variants.entries()) {
-    const name = `Output${index}`;
+    const name = `${prefix}Output${index}`;
     let output = toolSchemaDeclaration({ ...outputSchema, anyOf: [schema] });
     const object = output === "unknown" ? undefined : readObjectDeclaration(name, schema);
     if (object) {
@@ -182,8 +182,8 @@ function createVariantDeclarations(params: {
     }
     names.push(name);
   }
-  const mappingName = `${prefix}.OutputByInput`;
-  if (!append("type OutputByInput = {")) {
+  const mappingName = `${prefix}OutputByInput`;
+  if (!append(`type ${mappingName} = {`)) {
     return undefined;
   }
   for (const [value, index] of variants.mapping) {
@@ -194,14 +194,14 @@ function createVariantDeclarations(params: {
   if (!append("};")) {
     return undefined;
   }
-  const fallback = `${prefix}.Output`;
+  const fallback = `${prefix}Output`;
   const mapped = new Set(variants.mapping.values());
   const union = names.join(" | ");
   const indexed = [
-    "OutputByInput[keyof OutputByInput]",
+    `${mappingName}[keyof ${mappingName}]`,
     ...names.filter((_name, index) => !mapped.has(index)),
   ].join(" | ");
-  if (!append(`type Output = ${indexed.length < union.length ? indexed : union};\n}`)) {
+  if (!append(`type ${fallback} = ${indexed.length < union.length ? indexed : union};`)) {
     return undefined;
   }
   if (

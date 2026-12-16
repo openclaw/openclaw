@@ -1,25 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import {
-  exactToolGrant,
-  readToolGrant,
-  type ToolGrant,
-  type ToolGrantOptions,
-} from "../shared/tool-grant.js";
 import { createAcpTurnToolLoopback } from "./turn-tool-loopback.js";
 
-const opened = vi.hoisted(() => [] as Array<{ senderIsOwner?: boolean; grant?: ToolGrant }>);
+const opened = vi.hoisted(() => [] as Array<{ senderIsOwner?: boolean }>);
 
 vi.mock("../agents/harness/host-tool-loopback.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/harness/host-tool-loopback.js")>()),
-  openHarnessToolLoopback: async (params: {
-    attempt: ToolGrantOptions & { senderIsOwner?: boolean };
-  }) => {
-    opened.push({
-      senderIsOwner: params.attempt.senderIsOwner,
-      grant: readToolGrant(params.attempt),
-    });
+  openHarnessToolLoopback: async (params: { attempt: { senderIsOwner?: boolean } }) => {
+    opened.push(params.attempt);
     return undefined;
   },
 }));
@@ -57,7 +46,7 @@ it.each([
         config: {},
         agentId: "main",
         sessionKey: "agent:main:acp:chat",
-        toolsAllow: exactToolGrant(names),
+        toolsAllow: { mode: "exact", allow: names },
         requester: { channel: "webchat" },
         isActive: () => true,
       });
@@ -67,7 +56,13 @@ it.each([
         assertCurrent: () => {},
       });
       await expect(bound.open({ tools: "openclaw" })).resolves.toBeUndefined();
-      expect(opened).toEqual([{ senderIsOwner: expected, grant: exactToolGrant(["read"]) }]);
+      expect(opened).toMatchObject([
+        {
+          senderIsOwner: expected,
+          toolsAllow: [],
+          exactToolGrant: { mode: "exact", allow: ["read"] },
+        },
+      ]);
     } finally {
       admission.close();
     }

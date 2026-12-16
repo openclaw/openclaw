@@ -12,16 +12,16 @@ type CopilotToolBridgeTestInput = Omit<
   "agentId" | "attemptParams" | "modelId" | "modelProvider" | "sessionId" | "spawnWorkspaceDir"
 > &
   Partial<Pick<CopilotToolBridgeInput, "agentId" | "modelId" | "modelProvider" | "sessionId">> & {
-    createOpenClawCodingTools?: typeof createRealOpenClawCodingTools;
+    createOpenClawCodingTools?: Parameters<typeof createCopilotTestHostCapabilities>[0];
     sessionKey?: string;
     abortSignal?: AbortSignal;
     spawnWorkspaceDir?: CopilotToolBridgeInput["spawnWorkspaceDir"];
     attemptParams?: Omit<CopilotToolBridgeAttemptParams, "hostCapabilities"> &
       Partial<Pick<CopilotToolBridgeAttemptParams, "hostCapabilities">>;
   };
-export type CopilotCodingToolsOptions = NonNullable<
-  Parameters<typeof createRealOpenClawCodingTools>[0]
->;
+export type CopilotCodingToolsOptions = Parameters<
+  NonNullable<CopilotToolBridgeTestInput["createOpenClawCodingTools"]>
+>[0];
 const testHostCapabilities = createCopilotTestHostCapabilities(createRealOpenClawCodingTools);
 
 export function createCopilotToolBridge(input: CopilotToolBridgeTestInput) {

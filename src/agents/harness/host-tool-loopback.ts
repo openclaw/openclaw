@@ -20,7 +20,6 @@ import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
-import { readToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
 import {
   normalizeAcceptedSessionSpawnResult,
@@ -150,7 +149,6 @@ export async function openHarnessToolLoopback(params: {
   assertActive();
   const run = {
     ...attempt,
-    toolsAllow: readToolGrant(attempt),
     model: attempt.modelId,
     elevatedLevel: attempt.bashElevated?.defaultLevel,
     runtimePolicySessionKey: attempt.sandboxSessionKey,
@@ -160,7 +158,7 @@ export async function openHarnessToolLoopback(params: {
     abortSignal: params.signal,
     assertCurrent: assertActive,
   } as RunCliAgentParams; // SAFETY: the grant helpers never read the CLI-only fields.
-  const runtimeToolsAllowPolicy = run.toolsAllow;
+  const runtimeToolsAllowPolicy = attempt.toolsAllow ? [...attempt.toolsAllow] : undefined;
   const policySessionKey = run.runtimePolicySessionKey ?? attempt.sessionKey;
   const policyAgentId =
     attempt.sandboxAgentId ??
@@ -229,7 +227,7 @@ export async function openHarnessToolLoopback(params: {
               isToolExecutionAllowed(attempt.toolExecutionAllow, name)),
         )
         .map((name) => ({ name })),
-      runtimeToolsAllowPolicy,
+      attempt.toolsAllow ? [...attempt.toolsAllow] : undefined,
     ).map((tool) => tool.name);
   }
   const hostOwned = new Set(hostOwnedTools?.map(normalizeToolPolicyName));

@@ -26,6 +26,7 @@ import { ManagedWorktreeService } from "./service.js";
 import {
   materializeManagedWorktreeFixtures,
   useManagedWorktreeTestRepository,
+  waitForRetiredCheckoutCleanup,
 } from "./service.test-support.js";
 import * as snapshotHost from "./snapshot-host.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -348,6 +349,7 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
     const pace = vi.fn(async () => {});
     expect((await makeService(env).gc({ beforeRemoval: pace })).removed).toEqual([records[0]!.id]);
     expect(pace).toHaveBeenCalledOnce();
+    await waitForRetiredCheckoutCleanup(records[0]!);
     expect((await fs.stat(pack)).nlink).toBe(2);
     await fs.access(records[1]!.path);
   } finally {
@@ -356,6 +358,7 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
   expect((await makeService(env).gc({ readOwnerState: () => "idle" })).removed).toEqual([]);
   await updateRegistryWorktree(env, records[1]!.id, { lastActiveAt: 1 });
   expect((await makeService(env).gc()).removed).toEqual([records[1]!.id]);
+  await waitForRetiredCheckoutCleanup(records[1]!);
   expect((await fs.stat(pack)).nlink).toBe(1);
 });
 

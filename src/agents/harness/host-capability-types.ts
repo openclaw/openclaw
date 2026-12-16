@@ -31,9 +31,7 @@ type AgentHarnessPreparedEnvironment = Readonly<{
 }>;
 
 type AgentHarnessToolSurfaceOptions = Omit<
-  NonNullable<
-    Parameters<(typeof import("../agent-tools.js"))["createOpenClawCodingToolsAsync"]>[0]
-  >,
+  import("../agent-tools.options.js").PluginCodingToolsOptions,
   "operationalRunInstance"
 >;
 
@@ -53,6 +51,7 @@ type AgentHarnessToolSurfaceBindingOptions = Readonly<{
 export type AgentHarnessHostCapabilities = Readonly<{
   kind: "agent-harness-host-capability";
   version: 1;
+  readOnly?: boolean;
   assertActive: () => void;
   prepareBoundedSeed?: (
     request: Readonly<{

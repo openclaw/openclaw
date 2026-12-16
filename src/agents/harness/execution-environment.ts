@@ -37,10 +37,14 @@ import {
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
+  classifyToolPolicyScope,
+  isSessionEventSteerEligible,
+  resolveRequestedToolPolicy,
+} from "../tool-policy-scope.js";
+import {
   expandToolGroups,
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
-  readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
 import {
@@ -449,6 +453,7 @@ export type ResolvedPluginHarnessToolPolicies = {
   safeDeniedToolNames: string[];
   requiresLiveToolAuthority: boolean;
   toolPolicyScope: "conversation" | "turn";
+  sessionEventSteerEligible: boolean;
   toolPolicyRestricted: boolean;
   requesterIsSubagent: boolean;
 };
@@ -676,11 +681,10 @@ export function resolvePluginHarnessToolPolicies(
   };
   const { policy } = capabilityProfile;
   const grant = readToolGrant(params);
-  const runtimeRestrictions = grant && (readToolAllowlistIntersection(grant) ?? [grant]);
-  const requestedToolPolicy =
-    params.disableTools || runtimeRestrictions?.some((allow) => toolGrantNames(allow).length === 0)
-      ? { deny: ["*"] }
-      : toolGrantPolicy(grant);
+  const requestedToolPolicy = resolveRequestedToolPolicy({
+    disableTools: params.disableTools,
+    toolsAllow: grant,
+  });
   const explicitPolicies = [
     policy.globalPolicy,
     policy.globalProviderPolicy,
@@ -700,28 +704,37 @@ export function resolvePluginHarnessToolPolicies(
     mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
   ];
   const systemAgentOnlyAllowlist =
-    isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow);
+    isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(grant);
   const senderScopedGroupPolicy = resolveSenderScopedGroupToolPolicy(
     params,
     groupPolicyParams,
     policy.groupPolicy,
   );
   return {
-    toolPolicyScope:
-      params.disableTools ||
-      (!systemAgentOnlyAllowlist && toolPolicyRestrictsTools(requestedToolPolicy)) ||
-      (params.scheduledToolPolicy?.mode === "account" &&
+    toolPolicyScope: classifyToolPolicyScope({
+      disableTools: params.disableTools,
+      requestedToolPolicy,
+      exemptRequestedToolPolicy: systemAgentOnlyAllowlist,
+      scheduledPolicyRestricts:
+        params.scheduledToolPolicy?.mode === "account" &&
         (explicitPolicies.some(toolPolicyRestrictsTools) ||
-          profilePolicies.some(toolPolicyRestrictsTools))) ||
-      params.runtimePluginToolGrant !== undefined ||
-      Boolean(policy.delegatedToolPolicy) ||
-      (policy.requesterPolicySource === "completion-handoff" &&
-        toolPolicyRestrictsTools(policy.inheritedToolPolicy)) ||
-      params.swarmCollector === true ||
-      toolPolicyRestrictsTools(policy.senderPolicy) ||
-      toolPolicyRestrictsTools(senderScopedGroupPolicy)
-        ? "turn"
-        : "conversation",
+          profilePolicies.some(toolPolicyRestrictsTools)),
+      runtimePluginToolGrant: params.runtimePluginToolGrant,
+      swarmCollector: params.swarmCollector,
+      policy,
+      senderScopedGroupPolicy,
+    }),
+    sessionEventSteerEligible:
+      !systemAgentOnlyAllowlist &&
+      !toolPolicyRestrictsTools(senderScopedGroupPolicy) &&
+      isSessionEventSteerEligible({
+        disableTools: params.disableTools,
+        toolsAllow: grant,
+        scheduled: params.scheduledToolPolicy !== undefined,
+        runtimePluginToolGrant: params.runtimePluginToolGrant,
+        swarmCollector: params.swarmCollector,
+        policy,
+      }),
     senderPolicy: policy.senderPolicy,
     senderScopedGroupPolicy,
     groupPolicy: policy.groupPolicy,

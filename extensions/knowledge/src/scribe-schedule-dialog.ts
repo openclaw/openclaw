@@ -7,7 +7,7 @@ type CronSchedule = { kind: "cron"; expr: string; tz: string };
 export type ScheduleDialogInput = {
   scribe: ScribeDefinition;
   schedule: { kind: string; expr?: string; tz?: string };
-  describe: (schedule: { kind: "cron"; expr: string; tz?: string }) => string;
+  describe: (schedule: CronSchedule) => string;
   save: (schedule: CronSchedule) => Promise<void>;
 };
 
@@ -21,9 +21,7 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
   const frame = dialogFrame(`Change schedule · ${scribe.title}`, scribeTile(scribe, 28));
   const currentExpr = schedule.kind === "cron" ? schedule.expr?.trim() : undefined;
   const currentTz = schedule.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const offered = scribe.supplied?.schedule
-    ? [scribe.supplied.schedule]
-    : (SCHEDULE_CHOICES[scribe.id] ?? []);
+  const offered = SCHEDULE_CHOICES[scribe.id] ?? [];
   const parsed = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(currentExpr ?? "");
   const custom = {
     repeat: !parsed || parsed[3] === "*" ? "daily" : parsed[3] === "1-5" ? "weekdays" : "weekly",
@@ -51,7 +49,7 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
     refresh();
   };
   const rows: [string, string, string][] = offered.map((value) => {
-    const words = scheduleWords(value) ?? input.describe({ kind: "cron", expr: value });
+    const words = scheduleWords(value) ?? value;
     return [
       value,
       `${words[0]!.toUpperCase()}${words.slice(1)}`,

@@ -11,6 +11,7 @@ import {
 import {
   finalizeAgentToolAvailability,
   getAgentToolAvailabilityBinding,
+  isAgentToolExecutionAvailable,
 } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
@@ -43,6 +44,7 @@ import {
   type CatalogSource,
   type CatalogVisibilityOptions,
 } from "./tool-search-protocol.js";
+import { bindDispatchRepeatArguments } from "./tool-search-repeat-arguments.js";
 import { disposeToolSearchSchedule } from "./tool-search-scheduling.js";
 import {
   createToolSearchSelectionMatcher,
@@ -260,7 +262,7 @@ export function isDirectVisibleCatalogTool(
 const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 
 export function selectDirectMcpToolNames(
-  tools: readonly AnyAgentTool[],
+  tools: readonly CatalogTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
   selection?: ToolSearchSelection,
 ): Set<string> {
@@ -273,7 +275,9 @@ export function selectDirectMcpToolNames(
     const { source, mcp } = classifyAgentToolSource(tool);
     return (
       source === "mcp" &&
-      (explicitPlacement || !mcp?.instructions) &&
+      (explicitPlacement ||
+        !mcp?.instructions ||
+        (pinnedToolNames && getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined)) &&
       nameCounts.get(tool.name) === 1
     );
   });
@@ -541,12 +545,22 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
       participationCeiling,
       getPluginToolMeta,
     );
-    const entries = filterToolEntries(
-      catalog.entries,
-      (entry) => entry.tool,
-      (entry, tool) => ({ ...entry, tool }),
-      matches,
+    const permitted = new Map(
+      filterToolEntries(
+        catalog.entries,
+        (entry) => entry.tool,
+        (entry, tool) => ({ ...entry, tool }),
+        matches,
+      ).map((entry) => [entry.id, entry]),
     );
+    const entries = catalog.entries.flatMap((entry) => {
+      const allowed = permitted.get(entry.id);
+      return allowed
+        ? [allowed]
+        : entry.source !== "client" && !isAgentToolExecutionAvailable(entry.tool)
+          ? [entry]
+          : [];
+    });
     if (
       entries.length !== catalog.entries.length ||
       entries.some((entry, i) => entry !== catalog.entries[i])
@@ -746,6 +760,7 @@ export function applyToolCatalogCompaction(
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
   if (dispatcher) {
     dispatcher.repeatable = dispatchRepeatable(catalog);
+    bindDispatchRepeatArguments(dispatcher, catalogRef);
   }
   return {
     tools: visible,

@@ -1,9 +1,5 @@
-import {
-  type ToolGrant,
-  isExactToolGrant,
-  exactToolGrant,
-  toolGrantNames,
-} from "../../../shared/tool-grant.js";
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
+import { type ToolGrant, isExactToolGrant, toolGrantNames } from "../../../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
 import { mayMatchGlobWithPrefix } from "../../glob-pattern.js";
 import {
@@ -14,6 +10,7 @@ import {
 } from "../../tool-catalog.js";
 import { filterToolEntries } from "../../tool-operation-policy.js";
 import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
+import { copyToolGrant } from "../../tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   buildPluginToolGroups,
@@ -133,7 +130,7 @@ export function mergeForcedEmbeddedAttemptToolsAllow(
     ...(params.forceToolNames ?? []),
   ];
   if (isExactToolGrant(toolsAllow)) {
-    return exactToolGrant([...toolsAllow.allow]);
+    return copyToolGrant(toolsAllow);
   }
   const merge = (allow: readonly string[]) => {
     const normalized = new Set(allow.map(normalizeToolPolicyName));
@@ -169,7 +166,7 @@ function resolveCodingToolConstructionPlanForAllowlist(
   }
   const constructionEntries = restrictions?.flat() ?? toolGrantNames(toolsAllow);
   const normalized = isExactToolGrant(toolsAllow)
-    ? toolsAllow.allow
+    ? toolsAllow.allow.map(normalizeConcreteToolName)
     : normalizeToolList(expandToolGroups(expandShippedCoreToolPolicyNames(constructionEntries)));
   const constructionMatchers = (restrictions ?? [toolsAllow]).map((restriction) =>
     createRuntimeToolMatcher(
@@ -210,12 +207,14 @@ type ConstructionPlan<Grant extends ToolGrant> = {
   codingToolConstructionPlan: OpenClawCodingToolConstructionPlan;
 };
 
+export function resolveEmbeddedAttemptToolConstructionPlan<Options extends ConstructionOptions>(
+  params: Options,
+): ConstructionPlan<
+  Options extends ConstructionOptions & { toolsAllow?: string[] } ? string[] : ToolGrant
+>;
 export function resolveEmbeddedAttemptToolConstructionPlan(
   params: ConstructionOptions & { toolsAllow?: string[] },
 ): ConstructionPlan<string[]>;
-export function resolveEmbeddedAttemptToolConstructionPlan(
-  params: ConstructionOptions,
-): ConstructionPlan<ToolGrant>;
 export function resolveEmbeddedAttemptToolConstructionPlan(
   params: ConstructionOptions,
 ): ConstructionPlan<ToolGrant> {
@@ -259,6 +258,7 @@ type BundleRuntimeParams = {
 
 function shouldCreateBundleRuntimeForAttempt(
   params: BundleRuntimeParams,
+  matchesConcreteName: (name: string) => boolean,
   matchesAllowlist: (normalizedToolNames: string[]) => boolean,
 ): boolean {
   if (!params.toolsEnabled || params.disableTools === true) {
@@ -268,7 +268,10 @@ function shouldCreateBundleRuntimeForAttempt(
     return true;
   }
   if (isExactToolGrant(params.toolsAllow)) {
-    return matchesAllowlist(params.toolsAllow.allow);
+    return params.toolsAllow.allow.some((entry) => {
+      const name = normalizeConcreteToolName(entry);
+      return !name.includes("*") && matchesConcreteName(name);
+    });
   }
   const restrictions = readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow];
   return restrictions.every(
@@ -281,28 +284,47 @@ function shouldCreateBundleRuntimeForAttempt(
 export function shouldCreateBundleMcpRuntimeForAttempt(
   params: BundleRuntimeParams & { resolveConfiguredMcpNamespaces?: () => string[] },
 ): boolean {
-  return shouldCreateBundleRuntimeForAttempt(params, (names) => {
-    if (names.some((name) => isBundleMcpAllowlistName(name) || name === "group:plugins")) {
-      return true;
-    }
-    const globs = names.filter((name) => name.includes("*"));
-    return (
-      globs.length > 0 &&
-      (params.resolveConfiguredMcpNamespaces?.() ?? []).some((namespace) =>
-        globs.some((glob) => mayMatchGlobWithPrefix(glob, namespace.toLowerCase())),
-      )
-    );
-  });
+  let namespaces: string[] | undefined;
+  return shouldCreateBundleRuntimeForAttempt(
+    params,
+    (name) => {
+      if (!name.includes(TOOL_NAME_SEPARATOR)) {
+        return false;
+      }
+      if (!params.resolveConfiguredMcpNamespaces) {
+        return true;
+      }
+      namespaces ??= params.resolveConfiguredMcpNamespaces();
+      return namespaces.some(
+        (prefix) => name.length > prefix.length && name.startsWith(prefix.toLowerCase()),
+      );
+    },
+    (names) => {
+      if (names.some((name) => isBundleMcpAllowlistName(name) || name === "group:plugins")) {
+        return true;
+      }
+      const globs = names.filter((name) => name.includes("*"));
+      return (
+        globs.length > 0 &&
+        (params.resolveConfiguredMcpNamespaces?.() ?? []).some((namespace) =>
+          globs.some((glob) => mayMatchGlobWithPrefix(glob, namespace.toLowerCase())),
+        )
+      );
+    },
+  );
 }
 
 export function shouldCreateBundleLspRuntimeForAttempt(params: BundleRuntimeParams): boolean {
-  return shouldCreateBundleRuntimeForAttempt(params, (names) =>
-    names.some(
-      (name) =>
-        name === "bundle-lsp" ||
-        name === "group:plugins" ||
-        name.startsWith("lsp_") ||
-        mayMatchGlobWithPrefix(name, "lsp_"),
-    ),
+  return shouldCreateBundleRuntimeForAttempt(
+    params,
+    (name) => name.startsWith("lsp_"),
+    (names) =>
+      names.some(
+        (name) =>
+          name === "bundle-lsp" ||
+          name === "group:plugins" ||
+          name.startsWith("lsp_") ||
+          mayMatchGlobWithPrefix(name, "lsp_"),
+      ),
   );
 }

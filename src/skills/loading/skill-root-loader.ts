@@ -200,9 +200,11 @@ export function loadSkillRootRecords(
     onDiagnostic: params.onDiagnostic,
   });
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
+  const loadedSkills: LoadedSkillRecord[] = [];
   const loadCandidate = (candidate: CandidateSkillDir, accept?: NameFilter) => {
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
+      fileName: candidate.fileName,
       rootRealPath: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,
@@ -215,6 +217,15 @@ export function loadSkillRootRecords(
       onDiagnostic: params.onDiagnostic,
     });
     if (record) {
+      if (
+        candidate.fileName &&
+        loadedSkills.some(
+          ({ skill }) =>
+            skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
+        )
+      ) {
+        return null;
+      }
       record.skill.discoveryRoot = discoveryRoot;
     }
     return record;
@@ -226,7 +237,6 @@ export function loadSkillRootRecords(
     }
   }
 
-  const loadedSkills: LoadedSkillRecord[] = [];
   for (const candidate of discovered.candidates) {
     if (
       params.mode !== "audit" &&
@@ -467,17 +477,7 @@ export function loadWorkspaceSkillSourceEntries(
     addPluginRead(generated);
   }
   if (pluginFiles.length) {
-    const owners = new Map(roots.map((root) => [pluginOrders.get(root.dir), root.pluginId]));
     const plugins = selectPluginEntries(pluginFiles, confirmedLinks);
-    for (const entry of plugins) {
-      const pluginId =
-        entry.sourceOrder === undefined || entry.sourceOrder < 0
-          ? undefined
-          : owners.get(entry.sourceOrder);
-      if (pluginId) {
-        entry.skill = { ...entry.skill, pluginId };
-      }
-    }
     const extras = grouped.get("extra");
     grouped.set(
       "extra",

@@ -17,7 +17,6 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
-import { readToolGrant } from "../../../shared/tool-grant.js";
 import { truncateUtf16Safe } from "../../../utils.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { listActiveProcessSessionReferences } from "../../bash-process-references.js";
@@ -377,7 +376,6 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "userTurnTranscriptRecorder"
 > & {
   thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
-  exactToolGrant?: import("../../../shared/tool-grant.js").ExactToolGrant;
   admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
   sessionId?: EmbeddedRunAttemptParams["sessionId"];
 };
@@ -425,7 +423,7 @@ export function buildAfterTurnRuntimeContext(params: {
         authProfileIdSource: params.attempt.authProfileIdSource,
         modelSelectionLocked: params.attempt.modelSelectionLocked,
         config: params.attempt.config,
-        toolsAllow: readToolGrant(params.attempt),
+        toolsAllow: params.attempt.toolsAllow,
         skillsSnapshot: params.attempt.skillsSnapshot,
         senderId: params.attempt.senderId,
         provider: params.attempt.provider,

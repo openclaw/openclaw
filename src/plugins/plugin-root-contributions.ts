@@ -2,7 +2,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginActivationStateShared } from "./config-activation-shared.js";
 import { normalizePluginsConfigWithResolverCore } from "./config-normalization-shared.js";
 import { resolveMemorySlotDecision } from "./config-state.js";
-import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { hasKind } from "./slots.js";
@@ -13,28 +12,6 @@ export function* iteratePluginRootContributions(params: {
   contribution: "skills" | "hooks" | "agentSkillsDir";
   isAvailable?: (record: PluginManifestRecord) => boolean;
 }): IterableIterator<{ record: PluginManifestRecord; roots: string[] }> {
-  const rootsOf = (record: PluginManifestRecord) =>
-    params.contribution === "agentSkillsDir"
-      ? record.agentSkillsDir
-        ? [record.agentSkillsDir]
-        : []
-      : (record[params.contribution] ?? []);
-  for (const record of iterateActivePluginRecords({
-    ...params,
-    contributes: (candidate) => rootsOf(candidate).length > 0,
-    enabledByDefault: params.contribution !== "hooks",
-  })) {
-    yield { record, roots: rootsOf(record) };
-  }
-}
-
-export function* iterateActivePluginRecords(params: {
-  metadataSnapshot: Pick<PluginMetadataSnapshot, "manifestRegistry" | "normalizePluginId">;
-  config?: OpenClawConfig;
-  contributes: (record: PluginManifestRecord) => boolean;
-  enabledByDefault: boolean;
-  isAvailable?: (record: PluginManifestRecord) => boolean;
-}): IterableIterator<PluginManifestRecord> {
   const normalizedPlugins = normalizePluginsConfigWithResolverCore(
     params.config?.plugins,
     params.metadataSnapshot.normalizePluginId,
@@ -42,7 +19,13 @@ export function* iterateActivePluginRecords(params: {
   const memorySlot = normalizedPlugins.slots.memory;
   let selectedMemoryPluginId: string | null = null;
   for (const record of params.metadataSnapshot.manifestRegistry.plugins) {
-    if (!params.contributes(record)) {
+    const roots =
+      params.contribution === "agentSkillsDir"
+        ? record.agentSkillsDir
+          ? [record.agentSkillsDir]
+          : []
+        : record[params.contribution];
+    if (!roots || roots.length === 0) {
       continue;
     }
     const activationState = resolvePluginActivationStateShared({
@@ -51,9 +34,7 @@ export function* iterateActivePluginRecords(params: {
       channelIds: record.channels,
       config: normalizedPlugins,
       rootConfig: params.config,
-      ...(params.enabledByDefault
-        ? { enabledByDefault: isPluginEnabledByDefaultForPlatform(record) }
-        : {}),
+      ...(params.contribution !== "hooks" ? { enabledByDefault: record.enabledByDefault } : {}),
     });
     if (!activationState.activated || (params.isAvailable && !params.isAvailable(record))) {
       continue;
@@ -70,6 +51,6 @@ export function* iterateActivePluginRecords(params: {
     if (memoryDecision.selected && hasKind(record.kind, "memory")) {
       selectedMemoryPluginId = record.id;
     }
-    yield record;
+    yield { record, roots };
   }
 }

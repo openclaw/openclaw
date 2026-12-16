@@ -42,6 +42,9 @@ public struct OpenClawChatView: View {
     @State private var scrollCommand = ChatScrollCommand()
     @State private var dismissedProgressCards: Set<String> = []
     @State private var scroll = ChatScrollFollowState()
+    #if os(iOS)
+    @State private var youTubePlayback = ChatYouTubePlayback()
+    #endif
     @State private var hasPerformedInitialScroll = false
     @State private var lastTurnStartID: UUID?
     #if os(iOS)
@@ -291,6 +294,9 @@ extension OpenClawChatView {
         .environment(\.openClawChatColumn, column)
         // Leaves read these; rows never take them as inputs, so a change redraws only the leaves.
         .environment(\.openClawChatGateway, self.gatewayResources)
+        #if os(iOS)
+        .environment(self.youTubePlayback)
+        #endif
         #if os(iOS)
         .environment(\.chatWidgetPages, self.widgetPages)
         .onChange(
@@ -657,10 +663,9 @@ extension OpenClawChatView {
         .frame(maxHeight: .infinity, alignment: .top)
         .layoutPriority(1)
         .modifier(ChatTranscriptRoom.Reader())
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                self.dismissKeyboardIfNeeded()
-            })
+        #if os(iOS)
+        .gesture(ChatTranscriptDismissTap())
+        #endif
         .onChange(of: self.viewModel.isLoading, initial: !self.loadsOnAppear) { _, isLoading in
             guard !isLoading, !self.hasPerformedInitialScroll else { return }
             self.restoreInitialScrollPosition()
@@ -1046,6 +1051,9 @@ extension OpenClawChatView {
                     sessionKey: viewModel.sessionKey,
                     artifactId: id)
             },
+            allowsYouTubePlayback: { [weak viewModel] in
+                await viewModel?.transport.loadEmbedScriptsPermission() ?? false
+            },
             displayImage: { [weak viewModel] id, variant, receive in
                 guard let viewModel, let transport = viewModel.transport as? any OpenClawChatImageTransport,
                       OpenClawChatMediaKind.image.acceptsManagedArtifactID(id) || OpenClawChatInboundMedia
@@ -1087,15 +1095,25 @@ extension OpenClawChatView {
         showsActions: Bool) -> some View
     {
         let sources = self.viewModel.sourcePreviews(for: msg)
+        #if os(iOS)
+        let shown = self.shownMessage(msg)
+        #else
+        let shown = msg
+        #endif
         let content = {
             self.messageRowContent(
-                for: msg, metadata: metadata, inputs: inputs, sourcePreviews: sources, showsActions: showsActions)
+                for: msg,
+                shown: shown,
+                metadata: metadata,
+                inputs: inputs,
+                sourcePreviews: sources,
+                showsActions: showsActions)
         }
         #if os(iOS)
-        if ChatHistoricalTextRowInputs.accepts(msg) {
+        if ChatHistoricalTextRowInputs.accepts(shown) {
             let key = ChatHistoricalTextRowInputs(
                 scope: self.inlineWidgetScope,
-                message: msg,
+                message: shown,
                 metadata: metadata,
                 sources: sources,
                 calls: msg.workRunID.flatMap { inputs.liveToolCalls[$0] } ?? [],
@@ -1118,9 +1136,18 @@ extension OpenClawChatView {
         #endif
     }
 
+    #if os(iOS)
+    private func shownMessage(_ msg: OpenClawChatMessage) -> OpenClawChatMessage {
+        msg.presentingYouTubeEmbeds(
+            restoredFromCache: self.viewModel.isShowingCachedTranscript || self.viewModel
+                .isProvisionalHistoryRow(msg.id))
+    }
+    #endif
+
     @ViewBuilder
     private func messageRowContent(
         for msg: OpenClawChatMessage,
+        shown shownMessage: OpenClawChatMessage,
         metadata: ChatMessageMetadata?,
         inputs: ChatRowPassInputs,
         sourcePreviews: [ChatSourcePreview],
@@ -1136,7 +1163,7 @@ extension OpenClawChatView {
         let sourceID = actionMessage.transcriptMessageID
         #endif
         let bubble = self.attachingUserAccessories(to: ChatMessageBubble(
-            message: msg,
+            message: shownMessage,
             liveToolCalls: inputs.tools(for: msg, model: self.viewModel),
             metadata: metadata,
             sourcePreviews: sourcePreviews,

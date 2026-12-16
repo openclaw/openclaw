@@ -1,11 +1,14 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
-import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
+import { isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
-import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
-import { loadSessionMcpConfig } from "../../agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../../agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -17,15 +20,11 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
-import {
-  restrictScribeMcpToolOverrides,
-  scribeMcpToolAllowed,
-} from "../../knowledge-scribe-scope.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
-import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
+import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
   readToolAllowlistIntersection,
@@ -121,22 +120,21 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   }
   const participationAllow =
     participationCeiling && participationToolPolicy(participationCeiling).allow;
-  const runGrant = readToolGrant(params.attempt);
-  const bundleToolsAllow =
-    participationAllow && isExactToolGrant(runGrant)
-      ? intersectRuntimeToolGrants(runGrant, participationAllow)
-      : participationAllow
-        ? attachToolAllowlistIntersection(
-            [...participationAllow],
-            [
-              ...readToolAllowlistIntersection(participationAllow)!,
-              ...(runGrant && !isExactToolGrant(runGrant)
-                ? (readToolAllowlistIntersection(runGrant) ?? [runGrant])
-                : []),
-            ],
-          )
-        : runGrant;
-  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
+  const bundleToolsAllow = participationAllow
+    ? attachToolAllowlistIntersection(
+        [...participationAllow],
+        [
+          ...readToolAllowlistIntersection(participationAllow)!,
+          ...(params.attempt.toolsAllow
+            ? (readToolAllowlistIntersection(params.attempt.toolsAllow) ?? [
+                params.attempt.toolsAllow,
+              ])
+            : []),
+        ],
+      )
+    : params.attempt.toolsAllow;
+  const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
+  const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
   const bundleManifestRegistry =
     bundleMetadataSnapshot?.pluginIds === undefined
@@ -152,32 +150,23 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       : runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
-  const scribeReaders = params.attempt.toolBindings?.scribeReaders;
-  if (scribeReaders !== undefined) {
-    const configured = loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false });
-    mcpConfig.toolOverrides = restrictScribeMcpToolOverrides(
-      scribeReaders,
-      configured.loaded,
-      mcpConfig.toolOverrides,
-    );
-  }
-  const resolveMcp = () =>
-    (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
+  const resolveMcp = () => {
+    mcpConfig.manifestRegistry ??= loadPluginManifestRegistryForPluginRegistry({
+      workspaceDir: mcpConfig.workspaceDir,
+      config: mcpConfig.cfg,
+      includeDisabled: true,
+    });
+    return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
+  };
   const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
-      const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
-      if (configuredNames.length === 0) {
-        return [];
+      if (isExactToolGrant(bundleRuntimeAllow)) {
+        return listSessionMcpNamespaces(resolveMcp());
       }
-      const { loaded, safeServerNamesByServer } = resolveMcp();
-      return configuredNames.flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      });
+      const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
+      return configuredNames.length ? listSessionMcpNamespaces(resolveMcp(), configuredNames) : [];
     },
   });
   const bundleMcpEnabled =
@@ -207,6 +196,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
+        manifestRegistry: mcpConfig.manifestRegistry,
+        pluginIdsByServer: resolveMcp().loaded.pluginIdsByServer,
         assertRequesterCurrent: webchatRequester?.assertCurrent,
         agentId: params.setup.sessionAgentId,
         operatorConnect: params.attempt.config
@@ -238,7 +229,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     phases.mark("attempt.bundle-tools.lsp");
     const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
       toolsEnabled: auxiliaryToolsEnabled,
-      toolsAllow: bundleRuntimeAllow,
+      toolsAllow: bundleLspAllow,
     });
     bundleLspRuntime = bundleLspEnabled
       ? await createBundleLspToolRuntime({
@@ -260,15 +251,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
     const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
       applyFinalEffectiveToolPolicy({
-        bundledTools:
-          params.attempt.toolBindings?.scribeReaders === undefined
-            ? bundledTools
-            : bundledTools.filter((tool) =>
-                scribeMcpToolAllowed(
-                  params.attempt.toolBindings?.scribeReaders,
-                  getPluginToolMeta(tool)?.mcp,
-                ),
-              ),
+        bundledTools,
         config: params.attempt.config,
         workspaceDir: params.setup.effectiveWorkspace,
         metadataSnapshot: bundleMetadataSnapshot,

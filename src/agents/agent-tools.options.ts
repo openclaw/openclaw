@@ -115,9 +115,20 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: () => boolean;
+  runWaitsForJobs?: true;
 };
 
 export type PluginCodingToolsOptions = Omit<
   OpenClawCodingToolsOptions,
-  "sessionReadScopeKey" | "onProgressCardPlanSaved" | "onWebSearchConfiguration"
+  | "sessionReadScopeKey"
+  | "onProgressCardPlanSaved"
+  | "onWebSearchConfiguration"
+  | "sessionEventSteerNarrowed"
+  | "runWaitsForJobs"
 >;
+
+export type ArrayCodingToolsOptions = Omit<PluginCodingToolsOptions, "runtimeToolAllowlist"> & {
+  runtimeToolAllowlist?: string[];
+};
