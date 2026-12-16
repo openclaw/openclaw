@@ -1142,7 +1142,7 @@ export function registerExecApprovalsCli(program: Command) {
           });
           return;
         }
-        const validated = validateAuthoredExecApprovals(input);
+        const validated = validateAuthoredExecApprovals(input, snapshot.file);
         if (!validated.ok) {
           throw new Error(validated.error);
         }

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import {
@@ -96,7 +97,7 @@ const trimmedExecAskSchema = z
   .string()
   .transform((value) => value.trim())
   .pipe(execAskSchema);
-const authoredExecApprovalPolicySchema = z.strictObject({
+const authoredExecApprovalPolicySchema = z.looseObject({
   security: trimmedExecSecuritySchema.optional(),
   ask: trimmedExecAskSchema.optional(),
   askFallback: trimmedExecSecuritySchema.optional(),
@@ -120,10 +121,10 @@ const authoredExecAllowlistEntrySchema = z
   .transform((value): ExecAllowlistEntry =>
     typeof value === "string" ? { pattern: value } : value,
   );
-const authoredExecApprovalsSchema = z.strictObject({
+const authoredExecApprovalsSchema = z.looseObject({
   version: z.literal(1),
   socket: z
-    .strictObject({
+    .looseObject({
       path: z.string().optional(),
       token: z.string().optional(),
     })
@@ -139,7 +140,7 @@ const authoredExecApprovalsSchema = z.strictObject({
           allowlist: z.array(authoredExecAllowlistEntrySchema).optional(),
           mcpTools: z
             .array(
-              z.strictObject({
+              z.looseObject({
                 server: z.string().refine((value) => value.trim().length > 0),
                 tool: z.string().refine((value) => value.trim().length > 0),
                 source: z.literal("allow-always"),
@@ -346,7 +347,140 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
   return parseExecApprovals(raw, persistedExecApprovalsSchema);
 }
 
-export function validateAuthoredExecApprovals(input: unknown): Result<ExecApprovalsFile, string> {
+const authoredTopLevelKeys = new Set(["version", "socket", "defaults", "agents"]);
+const authoredSocketKeys = new Set(["path", "token"]);
+const authoredPolicyKeys = new Set([
+  "security",
+  "ask",
+  "askFallback",
+  "autoAllowSkills",
+  "allowAlways",
+]);
+const authoredAgentKeys = new Set([...authoredPolicyKeys, "allowlist", "mcpTools"]);
+const authoredAllowlistEntryKeys = new Set([
+  "pattern",
+  "id",
+  "source",
+  "commandText",
+  "argPattern",
+  "lastUsedAt",
+  "lastUsedCommand",
+  "lastResolvedPath",
+]);
+const authoredMcpToolKeys = new Set(["server", "tool", "source", "addedAt", "lastUsedAt"]);
+
+function hasUnsupportedExtraKey(
+  record: Record<string, unknown>,
+  knownKeys: ReadonlySet<string>,
+  existing?: Record<string, unknown>,
+): boolean {
+  for (const [key, value] of Object.entries(record)) {
+    if (knownKeys.has(key)) {
+      continue;
+    }
+    if (!existing || !Object.hasOwn(existing, key) || !isDeepStrictEqual(existing[key], value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findUnsupportedAuthoredKeyLocation(
+  candidate: ExecApprovalsFile,
+  existing?: ExecApprovalsFile,
+): string | undefined {
+  const existingRecord = isRecord(existing) ? existing : undefined;
+  if (
+    hasUnsupportedExtraKey(
+      candidate as Record<string, unknown>,
+      authoredTopLevelKeys,
+      existingRecord,
+    )
+  ) {
+    return "document";
+  }
+  if (
+    isRecord(candidate.socket) &&
+    hasUnsupportedExtraKey(
+      candidate.socket as Record<string, unknown>,
+      authoredSocketKeys,
+      isRecord(existing?.socket) ? (existing.socket as Record<string, unknown>) : undefined,
+    )
+  ) {
+    return "socket";
+  }
+  if (
+    isRecord(candidate.defaults) &&
+    hasUnsupportedExtraKey(
+      candidate.defaults as Record<string, unknown>,
+      authoredPolicyKeys,
+      isRecord(existing?.defaults) ? (existing.defaults as Record<string, unknown>) : undefined,
+    )
+  ) {
+    return "defaults";
+  }
+  if (isRecord(candidate.agents)) {
+    const existingAgents = isRecord(existing?.agents)
+      ? (existing.agents as Record<string, unknown>)
+      : undefined;
+    for (const [index, [agentKey, agentValue]] of Object.entries(candidate.agents).entries()) {
+      if (!isRecord(agentValue)) {
+        continue;
+      }
+      const existingAgent =
+        existingAgents &&
+        Object.hasOwn(existingAgents, agentKey) &&
+        isRecord(existingAgents[agentKey])
+          ? (existingAgents[agentKey] as Record<string, unknown>)
+          : undefined;
+      const agentLocation = `agents entry #${index + 1}`;
+      if (hasUnsupportedExtraKey(agentValue, authoredAgentKeys, existingAgent)) {
+        return agentLocation;
+      }
+      const existingAllowlist = Array.isArray(existingAgent?.allowlist)
+        ? existingAgent.allowlist.filter(isRecord)
+        : [];
+      if (Array.isArray(agentValue.allowlist)) {
+        for (const [ruleIndex, rule] of agentValue.allowlist.entries()) {
+          if (!isRecord(rule)) {
+            continue;
+          }
+          const matchingExisting = existingAllowlist.find((entry) =>
+            typeof rule.id === "string" && rule.id.length > 0 && typeof entry.id === "string"
+              ? entry.id === rule.id
+              : entry.pattern === rule.pattern &&
+                (entry.argPattern ?? "") === (rule.argPattern ?? ""),
+          );
+          if (hasUnsupportedExtraKey(rule, authoredAllowlistEntryKeys, matchingExisting)) {
+            return `${agentLocation}.allowlist[${ruleIndex}]`;
+          }
+        }
+      }
+      const existingMcpTools = Array.isArray(existingAgent?.mcpTools)
+        ? existingAgent.mcpTools.filter(isRecord)
+        : [];
+      if (Array.isArray(agentValue.mcpTools)) {
+        for (const [grantIndex, grant] of agentValue.mcpTools.entries()) {
+          if (!isRecord(grant)) {
+            continue;
+          }
+          const matchingExisting = existingMcpTools.find(
+            (entry) => entry.server === grant.server && entry.tool === grant.tool,
+          );
+          if (hasUnsupportedExtraKey(grant, authoredMcpToolKeys, matchingExisting)) {
+            return `${agentLocation}.mcpTools[${grantIndex}]`;
+          }
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+export function validateAuthoredExecApprovals(
+  input: unknown,
+  existing?: ExecApprovalsFile,
+): Result<ExecApprovalsFile, string> {
   if (!isRecord(input)) {
     return err("Exec approvals JSON must be an object.");
   }
@@ -356,14 +490,20 @@ export function validateAuthoredExecApprovals(input: unknown): Result<ExecApprov
   }
   const candidate = input.version === undefined ? { ...input, version: 1 } : input;
   const result = authoredExecApprovalsSchema.safeParse(candidate);
-  if (result.success) {
-    return ok(result.data);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const detail = issue
+      ? formatPersistedExecApprovalsIssue(issue, candidate)
+      : "invalid approvals structure";
+    return err(`Invalid exec approvals JSON (${detail}).`);
   }
-  const issue = result.error.issues[0];
-  const detail = issue
-    ? formatPersistedExecApprovalsIssue(issue, candidate)
-    : "invalid approvals structure";
-  return err(`Invalid exec approvals JSON (${detail}).`);
+  const unsupportedLocation = findUnsupportedAuthoredKeyLocation(result.data, existing);
+  if (unsupportedLocation) {
+    return err(
+      `Invalid exec approvals JSON (${unsupportedLocation}: contains unsupported fields).`,
+    );
+  }
+  return ok(result.data);
 }
 
 export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile, string> {

@@ -675,20 +675,33 @@ describe("exec approvals CLI", () => {
     },
   );
 
-  it("preserves supported authored normalizations and extra rule metadata in approvals set", async () => {
+  it("preserves supported authored normalizations and unchanged existing metadata in approvals set", async () => {
+    const retainedGrant = { ...createMcpToolGrant("read_page"), note: "team-approved" };
+    localSnapshot.file = {
+      version: 1,
+      agents: {
+        main: {
+          note: "agent-note",
+          allowlist: [{ id: "rule-1", pattern: "/usr/bin/rg", note: "rule-note" }],
+          mcpTools: [retainedGrant, createMcpToolGrant("publish_page")],
+        } as unknown as NonNullable<execApprovals.ExecApprovalsFile["agents"]>["main"],
+      },
+    };
     const filePath = policyFile({
       defaults: { security: " allowlist ", ask: " on-miss " },
       agents: {
         main: {
+          note: "agent-note",
           allowlist: [
             "/usr/bin/echo",
             {
               id: "rule-1",
               pattern: "/usr/bin/rg",
               commandText: "rg foo",
-              note: "team-approved",
+              note: "rule-note",
             },
           ],
+          mcpTools: [retainedGrant],
         },
       },
     });
@@ -696,11 +709,33 @@ describe("exec approvals CLI", () => {
     await runApprovalsCommand(["approvals", "set", "--file", filePath, "--json"]);
 
     expect(localSnapshot.file.defaults).toEqual({ security: "allowlist", ask: "on-miss" });
+    expect(localSnapshot.file.agents?.main).toMatchObject({ note: "agent-note" });
     expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
       expect.objectContaining({ pattern: "/usr/bin/echo" }),
-      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/rg", note: "team-approved" }),
+      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/rg", note: "rule-note" }),
     ]);
     expect(localSnapshot.file.agents?.main?.allowlist?.[1]).not.toHaveProperty("commandText");
+    expect(localSnapshot.file.agents?.main?.mcpTools).toEqual([retainedGrant]);
+  });
+
+  it("rejects new unknown fields on agent, allowlist, or MCP grant entries in approvals set", async () => {
+    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+    const filePath = policyFile({
+      agents: {
+        main: {
+          mcpTools: [{ ...createMcpToolGrant("read_page"), note: "newly-added" }],
+        },
+      },
+    });
+
+    await expect(runApprovalsCommand(["approvals", "set", "--file", filePath])).rejects.toThrow(
+      "__exit__:1",
+    );
+
+    expect(runtimeErrors.join("\n")).toContain(
+      "Invalid exec approvals JSON (agents entry #1.mcpTools[0]: contains unsupported fields).",
+    );
+    expect(updateExecApprovals).not.toHaveBeenCalled();
   });
 
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
