@@ -1202,6 +1202,19 @@
 }
 
 @container chat-composer (max-width: 560px) {
+  /* Keep the delivery label above the toolbar without squeezing its touch targets. */
+  .agent-chat__input--mobile-toolbar:has(.agent-chat__dictation-delivery)
+    .agent-chat__composer-input-row {
+    margin-block-end: 20px;
+  }
+
+  .agent-chat__input--mobile-toolbar .agent-chat__dictation-delivery {
+    position: absolute;
+    inset-block-end: 100%;
+    inset-inline-end: 0;
+    line-height: 20px;
+  }
+
   .agent-chat__input--mobile-toolbar .agent-chat__composer-context {
     margin-inline-start: auto;
   }
