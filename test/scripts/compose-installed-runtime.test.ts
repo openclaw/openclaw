@@ -85,6 +85,7 @@ async function fixture(
     "runtime-process-scripts.generated.mjs",
     "node-runtime-update.mjs",
     "node-runtime-recovery.mjs",
+    "systemd-unit-path.mjs",
     "cli-parent-lifetime.mjs",
     "node-runtime-env.mjs",
     "cli-invocation.mjs",
