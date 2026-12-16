@@ -120,7 +120,9 @@ export function createRuntimeToolMatcher(
   toolsAllow?: ToolGrant<readonly string[]>,
   writeAllowsApplyPatch = true,
 ) {
-  if (isExactToolGrant(toolsAllow)) return createExactToolMatcher(toolsAllow);
+  if (isExactToolGrant(toolsAllow)) {
+    return createExactToolMatcher(toolsAllow);
+  }
   const matchers = (
     toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow])
   ).map((allow) =>
