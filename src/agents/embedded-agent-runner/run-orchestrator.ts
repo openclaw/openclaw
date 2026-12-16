@@ -35,7 +35,10 @@ import {
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
-import { settleAdoptedContinuationTurnOnFinish } from "../../state/continuation-settlement-boot.js";
+import {
+  deriveEmbeddedRunTerminalOutcome,
+  settleAdoptedContinuationTurnOnFinish,
+} from "../../state/continuation-settlement-boot.js";
 import {
   getActiveContinuationTurnContext,
   runWithAdoptedContinuationTurnContext,
@@ -161,9 +164,11 @@ export function runEmbeddedAgent(
                     internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
                   );
                   if (activeCtx) {
+                    const outcome = deriveEmbeddedRunTerminalOutcome(res);
                     settleAdoptedContinuationTurnOnFinish(activeCtx.db, {
                       turnRunId: activeCtx.turnRunId,
-                      runTerminal: true,
+                      runTerminal: outcome.runTerminal,
+                      terminalError: outcome.terminalError,
                     });
                   }
                   return res;

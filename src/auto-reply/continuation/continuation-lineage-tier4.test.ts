@@ -16,6 +16,7 @@ import {
   beginContinuationBootFenceGate,
   completeContinuationBootFenceGate,
   decideContinuationMemberTerminalState,
+  deriveEmbeddedRunTerminalOutcome,
   runAgentContinuationCustodyBoot,
   sealContinuationTurnInventory,
   settleAdoptedContinuationTurnOnFinish,
@@ -503,5 +504,70 @@ describe("Class A Tier 4: settlement and boot", () => {
     );
     // Reset gate cleanly for subsequent tests
     completeContinuationBootFenceGate();
+  });
+
+  it("T4_refinements_a_and_b_error_vs_aborted_run_and_env_selected_agent_dir", () => {
+    const stateDir = makeTempDir("oc-tier4-ref-a-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    // (a1) Resolved-with-error -> sent_failed (NEVER sent_completed!)
+    seedAdoption(db, "e_err", "r_err", "T_ERR", now, "uncertain");
+    const errOutcome = deriveEmbeddedRunTerminalOutcome({
+      meta: { error: { kind: "timeout", message: "provider timeout" } },
+    });
+    expect(errOutcome).toEqual({ runTerminal: true, terminalError: true });
+    const errSettled = settleAdoptedContinuationTurnOnFinish(db, {
+      turnRunId: "T_ERR",
+      runTerminal: errOutcome.runTerminal,
+      terminalError: errOutcome.terminalError,
+      now: now + 1,
+    });
+    expect(errSettled).toEqual([{ entryId: "e_err", nextState: "sent_failed" }]);
+
+    // (a2) Resolved-with-aborted -> interrupted_open!
+    seedAdoption(db, "e_abort", "r_abort", "T_ABORT", now, "uncertain");
+    const abortOutcome = deriveEmbeddedRunTerminalOutcome({ meta: { aborted: true } });
+    expect(abortOutcome).toEqual({ runTerminal: false, terminalError: false });
+    const abortSettled = settleAdoptedContinuationTurnOnFinish(db, {
+      turnRunId: "T_ABORT",
+      runTerminal: abortOutcome.runTerminal,
+      terminalError: abortOutcome.terminalError,
+      now: now + 2,
+    });
+    expect(abortSettled).toEqual([{ entryId: "e_abort", nextState: "interrupted_open" }]);
+
+    // (b) Env-selected OPENCLAW_AGENT_DIR outside default stateDir/agents is discovered via readAgentStorePathsFromConfig!
+    const customAgentDir = makeTempDir("oc-tier4-env-agent-");
+    const envWithAgentDir = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_AGENT_DIR: customAgentDir,
+    };
+    openOpenClawStateDatabase({ env: envWithAgentDir });
+    const customDbPath = path.join(customAgentDir, "openclaw-agent.sqlite");
+    const customDb = openOpenClawAgentDatabase({
+      agentId: "custom-env",
+      path: customDbPath,
+      env: envWithAgentDir,
+    }).db as DatabaseSync;
+    seedAdoption(customDb, "e_env_staged", "r_env", "T_ENV_0", now, "not_sent", 0);
+    customDb
+      .prepare(
+        `INSERT INTO agent_staged_delivery_inputs(entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at)
+         VALUES ('e_env_staged', 'T_ENV_0', 'custom-env', 'agent:custom-env:main', 'lin-e', '{}', ?)`,
+      )
+      .run(now);
+
+    const bootRes = runGatewayAgentContinuationCustodyBoot(envWithAgentDir);
+    expect(bootRes.processedStorePaths).toContain(path.resolve(customDbPath));
+    const afterEnv = customDb
+      .prepare(
+        `SELECT execution_boot_epoch, execution_turn_generation FROM agent_delivery_adoptions WHERE entry_id = 'e_env_staged'`,
+      )
+      .get() as { execution_boot_epoch: number; execution_turn_generation: number };
+    expect(afterEnv.execution_boot_epoch).toBe(1);
+    expect(afterEnv.execution_turn_generation).toBe(2);
   });
 });

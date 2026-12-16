@@ -48,11 +48,24 @@ export async function waitForContinuationBootFenceReady(): Promise<void> {
   }
 }
 
+export function deriveEmbeddedRunTerminalOutcome(result: {
+  meta?: { aborted?: boolean; error?: unknown };
+}): { runTerminal: boolean; terminalError: boolean } {
+  if (result.meta?.aborted === true) {
+    return { runTerminal: false, terminalError: false };
+  }
+  if (result.meta?.error != null) {
+    return { runTerminal: true, terminalError: true };
+  }
+  return { runTerminal: true, terminalError: false };
+}
+
 export function settleAdoptedContinuationTurnOnFinish(
   db: DatabaseSync,
   params: {
     turnRunId: string;
     runTerminal: boolean;
+    terminalError?: boolean;
     now?: number;
   },
 ): Array<{ entryId: string; nextState: "sent_completed" | "sent_failed" | "interrupted_open" }> {
@@ -117,6 +130,7 @@ export function settleAdoptedContinuationTurnOnFinish(
         turnRunId: params.turnRunId,
         entryId: r.entry_id,
         runTerminal: params.runTerminal,
+        terminalError: params.terminalError,
       });
       if (nextState === "interrupted_open") {
         recordInterruptedObligationWithDimensions(db, {
@@ -266,6 +280,7 @@ export function decideContinuationMemberTerminalState(
     turnRunId: string;
     entryId: string;
     runTerminal: boolean;
+    terminalError?: boolean;
   },
 ): "sent_completed" | "sent_failed" | "interrupted_open" {
   if (!params.runTerminal) {
@@ -303,7 +318,7 @@ export function decideContinuationMemberTerminalState(
   if (outcomes.length === 0 || outcomes.some((o) => o === "registered_unknown")) {
     return "interrupted_open";
   }
-  if (outcomes.some((o) => o === "confirmed_failed")) {
+  if (params.terminalError || outcomes.some((o) => o === "confirmed_failed")) {
     return "sent_failed";
   }
   if (outcomes.every((o) => o === "not_required" || o === "confirmed_succeeded")) {

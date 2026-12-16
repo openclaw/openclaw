@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { readAgentStorePathsFromConfig } from "../../config/agent-store-source.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -141,11 +142,19 @@ export async function runContinuationCustodyBoot(params: {
   );
 }
 
-function discoverAgentIdsForContinuationBoot(
+type DiscoveredAgentStore = { agentId: string; dbPath: string };
+
+function discoverAgentStoresForContinuationBoot(
   env: NodeJS.ProcessEnv,
   stateDb?: DatabaseSync,
-): string[] {
-  const agentIds = new Set<string>();
+): DiscoveredAgentStore[] {
+  const byPath = new Map<string, DiscoveredAgentStore>();
+  const addStore = (agentId: string, dbPath: string) => {
+    const resolved = path.resolve(dbPath);
+    if (!byPath.has(resolved) && fs.existsSync(resolved)) {
+      byPath.set(resolved, { agentId, dbPath: resolved });
+    }
+  };
   const sampleAgentPath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
   const agentsDir = path.dirname(path.dirname(path.dirname(sampleAgentPath)));
   if (fs.existsSync(agentsDir)) {
@@ -153,64 +162,83 @@ function discoverAgentIdsForContinuationBoot(
       if (!entry.isDirectory()) {
         continue;
       }
-      const dbPath = resolveOpenClawAgentSqlitePath({ agentId: entry.name, env });
-      if (fs.existsSync(dbPath)) {
-        agentIds.add(entry.name);
-      }
+      addStore(entry.name, resolveOpenClawAgentSqlitePath({ agentId: entry.name, env }));
     }
   }
+  const stateDir = resolveStateDir(env);
   if (stateDb) {
     try {
-      const rows = stateDb.prepare(`SELECT agent_id FROM agent_databases`).all() as Array<{
+      const rows = stateDb.prepare(`SELECT agent_id, path FROM agent_databases`).all() as Array<{
         agent_id: string;
+        path?: string | null;
       }>;
       for (const r of rows) {
-        if (
-          r.agent_id &&
-          fs.existsSync(resolveOpenClawAgentSqlitePath({ agentId: r.agent_id, env }))
-        ) {
-          agentIds.add(r.agent_id);
+        if (!r.agent_id) {
+          continue;
         }
+        const resolvedPath = r.path
+          ? path.isAbsolute(r.path)
+            ? r.path
+            : path.resolve(stateDir, r.path)
+          : resolveOpenClawAgentSqlitePath({ agentId: r.agent_id, env });
+        addStore(r.agent_id, resolvedPath);
       }
     } catch {
-      // Registry table may not exist on minimal test fixtures; disk scan above still covers all stores.
+      // Registry table may not exist on minimal test fixtures; disk & config scans cover all stores.
     }
   }
-  return [...agentIds].sort();
+  for (const configuredPath of readAgentStorePathsFromConfig(env, stateDir)) {
+    const agentId = path.basename(path.dirname(path.dirname(configuredPath))) || "main";
+    addStore(agentId, configuredPath);
+  }
+  return [...byPath.values()].sort((a, b) => a.dbPath.localeCompare(b.dbPath));
 }
 
 export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = process.env): {
   bootEpoch: number | null;
   processedAgentIds: string[];
+  processedStorePaths: string[];
 } {
   try {
     const stateDbPath = resolveOpenClawStateSqlitePath(env);
     if (!fs.existsSync(stateDbPath)) {
-      const diskAgentIds = discoverAgentIdsForContinuationBoot(env);
-      for (const agentId of diskAgentIds) {
-        const agentDb = openOpenClawAgentDatabase({ agentId, env }).db as DatabaseSync;
+      const diskStores = discoverAgentStoresForContinuationBoot(env);
+      for (const store of diskStores) {
+        const agentDb = openOpenClawAgentDatabase({
+          agentId: store.agentId,
+          path: store.dbPath,
+          env,
+        }).db as DatabaseSync;
         const hasAdoptions = agentDb
           .prepare(`SELECT 1 FROM agent_delivery_adoptions LIMIT 1`)
           .get();
         if (hasAdoptions) {
           throw new Error(
-            `Continuation boot held: state database missing at ${stateDbPath} while agent "${agentId}" has durable adoptions`,
+            `Continuation boot held: state database missing at ${stateDbPath} while agent "${store.agentId}" has durable adoptions`,
           );
         }
       }
       completeContinuationBootFenceGate();
-      return { bootEpoch: null, processedAgentIds: [] };
+      return { bootEpoch: null, processedAgentIds: [], processedStorePaths: [] };
     }
 
     const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
     const currentBootEpoch = allocateGatewayContinuationBootEpoch(stateDb);
-    const agentIds = discoverAgentIdsForContinuationBoot(env, stateDb);
-    for (const agentId of agentIds) {
-      const agentDb = openOpenClawAgentDatabase({ agentId, env }).db as DatabaseSync;
+    const stores = discoverAgentStoresForContinuationBoot(env, stateDb);
+    for (const store of stores) {
+      const agentDb = openOpenClawAgentDatabase({
+        agentId: store.agentId,
+        path: store.dbPath,
+        env,
+      }).db as DatabaseSync;
       runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
     }
     completeContinuationBootFenceGate();
-    return { bootEpoch: currentBootEpoch, processedAgentIds: agentIds };
+    return {
+      bootEpoch: currentBootEpoch,
+      processedAgentIds: stores.map((s) => s.agentId),
+      processedStorePaths: stores.map((s) => s.dbPath),
+    };
   } catch (err) {
     // Fail CLOSED: keep recovered outbound handoff held on any boot failure!
     failContinuationBootFenceGate(err);
