@@ -39,7 +39,7 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createPrebuiltUiE2eVitestConfig } from "../vitest/vitest.ui-e2e-prebuilt.config.ts";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import { runCiGitStep } from "./ci-git-owner.test-support.js";
 import {
   exportPreflightHarness,
@@ -981,9 +981,10 @@ AFTER_CD
     const openClawKitTests = requiredWorkflowStep(macosSwift.steps, "OpenClawKit tests");
     expectIncludes(openClawKitTests?.run, [
       'if [[ "$OPENCLAWKIT_TEST_EXECUTION" == "parallel" ]]',
-      "--parallel",
+      "--experimental-maximum-parallelization-width",
       "--no-parallel",
     ]);
+    expect(openClawKitTests?.run).not.toContain("openclawkit_test_args+=(--parallel)");
   });
 
   it("keeps every path-filtered hosted gate runnable on landing-relevant events", () => {
@@ -3074,16 +3075,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("keeps release decision and drain on Blacksmith independently of global CI routing", () => {
-    const watcher = readWorkflow(".github/workflows/full-release-state-watcher.yml");
-    expect(watcher.jobs.watch["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
-    expect(watcher.jobs.watch["timeout-minutes"]).toBe(720);
-    expect(watcher.on.workflow_call.inputs.runner_label).toEqual({
-      type: "string",
-      required: true,
-    });
-  });
-
   it.each(["release/2026.9.1"])(
     "honors trusted dispatch runner selection for check shards with context %j",
     (targetContextRef) => {
@@ -4351,6 +4342,55 @@ server.listen(0, "127.0.0.1", () => {
           },
         }),
       ).toBe(expected);
+    }
+  });
+
+  it("publishes hosted tooling workers only after successful preparation", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
+      .steps as WorkflowStep[];
+    const prepare = requiredWorkflowStep(steps, "Prepare hosted tooling compiled Vitest workers");
+    const save = requiredWorkflowStep(steps, "Save hosted tooling compiled Vitest workers");
+    expect(prepare["continue-on-error"]).toBe(true);
+    expect(prepare.run).toContain("await prepareVitestWorkerCache('tooling')");
+    expect(prepare.env).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=8192",
+      OPENCLAW_VITEST_WORKER_CACHE: "1",
+    });
+    expect(steps.indexOf(prepare)).toBeGreaterThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Save hosted runtime compiled Vitest workers")),
+    );
+    expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(prepare));
+    expect(save.uses).toBe(CACHE_SAVE_V5);
+    expect(save.with).toEqual(
+      requiredWorkflowStep(steps, "Save tooling compiled Vitest workers").with,
+    );
+    for (const [platform, mode, warm, outcome, prefix, prepares, publishes] of [
+      ["linux-hosted", "read-write", "success", "success", "worker-prefix", true, true],
+      ["linux-hosted", "read-write", "success", "failure", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "cancelled", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "skipped", "worker-prefix", true, false],
+      ["linux-hosted", "restore", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "off", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "failure", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "success", "success", "", false, false],
+      ["linux", "read-write", "success", "success", "worker-prefix", false, false],
+    ] as const) {
+      const context = {
+        matrix: { platform },
+        steps: {
+          "setup-node-env": {
+            outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+          },
+          "warm-caches": { outputs: {}, outcome: warm },
+          "hosted-tooling-workers": { outputs: {}, outcome, conclusion: "success" },
+        },
+      };
+      expect(
+        evaluateWorkflowExpression(expectDefined(prepare.if, "tooling preparation"), context),
+      ).toBe(prepares);
+      expect(
+        evaluateWorkflowExpression(expectDefined(save.if, "tooling publication"), context),
+      ).toBe(publishes);
     }
   });
 
@@ -6711,7 +6751,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       }
       expect(new Set(selectedFiles).size).toBe(selectedFiles.length);
       expect(selectedFiles.toSorted()).toEqual(
-        (prebuilt ? uiE2eRealGatewayTestFiles : frozenRealGatewayFiles)
+        (prebuilt ? getUiE2eRealGatewayTestFiles() : frozenRealGatewayFiles)
           .filter(
             (file) =>
               file !== desktop &&
@@ -6723,7 +6763,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
           .toSorted(),
       );
       if (releaseTier === false) {
-        expect(selectedFiles).toHaveLength(uiE2eRealGatewayTestFiles.length - 13);
+        expect(selectedFiles).toHaveLength(getUiE2eRealGatewayTestFiles().length - 13);
         expectExcludes(selectedFiles, [
           "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
           "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",

@@ -25,8 +25,8 @@ import {
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import * as integrity from "../infra/sqlite-integrity.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import { updateRunLedgerSchema } from "../infra/update-run-write.js";
 import { readAgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
-import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import {
   supportedVersions,
@@ -150,44 +150,62 @@ it("cold-loads a compatible storage seal without validation SQL or snapshots", a
   expect(readSqliteDatabaseCleanClose(agentPath)).toBe(true);
 });
 
-it("leaves a reusable shared-state seal after Gateway custody release drains an active reader", async () => {
-  const fixture = databaseFixture(tempDirs.make("state-shutdown-seal-"));
-  const lock = await acquireGatewayLock({
-    env: fixture.env,
-    allowInTests: true,
-    listenerMode: "foreground",
-    port: 18789,
-  });
-  expect(lock).not.toBeNull();
-  const { db, path: pathname } = fixture.state();
-  // Live paths never scan; a seal carries a verification Doctor recorded.
-  integrity.assertSqliteIntegrity(sqlPublicationAnchor(db), pathname);
-  lock?.markListening?.();
-  using reader = openRawDatabase(pathname, { readOnly: true });
-  reader.exec("BEGIN");
-  reader.prepare("SELECT * FROM state_leases").all();
-  const unregister = registerOpenClawStateDatabaseAsyncResource({
-    async close() {
-      reader.close();
+it.each(["unchanged", "first-use update ledger", "drifted update ledger"] as const)(
+  "settles shared-state sealing after draining a reader (%s)",
+  async (change) => {
+    const fixture = databaseFixture(tempDirs.make("state-shutdown-seal-"));
+    const lock = await acquireGatewayLock({
+      env: fixture.env,
+      allowInTests: true,
+      listenerMode: "foreground",
+      port: 18789,
+    });
+    expect(lock).not.toBeNull();
+    const { db, path: pathname } = fixture.state();
+    // Live paths never scan; a seal carries a verification Doctor recorded.
+    integrity.assertSqliteIntegrity(sqlPublicationAnchor(db), pathname);
+    lock?.markListening?.();
+    if (change !== "unchanged") {
+      using updater = openRawDatabase(pathname);
+      updater.exec(
+        change === "first-use update ledger"
+          ? updateRunLedgerSchema
+          : updateRunLedgerSchema.replace(
+              "created_at_ms DESC, run_id",
+              "updated_at_ms DESC, run_id",
+            ),
+      );
+    }
+    using reader = openRawDatabase(pathname, { readOnly: true });
+    reader.exec("BEGIN");
+    reader.prepare("SELECT * FROM state_leases").all();
+    const unregister = registerOpenClawStateDatabaseAsyncResource({
+      async close() {
+        reader.close();
+        unregister();
+      },
+    });
+    const check = vi.spyOn(integrity, "assertSqliteIntegrity");
+    try {
+      await lock?.release();
+    } finally {
       unregister();
-    },
-  });
-  const check = vi.spyOn(integrity, "assertSqliteIntegrity");
-  try {
-    await lock?.release();
-  } finally {
-    unregister();
-  }
-  retireSqliteDatabaseAdmissionForPath(pathname);
-  const onAgentInspection = vi.fn();
-  await withLiveStateReads(() =>
-    fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
-  );
-  expect(onAgentInspection).toHaveBeenLastCalledWith(
-    expect.objectContaining({ stateSealCount: 1 }),
-  );
-  expect(check.mock.calls.filter(([, label]) => label === pathname).length).toBe(0);
-});
+    }
+    retireSqliteDatabaseAdmissionForPath(pathname);
+    if (change === "drifted update ledger") {
+      expect(readSqliteDatabaseCleanClose(pathname)).toBe(false);
+      return;
+    }
+    const onAgentInspection = vi.fn();
+    await withLiveStateReads(() =>
+      fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
+    );
+    expect(onAgentInspection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stateSealCount: 1 }),
+    );
+    expect(check.mock.calls.filter(([, label]) => label === pathname).length).toBe(0);
+  },
+);
 
 it("opens and migrates an additive shared-state upgrade at Gateway startup without integrity PRAGMAs", async () => {
   const fixture = databaseFixture(tempDirs.make("state-startup-additive-"));

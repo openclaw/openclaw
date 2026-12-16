@@ -248,6 +248,7 @@ export async function prepareEmbeddedRunTransport(input: {
         provider,
         modelId,
         wireModelId: models.effective.id,
+        selectedModel: models.effective,
         modelParams: models.effective.params,
         runtime: agentHarness.id,
         policy: resolveProviderModelProfilePolicy({

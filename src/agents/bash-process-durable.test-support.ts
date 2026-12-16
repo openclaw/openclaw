@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -76,6 +77,8 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
+import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
@@ -231,6 +234,7 @@ async function launch(
   signal?: AbortSignal,
   title?: string,
   command = "printf worker --credential synthetic-command-secret",
+  task?: { runId: string; childSessionKey: string },
 ) {
   const tool = createExecTool({
     host: "gateway",
@@ -238,9 +242,10 @@ async function launch(
     ask: "off",
     bypassHostApprovalFloors: true,
     agentId: "main",
-    sessionKey,
+    runId: task?.runId,
+    sessionKey: task?.childSessionKey ?? sessionKey,
     sessionId,
-    scopeKey: sessionKey,
+    scopeKey: task?.childSessionKey ?? sessionKey,
     spillOwner: { agentId: "main", sessionId },
     cwd: state.workspaceDir,
     notifyOnExit,
@@ -557,6 +562,50 @@ void it("keeps child output readable after clearing the finished root", async (t
     assert.deepEqual(await closed, [0, null]);
     assert.equal((await log.stat()).nlink, 1, "clearing the root unlinked its child's stdout");
     assert.match(await fs.readFile(record!.logPath, "utf8"), /written after clear/);
+  });
+});
+
+void it("reports a restored follow-up exit without calling a polled result unread", async () => {
+  await scenario(async (state, managerFile) => {
+    const task = {
+      runId: "followup",
+      childSessionKey: "agent:main:subagent:kept",
+      childSessionIdentity: { sessionId, lifecycleRevision: "revision" },
+      childAgentId: "main",
+      spawnMode: "session" as const,
+    };
+    seedSubagentRunForReadTest(task);
+    try {
+      await initializeDurableProcesses();
+      const { id } = await launch(state, false, undefined, undefined, "printf worker", task);
+      const command = getSession(id)!;
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+      await command.durable!.observe();
+      await waitForExecSession(command);
+      const tool = createProcessTool({
+        agentId: "main",
+        sessionKey: task.childSessionKey,
+        scopeKey: task.childSessionKey,
+      });
+      acknowledgeInternalToolResult(await tool.execute("read", { action: "poll", sessionId: id }));
+      assert.equal(command.terminalPollObserved, true);
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      seedSubagentRunForReadTest({
+        ...task,
+        endedAt: command.endedAt! + 1,
+        outcome: { status: "ok" },
+        completion: { required: true, resultText: "Done." },
+      });
+      await initializeDurableProcesses();
+      const run = subagentRuns.get(task.runId)!;
+      const { text } = await readChildCompletionFindings([run], () => run);
+      assert.match(text ?? "", /code 7/);
+      assert.doesNotMatch(text ?? "", /never received/);
+    } finally {
+      subagentRuns.clear();
+    }
   });
 });
 
