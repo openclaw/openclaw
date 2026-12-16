@@ -18,10 +18,12 @@ import {
   buildHarnessHostRequester,
   readCurrentUserInputProvenance,
 } from "../harness/host-requester.js";
+import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveStoredSessionPermissionPolicy } from "../tool-fs-policy.js";
+import { collectExplicitAllowlist } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
 const cliMcpDelegationCapability = Symbol("cliMcpDelegationCapability");
@@ -138,6 +140,8 @@ export function buildCliMcpGrantContext(params: {
   requireExplicitMessageTarget: boolean;
   agentId: string;
   runtimePolicyAgentId?: string;
+  explicitToolsAllow?: string[];
+  forceMessageTool?: boolean;
   modelProvider: string;
   modelId: string;
 }): McpLoopbackRequestContext {
@@ -205,6 +209,12 @@ export function buildCliMcpGrantContext(params: {
         ? { recordedInputProvenance: factoryInputProvenance }
         : {}),
     runtimePolicySessionKey,
+    // The grant's eventual toolsAllow can be a generated inventory. Only the
+    // original run policy can explicitly preserve optional tools in Lean mode.
+    localModelLeanPreserveToolNames: resolveLocalModelLeanPreserveToolNames({
+      toolNames: collectExplicitAllowlist([{ allow: params.explicitToolsAllow }]),
+      forceMessageTool: params.forceMessageTool,
+    }),
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
     agentId: params.agentId,
     sessionId: normalizeOptionalString(params.run.sessionId),
