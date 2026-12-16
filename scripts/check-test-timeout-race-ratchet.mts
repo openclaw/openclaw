@@ -73,6 +73,7 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
         cwd: root,
         encoding: "utf8",
         env: configEnv,
+        stdio: ["ignore", "pipe", "pipe"],
       }),
     );
     const grepThreads = configuredThreads === 0 ? 2 : Math.min(configuredThreads, 2);

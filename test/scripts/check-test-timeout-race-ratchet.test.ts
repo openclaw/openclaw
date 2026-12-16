@@ -24,6 +24,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
+  vi.stubEnv("LC_ALL", "C");
   const env = createNestedGitEnv();
   delete env.GIT_CONFIG;
   delete env.GIT_CONFIG_PARAMETERS;
