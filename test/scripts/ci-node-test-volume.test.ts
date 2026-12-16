@@ -24,8 +24,15 @@ import {
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolveCiTestRuntimeSelections } from "../../scripts/lib/ci-test-runtime.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
+import { createAgentsCoreIsolatedVitestConfig } from "../vitest/vitest.agents-core-isolated.config.ts";
 import { createAgentsCoreVitestConfig } from "../vitest/vitest.agents-core.config.ts";
+import { createAgentsSpawnProductionBoundaryVitestConfig } from "../vitest/vitest.agents-spawn-production-boundary.config.ts";
 import { createAgentsSupportVitestConfig } from "../vitest/vitest.agents-support.config.ts";
+import { createAgentsToolsVitestConfig } from "../vitest/vitest.agents-tools.config.ts";
+import { createAutoReplyReplyVitestConfig } from "../vitest/vitest.auto-reply-reply.config.ts";
+import { createCliProcessVitestConfig } from "../vitest/vitest.cli-process.config.ts";
+import { createCliVitestConfig } from "../vitest/vitest.cli.config.ts";
+import { createGatewayServerVitestConfig } from "../vitest/vitest.gateway-server.config.ts";
 import { createInfraVitestConfig } from "../vitest/vitest.infra.config.ts";
 import { createRuntimeConfigVitestConfig } from "../vitest/vitest.runtime-config.config.ts";
 import { createUnitFastFakeTimersVitestConfig } from "../vitest/vitest.unit-fast-fake-timers.config.ts";
@@ -44,6 +51,41 @@ beforeEach(useNodePlanningTimings);
 afterEach(() => vi.unstubAllEnvs());
 
 const measuredConfigCases = [
+  {
+    owner: "agents-tools",
+    config: "test/vitest/vitest.agents-tools.config.ts",
+    createConfig: () => createAgentsToolsVitestConfig({}),
+  },
+  {
+    owner: "agents-spawn-production-boundary",
+    config: "test/vitest/vitest.agents-spawn-production-boundary.config.ts",
+    createConfig: () => createAgentsSpawnProductionBoundaryVitestConfig({}),
+  },
+  {
+    owner: "cli",
+    config: "test/vitest/vitest.cli.config.ts",
+    createConfig: () => createCliVitestConfig({}),
+  },
+  {
+    owner: "cli-process",
+    config: "test/vitest/vitest.cli-process.config.ts",
+    createConfig: () => createCliProcessVitestConfig({}),
+  },
+  {
+    owner: "agents-core-isolated",
+    config: "test/vitest/vitest.agents-core-isolated.config.ts",
+    createConfig: () => createAgentsCoreIsolatedVitestConfig({}),
+  },
+  {
+    owner: "auto-reply-reply",
+    config: "test/vitest/vitest.auto-reply-reply.config.ts",
+    createConfig: () => createAutoReplyReplyVitestConfig({}),
+  },
+  {
+    owner: "gateway-server",
+    config: "test/vitest/vitest.gateway-server.config.ts",
+    createConfig: () => createGatewayServerVitestConfig({}),
+  },
   {
     owner: "unit-fast",
     config: "test/vitest/vitest.unit-fast.config.ts",
@@ -316,6 +358,20 @@ it.each(measuredConfigCases)(
   },
 );
 
+it("partitions Gateway volume between native and parallel execution exactly once", () => {
+  const config = createGatewayServerVitestConfig({}, true);
+  const files = listMatchedTestFiles(config);
+  const projects = config.test?.projects ?? [];
+  const projectFiles = projects.flatMap((project) => {
+    if (typeof project !== "object" || project === null || !("test" in project)) {
+      throw new Error("expected inline Gateway execution project");
+    }
+    return listMatchedTestFiles(project);
+  });
+  expect(projects).toHaveLength(2);
+  expect(projectFiles.toSorted()).toEqual(files.toSorted());
+});
+
 it("keeps ordinary unit-fast inventory disjoint from timer and isolated siblings", () => {
   const ordinary = expectDefined(
     listNodeTestVolumeConfigFiles("test/vitest/vitest.unit-fast.config.ts"),
@@ -489,7 +545,19 @@ it.each(
       includeReleaseOnlyToolingShards: false,
       includeProofTests: false,
     }).flatMap((job) => {
-      const groups = job.groups.filter((group) => group.configs.includes(config));
+      const groups = job.groups
+        .filter((group) => group.configs.includes(config))
+        .flatMap((group) => {
+          const splitTarget = targets[1];
+          const files = group.includePatterns;
+          if (!splitTarget || !files || !targets.every((target) => files.includes(target))) {
+            return [group];
+          }
+          return [
+            { ...group, includePatterns: files.filter((file) => file !== splitTarget) },
+            { ...group, includePatterns: [splitTarget] },
+          ];
+        });
       return groups.length ? [{ ...job, groups }] : [];
     });
     const scheduled = expectDefined(
@@ -498,7 +566,7 @@ it.each(
         .find(
           (group) =>
             group.configs.includes(config) &&
-            targets.every(
+            targets.some(
               (target) => !group.includePatterns || group.includePatterns.includes(target),
             ),
         ),

@@ -111,6 +111,7 @@ export async function resolveGatewayScopedTools(
     admittedRunContext?: AdmittedRunContext;
     sessionEventSourcePolicy?: SessionEventSourcePolicy;
     sessionEventSteerEligible?: true;
+    sessionEventSteerNarrowed?: true;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     allowGatewaySubagentBinding?: boolean;
     allowMediaInvokeCommands?: boolean;
@@ -556,6 +557,7 @@ export async function resolveGatewayScopedTools(
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
           sessionEventSteerEligible: params.sessionEventSteerEligible,
+          ...(params.sessionEventSteerNarrowed ? { sessionEventSteerNarrowed: () => true } : {}),
           agentId: policyAgentId,
           sessionKey: runtimePolicySessionKey,
           runSessionKey: params.sessionKey,

@@ -92,7 +92,9 @@ Sign-in waits up to 10 minutes, which leaves time to upgrade your plan at Google
 
 <a id="staying-signed-in" />
 
-If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, OpenClaw asks you to sign in again: the row shows **Sign-in expired** with a **Sign in again** button.
+If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. After the date passes, the account badge can show **Sign-in expired**. Use **Sign in again** in the account row to renew your sign-in.
+
+Every sign-in shows Google's consent screen, so signing in again before that date starts a new grant: Google sets a new end date, currently seven days after that sign-in. You don't need to remove OpenClaw from your Google Account first.
 
 Signing in again with the same Google Account updates that account in place. Your models, auth order, and other settings stay as they are.
 
@@ -204,7 +206,7 @@ If your subscription ended or Google finds no eligible plan, check that you sign
 
 ### Gemini permission removed
 
-If Google no longer grants OpenClaw the Gemini permission, sign in again and keep **Use your Google Account to access generative AI capabilities** checked. OpenClaw asks Google to show consent again.
+If Google no longer grants OpenClaw the Gemini permission, sign in again and keep **Use your Google Account to access generative AI capabilities** checked. Every sign-in shows Google's consent screen, so you can check it there.
 
 OpenClaw checks each new sign-in with an immediate token renewal. If Google cannot verify the device proof, check the Gateway device's clock and sign in again.
 

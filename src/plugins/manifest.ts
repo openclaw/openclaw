@@ -51,6 +51,10 @@ export function isCoreReservedPluginId(id: string): boolean {
   return CORE_RESERVED_PLUGIN_IDS.has(normalizePluginPolicyId(id));
 }
 
+function normalizeCatalogEntry(value: unknown) {
+  return value === undefined ? undefined : (normalizeOptionalString(value) ?? "");
+}
+
 function parsePluginKind(raw: unknown): PluginKind | PluginKind[] | undefined {
   const values = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
   const kinds: PluginKind[] = [];
@@ -457,11 +461,8 @@ export function loadPluginManifest(
     providers,
     providerNames: capabilityNormalizers.normalizeManifestStringRecord(raw.providerNames),
     ...(raw.managesOwnAvailability === true ? { managesOwnAvailability: true } : {}),
-    providerCatalogEntry: normalizeOptionalString(raw.providerCatalogEntry),
-    capabilityCatalogEntry:
-      raw.capabilityCatalogEntry === undefined
-        ? undefined
-        : (normalizeOptionalString(raw.capabilityCatalogEntry) ?? ""),
+    providerCatalogEntry: normalizeCatalogEntry(raw.providerCatalogEntry),
+    capabilityCatalogEntry: normalizeCatalogEntry(raw.capabilityCatalogEntry),
     modelSupport: modelProviderNormalizers.normalizeManifestModelSupport(raw.modelSupport),
     modelCatalog,
     modelPricing: modelProviderNormalizers.normalizeManifestModelPricing(raw.modelPricing, {

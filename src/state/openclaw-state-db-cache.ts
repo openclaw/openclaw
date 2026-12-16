@@ -627,8 +627,11 @@ export async function joinOpenClawStateDatabaseBorrowers(): Promise<void> {
   );
 }
 
-export async function releaseOpenClawStateDatabaseCustody(): Promise<void> {
-  await closeOpenClawStateDatabaseAsync();
+export async function releaseOpenClawStateDatabaseCustody(
+  finalWrite?: () => Promise<void>,
+): Promise<void> {
+  await closeOpenClawStateDatabaseAsync(finalWrite ? { checkpointMode: "PASSIVE" } : undefined);
+  await finalWrite?.();
   retireSqliteDatabaseDescriptorCustody();
 }
 

@@ -1,3 +1,4 @@
+import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import type {
   CompactionAccountingFact,
   CompactionAccountingTarget,
@@ -50,13 +51,15 @@ export type AgentTurnInternalResult =
   | SettledAgentTurn
   | {
       kind: "final";
+      goalUsageUnavailable?: true;
+      goalTokens?: number;
       sessionWriter?: CompactionAccountingTarget;
       payload: ReplyPayload;
       resolved?: { provider: string; model: string };
       postCompactionModelFailure?: true;
     };
 
-export type SettledAgentTurn = {
+export type SettledAgentTurn = RunEntryGoalUsage & {
   kind: "settled";
   automation?: { result?: AutomationResult; includeReasoning: boolean };
   sessionWriter?: CompactionAccountingTarget;
@@ -69,17 +72,17 @@ export type SettledAgentTurn = {
   hasDirectlySentBlockReply?: true;
   directBlockDeliveries?: DirectBlockDelivery[];
 } & (
-  | {
-      status: "ok";
-      terminalFailurePayload?: never;
-      postCompactionModelFailure?: never;
-    }
-  | {
-      status: "failed";
-      terminalFailurePayload?: ReplyPayload;
-      postCompactionModelFailure?: true;
-    }
-);
+    | {
+        status: "ok";
+        terminalFailurePayload?: never;
+        postCompactionModelFailure?: never;
+      }
+    | {
+        status: "failed";
+        terminalFailurePayload?: ReplyPayload;
+        postCompactionModelFailure?: true;
+      }
+  );
 
 export type AgentTurnExecutionResult = {
   runId: string;
@@ -88,6 +91,8 @@ export type AgentTurnExecutionResult = {
     | AbortedAgentTurn
     | {
         kind: "rejected";
+        goalUsageUnavailable?: true;
+        goalTokens?: number;
         sessionWriter?: CompactionAccountingTarget;
         compaction?: AgentTurnCompaction;
         payload: ReplyPayload;
@@ -114,6 +119,7 @@ export type ReplyAgentTurnContext = {
 };
 
 export type AgentTurnParams = ReplyAgentTurnContext & {
+  goalUsage?: RunEntryGoalUsage;
   resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
   recoveryMemoryFlushAttempted?: boolean;
   implicitChildSettlement?: "turn-end";

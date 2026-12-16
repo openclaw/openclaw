@@ -299,6 +299,11 @@ If a candidate fails during generation, its provider, model, and error log at
 | `status`   | Check the state of the in-flight video task for the current session without starting another generation. |
 | `list`     | Show available providers, models, and their capabilities.                                                |
 
+Exact retries reuse active or recently completed tasks. Local image, video, and
+audio references are loaded before duplicate detection, so replacing a file at
+the same path starts new work. Remote reference URLs are passed to the provider
+and remain URL-based identities; OpenClaw does not download them to detect changes.
+
 ## Model selection
 
 For `video_generate`, OpenClaw resolves the model in this order:
