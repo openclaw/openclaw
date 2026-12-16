@@ -37,4 +37,4 @@ safe retries. Dry-run changes no refs or operation locks. The outcome and workfl
 binding stay unchanged; finish delayed completion with the current outcome OID.
 If the transaction outcome is uncertain, inspect all selected refs before retrying;
 the command does not claim preservation after requesting commit.
-This mode cannot be combined with [finalized-task selections](/reference/scripts/pr-tooling#finalized-task-closeout).
+This mode cannot be combined with [finalized-task selections](pr-tooling.md#finalized-task-closeout).

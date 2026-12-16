@@ -11,7 +11,7 @@ title: "PR wrapper tooling"
 
 `scripts/pr gc [--pr <number>] [--dry-run]` discovers native `pr-*` worktrees.
 Scoped GC exits nonzero if branch cleanup remains incomplete after worktree
-removal. For an already-absent checkout, use [explicit orphan-ref recovery](/reference/scripts/pr-orphan-refs);
+removal. For an already-absent checkout, use [explicit orphan-ref recovery](pr-orphan-refs.md);
 ordinary GC preserves its remaining refs.
 
 To close an already-authorized, completed task with a custom worktree
@@ -49,7 +49,7 @@ rechecks relevant conditions, reports removed/already absent resources, and safe
 retries partially completed selections. Branches and remote resources are
 untouched. External merges need no synthetic receipt; existing native recovery
 evidence and uncertain operations still require their normal recovery route.
-See the [merge recovery contract](/reference/scripts/merge-recovery).
+See the [merge recovery contract](merge-recovery.md).
 
 ## Wrapper execution and dependencies
 
@@ -317,7 +317,7 @@ registry-owned managed base, the existing migration is `openclaw doctor --fix`:
 it fetches full commit history with `blob:none` under the project checkout
 lifecycle lease, skipping busy clones. The operator must own that repair; do not
 manually deepen a live managed base or run a broad Doctor repair outside task
-authority. See [project clone repair](/gateway/doctor/gateway-and-services#11e-project-clone-shape).
+authority. See [project clone repair](https://docs.openclaw.ai/gateway/doctor/gateway-and-services#11e-project-clone-shape).
 
 For a task-owned ordinary shallow clone, acquire only the required range before
 workflow admission (or after the failed command has exited and its native lock
@@ -396,7 +396,7 @@ The native selection descriptor and locked source verification preserve the exac
 original binding. Additive `workflowAdmission` provenance retains both sources
 through outcome ancestry, including successors written by older bound tooling.
 This is per-invocation selection, not a permanent rebind; see
-[artifact-build admission](/reference/scripts/prior-ci#artifact-build-failure-with-successful-primary-ci).
+[artifact-build admission](prior-ci.md#artifact-build-failure-with-successful-primary-ci).
 
 Only verified native merge completion retires the exact workflow binding.
 Failures and pending completion preserve it. Repeating completion reconciles
@@ -527,7 +527,7 @@ the exact retained binding and evidence before continuing; do not blindly repeat
 the transition or restore an archived gate stamp. Both states require fresh
 ordinary `prepare-gates` before qualified correction publication or merge.
 For an explicitly authorized pending-proof correction, `--for-proof` instead
-validates the typed [proof-publication review](/reference/scripts/pr-preparation#publish-a-candidate-for-required-proof).
+validates the typed [proof-publication review](pr-preparation.md#publish-a-candidate-for-required-proof).
 It admits only exact-commit proof publication while NEEDS WORK and unresolved
 findings continue to block ordinary qualification and merge. This command
 does not change the candidate, publish it, waive CI/security/review requirements,
