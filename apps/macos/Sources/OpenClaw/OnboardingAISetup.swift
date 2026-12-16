@@ -1386,7 +1386,9 @@ extension OnboardingAISetupModel {
 
     @discardableResult
     func answerLlamaSetup(_ actions: LlamaSetupActions, cancel: Bool = false) -> Task<Void, Never>? {
-        guard !self.authBusy, self.providerAuthCancellation == nil, self.llamaSetupActions == actions else { return nil }
+        guard !self.authBusy, self.providerAuthCancellation == nil,
+              self.llamaSetupActions == actions
+        else { return nil }
         return self.advanceProviderAuth(stepID: actions.stepID, value: AnyCodable(cancel ? "cancel" : actions.value))
     }
 
