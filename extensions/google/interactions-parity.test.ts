@@ -40,6 +40,38 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it.each([
+    ["gemini-3-flash-preview", "adaptive", undefined],
+    ["gemini-4-carbon", "adaptive", undefined],
+    ["gemini-4-carbon", "high", "high"],
+  ] as const)(
+    "serializes %s with %s thinking when runtime reasoning is high",
+    async (id, thinkingLevel, expected) => {
+      const requestModel = { ...model, id };
+      const streamFn = select(requestModel);
+      assert(streamFn);
+      const wrapped = buildGoogleProvider().wrapStreamFn?.({
+        provider: "google",
+        modelId: id,
+        thinkingLevel,
+        streamFn,
+      });
+      assert(wrapped);
+      const fetch = vi.fn().mockResolvedValueOnce(success());
+      vi.stubGlobal("fetch", fetch);
+      const options = { apiKey: "synthetic-key", reasoning: "high" as const };
+      const result = await (await wrapped(requestModel, context, options)).result();
+      expect(result.errorMessage).toBeUndefined();
+      const body: unknown = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body ?? "{}"));
+      expect(body).toMatchObject({ generation_config: { thinking_summaries: "auto" } });
+      if (expected) {
+        expect(body).toHaveProperty("generation_config.thinking_level", expected);
+      } else {
+        expect(body).not.toHaveProperty("generation_config.thinking_level");
+      }
+    },
+  );
+
   it("keeps runtime context append-only through a tool loop", async () => {
     const id = "gemini-4-neon";
     const requestModel = { ...model, id };

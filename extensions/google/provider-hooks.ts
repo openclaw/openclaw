@@ -5,14 +5,20 @@ import type {
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeLowercaseStringOrEmpty,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import {
   isGoogleVertexBaseUrl,
   resolveGoogleServiceTier,
   resolveGoogleThinkingProfile,
 } from "./provider-policy.js";
-import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
+import {
+  isGoogleGemini3ThinkingLevelModel,
+  sanitizeGoogleThinkingPayload,
+} from "./thinking-api.js";
 
 export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({ family: "google-gemini" }),
@@ -33,6 +39,12 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
           modelId: stripGoogleProviderPrefix(model.id).replace(/^models\//u, ""),
           thinkingLevel: ctx.thinkingLevel,
         });
+      } else if (
+        ctx.thinkingLevel === "adaptive" &&
+        isGoogleGemini3ThinkingLevelModel(model.id) &&
+        isRecord(payload.generation_config)
+      ) {
+        delete payload.generation_config.thinking_level;
       }
       if (
         model.api === "google-interactions" &&
