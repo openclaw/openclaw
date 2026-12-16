@@ -4703,6 +4703,8 @@ SH
     expect(result.stdout).toContain("cold-beta=main");
     expect(result.stderr).toContain("could not resolve the beta release tag");
     expect(result.stderr).toContain("falling back to the main branch");
+    expect(result.stderr).toContain("installs unreleased code");
+    expect(result.stderr).toContain("--version <release-tag>");
   });
 
   it("warns when the latest release tag cannot be resolved instead of silently choosing main", () => {
@@ -4717,6 +4719,10 @@ SH
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("latest=main");
     expect(result.stderr).toContain("could not resolve the latest release tag");
+    // The warning must be actionable: say main is unreleased and how to stay on
+    // a release (install Node/npm and retry, or pass a known release tag).
+    expect(result.stderr).toContain("installs unreleased code");
+    expect(result.stderr).toContain("--version <release-tag>");
   });
 
   // Real selection→checkout chain through the shipped installer: the resolver

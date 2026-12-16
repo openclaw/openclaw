@@ -369,8 +369,10 @@ resolve_git_openclaw_ref() {
             elif [[ -z "$requested" || "$requested" == "latest" || "$beta_channel" == "1" ]]; then
                 # npm is not installed yet (or the registry lookup failed): a
                 # git install has no release tag to pin. Surface that instead of
-                # silently checking out unreleased main.
-                printf 'Warning: could not resolve the %s release tag (npm registry lookup failed); falling back to the main branch.\n' "${requested:-latest}" >&2
+                # silently checking out unreleased main, and tell the user how to
+                # get back onto a release (install Node/npm and retry, or pass a
+                # known release tag with --version).
+                printf 'Warning: could not resolve the %s release tag (npm registry lookup failed); falling back to the main branch, which installs unreleased code. To install a release instead, install Node.js/npm and retry, or rerun with --version <release-tag>.\n' "${requested:-latest}" >&2
                 echo "main"
             else
                 echo "$requested"
