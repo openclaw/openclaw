@@ -32,6 +32,7 @@ const ids = [flashId, "deepseek-v4-pro", "deepseek-v4-flash-vision-exp", "deepse
 const expectedProfiles = new Map([
   [flashId, "openclaw/deepseek-v4-flash"],
   ["deepseek-v4-pro", "openclaw/deepseek-v4-pro"],
+  ["deepseek-v4-flash-vision-exp", "openclaw/deepseek-v4-flash-vision-exp"],
   ["deepseek-flash", "openclaw/deepseek-flash"],
 ]);
 
@@ -206,11 +207,11 @@ it("carries the admitted source through the registered catalog to generic thinki
         "account",
       );
       expect(account).toHaveLength(3);
-      const profileId = expectedProfiles.get(modelId);
+      const profileId = expectDefined(expectedProfiles.get(modelId), modelId);
       const admitted = defaults.models.find((entry) => entry.id === modelId);
       const [source] = captureProfileDefaultSources([admitted?.compat]);
       expect(row.compat?.defaultThinkingLevel).toBe("high");
-      expect(hasProfileDefaultOrigin(row.compat)).toBe(profileId !== undefined);
+      expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
       expect(captureProfileDefaultSources([row.compat])[0]).toBe(source);
       for (const id of previews) {
         const preview = expectDefined(
@@ -226,9 +227,6 @@ it("carries the admitted source through the registered catalog to generic thinki
         );
         expect(exact.compat?.defaultThinkingLevel).toBe("high");
         expect(captureProfileDefaultSources([exact.compat])[0]).toBe(source);
-      }
-      if (!profileId) {
-        continue;
       }
       expect(source).toStrictEqual({
         profileId,

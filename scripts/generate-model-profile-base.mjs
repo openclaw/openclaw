@@ -42,6 +42,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_3_7_FLASH",
+    "extensions/google/model-profiles/gemini-3-7-flash.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
+  [
     "GOOGLE_GEMINI_3_8_FLASH",
     "extensions/google/model-profiles/gemini-3-8-flash.yml",
     { provider: "google", defaultThinkingLevels: ["medium"] },
@@ -173,6 +178,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
   ],
   ["VERCEL_CLAUDE_OPUS_4_6", "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml"],
+  [
+    "MOONSHOT_KIMI_K3",
+    "extensions/moonshot/model-profiles/kimi-k3.yml",
+    { provider: "moonshot", model: "kimi-k3", scope: "catalog" },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
@@ -207,6 +217,11 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
+    "ZAI_GLM_54",
+    "extensions/zai/model-profiles/glm-5-4.yml",
+    { provider: "zai", model: "glm-5.4", scope: "catalog" },
+  ],
+  [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
     {
@@ -221,6 +236,11 @@ const profileSources = /** @type {const} */ ([
     "DEEPSEEK_V4_FLASH",
     "extensions/deepseek/model-profiles/v4-flash.yml",
     { provider: "deepseek", model: "deepseek-v4-flash" },
+  ],
+  [
+    "DEEPSEEK_V4_FLASH_VISION_EXP",
+    "extensions/deepseek/model-profiles/v4-flash-vision-exp.yml",
+    { provider: "deepseek", model: "deepseek-v4-flash-vision-exp", scope: "catalog" },
   ],
   [
     "DEEPSEEK_V4_PRO",
@@ -269,9 +289,16 @@ const profileSources = /** @type {const} */ ([
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
-    { provider: "xiaomi", task: "speech-synthesis" },
+    {
+      provider: "xiaomi",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/xiaomi/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   ["XIAOMI_MIMO_2_6_PRO", "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml"],
+  ["XIAOMI_MIMO_2_6_FLASH", "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
@@ -299,6 +326,15 @@ const profileSources = /** @type {const} */ ([
     { ...museDefault, defaultThinkingLevels: museLevels },
   ],
   ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
+  [
+    "OPENROUTER_DEEPSEEK_V4",
+    "extensions/openrouter/model-profiles/deepseek-v4.yml",
+    {
+      provider: "openrouter",
+      classId: "openclaw:openrouter-deepseek-v4",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",

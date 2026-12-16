@@ -28,8 +28,10 @@ import {
   DEEPINFRA_ANTHROPIC_MODEL_PROFILE,
   DEEPSEEK_FLASH_MODEL_PROFILE,
   DEEPSEEK_V4_FLASH_MODEL_PROFILE,
+  DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE,
   DEEPSEEK_V4_PRO_MODEL_PROFILE,
   GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
+  GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE,
   GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE,
   GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE,
   KIMI_K3_MODEL_PROFILE,
@@ -39,8 +41,10 @@ import {
   MINIMAX_M31_FLASH_MODEL_PROFILE,
   MINIMAX_M3_MODEL_PROFILE,
   MISTRAL_MEDIUM_3_5_MODEL_PROFILE,
+  MOONSHOT_KIMI_K3_MODEL_PROFILE,
   OPENAI_GPT5_MODEL_PROFILE,
   OPENAI_MODEL_PROFILE,
+  OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE,
   QWEN_38_FLASH_MODEL_PROFILE,
   QWEN_38_MAX_MODEL_PROFILE,
   QWEN_4_MAX_MODEL_PROFILE,
@@ -54,9 +58,11 @@ import {
   QWEN_TOKEN_PLAN_THINKING_ONLY_MODEL_PROFILE,
   VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE,
   VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE,
+  XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE,
   XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE,
   ZAI_GLM_52_MODEL_PROFILE,
   ZAI_GLM_53_MODEL_PROFILE,
+  ZAI_GLM_54_MODEL_PROFILE,
 } from "./providers.generated.js";
 
 type HostBinding = readonly [
@@ -69,6 +75,7 @@ const hostBindings: readonly HostBinding[] = [
   [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
   [OPENAI_MODEL_PROFILE, { classId: "openclaw:openai" }],
   [GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.5-flash" }],
+  [GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.7-flash" }],
   [GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.8-flash" }],
   [GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE, { canonicalModelId: "gemini-4-argon" }],
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
@@ -77,6 +84,7 @@ const hostBindings: readonly HostBinding[] = [
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
   [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
   [VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE, { canonicalModelId: "anthropic/claude-opus-4.6" }],
+  [MOONSHOT_KIMI_K3_MODEL_PROFILE, { canonicalModelId: "kimi-k3" }],
   [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
   [MINIMAX_M3_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3" }],
   [KIMI_K3_MODEL_PROFILE, { canonicalModelId: "k3" }],
@@ -84,12 +92,14 @@ const hostBindings: readonly HostBinding[] = [
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
   [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
+  [ZAI_GLM_54_MODEL_PROFILE, { canonicalModelId: "glm-5.4" }],
   [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
   [QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
   [VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE, { canonicalModelId: "nemotron-3-super" }],
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],
   [XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-pro" }],
+  [XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-flash" }],
   [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
   [QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
@@ -106,7 +116,12 @@ const hostBindings: readonly HostBinding[] = [
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
+  [OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE, { classId: "openclaw:openrouter-deepseek-v4" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
+  [
+    DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE,
+    { canonicalModelId: "deepseek-v4-flash-vision-exp" },
+  ],
   [DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
   [DEEPSEEK_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-flash" }],
 ];
@@ -123,10 +138,11 @@ const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
 );
 
-export function hasBuiltInReasoningDefault(provider: string): boolean {
+export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
   return profilesWithReasoningDefault.some(
     (profile) =>
-      !profile.appliesTo?.providers?.length || profile.appliesTo.providers.includes(provider),
+      (profile.appliesTo?.providers?.includes(provider) ?? true) &&
+      (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
   );
 }
 

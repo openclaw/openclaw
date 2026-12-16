@@ -2657,7 +2657,6 @@ const prProtectedRuntimeTestFiles: readonly string[] = [
   "src/gateway/server.worker-desktop-advertisement.test.ts",
   "src/gateway/server.worker-placement-startup-context.test.ts",
   "src/gateway/server.xai-fallback.test.ts",
-  "src/gateway/server/__tests__/server.sessions.reclamation-admission.test.ts",
   "src/gateway/server/connection.test.ts",
   "src/gateway/server/health-state.test.ts",
   "src/gateway/server/hooks.agent-trust.test.ts",

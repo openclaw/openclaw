@@ -146,6 +146,10 @@ export function buildMistralRealtimeTranscriptionProvider({
     );
   return {
     id: "mistral",
+    get local() {
+      return normalizeOptionalString(process.env.MISTRAL_REALTIME_BASE_URL) ? undefined : false;
+    },
+    apiKeyRequired: true,
     label: "Mistral Realtime Transcription",
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
