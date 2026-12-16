@@ -227,6 +227,7 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:xai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
     },
   ],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
