@@ -251,10 +251,10 @@ it("keeps unrelated UI discovery out of a real selected Node baseline", () => {
     const uiQueries = [];
     const spawn = childProcess.spawnSync;
     const stat = fs.statSync;
-    const unusedChangedTest = "test/fixtures/nonexistent-volume-profile.test.ts";
-    let unusedStats = 0;
+    const changedPluginTest = "src/plugins/manifest-registry.test.ts";
+    let changedTestStats = 0;
     fs.statSync = function(file, ...args) {
-      if (String(file).endsWith(unusedChangedTest)) unusedStats++;
+      if (String(file).endsWith(changedPluginTest)) changedTestStats++;
       return stat.call(this, file, ...args);
     };
     childProcess.spawnSync = function(command, args, options) {
@@ -291,14 +291,15 @@ it("keeps unrelated UI discovery out of a real selected Node baseline", () => {
     const volume = jobs.flatMap(job => job.targetVolumes ?? []).find(entry => entry.target === target)?.volume.entries;
     assert.ok(volume?.some(entry => entry.full?.count > 0 && entry.selected?.count === 1));
     const options = {
-      changedPaths: [unusedChangedTest], runnerBackend: "github", compactMode: "pull-request",
+      changedPaths: [changedPluginTest], runnerBackend: "github", compactMode: "pull-request",
       includeReleaseOnlyRuntimeTests: true, includePrExemptRuntimeTests: true,
       includeReleaseOnlyPluginShards: false, includeProofTests: false,
     };
     createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.shared-core.config.ts" });
-    assert.equal(unusedStats, 0);
-    createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.plugins.config.ts" });
-    assert.equal(unusedStats, 1);
+    assert.equal(changedTestStats, 0);
+    const pluginJobs = createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.plugins.config.ts" });
+    assert.ok(changedTestStats > 0);
+    assert.ok(pluginJobs.flatMap(job => job.groups ?? []).some(group => group.configs.includes("test/vitest/vitest.plugins.config.ts") && group.includePatterns?.includes(changedPluginTest)));
   `,
     { imports: ["tsx"] },
   );
