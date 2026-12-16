@@ -18,6 +18,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_DEFAULT_CONTEXT_WINDOW,
   OLLAMA_DEFAULT_COST,
@@ -480,7 +481,9 @@ export function buildOllamaModelDefinition(
 }
 
 export function buildDefaultOllamaCloudModelDefinition(
-  model: (typeof OLLAMA_CLOUD_DEFAULT_MODELS)[number],
+  model:
+    | (typeof OLLAMA_CLOUD_DEFAULT_MODELS)[number]
+    | (typeof OLLAMA_CLOUD_RETIRED_MODELS)[number],
 ): ModelDefinitionConfig {
   return {
     ...buildOllamaModelDefinition(model.id, model.contextWindow, [...model.capabilities], {

@@ -37,7 +37,7 @@ export const OLLAMA_CLOUD_DEFAULT_MODELS = [
   },
 ] as const;
 
-const OLLAMA_CLOUD_RETIRED_MODELS = [
+export const OLLAMA_CLOUD_RETIRED_MODELS = [
   {
     id: "minimax-m2.7",
     contextWindow: 196_608,

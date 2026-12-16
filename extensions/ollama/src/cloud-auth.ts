@@ -6,12 +6,15 @@ import {
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_API_KEY,
+  isHostedOllamaCloud,
   isOllamaCloudOrigin,
 } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 
 const OLLAMA_CLOUD_DEFAULT_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`;
+const OLLAMA_CLOUD_COMPATIBLE_STARTER_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_RETIRED_MODELS[0].id}`;
 const OLLAMA_CLOUD_STARTER_MODEL_IDS = OLLAMA_CLOUD_DEFAULT_MODELS.map((model) => model.id);
 
 function routesAwayFromOllamaCloud(baseUrl: string | undefined): boolean {
@@ -48,9 +51,12 @@ export function createOllamaCloudAuthMethod() {
           config,
           providerId: OLLAMA_CLOUD_PROVIDER_ID,
         })[0]?.id;
-        return configuredModelId
-          ? `${OLLAMA_CLOUD_PROVIDER_ID}/${configuredModelId}`
-          : OLLAMA_CLOUD_DEFAULT_MODEL_REF;
+        if (configuredModelId) {
+          return `${OLLAMA_CLOUD_PROVIDER_ID}/${configuredModelId}`;
+        }
+        return isHostedOllamaCloud(readProviderBaseUrl(provider))
+          ? OLLAMA_CLOUD_DEFAULT_MODEL_REF
+          : OLLAMA_CLOUD_COMPATIBLE_STARTER_MODEL_REF;
       }
       return (
         (await resolveRecommendedStarterModel({

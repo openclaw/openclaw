@@ -39,6 +39,7 @@ import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_GLM52_CLOUD_MODEL_ID,
@@ -706,7 +707,10 @@ export default definePluginEntry({
       ...providerHooks,
       resolveDynamicModel: ({ provider, modelId }) => {
         const cloudProvider = buildStaticOllamaCloudProvider();
-        const model = cloudProvider.models?.find((entry) => entry.id === modelId);
+        const retired = OLLAMA_CLOUD_RETIRED_MODELS.find((entry) => entry.id === modelId);
+        const model =
+          cloudProvider.models?.find((entry) => entry.id === modelId) ??
+          (retired ? buildDefaultOllamaCloudModelDefinition(retired) : undefined);
         return model
           ? toDynamicOllamaModel({ provider, providerConfig: cloudProvider, model })
           : undefined;

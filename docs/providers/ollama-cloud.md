@@ -44,7 +44,9 @@ serves. On that hosted route it uses `ollama-cloud/minimax-m3` when
 fails. When `models.providers.ollama-cloud.baseUrl`, or the `baseUrl` of one of
 its models, points outside the `https://ollama.com` origin, onboarding does not
 contact `ollama.com`: it uses the first model configured for
-`ollama-cloud`, or `ollama-cloud/minimax-m3` if none is.
+`ollama-cloud`, or `ollama-cloud/minimax-m2.7` if none is, as earlier releases
+did for such endpoints (`ollama-cloud/minimax-m3` when the host is still
+`ollama.com`, where the retired model is blocked).
 
 Ollama retired `minimax-m2.7`, `mistral-large-3:675b`, and
 `nemotron-3-nano:30b` on 2026-11-09. Pickers hide them unless a config
