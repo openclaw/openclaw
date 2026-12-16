@@ -161,9 +161,9 @@ describe("runMessageAction plugin dispatch", () => {
     expect(mocks.executeSendAction).toHaveBeenCalledOnce();
   });
 
-  it("uses the effective topic to select the bound Telegram account before dispatch", async ({
-    onTestFinished,
-  }) => {
+  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77"])(
+    "uses the effective topic to select the bound Telegram account before dispatch (%s)",
+    async (buildsPeer, { onTestFinished }) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
       artifactBasename: "channel-plugin-api.ts",
@@ -184,7 +184,7 @@ describe("runMessageAction plugin dispatch", () => {
       bindings: (
         [
           ["parent", "-1001"],
-          ["builds", "-1001:topic:77"],
+          ["builds", buildsPeer],
           ["releases", "-1001:topic:88"],
         ] as const
       ).map(([accountId, id]) => ({
@@ -212,6 +212,11 @@ describe("runMessageAction plugin dispatch", () => {
       expect(route.params.accountId).toBe(route.accountId);
       return route.accountId;
     };
+    expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
+    expect.soft(await select("send", "-1001:topic:77")).toBe("builds");
+    expect.soft(await select("send", "-1001:77", 88)).toBe("releases");
+    expect.soft(await select("send", "-1001:77", 99)).toBe("parent");
+    expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
     expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
     expect(await select("thread-close", "-1001", 88)).toBe("releases");
     expect(await select("sticker", "-1001:topic:88", 77)).toBe("builds");
