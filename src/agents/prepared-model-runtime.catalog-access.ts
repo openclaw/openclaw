@@ -435,23 +435,46 @@ export function createPersistentModelCatalogAccess(
       assertObservationCurrent();
       if (!params.isCurrent()) {
         const result = projectInventory(
-          { catalog: catalog ?? readCatalog(), discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [] },
+          {
+            catalog: catalog ?? readCatalog(),
+            discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [],
+          },
           params.catalogFacts.configuredRuntimeModels,
         );
-        setCatalogAuth(result, getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth);
+        setCatalogAuth(
+          result,
+          getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth,
+        );
         return result;
       }
       const latest = published;
-      const inventory = catalog ? {
-        runtimeModels: new Map(), providers: new Map(), discoveryOrigins: [],
-        ...latest.inventory,
-        key: inventoryKey, pluginFingerprint, nativeSource,
-        catalog: { ...catalog, authoritative: (latest.inventory?.catalog ?? params.catalogFacts.modelCatalog).authoritative },
-      } : latest.inventory;
+      const inventory = catalog
+        ? {
+            runtimeModels: new Map(),
+            providers: new Map(),
+            discoveryOrigins: [],
+            ...latest.inventory,
+            key: inventoryKey,
+            pluginFingerprint,
+            nativeSource,
+            catalog: {
+              ...catalog,
+              authoritative: (latest.inventory?.catalog ?? params.catalogFacts.modelCatalog)
+                .authoritative,
+            },
+          }
+        : latest.inventory;
       if (inventory) {
-        setCatalogAuth(inventory.catalog, auth ?? getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ?? currentAuth);
+        setCatalogAuth(
+          inventory.catalog,
+          auth ??
+            getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ??
+            currentAuth,
+        );
       }
-      notifyPreparedModelCatalogPublication(publishCatalog({ ...latest, inventory, nativeCatalogAcquired: acquiredNative }, "native"));
+      notifyPreparedModelCatalogPublication(
+        publishCatalog({ ...latest, inventory, nativeCatalogAcquired: acquiredNative }, "native"),
+      );
       return published.catalog ?? staticCatalog;
     };
     const readReadyCatalog = (snapshot = readCatalog()) => {
@@ -494,9 +517,8 @@ export function createPersistentModelCatalogAccess(
       for (;;) {
         assertObservationCurrent();
         const catalog = acquisition.catalog ?? readCatalog();
-        const failure = acquisition.completed.get(selection.runtime);
-        if (failure !== undefined) {
-          throw failure;
+        if (acquisition.completed.get(selection.runtime) !== undefined) {
+          throw acquisition.completed.get(selection.runtime);
         }
         if (readReadyCatalog(catalog) || acquisition.completed.has(selection.runtime)) {
           return catalog;

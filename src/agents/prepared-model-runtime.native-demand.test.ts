@@ -904,7 +904,11 @@ it("publishes native snapshots before completion and joins only the selected run
   });
   installHarnesses(
     { id: "acp-vibe", modelCatalogProviderIds: ["acp-vibe"], loadModelCatalog: loadVibe },
-    { id: "native-other", modelCatalogProviderIds: ["other"], loadModelCatalog: async () => [other] },
+    {
+      id: "native-other",
+      modelCatalogProviderIds: ["other"],
+      loadModelCatalog: async () => [other],
+    },
   );
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
   const owner = await prepareOwner(config);

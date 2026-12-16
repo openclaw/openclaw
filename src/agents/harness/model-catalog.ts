@@ -204,7 +204,11 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   const outsideScope = ({ provider }: { provider: string }) =>
     includesProvider !== undefined && !includesProvider(provider);
   let discovered = false;
-  const accept = async (loaded: AgentHarnessModelCatalogResult, runtime: string, settled: boolean) => {
+  const accept = async (
+    loaded: AgentHarnessModelCatalogResult,
+    runtime: string,
+    settled: boolean,
+  ) => {
     result = params.readSnapshot?.() ?? result;
     const listedRows = isCatalogRowList(loaded) ? loaded : loaded.entries;
     const outcomes = isCatalogRowList(loaded) ? [] : copyProviderCatalogOutcomes(loaded);
@@ -221,9 +225,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       outsideScope,
     );
     const failedProviders = new Set(
-      outcomes
-        .filter((outcome) => outcome.status !== "ready")
-        .map(({ provider }) => provider),
+      outcomes.filter((outcome) => outcome.status !== "ready").map(({ provider }) => provider),
     );
     const nativeHostRows = replaceRuntimeScope(
       result.nativeHostRows,
@@ -275,9 +277,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     }
     result = { ...result };
     result.entries = dedupeByKey(
-      runtime === defaultRuntime
-        ? [...rows, ...retainedEntries]
-        : [...retainedEntries, ...rows],
+      runtime === defaultRuntime ? [...rows, ...retainedEntries] : [...retainedEntries, ...rows],
       createModelCatalogIdentityKeyResolver(),
     );
     const variantKeyOf = createModelCatalogIdentityKeyResolver();

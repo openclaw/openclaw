@@ -590,40 +590,40 @@ it("checks resident native readiness with linear catalog work and observes revoc
 });
 
 it("keeps progressive values immutable and closes retained callbacks", async () => {
-    const first = row("progressive", { nativeRuntime: "codex", name: "Initial" });
-    const next = { ...first, name: "Updated" };
-    const emitted =
-      createDeferredCore<
-        NonNullable<Parameters<NonNullable<AgentHarness["loadModelCatalog"]>>[0]["onSnapshot"]>
-      >();
-    const release = createDeferredCore();
-    const snapshots: ModelCatalogSnapshot[] = [];
-    const controller = new AbortController();
-    const loading = augmentModelCatalogWithAgentHarness({
-      signal: controller.signal,
-      ...modelInput,
-      defaultProvider: "fixture",
-      snapshot: catalog([]),
-      pluginRegistry: catalogRegistry({
-        codex: async ({ onSnapshot }) => {
-          await onSnapshot!([first]);
-          emitted.resolve(onSnapshot!);
-          await release.promise;
-          return [next];
-        },
-      }),
-      onSnapshot: async (observed) => {
-        snapshots.push(observed);
+  const first = row("progressive", { nativeRuntime: "codex", name: "Initial" });
+  const next = { ...first, name: "Updated" };
+  const emitted =
+    createDeferredCore<
+      NonNullable<Parameters<NonNullable<AgentHarness["loadModelCatalog"]>>[0]["onSnapshot"]>
+    >();
+  const release = createDeferredCore();
+  const snapshots: ModelCatalogSnapshot[] = [];
+  const controller = new AbortController();
+  const loading = augmentModelCatalogWithAgentHarness({
+    signal: controller.signal,
+    ...modelInput,
+    defaultProvider: "fixture",
+    snapshot: catalog([]),
+    pluginRegistry: catalogRegistry({
+      codex: async ({ onSnapshot }) => {
+        await onSnapshot!([first]);
+        emitted.resolve(onSnapshot!);
+        await release.promise;
+        return [next];
       },
-    });
-    const emit = await emitted.promise;
-    await emit([next]);
-    expect(snapshots[0]!.entries).toEqual([first]);
-    expect(snapshots.at(-1)!.entries).toEqual([next]);
-    release.resolve();
-    await loading;
-    await expect(emit([])).rejects.toThrow("settled");
-    controller.abort(new Error("retired"));
-    await expect(emit([])).rejects.toThrow("retired");
-    expect(snapshots.at(-1)!.entries).toEqual([next]);
+    }),
+    onSnapshot: async (observed) => {
+      snapshots.push(observed);
+    },
+  });
+  const emit = await emitted.promise;
+  await emit([next]);
+  expect(snapshots[0]!.entries).toEqual([first]);
+  expect(snapshots.at(-1)!.entries).toEqual([next]);
+  release.resolve();
+  await loading;
+  await expect(emit([])).rejects.toThrow("settled");
+  controller.abort(new Error("retired"));
+  await expect(emit([])).rejects.toThrow("retired");
+  expect(snapshots.at(-1)!.entries).toEqual([next]);
 });
