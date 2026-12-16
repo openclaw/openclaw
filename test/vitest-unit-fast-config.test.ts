@@ -228,6 +228,72 @@ describe("unit-fast vitest lane", () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
+  it("keeps owner discovery scoped without truncating later owners", () => {
+    const cwd = fs.realpathSync(tempDirs.make("openclaw-owner-inventory-"));
+    const inventoryUrl = pathToFileURL(path.resolve("scripts/lib/ci-node-test-inventory.mts")).href;
+    const script = `
+      import assert from "node:assert/strict";
+      import childProcess from "node:child_process";
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import path from "node:path";
+      process.chdir(${JSON.stringify(cwd)});
+      const pure = 'import { it } from "vitest"; it("pure", () => {});';
+      const stateful = 'import fs from "node:fs"; ' + pure;
+      const sources = {
+        "src/shared/pure.test.ts": pure,
+        "src/shared/stateful.test.ts": stateful,
+        "src/shared/excluded.test.ts": stateful,
+        "src/shared/skipped.e2e.test.ts": stateful,
+        "src/hooks/pure.test.ts": pure,
+        "src/hooks/stateful.test.ts": stateful,
+      };
+      for (const [file, source] of Object.entries(sources)) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, source);
+      }
+      assert.equal(childProcess.spawnSync("git", ["init", "-q"]).status, 0);
+      assert.equal(childProcess.spawnSync("git", ["add", "src"]).status, 0);
+      const queries = [];
+      const reads = [];
+      const spawn = childProcess.spawnSync;
+      const read = fs.readFileSync;
+      childProcess.spawnSync = function(command, args, options) {
+        if (command === "git" && args[0] === "ls-files") queries.push(args);
+        return spawn.call(this, command, args, options);
+      };
+      fs.readFileSync = function(file, ...args) {
+        const relative = path.relative(process.cwd(), String(file)).replaceAll("\\\\", "/");
+        if (Object.hasOwn(sources, relative)) reads.push(relative);
+        return read.call(this, file, ...args);
+      };
+      syncBuiltinESMExports();
+      const { listScopedOwnerTestFiles } = await import(${JSON.stringify(inventoryUrl)});
+      const owner = {
+        root: "src/shared",
+        include: ["src/shared/**/*.test.ts"],
+        exclude: ["src/shared/excluded.test.ts"],
+      };
+      assert.deepEqual(listScopedOwnerTestFiles(owner), ["src/shared/stateful.test.ts"]);
+      assert.ok(reads.every(file => file.startsWith("src/shared/")), JSON.stringify(reads));
+      assert.ok(queries.every(args => args.slice(args.indexOf("--") + 1)
+        .every(pattern => pattern.replace(/^:\\(literal\\)/u, "").startsWith("src/shared"))), JSON.stringify(queries));
+      const firstReads = [...reads];
+      assert.deepEqual(listScopedOwnerTestFiles(owner), ["src/shared/stateful.test.ts"]);
+      assert.deepEqual(reads, firstReads);
+      const hookOwner = { root: "src/hooks", include: ["src/hooks/**/*.test.ts"], exclude: [] };
+      assert.deepEqual(listScopedOwnerTestFiles(hookOwner), ["src/hooks/stateful.test.ts"]);
+      assert.deepEqual(listScopedOwnerTestFiles({ ...owner, excludeUnitFastTests: false }), [
+        "src/shared/pure.test.ts", "src/shared/stateful.test.ts",
+      ]);
+      assert.deepEqual(listScopedOwnerTestFiles({
+        root: ".", include: ["src/**/*.test.ts"], exclude: owner.exclude,
+      }), ["src/hooks/stateful.test.ts", "src/shared/stateful.test.ts"]);
+    `;
+    const result = spawnNodeEvalSync(script, { imports: ["tsx"] });
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it("keeps untracked tests in their planned fast lane and execution include list", () => {
     const cwd = fs.realpathSync(tempDirs.make("openclaw-untracked-"));
     const moduleUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
