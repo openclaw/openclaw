@@ -88,13 +88,72 @@ const persistedExecApprovalsSchema = createExecApprovalsSchema(
   persistedExecAllowlistEntrySchema,
   false,
 );
-const authoredExecAllowlistEntrySchema = persistedExecAllowlistEntrySchema.extend({
-  id: z.string().min(1).optional(),
+const trimmedExecSecuritySchema = z
+  .string()
+  .transform((value) => value.trim())
+  .pipe(execSecuritySchema);
+const trimmedExecAskSchema = z
+  .string()
+  .transform((value) => value.trim())
+  .pipe(execAskSchema);
+const authoredExecApprovalPolicySchema = z.strictObject({
+  security: trimmedExecSecuritySchema.optional(),
+  ask: trimmedExecAskSchema.optional(),
+  askFallback: trimmedExecSecuritySchema.optional(),
+  autoAllowSkills: z.boolean().optional(),
+  allowAlways: z.boolean().optional(),
 });
-const authoredExecApprovalsSchema = createExecApprovalsSchema(
-  authoredExecAllowlistEntrySchema,
-  false,
-);
+const authoredExecAllowlistEntrySchema = z
+  .union([
+    z.string().trim().min(1),
+    z.strictObject({
+      pattern: z.string().refine((value) => value.trim().length > 0),
+      id: z.string().min(1).optional(),
+      source: z.literal("allow-always").optional(),
+      commandText: z.string().optional(),
+      argPattern: z.string().optional(),
+      lastUsedAt: z.number().finite().optional(),
+      lastUsedCommand: z.string().optional(),
+      lastResolvedPath: z.string().optional(),
+    }),
+  ])
+  .transform((value): ExecAllowlistEntry =>
+    typeof value === "string" ? { pattern: value } : value,
+  );
+const authoredExecApprovalsSchema = z.strictObject({
+  version: z.literal(1),
+  socket: z
+    .strictObject({
+      path: z.string().optional(),
+      token: z.string().optional(),
+    })
+    .optional(),
+  defaults: authoredExecApprovalPolicySchema.optional(),
+  agents: z
+    .unknown()
+    .refine((value) => !isRecord(value) || !Object.hasOwn(value, "__proto__"))
+    .pipe(
+      z.record(
+        z.string(),
+        authoredExecApprovalPolicySchema.extend({
+          allowlist: z.array(authoredExecAllowlistEntrySchema).optional(),
+          mcpTools: z
+            .array(
+              z.strictObject({
+                server: z.string().refine((value) => value.trim().length > 0),
+                tool: z.string().refine((value) => value.trim().length > 0),
+                source: z.literal("allow-always"),
+                addedAt: z.number().finite().nonnegative(),
+                lastUsedAt: z.number().finite().nonnegative().optional(),
+              }),
+            )
+            .optional(),
+        }),
+      ),
+    )
+    .refine((value) => !Object.hasOwn(value, "default"))
+    .optional(),
+});
 const legacyExecApprovalsSchema = createExecApprovalsSchema(legacyExecAllowlistEntrySchema, true);
 export const LEGACY_EXEC_APPROVALS_DIAGNOSTIC =
   "Legacy exec approval policy requires Doctor repair";
@@ -243,6 +302,12 @@ function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unkn
       if (issuePath.at(-1) === "pattern") {
         reason = "expected a non-empty string";
       }
+      break;
+    case "unrecognized_keys":
+      reason =
+        detail.keys.length > 0
+          ? `unrecognized key "${detail.keys[0]}"`
+          : "contains unrecognized keys";
       break;
     default:
       break;

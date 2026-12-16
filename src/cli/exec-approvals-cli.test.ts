@@ -647,6 +647,16 @@ describe("exec approvals CLI", () => {
       payload: { version: 2, defaults: { security: "deny" } },
       expectedError: "Invalid exec approvals JSON (version: expected a supported value).",
     },
+    {
+      label: "misspelled defaults field",
+      payload: { defaults: { secuity: "deny" } },
+      expectedError: 'Invalid exec approvals JSON (defaults: unrecognized key "secuity").',
+    },
+    {
+      label: "misspelled top-level field",
+      payload: { defauts: { security: "deny" } },
+      expectedError: 'Invalid exec approvals JSON (document: unrecognized key "defauts").',
+    },
   ])(
     "rejects $label in approvals set before saving or touching existing policy",
     async ({ payload, expectedError }) => {
@@ -663,18 +673,24 @@ describe("exec approvals CLI", () => {
     },
   );
 
-  it("accepts valid authored allowlist entries without explicit id in approvals set", async () => {
+  it("preserves supported authored normalizations (string rules, legacy commandText, padded enums) in approvals set", async () => {
     const filePath = policyFile({
-      defaults: { security: "allowlist" },
-      agents: { main: { allowlist: [{ pattern: "/usr/bin/echo" }] } },
+      defaults: { security: " allowlist ", ask: " on-miss " },
+      agents: {
+        main: {
+          allowlist: ["/usr/bin/echo", { pattern: "/usr/bin/rg", commandText: "rg foo" }],
+        },
+      },
     });
 
     await runApprovalsCommand(["approvals", "set", "--file", filePath, "--json"]);
 
-    expect(localSnapshot.file.defaults).toEqual({ security: "allowlist" });
+    expect(localSnapshot.file.defaults).toEqual({ security: "allowlist", ask: "on-miss" });
     expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
       expect.objectContaining({ pattern: "/usr/bin/echo" }),
+      expect.objectContaining({ pattern: "/usr/bin/rg" }),
     ]);
+    expect(localSnapshot.file.agents?.main?.allowlist?.[1]).not.toHaveProperty("commandText");
   });
 
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
