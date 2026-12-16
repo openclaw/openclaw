@@ -169,7 +169,12 @@ describe("TTS runtime native voice-note routing", () => {
     },
   );
 
-  it.each([
+  it.each<{
+    pinSource: string;
+    primary: string | undefined;
+    modelKey: string;
+    configResolver?: boolean;
+  }>([
     ...["provider", "persona", "directive"].flatMap((pinSource) =>
       [
         { primary: "mock/primary", modelKey: "modelId" },
