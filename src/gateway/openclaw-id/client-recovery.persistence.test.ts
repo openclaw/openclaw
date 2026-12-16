@@ -148,14 +148,33 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
   };
   const connection = {};
   let account = owner;
+  const lease = {
+    run: Symbol("original run"),
+    holder: Symbol("current registration") as symbol | null,
+  };
   const source: ClientRecoveryTrustSource = {
+    exclusiveRegistration: {
+      get run() {
+        return lease.run;
+      },
+      current(binding) {
+        return lease.holder
+          ? {
+              run: lease.run,
+              instance: lease.holder,
+              bindingDigest: binding.bindingDigest,
+              clawId: binding.clawId,
+            }
+          : null;
+      },
+    },
     authenticatedAccount: (caller) =>
       caller === connection ? account.registration.accountId : null,
     approvedRegistration: (id) =>
       id === account.registration.accountId ? account.registration : null,
     binding: {
       inputs: () => local.inputs,
-      hasLocalKeyCustodyAndContinuity: () => local.custody,
+      hasSigningKeyCustody: () => local.custody,
       approves: (approval) =>
         approval.request.challenge === local.approved?.request.challenge &&
         approval.bindingDigest === local.approved.bindingDigest,
@@ -256,6 +275,7 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
   }
   return {
     local,
+    registration: lease,
     host,
     prepareUpgrade,
     connection,
@@ -1038,7 +1058,51 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
   }
 });
 
-it("requires fresh local approval, host custody and both roles, not possession of copied keys", async ({
+it("rejects an upgrade after the current registration is superseded and restores a complete installation without setup", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { registration, local, prepareUpgrade, recovery, open, source } = await setup();
+  const before = await readStoredClaw();
+  const attempt = await prepareUpgrade();
+  local.approved = attempt.challenge;
+  const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
+    if (command.type === "pluginState.replace") {
+      registration.holder = Symbol("replacement");
+    }
+    return scope.execute(command, args);
+  });
+  try {
+    await expect(recovery.commitBinding(attempt.proof)).rejects.toThrow(
+      /Failed to replace plugin state namespace/,
+    );
+  } finally {
+    dispatch.mockRestore();
+  }
+  const registrationOwner = source.exclusiveRegistration!;
+  const current = registrationOwner.current;
+  registrationOwner.current = (binding) => current({ ...binding, bindingDigest: digest(88) });
+  expect(await recovery.prepareBinding()).toBeNull();
+  registrationOwner.current = (binding) => ({ ...current(binding)!, run: Symbol("another run") });
+  expect(await recovery.prepareBinding()).toBeNull();
+  registrationOwner.current = current;
+  registration.holder = null;
+  expect(await recovery.prepareBinding()).toBeNull();
+  expect(await readStoredClaw()).toEqual(before);
+  await closeOpenClawStateDatabaseAsync();
+  registration.run = Symbol("restored run");
+  registration.holder = Symbol("acquired");
+  local.approved = null;
+  const restored = await open();
+  expect(await recovery.prepareBinding()).toBeNull();
+  expect(restored.current()).toEqual(before);
+  expect(restored.clientRecovery.status()).toEqual(recovery.status());
+  const fresh = await prepareUpgrade(restored);
+  local.approved = fresh.challenge;
+  expect(await restored.clientRecovery.commitBinding(fresh.proof)).toBe(true);
+});
+
+it("requires fresh local approval, signing key custody and both roles, not possession of copied keys", async ({
   state,
 }) => {
   state.applyEnv();
@@ -1183,13 +1247,16 @@ it("recovers an exact Discovery acknowledgment on startup and keeps route and gr
         serverKey: routing?.serverKey ?? remote!.serverKey,
       };
       sent.push(evidence);
+      if (sent.length === 5) {
+        registration.holder = null;
+      }
       if (sent.length === 1) {
         throw new Error("lost acknowledgment");
       }
       return remote;
     },
   };
-  const { recovery, open, owner, member, prepareUpgrade, local } = await setup(
+  const { recovery, open, owner, member, prepareUpgrade, local, registration } = await setup(
     undefined,
     publication,
   );
@@ -1280,8 +1347,23 @@ it("recovers an exact Discovery acknowledgment on startup and keeps route and gr
   const { proof, challenge } = await prepareUpgrade(restored);
   local.approved = challenge;
   expect(await restored.clientRecovery.commitBinding(proof)).toBe(true);
-  await publish();
-  const rotated = restored.current()!.client_trust!.delivery!.accepted!;
+  registration.holder = null;
+  await expect(publish()).rejects.toThrow();
+  expect(sent).toHaveLength(4);
+  await closeOpenClawStateDatabaseAsync();
+  registration.run = Symbol("restart");
+  const reopened = await open();
+  const resume = () => reopened.clientRecovery.publish(signal);
+  await expect(resume()).rejects.toThrow();
+  expect(sent).toHaveLength(4);
+  registration.holder = Symbol("predecessor");
+  await expect(resume()).rejects.toThrow();
+  expect(sent).toHaveLength(5);
+  expect((await readStoredClaw())?.client_trust?.delivery?.accepted).toEqual(updated);
+  registration.holder = Symbol("successor");
+  await resume();
+  expect(sent).toHaveLength(5);
+  const rotated = reopened.current()!.client_trust!.delivery!.accepted!;
   expect(rotated.checkpoint).toMatchObject({
     membershipRevision: 10,
     grantDigest: updated.checkpoint.grantDigest,
@@ -1303,9 +1385,8 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
   try {
     const signal = new AbortController().signal;
     let remote: Awaited<ReturnType<GrantPublisher["read"]>> = null;
-    const { source, authority, recovery, open, owner, host, connection } = await setup(
-      () => (installed ? cron : undefined),
-      {
+    const { source, authority, recovery, open, owner, host, connection, registration } =
+      await setup(() => (installed ? cron : undefined), {
         inputs: () => ({
           membershipRevision: 1,
           inventory: { subjects: [], nodes: [] },
@@ -1322,8 +1403,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
           remote = authority.current()!.client_trust!.delivery!.pending!.target;
           return remote;
         },
-      },
-    );
+      });
     await recovery.publish(signal);
     const initial = authority.current()!.client_trust!;
     const lineage = scheduleLineageOfBinding(initial.binding);
@@ -1389,11 +1469,13 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
         sessionIds: [],
       }),
       directLocalOwner: () => true,
-      verifiesPublishedListing: (_, head) => head === initial.delivery?.accepted,
+      verifiesPublishedListing: (_, head) =>
+        head.checkpoint.publicationDigest ===
+        initial.delivery?.accepted?.checkpoint.publicationDigest,
       confirmsImpact: (plan) => plan.resetDigest === approved,
       acknowledgesSavedKit: () => saved,
       approvesAccount: () => account,
-      verifiesSameHostAndFreshKeys: () => custody,
+      verifiesKeyCustodyAndFreshness: () => custody,
       readOutcome: async () => outcome,
       publishIfApproved,
     };
@@ -1413,6 +1495,10 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
       return { approval, commit: () => recovery.commitReset({ proof: text, signal }) };
     }
     expect(await recovery.prepareReset("tunnel")).toBeNull();
+    registration.holder = null;
+    expect(await recovery.prepareReset("local_operator")).toBeNull();
+    expect((await cron.readJob(local.id))?.enabled).toBe(true);
+    registration.holder = Symbol("current");
     const canceled = await prepare();
     recovery.cancelReset(canceled.approval.request.operationId);
     expect(await canceled.commit()).toBe(false);
@@ -1433,15 +1519,37 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     custody = false;
     await expect((await consent()).commit()).rejects.toThrow(/approval/);
     custody = true;
+    const offline = await consent();
     remote = null;
-    await expect((await consent()).commit()).rejects.toThrow(/predecessor/);
+    await expect(offline.commit()).rejects.toThrow(/predecessor/);
+    expect(await recovery.prepareReset("local_operator")).toBeNull();
     remote = initial.delivery!.accepted;
+    const released = await consent();
+    registration.holder = null;
+    await expect(released.commit()).rejects.toThrow(/approval/);
+    registration.holder = Symbol("reacquired");
+    const displaced = await consent();
+    const loseAtWrite = sqliteWorkerOwnerProbe.command(
+      stateWriter,
+      async (command, args, scope) => {
+        if (command.type === "pluginState.replace") {
+          registration.holder = Symbol("superseding");
+        }
+        return scope.execute(command, args);
+      },
+    );
+    try {
+      await expect(displaced.commit()).rejects.toThrow(/Failed to replace plugin state namespace/);
+    } finally {
+      loseAtWrite.mockRestore();
+    }
+    expect((await readStoredClaw())?.client_trust).toEqual(initial);
     const stale = await consent();
     await cron.remove(retired.id);
     const other = await addRemote(cron, lineage);
     await expect(stale.commit()).rejects.toThrow(/approval/);
     expect(await stale.commit()).toBe(false);
-    expect(authority.current()?.client_trust).toBe(initial);
+    expect(authority.current()?.client_trust).toEqual(initial);
     const confirmed = await consent();
     const admission = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
       if (request.stage === "commit" && recovery.status()?.pendingResetOperationId) {
@@ -1472,6 +1580,10 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     await expect(reopened.publish(signal)).rejects.toThrow();
     expect(publishIfApproved).not.toHaveBeenCalled();
     outcome = "unapplied";
+    registration.holder = null;
+    await expect(reopened.publish(signal)).rejects.toThrow();
+    expect(publishIfApproved).not.toHaveBeenCalled();
+    registration.holder = Symbol("restored");
     await expect(reopened.publish(signal)).rejects.toThrow(/lost reset acknowledgment/);
     await closeOpenClawStateDatabaseAsync();
     const final = (await open()).clientRecovery;
@@ -1485,6 +1597,10 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     await expect(final.publish(signal)).rejects.toThrow();
     expect(await final.prepare(connection, signer.keys)).toBeNull();
     outcome = exact;
+    registration.holder = null;
+    await expect(final.publish(signal)).rejects.toThrow();
+    expect(final.status()?.pendingResetOperationId).toBe(exact.operationId);
+    registration.holder = Symbol("successor registration");
     await expect(final.publish(signal)).resolves.toMatchObject({ state: "published" });
     expect(publishIfApproved).toHaveBeenCalledTimes(1);
     expect(final.status()?.pendingResetOperationId).toBeUndefined();

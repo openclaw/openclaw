@@ -16,6 +16,7 @@ import {
   prepareClientRecovery,
   type RecoveryAuthority,
 } from "./client-recovery.js";
+import { registrationForRun, type ExclusiveRegistration } from "./exclusive-registration.js";
 import {
   deliver,
   planDelivery,
@@ -42,6 +43,7 @@ type Reset = {
   successor: Registration;
 };
 export type ClientRecoveryTrustSource = {
+  exclusiveRegistration?: ExclusiveRegistration;
   binding?: LocalBindingOwner;
   publication?: GrantPublisher;
   resetOwner?: PublicationResetOwner;
@@ -170,6 +172,7 @@ export function createClientRecoveryOperations(owner: {
   scheduler?: () => ResetScheduler | undefined;
 }) {
   const { serialize, load, commit, source } = owner;
+  const registrationFor = registrationForRun(source);
   let resetPlan: Awaited<ReturnType<typeof preparePublicationReset>> = null;
   let pendingBinding: Awaited<ReturnType<typeof prepareJointBinding>> = null;
   function assertOwner(cron: ResetScheduler, storeKey: string) {
@@ -267,7 +270,12 @@ export function createClientRecoveryOperations(owner: {
         }
         const local = source.resetOwner;
         const publisher = source.publication;
-        const accepted = await reconcileReset(resetting, source, signal);
+        const { accepted, registered } = await reconcileReset(
+          resetting,
+          source,
+          signal,
+          registrationFor,
+        );
         await serialize(async () => {
           const current = await load();
           const latest = current?.client_trust;
@@ -285,6 +293,7 @@ export function createClientRecoveryOperations(owner: {
             () => {
               signal.throwIfAborted();
               assertOwner(cron, intent.storeKey);
+              assertSame(registered(), true);
               assertSame(source.resetOwner === local && source.publication === publisher, true);
             },
           );
@@ -294,6 +303,16 @@ export function createClientRecoveryOperations(owner: {
           ownerAccountId: resetting.publicBinding.accountId,
           snapshotSeq: accepted.checkpoint.membershipRevision,
           snapshotIssuedAt: Math.floor(accepted.checkpoint.issuedAtMs / 1000),
+        };
+      }
+      function publicationGuard(binding: Binding, digest: string | null) {
+        const registered =
+          digest === null ? null : registrationFor({ ...binding, bindingDigest: digest });
+        return () => {
+          signal.throwIfAborted();
+          if (digest !== null) {
+            assertSame(registered?.(), true);
+          }
         };
       }
       const stage = (replace?: GrantDelivery) =>
@@ -306,44 +325,57 @@ export function createClientRecoveryOperations(owner: {
           if (replace && trust.delivery !== replace) {
             throw new Error("OpenClaw ID publication superseded");
           }
+          const previous = trust.delivery.accepted?.checkpoint.bindingDigest ?? null;
+          const guard = publicationGuard(trust.binding, previous);
           if (trust.delivery.pending && !replace) {
-            return trust;
+            return { trust, guard };
           }
+          guard();
           const plan = await planDelivery(trust, source, replace?.pending?.receipt);
           const next = { ...trust, delivery: { ...trust.delivery, pending: plan.pending } };
           await commit({ ...current, client_trust: next }, () => {
-            signal.throwIfAborted();
+            guard();
             plan.guard();
           });
-          return next;
+          return { trust: next, guard };
         });
       const original = await stage();
       if (!original) {
         return;
       }
-      const result = await deliver(original, source, signal);
-      const staged = result ? original : await stage(original.delivery);
-      if (!staged?.publicBinding) {
+      const result = await deliver(original.trust, source, signal, original.guard);
+      const staged = result ? original : await stage(original.trust.delivery);
+      if (!staged?.trust.publicBinding) {
         return;
       }
-      const accepted = result ?? (await deliver(staged, source, signal));
+      const accepted = result ?? (await deliver(staged.trust, source, signal, staged.guard));
       if (!accepted) {
         throw new Error("OpenClaw ID publication changed during reconciliation");
       }
+      const previous = staged.trust.delivery?.accepted;
+      const settle =
+        previous && previous.checkpoint.bindingDigest !== staged.trust.binding.bindingDigest
+          ? publicationGuard(staged.trust.binding, staged.trust.binding.bindingDigest)
+          : staged.guard;
       await serialize(async () => {
         const current = await load();
         const latest = current?.client_trust;
-        if (!current || !latest || latest.pendingReset || latest.delivery !== staged.delivery) {
+        if (
+          !current ||
+          !latest ||
+          latest.pendingReset ||
+          latest.delivery !== staged.trust.delivery
+        ) {
           throw new Error("OpenClaw ID publication superseded");
         }
         await commit(
           { ...current, client_trust: { ...latest, delivery: { accepted, pending: null } } },
-          () => signal.throwIfAborted(),
+          settle,
         );
       });
       return {
         state: "published" as const,
-        ownerAccountId: staged.publicBinding.accountId,
+        ownerAccountId: staged.trust.publicBinding.accountId,
         snapshotSeq: accepted.checkpoint.membershipRevision,
         snapshotIssuedAt: Math.floor(accepted.checkpoint.issuedAtMs / 1000),
       };
@@ -351,7 +383,7 @@ export function createClientRecoveryOperations(owner: {
     prepareBinding() {
       return serialize(async () => {
         pendingBinding = null;
-        pendingBinding = await prepareJointBinding(await load(), source);
+        pendingBinding = await prepareJointBinding(await load(), source, registrationFor);
         return pendingBinding ? structuredClone(pendingBinding.approval) : null;
       });
     },
@@ -564,16 +596,42 @@ export function createClientRecoveryOperations(owner: {
         }
       });
     },
-    prepareReset(channel: string) {
-      return serialize(async () => {
+    async prepareReset(channel: string, signal: AbortSignal = new AbortController().signal) {
+      const start = await serialize(async () => {
         resetPlan = null;
-        if (channel !== "local_operator") {
+        if (
+          channel !== "local_operator" ||
+          !source?.resetOwner?.directLocalOwner() ||
+          !source.publication
+        ) {
+          return null;
+        }
+        const trust = (await load())?.client_trust;
+        if (!trust?.delivery?.accepted || trust.delivery.pending || trust.pendingReset) {
+          return null;
+        }
+        const registered = registrationFor(trust.binding);
+        return registered ? { trust, registered, publisher: source.publication } : null;
+      });
+      if (!start) {
+        return null;
+      }
+      const remote = await start.publisher.read(start.trust.binding.clawId, signal);
+      return serialize(async () => {
+        if (
+          signal.aborted ||
+          !start.registered() ||
+          source?.publication !== start.publisher ||
+          owner.current()?.client_trust !== start.trust ||
+          !isDeepStrictEqual(remote, start.trust.delivery?.accepted)
+        ) {
           return null;
         }
         resetPlan = await preparePublicationReset(
-          (await load())?.client_trust,
+          start.trust,
           source,
           owner.scheduler?.(),
+          start.registered,
         );
         return resetPlan ? structuredClone(resetPlan.approval) : null;
       });
@@ -626,6 +684,10 @@ export function createClientRecoveryOperations(owner: {
           reset.predecessorRevision !== trust.revision ||
           reset.predecessorDigest !== trust.digest
         ) {
+          return false;
+        }
+        const registered = registrationFor(trust.binding);
+        if (!registered) {
           return false;
         }
         const { successor, operationId } = reset;
@@ -687,6 +749,7 @@ export function createClientRecoveryOperations(owner: {
             plan.guard();
           } else {
             assertSame(source?.approvedReset(), reset);
+            assertSame(registered(), true);
           }
         });
         resetPlan = null;
@@ -717,7 +780,9 @@ export function createClientRecoveryOperations(owner: {
         if (!cron?.prepareStoreKey || (await cron.prepareStoreKey()) !== pendingReset.storeKey) {
           return false;
         }
+        const registered = registrationFor(trust.binding);
         const published = () =>
+          registered?.() === true &&
           source.publishedReset(
             pendingReset.operationId,
             trust.binding,

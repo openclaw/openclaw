@@ -158,6 +158,7 @@ export async function deliver(
   trust: ClientTrust,
   source: ClientRecoveryTrustSource,
   signal: AbortSignal,
+  assertRegistered: () => void,
 ) {
   const publisher = source.publication;
   const binding = trust.publicBinding;
@@ -175,6 +176,7 @@ export async function deliver(
     return target;
   }
   check(equal(remote, previous));
+  assertRegistered();
   const input = structuredClone(publisher.inputs(trust.binding));
   check(input);
   const snapshot = await prepareGrantSnapshot({ ...binding, bindingDigest }, input.inventory);
@@ -216,12 +218,12 @@ export async function deliver(
   } else {
     check(equal(previous?.route, target.route) && previous?.serverKey === target.serverKey);
   }
-  signal.throwIfAborted();
   check(
     source.publication === publisher &&
       equal(input, publisher.inputs(trust.binding)) &&
       matchesInventory(trust, input.inventory, source),
   );
+  assertRegistered();
   check(
     equal(await publisher.send(clawId, structuredClone(evidence), signal, pending.receipt), target),
   );

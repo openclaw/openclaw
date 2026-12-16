@@ -18,6 +18,7 @@ import type {
   ClientTrust,
   ResetScheduler,
 } from "./client-recovery-operations.js";
+import type { RegistrationForRun } from "./exclusive-registration.js";
 import type { GrantDelivery } from "./grant-publisher.js";
 import { matchesInventory } from "./joint-binding.js";
 
@@ -53,7 +54,7 @@ export type PublicationResetOwner = {
   confirmsImpact(plan: ResetApproval): boolean;
   acknowledgesSavedKit(plan: ResetApproval): boolean;
   approvesAccount(plan: ResetApproval): boolean;
-  verifiesSameHostAndFreshKeys(plan: ResetApproval): boolean;
+  verifiesKeyCustodyAndFreshness(plan: ResetApproval): boolean;
   readOutcome(
     operationId: string,
     resetDigest: string,
@@ -116,6 +117,7 @@ export async function preparePublicationReset(
   trust: ClientTrust | undefined,
   source: ClientRecoveryTrustSource | undefined,
   cron: ResetScheduler | undefined,
+  registered: () => boolean,
 ) {
   const local = source?.resetOwner;
   const publisher = source?.publication;
@@ -161,8 +163,10 @@ export async function preparePublicationReset(
   const plan = await prepareClawReset(request);
   const { binding, bindingDigest } = plan;
   const state = { binding, bindingDigest, previous: null };
-  const sign = (bytes: Parameters<typeof publisher.sign>[1]) =>
-    publisher.sign(bindingDigest, bytes);
+  const sign = (bytes: Parameters<typeof publisher.sign>[1]) => {
+    requireCurrent(registered());
+    return publisher.sign(bindingDigest, bytes);
+  };
   const publication = await signGrantPublication(
     state,
     { grantDigest: successor.grantDigest, membershipRevision: 1, issuedAtMs: Date.now() },
@@ -180,6 +184,9 @@ export async function preparePublicationReset(
     route: await signDiscoveryRoute(state, serverKey, sign),
   };
   const proof = await plan.prepareProof(evidence, nativeMlDsa87);
+  if (!registered()) {
+    return null;
+  }
   const { resetDigest } = proof;
   const approval = {
     request,
@@ -207,6 +214,7 @@ export async function preparePublicationReset(
     binding,
     attempted: false,
     async verify(text: string, signal: AbortSignal) {
+      requireCurrent(registered());
       const result = await proof.verify(text);
       if (!result) {
         return null;
@@ -231,7 +239,8 @@ export async function preparePublicationReset(
           local.confirmsImpact(structuredClone(approval)) &&
           local.acknowledgesSavedKit(structuredClone(approval)) &&
           local.approvesAccount(structuredClone(approval)) &&
-          local.verifiesSameHostAndFreshKeys(structuredClone(approval)),
+          local.verifiesKeyCustodyAndFreshness(structuredClone(approval)) &&
+          registered(),
       );
     },
   };
@@ -240,6 +249,7 @@ export async function reconcileReset(
   trust: ClientTrust,
   source: ClientRecoveryTrustSource,
   signal: AbortSignal,
+  registrationFor: RegistrationForRun,
 ) {
   const local = source.resetOwner;
   const publisher = source.publication;
@@ -278,16 +288,21 @@ export async function reconcileReset(
   const read = () => local.readOutcome(operationId, resetDigest, signal);
   let outcome = await read();
   if (outcome === "unapplied") {
+    const prior = registrationFor(intent.predecessor);
+    requireCurrent(prior);
     requireCurrent(
       equal(await publisher.read(trust.binding.clawId, signal), trust.delivery?.accepted),
     );
     signal.throwIfAborted();
+    requireCurrent(prior());
     await local.publishIfApproved(structuredClone({ ...reset, evidence }), signal);
     outcome = await read();
   }
+  const registered = registrationFor(trust.binding);
   requireCurrent(
-    equal(outcome, { operationId, resetDigest, head: target }) &&
+    registered &&
+      equal(outcome, { operationId, resetDigest, head: target }) &&
       equal(await publisher.read(trust.binding.clawId, signal), target),
   );
-  return target;
+  return { accepted: target, registered };
 }

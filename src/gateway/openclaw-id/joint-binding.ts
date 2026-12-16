@@ -10,6 +10,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
 import type { ClientTrust, ClientRecoveryTrustSource } from "./client-recovery-operations.js";
+import type { RegistrationForRun } from "./exclusive-registration.js";
 
 type Setup = Pick<Extract<BindingRequest, { kind: "setup" }>, "kind" | "initial">;
 type Upgrade = Pick<
@@ -26,7 +27,7 @@ export type BindingApproval = {
 };
 export type LocalBindingOwner = {
   inputs(): Inputs | null;
-  hasLocalKeyCustodyAndContinuity(approval: BindingApproval): boolean;
+  hasSigningKeyCustody(approval: BindingApproval): boolean;
   approves(approval: BindingApproval): boolean;
 };
 
@@ -63,6 +64,7 @@ export function matchesInventory(
 export async function prepareJointBinding(
   current: StoredClaw | undefined,
   source: ClientRecoveryTrustSource | undefined,
+  registrationFor: RegistrationForRun,
 ) {
   const local = source?.binding;
   const input = structuredClone(local?.inputs());
@@ -75,6 +77,10 @@ export async function prepareJointBinding(
     current?.binding ||
     trust?.pendingReset
   ) {
+    return null;
+  }
+  const registered = trust ? registrationFor(trust.binding) : null;
+  if (trust && !registered) {
     return null;
   }
   const { inventory, ownerKey, gatewayKey, audience } = input;
@@ -144,8 +150,8 @@ export async function prepareJointBinding(
     Date.now() < approval.expiresAtMs &&
     source.binding === local &&
     isDeepStrictEqual(local.inputs(), input) &&
-    (!trust || matchesInventory(trust, inventory, source)) &&
-    local.hasLocalKeyCustodyAndContinuity(structuredClone(approval)) === true;
+    (!trust || (registered?.() === true && matchesInventory(trust, inventory, source))) &&
+    local.hasSigningKeyCustody(structuredClone(approval)) === true;
   if (!valid()) {
     return null;
   }
