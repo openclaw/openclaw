@@ -1109,7 +1109,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
       text: "Legacy final answer.",
     });
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith(fallbackNotice);
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
   });
 

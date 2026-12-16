@@ -70,7 +70,12 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     {
       name: "delivers marked /compact reply in room event when CommandSource is undefined (#87107)",
       text: "⚙️ Compacted (76k → 934 tokens)",
-      command: { CommandAuthorized: true, CommandBody: "/compact" },
+      command: {
+        Body: "/compact",
+        CommandSource: undefined,
+        CommandAuthorized: true,
+        CommandBody: "/compact",
+      },
       queuedFinal: true,
     },
   ] as const)("$name", async ({ text, command, queuedFinal }) => {
