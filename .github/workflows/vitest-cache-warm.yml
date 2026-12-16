@@ -116,6 +116,7 @@ jobs:
           key: ${{ steps.setup-node-env.outputs.dependency-cache-key }}
 
       - name: Save pnpm store cache
+        id: publisher-store-cache
         if: ${{ steps.setup-node-env.outputs.cache-mode == 'read-write' && steps.setup-node-env.outputs.pnpm-store-cache-key != '' && steps.setup-node-env.outputs.pnpm-store-cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -127,7 +128,7 @@ jobs:
       # dependency job already paid for an install. Store-only hits stay cheap.
       - name: Check Blacksmith worker budget
         id: blacksmith-worker-budget-ready
-        if: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && runner.environment == 'self-hosted' && steps.publisher-dependencies.outcome == 'success' && steps.setup-node-env.outputs.cache-mode == 'read-write' }}
+        if: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && runner.environment == 'self-hosted' && steps.publisher-dependencies.outcome == 'success' && steps.publisher-store-cache.outcome == 'success' && steps.setup-node-env.outputs.cache-mode == 'read-write' }}
         timeout-minutes: 1
         continue-on-error: true
         env:

@@ -3483,7 +3483,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         caller.mode === "read-write" ||
         (typeof caller.mode === "string" && caller.mode.includes("'read-write'")),
     );
-    expect(writeAuthorizedCallers).toHaveLength(5);
+    expect(writeAuthorizedCallers).toHaveLength(6);
     expect(writeAuthorizedCallers.map(({ file, mode, step }) => [file, mode, step.name])).toEqual(
       expect.arrayContaining([
         [
@@ -3493,6 +3493,11 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         ],
         [".github/workflows/openclaw-npm-preflight.yml", "read-write", "Setup Node environment"],
         [".github/workflows/vitest-cache-warm.yml", "read-write", "Setup Node environment"],
+        [
+          ".github/workflows/vitest-cache-warm.yml",
+          "read-write",
+          "Setup Blacksmith worker cache publication",
+        ],
         [
           ".github/workflows/vitest-cache-warm.yml",
           "read-write",
@@ -4110,6 +4115,7 @@ server.listen(0, "127.0.0.1", () => {
     const budget = requiredWorkflowStep(steps, "Check Blacksmith worker budget");
     const clock = requiredWorkflowStep(steps, "Record Blacksmith worker budget");
     expect(install.id).toBe("publisher-dependencies");
+    expect(requiredWorkflowStep(steps, "Save pnpm store cache").id).toBe("publisher-store-cache");
     expect(steps.indexOf(setup)).toBeGreaterThan(
       steps.indexOf(requiredWorkflowStep(steps, "Save pnpm store cache")),
     );
@@ -4149,6 +4155,7 @@ server.listen(0, "127.0.0.1", () => {
         steps: {
           "setup-node-env": { outputs: { "cache-mode": mode } },
           "publisher-dependencies": { outputs: {}, outcome },
+          "publisher-store-cache": { outputs: {}, outcome: "success" as const },
         },
       };
       expect(evaluateWorkflowCondition(expectDefined(budget.if, "worker admission"), context)).toBe(
@@ -4157,6 +4164,17 @@ server.listen(0, "127.0.0.1", () => {
       expect(evaluateWorkflowCondition(expectDefined(clock.if, "worker clock"), context)).toBe(
         platform === "linux" && backend === "boat" && environment === "self-hosted",
       );
+      for (const storeOutcome of ["failure", "skipped", "cancelled"] as const) {
+        expect(
+          evaluateWorkflowCondition(expectDefined(budget.if, "worker admission"), {
+            ...context,
+            steps: {
+              ...context.steps,
+              "publisher-store-cache": { outputs: {}, outcome: storeOutcome },
+            },
+          }),
+        ).toBe(false);
+      }
       for (const override of [{ repository: "example/fork" }, { ref: "refs/heads/feature" }]) {
         expect(evaluateWorkflowCondition(job.if, { ...context, ...override })).toBe(false);
       }
