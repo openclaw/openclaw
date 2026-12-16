@@ -92,6 +92,7 @@ it.for([
   "dispatched",
   "code-mode",
   "published",
+  "cron-published",
   "participant-published",
   "published-behind-full-queue",
   "publication-failed",
@@ -104,9 +105,11 @@ it.for([
 ] as const)(
   "hands PR preparation to its registered owner after cleanup: %s",
   async (outcome, { signal }) => {
+    const cron = outcome === "cron-published";
     const participantPublication = outcome === "participant-published";
     const settlesSiblings = outcome === "prepared" || outcome === "dispatched";
     const localPublication =
+      cron ||
       participantPublication ||
       outcome === "published" ||
       outcome === "published-behind-full-queue" ||
@@ -122,7 +125,7 @@ it.for([
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true, env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        const sessionKey = "agent:main:pr-handoff";
+        const sessionKey = cron ? "agent:main:cron:publish:run:fixture" : "agent:main:pr-handoff";
         const sessionId = "pr-handoff";
         const runId = "pr-handoff-run";
         const scope = { agentId: "main", sessionKey };
@@ -195,7 +198,9 @@ it.for([
           }),
         });
         operation.setPhase("running");
-        operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+        if (!cron) {
+          operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+        }
         const runAbort = new AbortController();
         const cleanup = createDeferredCore();
         const resumed = createDeferredCore<string>();
@@ -239,7 +244,9 @@ it.for([
             expect(selected.operatorAuthority).toMatchObject({ profileId, scopes });
             selected.assertCurrent();
           }
-          expect(getSessionControllerEntryForOperation(operation).successorBarrier).toBeDefined();
+          if (!cron) {
+            expect(getSessionControllerEntryForOperation(operation).successorBarrier).toBeDefined();
+          }
           order.push("prepare");
           if (outcome === "failed" || outcome === "publication-refused") {
             respond(false, undefined, { code: "UNAVAILABLE", message: "Saved source preserved" });
@@ -267,7 +274,7 @@ it.for([
           }
         });
         const publish = vi.fn<GatewayRequestHandler>(async (options) => {
-          if (localPublication) {
+          if (localPublication && !cron) {
             await endpoint(options);
             return;
           }
@@ -278,6 +285,9 @@ it.for([
               actor: { kind: "operator", profileId },
               scopes,
             });
+            if (cron) {
+              return await endpoint(options);
+            }
             expect(options.params).toMatchObject({ sessionKey, idempotencyKey: "resumed-publish" });
             options.respond(true, { status: "requested", requestId: "synthetic-publication" });
           } finally {
@@ -546,6 +556,26 @@ it.for([
             );
           } else {
             result = await wrapped.execute("prepare", input);
+          }
+          if (cron) {
+            expect(result.details).toMatchObject({
+              status: "published",
+              requestId: "local-publication",
+            });
+            expect(order).toEqual(["prepare"]);
+            const deadline = new AbortController();
+            publish.mockImplementationOnce(async () => {
+              deadline.abort(new Error("cron deadline"));
+            });
+            await expect(
+              createGitHubPublishTool({ sessionId, runId }).execute(
+                "timeout",
+                input,
+                deadline.signal,
+              ),
+            ).rejects.toThrow("cron deadline");
+            expect(publish.mock.calls[1]?.[0].signal?.aborted).toBe(true);
+            return;
           }
           const handoffReceipt = {
             status: "started",
