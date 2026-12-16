@@ -29,6 +29,7 @@ import {
 export async function resolveMSTeamsThreadContext(params: {
   route: ResolvedAgentRoute;
   threadRootId?: string;
+  localHistory?: readonly { messageId?: string }[];
   resolveTeamAadGroupId: (deadline: MSTeamsRequestDeadline) => Promise<string | undefined>;
   context: MSTeamsTurnContext;
   tokenProvider: MSTeamsMessageHandlerDeps["tokenProvider"];
@@ -134,7 +135,10 @@ export async function resolveMSTeamsThreadContext(params: {
         });
       const parentContextEvent = formatParentContextEvent(parentMsg);
       const { items: threadMessages } = filterSupplementalContextItems({
-        items: parentMsg ? [parentMsg, ...replies] : replies,
+        items: (parentMsg ? [parentMsg, ...replies] : replies).filter(
+          (message) =>
+            !message.id || !params.localHistory?.some((row) => row.messageId === message.id),
+        ),
         mode: params.contextVisibilityMode,
         kind: "thread",
         isSenderAllowed: isThreadSenderAllowed,
