@@ -2,11 +2,86 @@ import Foundation
 import OpenClawIPC
 import OpenClawKit
 import Testing
+import UserNotifications
 @testable import OpenClaw
 
 @Suite(.testWaitLimit)
 @MainActor
 struct MacNodePermissionTests {
+    private func notify(
+        _ paramsJSON: String,
+        authorization: UNAuthorizationStatus = .authorized,
+        add: @escaping @MainActor (UNNotificationRequest) async throws -> Void,
+        overlay: @escaping @MainActor @Sendable (String, String) -> Void = { _, _ in
+            Issue.record("System delivery must not present an overlay")
+        }) async -> BridgeInvokeResponse
+    {
+        let services = MacNodeRuntimeTests.MainActorServicesProbe()
+        let center = NotificationManager.Center(
+            authorizationStatus: { authorization },
+            requestAuthorization: {
+                Issue.record("A node notification must not prompt for permission")
+                return false
+            },
+            add: add)
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            makeNotificationManager: { NotificationManager(makeCenter: { center }) },
+            presentNotificationOverlay: overlay)
+        return await runtime.handleInvoke(BridgeInvokeRequest(
+            id: "notify", command: "system.notify", paramsJSON: paramsJSON))
+    }
+
+    @Test(arguments: [OpenClawNotificationDelivery.system, .auto])
+    func `notification delivery handles a failed system enqueue`(delivery: OpenClawNotificationDelivery) async {
+        var overlays: [String] = []
+        let response = await notify(
+            #"{"title":"Synthetic","body":"Delivery failure","delivery":"\#(delivery.rawValue)"}"#,
+            add: { _ in
+                throw NSError(domain: "Fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "Center detail"])
+            },
+            overlay: { title, body in overlays.append("\(title): \(body)") })
+
+        if delivery == .system {
+            #expect(response.error?.code == .unavailable)
+            #expect(response.error?.message.contains("Center detail") == false)
+            #expect(overlays.isEmpty)
+        } else {
+            #expect(response.payloadJSON == #"{"delivery":"overlay"}"#)
+            #expect(overlays == ["Synthetic: Delivery failure"])
+        }
+    }
+
+    @Test
+    func `unentitled time-sensitive notification reports active priority`() async throws {
+        var enqueued: [UNNotificationInterruptionLevel] = []
+        let response = await notify(
+            #"{"title":"Synthetic","body":"Priority","priority":"timeSensitive"}"#,
+            add: { enqueued.append($0.content.interruptionLevel) })
+
+        #expect(enqueued == [.active])
+        let payload = try JSONDecoder().decode([String: String].self, from: Data(#require(response.payloadJSON).utf8))
+        #expect(payload == ["delivery": "system", "priority": "active"])
+    }
+
+    @Test(arguments: [
+        (UNAuthorizationStatus.denied, OpenClawPermissionState.denied),
+        (.notDetermined, .notDetermined),
+    ])
+    func `notification permission changes before enqueue preserve the reported state`(
+        authorization: UNAuthorizationStatus,
+        expectedState: OpenClawPermissionState) async
+    {
+        let response = await notify(
+            #"{"title":"Synthetic","body":"Late permission change","delivery":"system"}"#,
+            authorization: authorization,
+            add: { _ in Issue.record("A notification without permission must not be enqueued") })
+
+        #expect(response.error?.code == .permissionMissing)
+        #expect(response.error?.details == .init(capabilities: ["notifications"], state: expectedState))
+    }
+
     @Test(arguments: [
         OpenClawPermissionState.notDetermined, .denied, .restartRequired, .staleGrant, .disabledInOpenClaw,
     ])

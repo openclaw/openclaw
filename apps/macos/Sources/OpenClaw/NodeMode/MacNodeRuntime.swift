@@ -13,6 +13,8 @@ actor MacNodeRuntime {
     private let cameraPTZ: any CameraPTZServicing
     private let nodeHostWorker: (any MacNodeHostWorking)?
     private let makeMainActorServices: @Sendable () async -> any MacNodeRuntimeMainActorServices
+    private let makeNotificationManager: @MainActor @Sendable () -> NotificationManager
+    private let presentNotificationOverlay: @MainActor @Sendable (String, String) -> Void
     private let desktopAvailability: MacDesktopAvailabilityCoordinator?
     // Injectable so tests pin the gate instead of racing on process-global UserDefaults.
     private let computerControlEnabled: @Sendable () -> Bool
@@ -39,6 +41,10 @@ actor MacNodeRuntime {
         makeMainActorServices: @escaping @Sendable () async -> any MacNodeRuntimeMainActorServices = {
             await MainActor.run { LiveMacNodeRuntimeMainActorServices() }
         },
+        makeNotificationManager: @escaping @MainActor @Sendable () -> NotificationManager = { NotificationManager() },
+        presentNotificationOverlay: @escaping @MainActor @Sendable (String, String) -> Void = { title, body in
+            NotifyOverlayController.shared.present(title: title, body: body)
+        },
         computerControlEnabled: @escaping @Sendable () -> Bool = {
             isComputerControlEnabled()
         },
@@ -59,6 +65,8 @@ actor MacNodeRuntime {
         self.nodeHostWorker = nodeHostWorker
         self.cameraPTZ = cameraPTZ
         self.makeMainActorServices = makeMainActorServices
+        self.makeNotificationManager = makeNotificationManager
+        self.presentNotificationOverlay = presentNotificationOverlay
         self.desktopAvailability = desktopAvailability
         self.computerControlEnabled = computerControlEnabled
         self.computerControlProvider = computerControlProvider
@@ -812,31 +820,57 @@ extension MacNodeRuntime {
         }
 
         let delivery = params.delivery ?? .system
-        let manager = NotificationManager()
 
         if delivery != .overlay {
             let services = await self.mainActorServices()
             let missing = await services.missingPermissions([.notifications], disabled: [])
             if let missing, delivery == .system { throw missing }
-            if missing == nil, await manager.send(
-                title: title,
-                body: body,
-                sound: params.sound,
-                priority: params.priority,
-                requestPermission: false)
-            {
-                return BridgeInvokeResponse(id: req.id, ok: true)
+            let result: Result<OpenClawNotificationPriority, NotificationManager.SendFailure>? = if missing == nil {
+                await self.makeNotificationManager().send(
+                    title: title,
+                    body: body,
+                    sound: params.sound,
+                    priority: params.priority,
+                    requestPermission: false)
+            } else {
+                nil
+            }
+            if case let .success(priority)? = result {
+                return try BridgeInvokeResponse(
+                    id: req.id,
+                    ok: true,
+                    payloadJSON: Self.encodePayload(NotifyResult(delivery: .system, priority: priority)))
             }
             try Task.checkCancellation()
-            if delivery == .system {
-                throw PermissionManager.missingPermission([(.notifications, .denied)])!
+            if delivery == .system, case let .failure(failure)? = result {
+                let state: OpenClawPermissionState
+                switch failure {
+                case let .permissionMissing(permissionState):
+                    state = permissionState
+                case .unavailable:
+                    return Self.errorResponse(
+                        req,
+                        code: .unavailable,
+                        message: "Notification delivery failed. Try again or use overlay delivery.")
+                case .skipped:
+                    state = .denied
+                }
+                throw PermissionManager.missingPermission([(.notifications, state)])!
             }
         }
         try await MainActor.run {
             try Task.checkCancellation()
-            NotifyOverlayController.shared.present(title: title, body: body)
+            self.presentNotificationOverlay(title, body)
         }
-        return BridgeInvokeResponse(id: req.id, ok: true)
+        return try BridgeInvokeResponse(
+            id: req.id,
+            ok: true,
+            payloadJSON: Self.encodePayload(NotifyResult(delivery: .overlay, priority: nil)))
+    }
+
+    private struct NotifyResult: Encodable {
+        let delivery: OpenClawNotificationDelivery
+        let priority: OpenClawNotificationPriority?
     }
 }
 

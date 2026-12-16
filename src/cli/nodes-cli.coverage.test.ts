@@ -314,6 +314,24 @@ describe("nodes-cli coverage", () => {
     expect(invoke.params?.params).toMatchObject({ priority: "timeSensitive", delivery: "system" });
   });
 
+  it.each([
+    [
+      "--priority timeSensitive",
+      { delivery: "system", priority: "active" },
+      "notify ok (sent at active priority; timeSensitive is not available on this node)",
+    ],
+    ["--delivery auto", { delivery: "overlay" }, "notify ok (shown as an in-app overlay)"],
+    ["--priority timeSensitive", { delivery: "system", priority: "timeSensitive" }, "notify ok"],
+  ])("reports how the node delivered %s when it returns %j", async (flags, payload, message) => {
+    callGateway.mockImplementation(async (request) =>
+      request.method === "node.invoke" ? { payload } : gatewayResponse(request),
+    );
+
+    await parseNodes(`nodes notify --node mac-1 --title Ping ${flags}`);
+
+    expect(runtimeLogs).toEqual([message]);
+  });
+
   it("keeps the gateway transport alive beyond a shorter explicit gateway timeout", async () => {
     const invoke = await runNodesCommand(
       "nodes invoke --node mac-1 --command canvas.eval --invoke-timeout 15000 --timeout 5000",
