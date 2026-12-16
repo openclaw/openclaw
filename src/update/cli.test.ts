@@ -403,7 +403,6 @@ it.each(["restart window", "--timeout", "reconnect", "last poll"] as const)(
     });
     const failure = "new build failed to start";
     const reason = `${failure}; ${end === "reconnect" ? "v2026.11.9 is still running" : "the previous release was restored"}`;
-    // An older launcher can leave no reason. The restore can outlast the restart window.
     const outcome = {
       status: "rolled-back",
       ...(local ? {} : { reason: failure }),
@@ -425,7 +424,6 @@ it.each(["restart window", "--timeout", "reconnect", "last poll"] as const)(
       throw new GatewayClientRequestError({ code: "UNAVAILABLE", retryable: true, message: "" });
     };
     if (local) {
-      // The restart request is accepted, but the CLI never reaches a Gateway again.
       install.kind = "package";
       Object.assign(localRun, running().run);
       runsGet.push(unavailable);
@@ -457,7 +455,6 @@ it.each(["restart window", "--timeout", "reconnect", "last poll"] as const)(
         }),
       );
     }
-    // The spare poll proves that flapping does not extend the restart window.
     expect(runsGet).toHaveLength(end === "restart window" ? 1 : 0);
   },
 );

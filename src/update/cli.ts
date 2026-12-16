@@ -705,9 +705,9 @@ async function followRun(
           throw error;
         }
         const lock = await readUpdateLock().catch(() => null);
+        // A dead preparer with no active trial exited before any restart; failed reads keep polling.
         const phase = await readTrialPhase();
         if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
-          // A dead preparer with no active trial exited before any restart; failed reads keep polling.
           throw new Error(
             `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
             { cause: error },
