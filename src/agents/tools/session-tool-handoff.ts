@@ -92,11 +92,15 @@ export async function handoffSessionTool(
   }
   const caller = getGatewayToolCallerIdentity();
   const operation = params.operation;
+  const ownsSession = params.sessionId && operation?.hasOwnedSessionId(params.sessionId);
   if (isCronRunSessionKey(caller?.sessionKey)) {
-    if (params.run && params.cronInlineTimeoutMs && caller && params.sessionId) {
-      if (operation && !operation.hasOwnedSessionId(params.sessionId)) {
-        throw new ToolInputError("The requesting session changed before handoff.");
-      }
+    if (
+      params.run &&
+      params.cronInlineTimeoutMs &&
+      caller &&
+      params.sessionId &&
+      (!operation || ownsSession)
+    ) {
       const signal = AbortSignal.any([
         AbortSignal.timeout(params.cronInlineTimeoutMs),
         ...(params.signal ? [params.signal] : []),
@@ -123,7 +127,8 @@ export async function handoffSessionTool(
     !caller ||
     !params.onYield ||
     !params.sessionId ||
-    !operation?.hasOwnedSessionId(params.sessionId) ||
+    !operation ||
+    !ownsSession ||
     !isCurrentSessionControllerOperation(operation) ||
     operation.result
   ) {
