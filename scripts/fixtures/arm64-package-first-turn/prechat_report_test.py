@@ -54,7 +54,8 @@ class ReportTests(unittest.TestCase):
 
     def test_recursive_physical_sum_and_private_fields_absent(self):
         value = report.sanitize_report(node(children=[node(1, [node(2)])]), 42)
-        self.assertEqual(value['physicalHeapBytes'], 303)
+        self.assertEqual(value['observedCommittedBytes'], 303)
+        self.assertEqual(value['coverage'], 'full')
         self.assertEqual([r[:2] for r in value['rows']], [[0, -1], [1, 0], [2, 1]])
         self.assertNotIn('never-export', json.dumps(value))
         self.assertTrue(all(type(v) is int for row in value['rows'] for v in row))
@@ -115,7 +116,8 @@ class ReportTests(unittest.TestCase):
                 report.private_json(path, 1024, os.getuid())
 
     def capture(self):
-        c = report.Capture(Path('/unused'), Path('/unused'), [10, 42, 5], [11, 43, 6], 0)
+        c = report.Capture(Path('/unused'), Path('/unused'), [10, 42, 5], [11, 43, 6], 0,
+                           network_none=True)
         c.bound = lambda: None
         return c
 
@@ -158,10 +160,122 @@ class ReportTests(unittest.TestCase):
                         patch.object(report.os, 'pidfd_open', create=True, return_value=99), \
                         patch.object(report.signal, 'pidfd_send_signal', create=True) as send, \
                         patch.object(report, 'pss', return_value={}):
-                    with self.assertRaisesRegex(ValueError, 'preexisting-report'):
+                    with self.assertRaisesRegex(ValueError, 'STALE_PATH'):
                         c.begin(checkpoint, groups())
                     send.assert_not_called()
                 path.unlink()
+
+    def test_failure_receipt_uses_only_fixed_enums(self):
+        for error, reason in [
+                (report.CaptureError(report.Reason.ENVIRONMENT), report.Reason.ENVIRONMENT),
+                (TimeoutError('never-export'), report.Reason.TIMEOUT),
+                (OSError('never-export'), report.Reason.OS_ERROR),
+                (ValueError('never-export'), report.Reason.UNKNOWN)]:
+            c = self.capture()
+            c.stage = report.Stage.SANITIZE
+            c.record_failure(error)
+            self.assertEqual(c.result['failure'], {'stage': 9, 'reason': int(reason)})
+            self.assertNotIn('never-export', json.dumps(c.result))
+
+    def test_precise_recursive_privacy_and_shape_reasons(self):
+        for field, reason in [('environmentVariables', report.Reason.ENVIRONMENT),
+                              ('networkInterfaces', report.Reason.NETWORK)]:
+            child = node(1)
+            target = child if field == 'environmentVariables' else child['header']
+            target[field] = {'never-export': 'never-export'}
+            with self.assertRaises(report.CaptureError) as caught:
+                report.sanitize_report(node(children=[child]), 42)
+            self.assertEqual(caught.exception.reason, reason)
+            self.assertNotIn('never-export', str(caught.exception))
+        for value in [{}, {'header': []}, node(children=[None])]:
+            with self.assertRaises(report.CaptureError) as caught:
+                report.sanitize_report(value, 42)
+            self.assertEqual(caught.exception.reason, report.Reason.SHAPE)
+
+    def test_precise_file_reasons_and_no_raw_echo(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as root:
+            path = Path(root) / 'gateway.json'
+            path.write_text('{"never-export": 1}')
+            path.chmod(0o644)
+            with self.assertRaises(report.CaptureError) as caught:
+                report.private_json(path, 1024, os.getuid())
+            self.assertEqual(caught.exception.reason, report.Reason.FILE_MODE)
+            path.chmod(0o600)
+            with self.assertRaises(report.CaptureError) as caught:
+                report.private_json(path, 1, os.getuid())
+            self.assertEqual(caught.exception.reason, report.Reason.FILE_SIZE)
+            with self.assertRaises(report.CaptureError) as caught:
+                report.private_json(path, 1024, os.getuid() + 1)
+            self.assertEqual(caught.exception.reason, report.Reason.FILE_OWNER)
+
+    def test_poll_failure_is_bound_to_current_stage(self):
+        c = self.capture()
+        c.result['status'] = 'waiting'
+        c.started = report.time.monotonic()
+        main = node()
+        main['environmentVariables'] = {'never-export': 'never-export'}
+        with patch.object(report, 'private_json', return_value=main):
+            try:
+                c.poll(groups())
+            except report.CaptureError as error:
+                c.record_failure(error)
+            else:
+                self.fail('privacy mismatch passed')
+        self.assertEqual(c.result['failure'], {'stage': 9, 'reason': 6})
+        self.assertNotIn('report', c.result)
+        self.assertNotIn('never-export', json.dumps(c.result))
+
+    def test_partial_omits_private_worker_but_keeps_clean_descendants_and_siblings(self):
+        child = node(1, [node(2)])
+        child['environmentVariables'] = {'never-export': 'never-export'}
+        child['header']['networkInterfaces'] = [{'never-export': 'never-export'}]
+        value = report.sanitize_report(node(children=[child, node(3)]), 42,
+                                       allow_worker_omissions=True)
+        self.assertEqual([row[0] for row in value['rows']], [0, 2, 3])
+        self.assertEqual(value['rows'][1][1], 1)
+        self.assertEqual(value['observedCommittedBytes'], 305)
+        self.assertEqual(value['coverage'], 'partial')
+        self.assertEqual(value['omittedIsolates'], 1)
+        self.assertEqual(value['reportedIsolateCount'], 4)
+        self.assertEqual(value['omissionReasons'], [[6, 1], [7, 1]])
+        self.assertNotIn('never-export', json.dumps(value))
+        for field in ('environmentVariables', 'networkInterfaces'):
+            self.assertNotIn(field, json.dumps(value))
+
+    def test_partial_still_rejects_main_and_invalid_omitted_worker(self):
+        for field in ('environmentVariables', 'networkInterfaces'):
+            main = node()
+            target = main if field == 'environmentVariables' else main['header']
+            target[field] = {}
+            with self.assertRaises(report.CaptureError):
+                report.sanitize_report(main, 42, allow_worker_omissions=True)
+        child = node(1)
+        child['environmentVariables'] = {}
+        for key, bad in [('processId', 99), ('nodejsVersion', 'v24.0.0'), ('threadId', 0)]:
+            broken = copy.deepcopy(child)
+            broken['header'][key] = bad
+            with self.assertRaises(report.CaptureError):
+                report.sanitize_report(node(children=[broken]), 42, allow_worker_omissions=True)
+        child['javascriptHeap']['totalCommittedMemory'] = -1
+        with self.assertRaises(report.CaptureError):
+            report.sanitize_report(node(children=[child]), 42, allow_worker_omissions=True)
+
+    def test_omitted_workers_still_count_towards_bound(self):
+        children = [node(i) for i in range(1, 130)]
+        for child in children:
+            child['environmentVariables'] = {}
+        with self.assertRaises(report.CaptureError) as caught:
+            report.sanitize_report(node(children=children), 42, allow_worker_omissions=True)
+        self.assertEqual(caught.exception.reason, report.Reason.SHAPE)
+
+    def test_capture_requires_inspected_network_isolation_before_signal(self):
+        c = self.capture()
+        c.network_none = False
+        with patch.object(report.os, 'pidfd_open', create=True) as opened:
+            with self.assertRaises(report.CaptureError) as caught:
+                c.begin({}, groups())
+            self.assertEqual(caught.exception.reason, report.Reason.NETWORK_ISOLATION)
+            opened.assert_not_called()
 
     def test_missing_oom_counter_is_not_zero(self):
         values = groups()

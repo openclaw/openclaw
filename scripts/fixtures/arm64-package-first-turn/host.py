@@ -7,7 +7,7 @@ CPU=int(sys.argv[4])
 assert ARM=='default-ui'
 DIAGNOSTIC=sys.argv[5:]==['--prechat-report']
 assert len(sys.argv)==(6 if DIAGNOSTIC else 5)
-from prechat_report import Capture, identity, private_json, zero_oom
+from prechat_report import Capture, CaptureError, Reason, Stage, identity, private_json, zero_oom
 import pathlib,subprocess,json,os,time,hashlib,stat,signal
 R=pathlib.Path(ROOT);O=json.loads((R/'owner.json').read_text());assert O['owner']==OWNER
 assert os.geteuid()==0 and os.sched_getaffinity(0)=={CPU}
@@ -135,7 +135,7 @@ try:
    (SVC/'cgroup.procs').write_text(str(launch));assert launch in ids(SVC)
    assert os.sched_getaffinity(launch)=={CPU}
    admission={'outer':{'memoryMax':num(CG/'memory.max'),'swapMax':num(CG/'memory.swap.max'),'cpuMax':(CG/'cpu.max').read_text().strip()},'service':{'memoryMax':num(SVC/'memory.max'),'swapMax':num(SVC/'memory.swap.max'),'cpuMax':(SVC/'cpu.max').read_text().strip()},'isolation':{'networkMode':c['HostConfig']['NetworkMode'],'capDrop':c['HostConfig']['CapDrop'],'readOnly':c['HostConfig']['ReadonlyRootfs']},'kernel':{'namespace':c['HostConfig']['CgroupnsMode'],'samplerAffinity':sorted(os.sched_getaffinity(0)),'serviceCpuset':(SVC/'cpuset.cpus.effective').read_text().strip() if (SVC/'cpuset.cpus.effective').exists() else None,'serviceOomGroup':num(SVC/'memory.oom.group')},'nodeHeapFlags':['--max-old-space-size=256','--max-semi-space-size=4'],'observerPreloads':0,'compiledPhaseProbes':False,'launcherNamespacePid':ns,'launcherHostBirth':int(pathlib.Path('/proc',str(launch),'stat').read_text().rsplit(')',1)[1].split()[19])}
-   if DIAGNOSTIC:capture=Capture(private,SVC,identity(launch),identity(pid),CPU)
+   if DIAGNOSTIC:capture=Capture(private,SVC,identity(launch),identity(pid),CPU,network_none=c['HostConfig']['NetworkMode']=='none')
    (OUT/'admission.json').write_text(json.dumps(admission));(OUT/'release').write_text('1');released=True
   try:
    controllerState=json.loads((OUT/'state.json').read_text());stage=controllerState['stage'];ack=controllerState.get('ackMonoUs')
@@ -160,18 +160,23 @@ try:
    harnessStop={'reason':reason,'monoMs':observed['monoMs'],'observedStage':stage};runFailure=reason;break
   if DIAGNOSTIC and capture and (OUT/'prechat-ready.json').exists():
    if capture.result['status']=='pending':
+    capture.stage=Stage.CHECKPOINT
     checkpoint=private_json(OUT/'prechat-ready.json',1024,1000)
     capture.begin(checkpoint,{'outer':grp(CG),'service':grp(SVC)})
    if capture.result['status']=='waiting' and capture.poll({'outer':grp(CG),'service':grp(SVC)}):
+    capture.stage=Stage.FINAL_GUARDS
     capture.result['afterGroups']={'outer':grp(CG),'service':grp(SVC)}
-    assert zero_oom(capture.result['afterGroups'])
+    if not zero_oom(capture.result['afterGroups']):raise CaptureError(Reason.OOM)
+    capture.stage=Stage.RELEASE
     done=OUT/'prechat-done.json'
     (OUT/'prechat-done.tmp').write_text(json.dumps({'schema':1,'gateway':capture.gateway[1:]}))
     (OUT/'prechat-done.tmp').replace(done)
   if (OUT/'result.json').exists():break
   time.sleep(.25)
  else:runFailure='fixture-timeout'
-except Exception as e:runFailure=type(e).__name__
+except Exception as e:
+ runFailure=type(e).__name__
+ if DIAGNOSTIC and capture:capture.record_failure(e)
 final=None
 try:final={'outer':grp(CG),'service':grp(SVC),'controller':grp(CTL)}
 except OSError:pass

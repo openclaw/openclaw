@@ -1,5 +1,6 @@
 """External, single-shot diagnostic capture. No product imports or raw output."""
 import json
+from enum import IntEnum
 import os
 from pathlib import Path
 import select
@@ -29,6 +30,64 @@ ROLES = {'Worker thread subreport [' + name + ']': i + 1
          for i, name in enumerate(ROLE_NAMES) if name != 'main'}
 
 
+class Stage(IntEnum):
+    PENDING = 0
+    CHECKPOINT = 1
+    BEFORE_BINDING = 2
+    PIDFD = 3
+    BEFORE_MEMORY = 4
+    STALE_PATH = 5
+    SIGNAL = 6
+    AFTER_GUARDS = 7
+    READ = 8
+    SANITIZE = 9
+    AFTER_BINDING = 10
+    AFTER_MEMORY = 11
+    FINAL_GUARDS = 12
+    RELEASE = 13
+
+
+class Reason(IntEnum):
+    UNKNOWN = 0
+    NUMBER = 1
+    SHAPE = 2
+    PROCESS = 3
+    NODE_VERSION = 4
+    REPORT_VERSION = 5
+    ENVIRONMENT = 6
+    NETWORK = 7
+    THREAD = 8
+    TRIGGER = 9
+    WORKERS = 10
+    FILE_TYPE = 11
+    FILE_LINKS = 12
+    FILE_OWNER = 13
+    FILE_MODE = 14
+    FILE_SIZE = 15
+    PID_REUSED = 16
+    GATEWAY_IDENTITY = 17
+    CGROUP = 18
+    LISTENER = 19
+    COMMAND = 20
+    EXITED = 21
+    DUPLICATE = 22
+    CHECKPOINT = 23
+    STALE_PATH = 24
+    OOM = 25
+    TIMEOUT = 26
+    OS_ERROR = 27
+    HOST_ABORT = 28
+    NETWORK_ISOLATION = 29
+    OUTER_PEAK = 30
+
+
+class CaptureError(ValueError):
+    def __init__(self, reason):
+        self.reason = Reason(reason)
+        # Never include a raw report value or exception message in a receipt.
+        super().__init__(self.reason.name)
+
+
 def terminate_into_cleanup(signum, frame):
     # A repeated TERM must not interrupt the bounded owner cleanup already running.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -37,39 +96,61 @@ def terminate_into_cleanup(signum, frame):
 
 def integer(value, minimum=0):
     if type(value) is not int or not minimum <= value < 2**53:
-        raise ValueError('invalid-number')
+        raise CaptureError(Reason.NUMBER)
     return value
 
 
-def sanitize_report(report, namespace_pid):
-    rows, seen = [], set()
+def sanitize_report(report, namespace_pid, *, allow_worker_omissions=False):
+    rows, seen, omissions = [], set(), {Reason.ENVIRONMENT: 0, Reason.NETWORK: 0}
+    omitted = 0
 
     def visit(node, parent, depth):
-        if depth > 16 or len(rows) >= 128 or type(node) is not dict:
-            raise ValueError('report-shape')
+        nonlocal omitted
+        if depth > 16 or len(seen) >= 128 or type(node) is not dict:
+            raise CaptureError(Reason.SHAPE)
         header = node['header']
-        if (header['processId'] != namespace_pid or header['nodejsVersion'] != 'v24.22.1'
-                or header['reportVersion'] != 5 or 'environmentVariables' in node
-                or 'networkInterfaces' in header):
-            raise ValueError('report-identity-or-privacy')
+        if header['processId'] != namespace_pid:
+            raise CaptureError(Reason.PROCESS)
+        if header['nodejsVersion'] != 'v24.22.1':
+            raise CaptureError(Reason.NODE_VERSION)
+        if header['reportVersion'] != 5:
+            raise CaptureError(Reason.REPORT_VERSION)
         tid = integer(header['threadId'])
         if tid in seen or (parent == -1 and tid != 0) or (parent != -1 and tid == 0):
-            raise ValueError('thread-identity')
+            raise CaptureError(Reason.THREAD)
         if parent == -1 and (header['event'] != 'SIGWINCH' or header['trigger'] != 'Signal'):
-            raise ValueError('report-trigger')
+            raise CaptureError(Reason.TRIGGER)
         seen.add(tid)
         role = 1 if parent == -1 else ROLES.get(header.get('event'), 0)
-        rows.append([tid, parent, role, *[integer(node['javascriptHeap'][k]) for k in HEAP_KEYS]])
+        numbers = [integer(node['javascriptHeap'][k]) for k in HEAP_KEYS]
+        privacy = ([Reason.ENVIRONMENT] if 'environmentVariables' in node else []) + (
+            [Reason.NETWORK] if 'networkInterfaces' in header else [])
+        if privacy:
+            if parent == -1 or not allow_worker_omissions:
+                raise CaptureError(privacy[0])
+            # Empty Worker env does not constrain Node's native uv_os_environ report.
+            # Omit the whole row, without reading any private section's contents.
+            omitted += 1
+            for reason in privacy:
+                omissions[reason] += 1
+        else:
+            rows.append([tid, parent, role, *numbers])
         workers = node['workers']
         if type(workers) is not list:
-            raise ValueError('workers-shape')
+            raise CaptureError(Reason.WORKERS)
         for child in workers:
             visit(child, tid, depth + 1)
 
-    visit(report, -1, 0)
+    try:
+        visit(report, -1, 0)
+    except (KeyError, TypeError, AttributeError):
+        raise CaptureError(Reason.SHAPE) from None
     return {'rows': rows, 'columns': ['threadId', 'parentThreadId', 'roleEnum', *HEAP_KEYS],
-            'physicalHeapBytes': sum(row[3] for row in rows),
-            'unknownRoles': sum(row[2] == 0 for row in rows), 'isolateCount': len(rows)}
+            'observedCommittedBytes': sum(row[3] for row in rows),
+            'unknownRoles': sum(row[2] == 0 for row in rows), 'isolateCount': len(rows),
+            'reportedIsolateCount': len(seen), 'omittedIsolates': omitted,
+            'coverage': 'partial' if omitted else 'full',
+            'omissionReasons': [[int(reason), count] for reason, count in omissions.items() if count]}
 
 
 def zero_oom(groups):
@@ -86,7 +167,7 @@ def identity(pid):
     status = dict(line.split(':', 1) for line in root.joinpath('status').read_text().splitlines())
     value = [pid, int(status['NSpid'].split()[-1]), int(before[19])]
     if root.joinpath('stat').read_text().rsplit(')', 1)[1].split()[19] != before[19]:
-        raise ValueError('pid-reused')
+        raise CaptureError(Reason.PID_REUSED)
     return value
 
 
@@ -94,12 +175,17 @@ def private_json(path, limit, uid):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > limit):
-            raise ValueError('private-file')
+        for valid, reason in (
+                (stat.S_ISREG(info.st_mode), Reason.FILE_TYPE),
+                (info.st_nlink == 1, Reason.FILE_LINKS),
+                (info.st_uid == uid, Reason.FILE_OWNER),
+                (stat.S_IMODE(info.st_mode) == 0o600, Reason.FILE_MODE),
+                (info.st_size <= limit, Reason.FILE_SIZE)):
+            if not valid:
+                raise CaptureError(reason)
         raw = os.read(fd, limit + 1)
         if len(raw) > limit:
-            raise ValueError('oversize')
+            raise CaptureError(Reason.FILE_SIZE)
         return json.loads(raw)
     finally:
         os.close(fd)
@@ -135,50 +221,60 @@ def pss(pid):
 
 
 class Capture:
-    def __init__(self, private, service, gateway, controller, cpu):
+    def __init__(self, private, service, gateway, controller, cpu, *, network_none=False):
         self.private, self.service = private, service
         self.gateway, self.controller, self.cpu = gateway, controller, cpu
+        self.network_none = network_none is True
         self.fd = None
         self.started = None
+        self.stage = Stage.PENDING
         self.result = {'schema': 1, 'status': 'pending', 'signalSent': False,
                        'rawExported': False, 'pidfdBound': False}
 
     def bound(self):
         pid = self.gateway[0]
         if identity(pid) != self.gateway or os.sched_getaffinity(pid) != {self.cpu}:
-            raise ValueError('gateway-identity')
+            raise CaptureError(Reason.GATEWAY_IDENTITY)
         expected = '0::/' + str(self.service.relative_to('/sys/fs/cgroup'))
         if (Path('/proc') / str(pid) / 'cgroup').read_text().strip() != expected:
-            raise ValueError('gateway-cgroup')
+            raise CaptureError(Reason.CGROUP)
         if listener_owners(self.service, pid) != {pid}:
-            raise ValueError('listener-identity')
+            raise CaptureError(Reason.LISTENER)
         with (Path('/proc') / str(pid) / 'cmdline').open('rb') as f:
             args = f.read(16384).split(b'\0')
         target = b'/opt/consumer/lib/node_modules/openclaw/openclaw.mjs'
         if target not in args or args[args.index(target) + 1:args.index(target) + 3] != [b'gateway', b'run']:
-            raise ValueError('gateway-command')
+            raise CaptureError(Reason.COMMAND)
         if self.fd is not None and select.select([self.fd], [], [], 0)[0]:
-            raise ValueError('gateway-exited')
+            raise CaptureError(Reason.EXITED)
 
     def begin(self, checkpoint, groups):
+        self.stage = Stage.CHECKPOINT
+        if not self.network_none:
+            raise CaptureError(Reason.NETWORK_ISOLATION)
         if self.started is not None or self.result['status'] != 'pending':
-            raise ValueError('duplicate-capture')
+            raise CaptureError(Reason.DUPLICATE)
         if (set(checkpoint) != {'schema', 'controller', 'gateway', 'monoUs'}
                 or checkpoint['schema'] != 1 or checkpoint['controller'] != self.controller[1:]
                 or checkpoint['gateway'] != self.gateway[1:]
                 or identity(self.controller[0]) != self.controller or not zero_oom(groups)):
-            raise ValueError('checkpoint-identity-or-oom')
+            raise CaptureError(Reason.CHECKPOINT)
         integer(checkpoint['monoUs'], 1)
+        self.stage = Stage.BEFORE_BINDING
         self.bound()
+        self.stage = Stage.PIDFD
         self.fd = os.pidfd_open(self.gateway[0], 0)
         self.bound()
+        self.stage = Stage.BEFORE_MEMORY
         self.result.update({'gateway': self.gateway, 'controller': self.controller,
                             'checkpointMonoUs': checkpoint['monoUs'], 'pidfdBound': True,
                             'before': pss(self.gateway[0]), 'beforeGroups': groups})
         self.started = time.monotonic()
+        self.stage = Stage.STALE_PATH
         # A stale file or dangling symlink must never be attributed to this signal.
         if os.path.lexists(self.private / 'gateway.json'):
-            raise ValueError('preexisting-report')
+            raise CaptureError(Reason.STALE_PATH)
+        self.stage = Stage.SIGNAL
         signal.pidfd_send_signal(self.fd, signal.SIGWINCH)
         self.result.update({'signalSent': True, 'signalMonoUs': time.monotonic_ns() // 1000,
                             'status': 'waiting'})
@@ -186,25 +282,40 @@ class Capture:
     def poll(self, groups):
         if self.result['status'] != 'waiting':
             return self.result['status'] == 'complete'
+        self.stage = Stage.AFTER_GUARDS
         if not zero_oom(groups):
-            raise ValueError('report-oom')
+            raise CaptureError(Reason.OOM)
         self.bound()
         if time.monotonic() - self.started > TIMEOUT_SECONDS:
             raise TimeoutError('report-timeout')
+        self.stage = Stage.READ
         try:
             report = private_json(self.private / 'gateway.json', MAX_BYTES, 1000)
         except (FileNotFoundError, json.JSONDecodeError):
             return False
-        numeric = sanitize_report(report, self.gateway[1])
+        self.stage = Stage.SANITIZE
+        numeric = sanitize_report(report, self.gateway[1], allow_worker_omissions=self.network_none)
+        self.stage = Stage.AFTER_BINDING
         self.bound()
+        self.stage = Stage.AFTER_MEMORY
         self.result.update({'status': 'complete', 'report': numeric,
                             'after': pss(self.gateway[0]), 'afterGroups': groups})
         return True
+
+    def record_failure(self, error):
+        reason = (error.reason if isinstance(error, CaptureError) else
+                  Reason.TIMEOUT if isinstance(error, TimeoutError) else
+                  Reason.OS_ERROR if isinstance(error, OSError) else Reason.UNKNOWN)
+        self.result['failure'] = {'stage': int(self.stage), 'reason': int(reason)}
 
     def finish(self, failure=None):
         if failure:
             self.result['status'] = 'failed'
             self.result['failureClass'] = failure
+            reason = {'oom': Reason.OOM, 'fixture-timeout': Reason.TIMEOUT,
+                      'outer-peak-cap': Reason.OUTER_PEAK}.get(failure, Reason.HOST_ABORT)
+            self.result.setdefault('failure', {'stage': int(self.stage),
+                                              'reason': int(reason)})
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
@@ -231,5 +342,8 @@ def evaluate_prechat(receipt):
               'noChat': control.get('prechatReportComplete') is True and control.get('ack') is False,
               'zeroOom': final is not None and zero_oom(final),
               'host': receipt.get('hostFailure') is None})
-    return {'diagnosticPass': all(checks.values()), 'syntheticPass': False,
+    coverage = capture.get('report', {}).get('coverage')
+    return {'diagnosticPass': all(checks.values()),
+            'reportCoverage': coverage if coverage in ('full', 'partial') else 'unavailable',
+            'syntheticPass': False,
             'issueAcceptance': False, 'checks': checks}

@@ -13,11 +13,18 @@ rechecks that binding, and sends **SIGWINCH once through the pidfd**. SIGUSR2 is
 the product restart signal and is not used. Stdin is closed; there is no TTY.
 The fixed native report flags are applied only to the Gateway launch. The exact
 `NODE_OPTIONS=--report-exclude-env --report-exclude-network` setting propagates
-exclusions to workers that reset `execArgv`; no product module is preloaded.
+exclusions to workers that preserve the environment, even if they reset
+`execArgv`; no product module is preloaded. The packaged state-lease heartbeat
+deliberately uses `env: {}` and loses those flags. Node's native report reads the
+process environment through `uv_os_environ`, so even that worker's report can
+contain nonempty environment and network sections. The product environment is
+not modified to accommodate the collector.
 
-A harmless three-isolate signal probe runs on the exact installed Node 24.22.1
-before Gateway launch, including an `execArgv: []` worker and nested `SHARE_ENV`
-worker. Linux must exercise pidfd signaling. Node's `--report-compact` compacts the
+A harmless five-isolate signal probe runs on the exact installed Node 24.22.1
+before Gateway launch. It includes inherited and empty environments, nested
+`SHARE_ENV`, and a clean descendant of the empty-env worker. It verifies the
+nonempty synthetic sentinel is omitted, the main-row privacy refusal, and the
+private file contract. Linux must exercise pidfd signaling. Node's `--report-compact` compacts the
 outer report, but its native `GetNodeReport` hardcodes pretty formatting for nested
 workers. Both forms remain inside the same 8 MiB read limit and 10-second capture
 deadline. See [Node's report implementation](https://github.com/nodejs/node/blob/v24.22.1/src/node_report.cc).
@@ -25,8 +32,14 @@ deadline. See [Node's report implementation](https://github.com/nodejs/node/blob
 Raw reports are written with umask 077 into a fresh UID-1000-owned 0700 directory
 outside `.artifacts`. They are never logged or uploaded. The recursive projection
 allows only numeric heap fields, numeric Node thread/parent IDs and fixed worker
-role enums (unknown = 0); it rejects environment or network-interface sections at
-every depth. Raw data is unlinked after container quiescence and again by the
+role enums (unknown = 0). The main report must exclude environment and network
+sections. After owner-bound Docker inspection proves `NetworkMode=none`, a worker
+with either section has its **entire measurement row omitted**; the section's
+contents are never inspected or exported by the collector. Clean siblings and
+descendants remain eligible. Every visited isolate still has to pass identity,
+shape, numeric-field and recursion bounds. A clean descendant's `parentThreadId`
+can reference an omitted row; the collector does not invent a different parent.
+Raw data is unlinked after container quiescence and again by the
 outer cleanup owner on failure. Uploads name only the two sanitized result files.
 Ordinary SIGTERM enters that bounded cleanup; SIGKILL or runner loss cannot
 guarantee deletion, but neither adds the private directory to an upload path.
@@ -34,13 +47,33 @@ Missing, malformed, oversized, late or wrongly bound reports fail the diagnostic
 OOM stops the fixture without sending chat.
 
 `javascriptHeap.totalCommittedMemory` is V8's `total_physical_size`, collected for
-the main isolate and every nested worker returned in this process's report. It
+the qualified main isolate and clean nested workers returned in this process's report. It
 does not cover separate Node processes. Node thread IDs are not native OS TIDs.
 The receipt records Gateway `Pss_Anon` (KiB) immediately before the signal and
 after parsing, plus cgroup counters, so report-induced allocation remains visible.
-The sum of isolate physical heaps and process PSS are different accounting views;
-their difference is not an attribution of the remainder to a specific allocator.
+`observedCommittedBytes` is only the included rows' subtotal. `coverage` explicitly
+reports `full` or `partial`, with `omittedIsolates` and numeric `omissionReasons`
+(6 = environment, 7 = network). A worker with both sections increments both reason
+counts but is omitted once. Partial success provides no heap attribution for the
+omitted isolates. Even full coverage only describes the native report's returned
+isolates. The subtotal and process PSS are different accounting views; their
+difference is not an attribution of the remainder to a specific allocator.
 Workers may appear or exit during capture; this is not a simultaneous heap census.
+
+Failures additionally record numeric `failure.stage` and `failure.reason`, defined
+by `Stage` and `Reason` in `prechat_report.py`. These distinguish file custody,
+report shape/privacy, PID/listener binding, timeout and OOM guards without copying
+exception messages or report contents. For example, stage 9/reason 6 means the
+sanitizer rejected an environment section; stage 8/reason 14 means the file mode
+failed before parsing.
+
+[Run 49847715375](https://github.com/openclaw/openclaw/actions/runs/49847715375)
+used the previous strict collector at `beb7e8ad` and returned only `ValueError`.
+Its precise failed guard cannot be recovered from that receipt. Sampled and final
+cgroup OOM counters were zero, but later Docker inspection recorded OOMKilled and
+exit 137. It produced no qualified heap rows. The reproduced empty-worker report
+explains a collector incompatibility; it does not retrospectively prove that
+run's exact failure or OOM cause.
 
 One credential-free synthetic check for [#192547](https://github.com/openclaw/openclaw/issues/192547).
 The branch-only `arm64-package-first-turn` performance mode schedules one standard
