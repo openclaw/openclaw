@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { captureEnv } from "../../test-utils/env.js";
@@ -489,6 +490,9 @@ describe("runDaemonRestart health checks", () => {
     "keeps startup policy through stale listener cleanup ($platform explicit=$explicit $outcome)",
     async ({ platform, explicit, outcome, preserveAutoStart }) => {
       vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      const command = gatewayCommand(18789, { OPENCLAW_STATE_DIR: "/tmp/openclaw-retry-state" });
+      service.readCommand.mockResolvedValue(command);
+      const env = mergeGatewayServiceEnv(process.env, command);
       const replaced = outcome === "replaced";
       const scheduled = outcome === "scheduled";
       // Invalid config forces the installed definition even on a plain restart.
@@ -541,9 +545,10 @@ describe("runDaemonRestart health checks", () => {
           expect.objectContaining({ preserveAutoStart }),
         );
       }
+      expectPartialCall(waitForGatewayHealthyRestart, { env });
       expect(terminateStaleGatewayPids).toHaveBeenCalledWith(
         [1993],
-        expect.objectContaining({ env: process.env, assertCurrent: expect.any(Function) }),
+        expect.objectContaining({ env, assertCurrent: expect.any(Function) }),
       );
       expect(waitForGatewayHealthyRestart).toHaveBeenCalledTimes(scheduled ? 1 : 2);
     },
