@@ -1,4 +1,3 @@
-// Gateway WebSocket coverage for correcting an unreadable schedule before it is saved.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, test } from "vitest";
 import {
@@ -15,6 +14,7 @@ test("explains how to correct an unreadable one-time schedule without changing s
   try {
     const job = {
       name: "one-time schedule",
+      agentId: "main",
       schedule: { kind: "every", everyMs: 60_000 },
       payload: { kind: "systemEvent", text: "synthetic schedule fixture" },
     };

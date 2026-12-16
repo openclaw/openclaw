@@ -24,7 +24,6 @@ vi.mock("openclaw/plugin-sdk/websocket-runtime", async (importOriginal) => ({
     close() {
       if (state.buffered && !this.flushed) {
         this.flushed = true;
-        // ws flushes buffered receiver frames before its final close event.
         this.emit("message", Buffer.from('{"envelope":{"timestamp":2}}'));
       }
       this.emit("close", 1000, Buffer.from("done"));

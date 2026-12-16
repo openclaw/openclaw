@@ -3,6 +3,7 @@ import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metad
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createBedrockAwsSdkConfig } from "./auth-profiles/config-fixtures.test-support.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { providerConfig } from "./model-auth.fixtures.test-support.js";
 import {
   formatModelCatalogAuthLabel,
   prepareModelCatalogAuthLabels,
@@ -14,16 +15,8 @@ vi.mock("./model-auth-env.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./model-auth-env.js")>()),
   resolveEnvApiKey: envKey,
 }));
-vi.mock("./model-auth-provider-config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./model-auth-provider-config.js")>()),
-  resolveUsableCustomProviderApiKey: () => null,
-}));
 type LabelParams = Parameters<typeof prepareModelCatalogAuthLabels>[0];
-function capture(
-  store: AuthProfileStore,
-  providers = ["openai"],
-  options: Partial<LabelParams> = {},
-) {
+function capture(store: AuthProfileStore, providers: string[], options: Partial<LabelParams> = {}) {
   const labels = prepareModelCatalogAuthLabels({
     config: {},
     agentDir: "/tmp/catalog-auth",
@@ -184,4 +177,32 @@ it("captures fallback labels without consulting a profile store path when there 
     { all: "missing", apiKey: "missing" },
     { all: "missing", apiKey: "missing" },
   ]);
+});
+
+it.each([
+  {
+    source: "profile",
+    expected: "saved=ke...ey (next) (auth profile store: /tmp/catalog-auth/auth-profiles.json)",
+  },
+  { source: "environment", expected: "ke...ey (LOCAL_API_KEY)" },
+  {
+    source: "config",
+    expected: "ke...ey (models.json: /tmp/catalog-auth/models.json)",
+  },
+] as const)("preserves $source labels ahead of explicit no-auth", ({ source, expected }) => {
+  if (source === "environment") {
+    envKey.mockReturnValue({ apiKey: "key-fixture-key", source: "LOCAL_API_KEY" });
+  }
+  const store = authStore(
+    source === "profile" ? { saved: apiKey("noauth", "key-fixture-key") } : {},
+  );
+  const { read } = capture(store, ["noauth"], {
+    config: providerConfig("noauth", {
+      baseUrl: "http://127.0.0.1:18775/v1",
+      api: "openai-completions",
+      auth: "none",
+      ...(source === "config" ? { apiKey: "key-fixture-key" } : {}),
+    }),
+  });
+  expect(read()).toBe(expected);
 });

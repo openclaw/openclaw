@@ -127,8 +127,6 @@ export async function expectChannelDirectoryBaseContract(params: {
   const lookup = { cfg, accountId, runtime: contractRuntime };
 
   if (params.coverage === "presence") {
-    // Presence-only channels advertise a directory surface but cannot perform
-    // deterministic offline lookup calls in shared contract fixtures.
     return;
   }
   const self = await directory?.self?.({ ...lookup });
@@ -177,7 +175,6 @@ const hooks = {
     "formatTargetDisplay",
     "resolveOutboundSessionRoute",
   ],
-  // Target matching also supports source-reply mirroring without reply-shaping hooks.
   threading: [
     "resolveReplyToMode",
     "buildToolContext",

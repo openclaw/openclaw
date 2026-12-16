@@ -201,10 +201,15 @@ describe("worker launch capabilities", () => {
       });
       const tunnel: WorkerTunnelHandle = fx.createWorkerTurnTunnel({
         launchTurn,
-        readLaunchToolNames: async () =>
-          (await fx.readLaunchToolNames()).filter(
-            (name) => supervisorAdmitsComputer || name !== "computer",
-          ),
+        readLaunchCapabilities: async () => {
+          const capabilities = await fx.readLaunchCapabilities();
+          return {
+            ...capabilities,
+            toolNames: capabilities.toolNames.filter(
+              (name) => supervisorAdmitsComputer || name !== "computer",
+            ),
+          };
+        },
         stageAttachments: vi.fn(async () => {}),
         syncWorkspace: vi.fn(),
         reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
@@ -295,7 +300,7 @@ describe("worker launch capabilities", () => {
           ? Object.assign(new Error("provider request failed"), { status: 507 })
           : new FailoverError("provider failed", providerFailure)
         : primary === "abort"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : primary === "timeout"
             ? await abortable(
                 AbortSignal.abort(new DOMException("turn timed out", "TimeoutError")),

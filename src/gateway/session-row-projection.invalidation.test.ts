@@ -8,6 +8,13 @@ import {
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import {
+  claimWorktreeRemovalRow,
+  finalizeWorktreeRemovalRows,
+  insertRegistryWorktree,
+  updateRegistryWorktree,
+} from "../agents/worktrees/registry.js";
+import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
+import {
   createConfigResolutionFacts,
   setConfigResolutionFacts,
 } from "../config/resolution-facts.js";
@@ -43,6 +50,10 @@ import {
   setSecretsRuntimeSourceSnapshotIfCurrent,
 } from "../secrets/runtime-state.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import {
+  setCanonicalUserProfileDisplayName,
+  setCanonicalUserProfileRole,
+} from "../state/user-profile-writes.js";
 import { linkEmail, setDisplayName } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -63,6 +74,61 @@ import {
 import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("keeps session rows clean during lease-only worktree finalization", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const cfg = { agents: { entries: { [agentId]: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    for (const id of ["first", "second"]) {
+      const sessionKey = `agent:main:${id}`;
+      const worktree = makeWorktreeRecord(state.workspaceDir, id, { ownerId: sessionKey });
+      await insertRegistryWorktree(state.env, worktree);
+      replaceSessionEntrySync(
+        { agentId, sessionKey },
+        { sessionId: id, updatedAt: 1, worktree: { id, branch: id, repoRoot: worktree.repoRoot } },
+      );
+    }
+    const claim = { worktreeId: "first", token: "removal" };
+    await claimWorktreeRemovalRow(state.env, {
+      ...claim,
+      pid: process.pid,
+      startTime: null,
+      now: 1,
+    });
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const worktreeStates = async () =>
+      Object.fromEntries(
+        (await listProjectedSessions({ projection, opts: {} })).sessions.map((row) => [
+          row.sessionId,
+          row.worktreeState,
+        ]),
+      );
+    expect(await worktreeStates()).toEqual({ first: "ready", second: "ready" });
+    const warmCount = projection.materializedCount;
+
+    await expect(
+      finalizeWorktreeRemovalRows(state.env, { ...claim, lastActiveAt: 2 }),
+    ).rejects.toThrow("Worktree removal lifecycle changed");
+    expect(projection.dirtyRowCount).toBe(0);
+    await finalizeWorktreeRemovalRows(state.env, { ...claim, lastActiveAt: 1 });
+    expect(projection.dirtyRowCount).toBe(0);
+    await projection.ensureMaterialized();
+    expect(projection.materializedCount).toBe(warmCount);
+
+    await updateRegistryWorktree(state.env, claim.worktreeId, {
+      snapshotRef: "refs/openclaw/snapshots/first",
+    });
+    expect(projection.dirtyRowCount).toBe(0);
+    expect(await worktreeStates()).toEqual({ first: "ready", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount);
+
+    await updateRegistryWorktree(state.env, claim.worktreeId, { removedAt: 2 });
+    expect(await worktreeStates()).toEqual({ first: "removed-snapshot", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount + 1);
+  });
+});
 
 it("indexes and filters the causal creator without publishing its isolation actor", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -184,7 +250,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
         catalog = view("original");
         notifyPreparedModelRuntimePublication({ phase: "published" });
         await projection.ensureMaterialized();
-        // An ordinary exact refresh must reuse the retained catalog's prepared facts too.
         sessionChanges.emit({ agentId: "main", sessionKey: keys[0]!, scope: "automation" });
         await projection.ensureMaterialized();
         expect(projection.state.rowContext.thinkingFactsByModelRef).toBe(thinkingFacts);
@@ -192,7 +257,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
         expect(JSON.stringify((await list()).sessions)).toBe(originalBytes);
       }
       const afterEquivalent = sequences();
-      // Captured code changes still invalidate policy even with the same registration shape.
       const beforeCodeChange = projection.state.rowContext.thinkingFactsByModelRef;
       catalog = view("original", "changed-code");
       notifyPreparedModelRuntimePublication({ phase: "published" });
@@ -201,7 +265,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
       expect(sequences()).not.toEqual(afterEquivalent);
       expect(projection.state.rowContext.thinkingFactsByModelRef).not.toBe(beforeCodeChange);
       const beforeNormalization = sequences();
-      // A manifest policy edit still changes rows even when catalog entries stay identical.
       catalog = view("replacement", "changed-code");
       notifyPreparedModelRuntimePublication({ phase: "published" });
       await projection.ensureMaterialized();
@@ -405,7 +468,7 @@ it("reuses descendants after parent progress while keeping inherited models curr
   });
 });
 
-it("refreshes profile display fields on selected live and archived rows without rereading entries", async () => {
+it("refreshes profile displays without rereads and fences disclosure only for sharing changes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
     const owner = ensureProfileForEmail("owner@example.com");
@@ -435,8 +498,11 @@ it("refreshes profile display fields on selected live and archived rows without 
 
     await list(allPeople, true);
     const reads = vi.spyOn(materialization, "readSessionRowEntry");
+    const beforeRename = projection.disclosureRevision;
+    expect(beforeRename).toBeDefined();
     setDisplayName(owner.id, "Current owner");
-    setDisplayName(participant.id, "Current participant");
+    await setCanonicalUserProfileDisplayName(participant.id, "Current participant");
+    expect(projection.disclosureRevision).toBe(beforeRename);
     const result = await list(allPeople, true);
     expect(result.owners?.map((actor) => actor.label)).toEqual(["Current owner"]);
     expect(result.people).toEqual([
@@ -464,7 +530,9 @@ it("refreshes profile display fields on selected live and archived rows without 
       }
     }
     expect(reads).not.toHaveBeenCalled();
+    const beforeMerge = projection.disclosureRevision;
     linkEmail("participant@example.com", owner.id);
+    expect(projection.disclosureRevision).not.toBe(beforeMerge);
     const merged = await list({
       ...allPeople,
       profileRelation: { profileId: participant.id, relationship: "involving" },
@@ -473,6 +541,10 @@ it("refreshes profile display fields on selected live and archived rows without 
     expect(merged.people).toEqual([expectedPerson(owner.id, "Current owner")]);
     expect(merged.sessions.every((row) => row.participants === undefined)).toBe(true);
     expect(reads).not.toHaveBeenCalled();
+
+    const beforeRole = projection.disclosureRevision;
+    await setCanonicalUserProfileRole(owner.id, "guest");
+    expect(projection.disclosureRevision).not.toBe(beforeRole);
   });
 });
 
@@ -575,7 +647,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A source-only restamp is a full no-op for runtime publication and resident rows.
           const previousSource = getRuntimeConfigSourceSnapshot();
           const previousMetadata = getRuntimeConfigSnapshotMetadata();
           const rewritten = source("2");
@@ -594,18 +665,14 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await listProjectedSessions({ projection, opts: {} });
           expect(projection.dirtyRowCount).toBe(0);
 
-          // The first publication of a config is a real change: every row is invalidated.
           setRuntimeConfigSnapshot(structuredClone(cfg));
           expect(projection.dirtyRowCount).toBeGreaterThan(0);
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // The same config published again is not a session-data change, so no row is
-          // invalidated and no drain starts.
           setRuntimeConfigSnapshot(structuredClone(cfg));
           expect(projection.dirtyRowCount).toBe(0);
 
-          // Equal values with different resolution provenance can resolve differently, so rows refresh.
           const reresolved = structuredClone(cfg);
           setConfigResolutionFacts(
             reresolved,
@@ -618,8 +685,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A source-only republish that changes provenance copies it onto the published object in
-          // place, so it reaches rows through the same-object path.
           expect(
             setRuntimeConfigSourceSnapshotIfCurrent({
               expectedRevision: getRuntimeConfigSnapshotMetadata()?.revision ?? 0,
@@ -630,7 +695,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A real config change still dirties every row.
           setRuntimeConfigSnapshot({
             ...structuredClone(cfg),
             agents: { ...cfg.agents, defaults: { model: "unit-test/model" } },
@@ -696,12 +760,14 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     expect(describe(unrelated).materialized).toBe(other);
     expect(projection.materializedCount - count).toBe(1);
 
+    const beforeTimestamp = projection.materializedCount;
     write(child, { ...entry, updatedAt: 2 });
     await projection.ensureMaterialized();
     const updatedParent = describe(firstParent).materialized;
     const updatedLinks = updatedParent.source.childLinks!;
     expect(updatedLinks[0]?.entry.updatedAt).toBe(2);
     expect(updatedLinks[1]).toBe(first.source.childLinks?.[1]);
+    expect(projection.materializedCount - beforeTimestamp).toBe(1);
 
     const updatedChild = describe(child).materialized;
     write(child, { ...entry, updatedAt: 2 });
@@ -709,6 +775,7 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     expect(describe(child).materialized).toBe(updatedChild);
     expect(describe(firstParent).materialized).toBe(updatedParent);
 
+    const beforeMove = projection.materializedCount;
     write(child, { ...entry, parentSessionKey: secondParent, spawnedBy: secondParent });
     await projection.ensureMaterialized();
     expect(projection.present(describe(child)).parentSessionKey).toBe(secondParent);
@@ -718,6 +785,7 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     expect(describe(secondParent).materialized.source.childLinks?.map((link) => link.key)).toEqual([
       child,
     ]);
+    expect(projection.materializedCount - beforeMove).toBe(1);
     expect(describe(unrelated).materialized).toBe(other);
   });
 });

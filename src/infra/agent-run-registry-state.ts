@@ -1,8 +1,9 @@
-// Canonical process-local registry state; callers retain the existing singleton identity.
 import { randomUUID } from "node:crypto";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { recordAgentEventRouting } from "./agent-event-execution-context.js";
+import { isCurrentAgentRunApprovalAuthority } from "./agent-run-approval-leases.js";
+import type { AgentRunDelegatedAuthority } from "./agent-run-authority.types.js";
 import type {
   AgentRunContext,
   AgentRunContextOwnership,
@@ -30,19 +31,19 @@ export function storeRunContext(
   context: AgentRunContext,
   predecessor?: AgentRunContext,
 ) {
-  // Scheduler leases and observed activity never transfer to a fresh registration.
   context.capacityWaits = undefined;
   context.executionActivity = undefined;
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
-  context.acceptedUserReply = undefined;
+  context.projectMemoryBudget = undefined;
+  context.transcriptContinuation = undefined;
+  context.reactivelyRefreshedAccounts = undefined;
   context.registeredAt ??= Date.now();
   registryState.contexts.set(runId, context);
   recordAgentEventRouting(runId, context, predecessor);
 }
 
-/** Reads the process-local version of the active-run projection inputs. */
 export function readAgentRunIndexVersion(): number {
   return registryState.version;
 }
@@ -51,7 +52,23 @@ export function getAgentRunLifecycleGeneration(): string {
   return registryState.lifecycleGeneration;
 }
 
-/** Lists registered runs bound to one current session identity, or to the key alone. */
+export function getAgentRunApprovalSessionId(
+  authority: AgentRunDelegatedAuthority,
+  sessionKey: string,
+): string | undefined {
+  const context = getAgentRunRegistryState().contexts.get(authority.operationalRunInstance.runId);
+  if (!context?.delegatedAuthority || (context.sessionKey && context.sessionKey !== sessionKey)) {
+    return undefined;
+  }
+  return isCurrentAgentRunApprovalAuthority(
+    context.delegatedAuthority,
+    context.approvalLeases,
+    authority,
+  )
+    ? context.sessionId
+    : undefined;
+}
+
 export function listAgentRunsForSession(params: {
   sessionKey: string;
   sessionId?: string;
@@ -88,6 +105,7 @@ export function getAgentRunContextOwnerStatus(
 }
 
 export function bumpAgentRunIndexVersion(
+  runId?: string,
   context?: AgentRunContext,
   previous?: AgentRunContext,
 ): void {
@@ -105,11 +123,13 @@ export function bumpAgentRunIndexVersion(
             sessionKey,
             agentId,
             scope: "runtime",
+            runtimeRunId: runId,
             ...(sessionId ? { runtimeSession: { sessionId, agentId } } : {}),
           }
         : {
             all: true,
             scope: "agent-runs",
+            runtimeRunId: runId,
             ...(sessionId ? { runtimeSession: { sessionId, agentId } } : {}),
           },
     );

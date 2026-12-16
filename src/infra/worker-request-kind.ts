@@ -32,7 +32,6 @@ const kinds = new Map<string, WorkerRequestKind>([
   ...Object.entries(standaloneKinds),
 ]);
 
-/** SDK callers may supply their own workers; never publish arbitrary paths as labels. */
 export function workerRequestKind(url: URL): WorkerRequestKind {
   return kinds.get(basename(url.pathname).replace(/\.(?:ts|mjs)$/, ".js")) ?? "extension";
 }

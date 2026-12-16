@@ -23,7 +23,6 @@ import {
 import { isPluginSdkAliasSpecifier } from "./sdk-alias.js";
 import { recordPluginSdkDeprecatedImport } from "./sdk-deprecated-imports.js";
 
-/** Native adapters acquire source through the instance's artifact without replacing evaluation. */
 export function bindNativePluginInstanceModuleLoader(
   params: {
     instance: PluginModuleLoaderOwner;
@@ -90,7 +89,6 @@ export function bindNativePluginInstanceModuleLoader(
         if (params.ownsResolution && !params.ownsResolution()) {
           return undefined;
         }
-        // Host imports do not belong to this capture and must not enter its worker.
         const requestedPath = request.startsWith("file:") ? fileURLToPath(request) : request;
         if (
           !isPathInside(artifact.boundaryRoot, parent) &&
@@ -98,7 +96,6 @@ export function bindNativePluginInstanceModuleLoader(
         ) {
           return undefined;
         }
-        // Resolved URLs and built relative imports retain the selected host SDK's identity.
         const original = artifact.sourceForCaptured(parent);
         const sdkTarget =
           artifact.sharedModule?.(parent, request) ?? hostSdkTarget(request, original);
@@ -111,7 +108,6 @@ export function bindNativePluginInstanceModuleLoader(
         const source = original ? parent : request;
         return withPluginCache(cache, () => {
           artifact.prepareModule(source);
-          // Prefetched entries need their own facts before classifying Bun's require previews.
           const facts = artifact.moduleFacts(parent);
           if (
             kind === "import-statement" &&
@@ -120,7 +116,6 @@ export function bindNativePluginInstanceModuleLoader(
           ) {
             return undefined;
           }
-          // Deferred SDK imports retain their generation's host selection after cache replacement.
           if (source === parent && isPluginSdkAliasSpecifier(request)) {
             const target = resolvePluginNativeAliasForParent(request, parent);
             if (target) {
@@ -141,7 +136,6 @@ export function bindNativePluginInstanceModuleLoader(
             const captured = artifact.captureModule(
               parent,
               request,
-              // Jiti implements computed relative imports through require.resolve.
               request.startsWith(".") &&
                 kind === "require-resolve" &&
                 !facts?.isRequireReference(request)
@@ -166,9 +160,7 @@ export function bindNativePluginInstanceModuleLoader(
                       capturedUrl.search || capturedUrl.hash ? capturedUrl.href : capturedTarget;
                   }
                 }
-              } catch {
-                // Native resolution owns the final error when the request remains unavailable.
-              }
+              } catch {}
             }
           }
           if (
@@ -176,7 +168,6 @@ export function bindNativePluginInstanceModuleLoader(
             source === parent &&
             (path.isAbsolute(request) || request.startsWith("file:"))
           ) {
-            // ESM suffixes select an instance, not a different captured file.
             const requestedUrl =
               requireMode && !request.startsWith("file:")
                 ? undefined
@@ -223,8 +214,6 @@ export function bindNativePluginInstanceModuleLoader(
           withPluginCache(cache, () => {
             artifact.prepareModule(parent);
             const packageMap = artifact.prepareNativeModule(parent, request);
-            // Native createRequire can select Bun/custom conditions that Jiti does not use.
-            // Capture the selected file; never substitute a guessed package-map branch.
             let selected: string | undefined;
             try {
               selected = resolve();

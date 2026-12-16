@@ -1,11 +1,5 @@
 import { safeParseJson } from "@openclaw/normalization-core";
-import {
-  isRecord as isPlainRecord,
-  omitUndefinedFields,
-} from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
-import { z } from "zod";
-import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
@@ -13,24 +7,16 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
+import {
+  buildRestartSentinelRow,
+  parseRestartSentinelPayload,
+  type RestartSentinelPayload,
+} from "./restart-sentinel-codec.js";
 import type { EngineConnection } from "./sql-connection.js";
-import { updateRecoverySchema } from "./update-recovery.js";
-import { UpdateFailureFactSchema } from "./update-run-schema.js";
-
-type RestartSentinelStats = z.infer<typeof restartSentinelStatsSchema>;
-type RestartSentinelContinuation = z.infer<typeof restartSentinelContinuationSchema>;
-
-export type RestartSentinelPayload = SchemaContract<
-  Omit<z.input<typeof restartSentinelPayloadSchema>, "stats" | "continuation">
-> & {
-  continuation?: RestartSentinelContinuation | null;
-  stats?: RestartSentinelStats | null;
-};
 
 export type RestartSentinel = {
   version: 1;
   payload: RestartSentinelPayload;
-  /** Optimistic-concurrency revision backed by gateway_restart_sentinel.updated_at_ms. */
   revision: number;
 };
 
@@ -73,96 +59,6 @@ type RestartSentinelRow = Omit<
 
 function isSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
-}
-
-// Optional properties are absent from the canonical payload, including when an
-// input explicitly supplies undefined. Keep nested diagnostic records untouched.
-const restartSentinelLogSchema = z
-  .object({
-    stdoutTail: z.string().nullish(),
-    stderrTail: z.string().nullish(),
-    exitCode: z.number().int().nullish(),
-  })
-  .transform(omitUndefinedFields);
-const restartSentinelStepSchema = z
-  .object({
-    name: z.string(),
-    command: z.string(),
-    failureFacts: UpdateFailureFactSchema.array().max(5).optional().catch(undefined),
-    cwd: z.string().nullish(),
-    durationMs: z.number().finite().nullish(),
-    log: restartSentinelLogSchema.nullish(),
-    advisory: z.boolean().optional(),
-  })
-  .transform(omitUndefinedFields);
-const restartSentinelStepsSchema = z.custom<unknown[]>(Array.isArray).transform((steps, ctx) =>
-  steps.map((step) => {
-    const parsed = restartSentinelStepSchema.safeParse(step);
-    if (parsed.success) {
-      return parsed.data;
-    }
-    ctx.addIssue({ code: "custom", message: "Invalid restart sentinel step" });
-    return z.NEVER;
-  }),
-);
-const restartSentinelStatsSchema = z
-  .object({
-    // Unsupported recovery metadata must not suppress the restart notice.
-    recovery: updateRecoverySchema.optional().catch(undefined),
-    mode: z.string().optional(),
-    root: z.string().optional(),
-    target: z.string().optional(),
-    requiresRestart: z.boolean().optional(),
-    handoffId: z.string().optional(),
-    runId: z.string().optional(),
-    before: z.custom<Record<string, unknown>>(isPlainRecord).nullish(),
-    after: z.custom<Record<string, unknown>>(isPlainRecord).nullish(),
-    steps: restartSentinelStepsSchema.optional(),
-    reason: z.string().nullish(),
-    durationMs: z.number().finite().nullish(),
-  })
-  .transform(omitUndefinedFields);
-
-const restartSentinelContinuationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("systemEvent"), text: z.string() }),
-  z.object({ kind: z.literal("agentTurn"), message: z.string() }),
-]);
-export const restartSentinelPayloadSchema = z
-  .object({
-    kind: z.enum(["config-apply", "config-auto-recovery", "config-patch", "update", "restart"]),
-    status: z.enum(["ok", "error", "skipped"]),
-    ts: z.number().int(),
-    sessionKey: z.string().optional(),
-    deliveryContext: z
-      .object({
-        channel: z.string().optional(),
-        to: z.string().optional(),
-        accountId: z.string().optional(),
-      })
-      .transform(omitUndefinedFields)
-      .transform((value) => (Object.keys(value).length > 0 ? value : undefined))
-      .optional(),
-    threadId: z.string().optional(),
-    message: z
-      .string()
-      .nullish()
-      .transform((value) => value ?? undefined),
-    continuation: restartSentinelContinuationSchema
-      .nullish()
-      .transform((value) => value ?? undefined),
-    doctorHint: z
-      .string()
-      .nullish()
-      .transform((value) => value ?? undefined),
-    stats: restartSentinelStatsSchema.nullish().transform((value) => value ?? undefined),
-  })
-  // SQL NULL is canonical absence for optional top-level columns. Keep legacy
-  // nulls and empty routes consistent between writes and typed-column reads.
-  .transform(omitUndefinedFields);
-
-function parseRestartSentinelPayload(value: unknown): RestartSentinelPayload | null {
-  const parsed = restartSentinelPayloadSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
 }
 
 function parseRequiredJson(value: string | null): unknown {
@@ -267,8 +163,6 @@ function nextRevision(currentRevision: number | null): number {
   if (currentRevision !== null && !Number.isSafeInteger(currentRevision)) {
     throw new Error("Restart sentinel revision is outside the safe integer range");
   }
-  // Same-millisecond replacements still need distinct revisions, or a stale
-  // consumer could delete the newer singleton row after delivering the old one.
   const revision = Math.max(Date.now(), currentRevision === null ? 0 : currentRevision + 1);
   if (!Number.isSafeInteger(revision)) {
     throw new Error("Restart sentinel revision exhausted the safe integer range");
@@ -308,32 +202,6 @@ function maxRevision(left: number | null, right: number | null): number | null {
   return Math.max(left, right);
 }
 
-function buildRestartSentinelRow(
-  payload: RestartSentinelPayload,
-  revision: number,
-  sentinelKey = RESTART_SENTINEL_KEY,
-) {
-  return {
-    sentinel_key: sentinelKey,
-    version: 1,
-    kind: payload.kind,
-    status: payload.status,
-    ts: payload.ts,
-    session_key: payload.sessionKey ?? null,
-    thread_id: payload.threadId ?? null,
-    delivery_channel: payload.deliveryContext?.channel ?? null,
-    delivery_to: payload.deliveryContext?.to ?? null,
-    delivery_account_id: payload.deliveryContext?.accountId ?? null,
-    message: payload.message ?? null,
-    continuation_json: payload.continuation ? JSON.stringify(payload.continuation) : null,
-    doctor_hint: payload.doctorHint ?? null,
-    stats_json: payload.stats ? JSON.stringify(payload.stats) : null,
-    // Debug shadow only. Reads reconstruct exclusively from typed columns above.
-    payload_json: JSON.stringify(payload),
-    updated_at_ms: revision,
-  };
-}
-
 function upsertRestartSentinelRowSync(
   db: EngineConnection,
   row: ReturnType<typeof buildRestartSentinelRow>,
@@ -350,8 +218,6 @@ function upsertRestartSentinelRowSync(
 }
 
 function advanceRestartSentinelRevisionFloorSync(db: EngineConnection, revision: number): void {
-  // `current` is deleted after durable delivery. The reserved row survives that
-  // clear so a later same-millisecond write cannot reuse an idempotency revision.
   const payload: RestartSentinelPayload = { kind: "restart", status: "skipped", ts: revision };
   upsertRestartSentinelRowSync(
     db,
@@ -366,13 +232,12 @@ export function writeRestartSentinelRowSync(
 ): RestartSentinel {
   const payload = requireValidPayload(rawPayload);
   const revision = nextRevision(previousRevision);
-  const row = buildRestartSentinelRow(payload, revision);
+  const row = buildRestartSentinelRow(payload, revision, RESTART_SENTINEL_KEY);
   upsertRestartSentinelRowSync(db, row);
   advanceRestartSentinelRevisionFloorSync(db, revision);
   return { version: 1, payload, revision };
 }
 
-/** One statement owns the snapshot; the floor also identifies an absent, consumed notification. */
 export function readRestartSentinelSnapshotSync(db: EngineConnection): {
   state: RestartSentinelRowState;
   revision: number | null;
@@ -424,7 +289,6 @@ function isManagedHandoffSentinel(
   );
 }
 
-/** The floor identifies consumption even after the current notice has been deleted. */
 export function inspectManagedHandoffSentinelRowSync(
   db: EngineConnection,
   identity: ManagedHandoffSentinelIdentity,
@@ -442,7 +306,6 @@ export function inspectManagedHandoffSentinelRowSync(
   };
 }
 
-/** Caller owns the write transaction and revalidates the local handoff lease at commit. */
 export function recordManagedHandoffSentinelOutcomeRowSync(
   db: EngineConnection,
   input: ManagedHandoffSentinelOutcome,
@@ -462,7 +325,6 @@ export function recordManagedHandoffSentinelOutcomeRowSync(
   ) {
     return refused();
   }
-  // The child already attempted publication. An absent notice may have been consumed.
   if (input.completedStatus && !current) {
     return { kind: "unchanged", sentinel: null };
   }
@@ -559,7 +421,6 @@ export function writeUpdateInstallReceiptRowSync(
   return { version: 1, payload, revision };
 }
 
-/** The conditional write owns comparison; null requires an absent current row. */
 export function writeRestartSentinelRowIfRevisionSync(
   db: EngineConnection,
   rawPayload: RestartSentinelPayload,
@@ -568,7 +429,7 @@ export function writeRestartSentinelRowIfRevisionSync(
 ): RestartSentinel | null {
   const payload = requireValidPayload(rawPayload);
   const revision = nextRevision(maxRevision(expectedRevision, previousRevision));
-  const row = buildRestartSentinelRow(payload, revision);
+  const row = buildRestartSentinelRow(payload, revision, RESTART_SENTINEL_KEY);
   const stateDb = getNodeSqliteKysely<GatewayRestartSentinelDatabase>(db);
   const result = executeSqliteQuerySync(
     db,
@@ -616,8 +477,6 @@ export function deleteRestartSentinelRowSync(
     .where("sentinel_key", "=", RESTART_SENTINEL_KEY)
     .where("updated_at_ms", "=", expectedRevision);
   if (executeSqliteQuerySync(db, query).numAffectedRows !== 1n) {
-    // The outer write transaction owns both rows; fail closed so its rollback
-    // cannot leave a floor for a current row this call did not consume.
     throw new Error("Restart sentinel changed during guarded delete");
   }
   return true;

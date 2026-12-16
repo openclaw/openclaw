@@ -1,4 +1,3 @@
-// Read-only service, listener, and Gateway identity inspection.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
@@ -29,17 +28,15 @@ export async function inspectGatewayRestart(params: {
   expectedVersion?: string | null;
   expectedBuildId?: string | null;
   requireChannelHealth?: boolean;
-  /** Probe only a listener the service runtime owns, even without an expected version. */
   requireOwnedListener?: boolean;
-  /** Diagnostic-only; protocol reachability never establishes process ownership. */
   allowUnattributedDiagnosticProbe?: boolean;
   probeContext?: GatewayRestartProbeContext;
+  loadProbeContext?: () => Promise<GatewayRestartProbeContext>;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   probeHosts?: readonly string[];
   signal?: AbortSignal;
   assertCurrent?: () => void;
   timeoutMs?: number;
-  /** Bound Gateway requests separately from native service/listener inspection. */
   probeTimeoutMs?: number;
   deadline?: GatewayRestartDeadline;
   phase?: string;
@@ -56,7 +53,6 @@ export async function inspectGatewayRestart(params: {
       params.timeoutMs === undefined
         ? undefined
         : Math.max(1, params.timeoutMs - (performance.now() - startedAtMs));
-    // The overall readiness deadline must not replace a shorter inspection budget.
     const allowance = params.deadline
       ? Math.min(Math.max(1, params.deadline.remainingMs()), remaining ?? Infinity)
       : remaining;
@@ -82,12 +78,13 @@ export async function inspectGatewayRestart(params: {
     params.requireOwnedListener === true ||
     params.requireChannelHealth === false;
   let reachability: GatewayReachability | null = null;
-  const loadReachability = () =>
-    read("gateway-health", () =>
+  const loadReachability = async () => {
+    const context = params.probeContext ?? (await params.loadProbeContext?.());
+    return read("gateway-health", () =>
       confirmGatewayReachable({
         assertCurrent: params.assertCurrent,
         port: params.port,
-        ...params.probeContext,
+        ...context,
         ...(params.configuredProbe ? { configuredProbe: params.configuredProbe } : {}),
         env,
         allowHttpVerification: Boolean(expectedVersion) && params.requireChannelHealth === false,
@@ -95,6 +92,7 @@ export async function inspectGatewayRestart(params: {
         ...(signal ? { signal } : {}),
       }),
     );
+  };
   let runtime: GatewayServiceRuntime;
   try {
     runtime = await read("service-runtime", () =>
@@ -148,7 +146,6 @@ export async function inspectGatewayRestart(params: {
         )
       : undefined;
   if (startupPhase && (expectedVersion || expectedBuildId)) {
-    // Startup cannot conceal a previous install or a definitive channel failure.
     reachability = await loadReachability();
   }
   const gatewayListeners =
@@ -164,7 +161,6 @@ export async function inspectGatewayRestart(params: {
           listenerOwnedByRuntimePid({ listener, runtimePid }),
         ) || listenerAttributionGap
       : gatewayListeners.length > 0 || listenerAttributionGap;
-  // Scheduled Tasks can report Running while elevated listener command lines are hidden.
   const canProbeUnattributedListener =
     params.allowUnattributedDiagnosticProbe === true &&
     process.platform === "win32" &&
@@ -181,13 +177,10 @@ export async function inspectGatewayRestart(params: {
     (!running || !requiresGatewayProbe || ownsPort || canProbeUnattributedListener)
   ) {
     const reachable = (reachability ??= await loadReachability());
-    // Auth rejection proves liveness, but only a successful hello supplies a version.
     healthy =
       reachable.reachable &&
       (!canProbeUnattributedListener || Boolean(normalizeOptionalString(reachable.gatewayVersion)));
   }
-  // Custody is a file contract. Observers must not open a migrating store to
-  // find its owner, including before that owner can bind an HTTP listener.
   const unmanagedHealthy = healthy && !running;
   let hasOwner = false;
   let fileOwnerPid: number | undefined;
@@ -215,8 +208,6 @@ export async function inspectGatewayRestart(params: {
     signal?.throwIfAborted();
     startupPhase ??= "waiting for Gateway state ownership";
   }
-  // A stale-install refusal can outlive its native service. The profile-bound
-  // listener remains available to its recovery owner; other live owners stay protected.
   const stoppedStaleOwner =
     runtime.status === "stopped" &&
     !runtime.inspectionFailure &&
@@ -243,6 +234,7 @@ export async function inspectGatewayRestart(params: {
 
   const {
     gatewayBootId,
+    healthRpcVerified,
     gatewayVersion,
     gatewayBuildId,
     probeError,
@@ -261,6 +253,7 @@ export async function inspectGatewayRestart(params: {
     portUsage,
     healthy,
     staleGatewayPids,
+    ...(healthRpcVerified ? { healthRpcVerified } : {}),
     ...(gatewayBootId ? { gatewayBootId } : {}),
     ...(gatewayVersion !== undefined ? { gatewayVersion } : {}),
     ...(gatewayBuildId !== undefined ? { gatewayBuildId } : {}),
@@ -288,7 +281,6 @@ export async function inspectGatewayRestart(params: {
       }
     }
   }
-  // Runtime identity remains required even with a separately configured UI root.
   if (expectedBuildId) {
     if (snapshot.gatewayBuildId !== expectedBuildId) {
       snapshot.healthy = false;
@@ -300,7 +292,6 @@ export async function inspectGatewayRestart(params: {
       }
     }
   }
-  // Plugin load errors are notices: the plugin stays unloaded and the Gateway serves.
   if (params.requireChannelHealth !== false && snapshot.channelProbeErrors?.length) {
     snapshot.healthy = false;
   }

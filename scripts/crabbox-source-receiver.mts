@@ -1,7 +1,5 @@
 import type { CrabboxSourceCapsule } from "./crabbox-source-capsule.mts";
 
-// This program travels in the locally constructed command, independently of the
-// uploaded files. Neither receiver Git metadata nor the capsule can choose its identity.
 const receiver = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
@@ -160,6 +158,9 @@ try {
     return result.stdout.toString("utf8");
   }
   git(["init", "-q"]);
+  // Keep transport bookkeeping out of the payload's source-status checks.
+  fs.mkdirSync(path.join(gitDir, "info"), { recursive: true });
+  fs.appendFileSync(path.join(gitDir, "info", "exclude"), "\n/" + path.basename(temporary) + "/\n");
   git(["remote", "add", "origin", "https://github.com/openclaw/openclaw.git"]);
   const preparedGit = path.join(cwd, ".git");
   const preparedEnv = { ...env, GIT_DIR: preparedGit,

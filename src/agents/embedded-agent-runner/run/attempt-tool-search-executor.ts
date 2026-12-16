@@ -16,6 +16,9 @@ import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
+import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
+import { completedCatalogReadResults } from "../../tool-search-read-receipts.js";
 import { retainToolSearchImplementation } from "../../tool-search-scheduling.js";
 import type { ToolSearchCatalogToolExecutor } from "../../tool-search.js";
 import { isToolUsageWrapper } from "../../tool-usage.js";
@@ -24,7 +27,21 @@ import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 
-/** One owner for nested execution, acceptance, and durable display activity. */
+function isCompletedReadResult(result: unknown): result is object {
+  if (!isRecord(result) || !Array.isArray(result.content) || !("details" in result)) {
+    return false;
+  }
+  const details = readToolResultDetails(result);
+  const status = details?.status;
+  return (
+    (result.isError === undefined || result.isError === false) &&
+    !readToolEffectReceipt(result) &&
+    !isToolResultError(result) &&
+    details?.async !== true &&
+    (status === undefined || status === "ok" || status === "success" || status === "completed")
+  );
+}
+
 export function createSubscribedToolSearchExecutor(params: {
   attempt: Pick<EmbeddedRunAttemptInternalParams, "runId" | "sessionKey">;
   runSignal: AbortSignal;
@@ -40,6 +57,7 @@ export function createSubscribedToolSearchExecutor(params: {
   return async (toolParams) => {
     const runSignal = params.runSignal;
     const signal = AbortSignal.any([toolParams.signal ?? runSignal, runSignal]);
+    let rawReadCompleted = false;
     let input = toolParams.input;
     let preparationFailure: { error: unknown } | undefined;
     try {
@@ -105,7 +123,6 @@ export function createSubscribedToolSearchExecutor(params: {
             { sessionTarget: manager.getSessionTarget(), sessionKey: attempt.sessionKey },
             () =>
               withSessionManagerAppend(manager, async () => {
-                // Revalidate the exact attempt after awaited acceptance and writer admission.
                 if (!params.isCurrent()) {
                   return false;
                 }
@@ -115,7 +132,6 @@ export function createSubscribedToolSearchExecutor(params: {
                 const target = manager.getSessionTarget();
                 const sessionId = manager.getSessionId();
                 const entryId = await manager.appendMessageAsync(message);
-                // Committed activity still belongs to settlement after presentation loses authority.
                 const activity = params.nestedToolActivityState;
                 if (!terminal.isError) {
                   activity.successfulToolNames.add(toolParams.toolName);
@@ -135,10 +151,17 @@ export function createSubscribedToolSearchExecutor(params: {
           if (!accepted) {
             return false;
           }
+          if (
+            rawReadCompleted &&
+            !terminal.isError &&
+            terminal.effectReceipt.state === "read_completed" &&
+            isCompletedReadResult(terminal.result)
+          ) {
+            completedCatalogReadResults.set(toolParams, terminal.result);
+          }
           notifyToolActivity(attempt.runId);
           return undefined;
         },
-        // Acceptance belongs inside execution: observers must never see a rejected success.
         execute: async (onImplementationStart) =>
           await raceWithAbortSignal(
             retainToolSearchImplementation(
@@ -177,8 +200,6 @@ export function createSubscribedToolSearchExecutor(params: {
                 }
               })().then((result) => {
                 signal.throwIfAborted();
-                // Nested tools bypass the session's tool_result middleware hook.
-                // Preserve committed delivery before output acceptance can reject it.
                 recordEmbeddedToolReceipt(
                   manager,
                   toolParams.toolCallId,
@@ -187,6 +208,7 @@ export function createSubscribedToolSearchExecutor(params: {
                     toolParams.sourceName === "core" &&
                     toolParams.toolName === "message",
                 );
+                rawReadCompleted = toolParams.replaySafe === true && isCompletedReadResult(result);
                 return toolParams.acceptResultBeforeProjection(result);
               }),
             ),

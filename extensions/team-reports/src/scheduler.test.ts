@@ -27,17 +27,8 @@ const workerReads = vi.hoisted(() => ({ enabled: false, calls: 0, bytes: 0 }));
 vi.mock("openclaw/plugin-sdk/database-engine-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/database-engine-runtime")>();
-  return {
-    ...actual,
-    runEngineStoreOperation: async (...args: Parameters<typeof actual.runEngineStoreOperation>) => {
-      const result = await actual.runEngineStoreOperation(...args);
-      if (workerReads.enabled) {
-        workerReads.calls += 1;
-        workerReads.bytes += Buffer.byteLength(JSON.stringify(result) ?? "");
-      }
-      return result;
-    },
-  };
+  const { trackWorkerReads } = await import("./reports-data.test-support.js");
+  return { ...actual, runEngineStoreOperation: trackWorkerReads(actual, workerReads) };
 });
 
 const resources: Array<{
@@ -570,7 +561,6 @@ describe("Team Reports scheduler lifecycle", () => {
   ])("aborts at $reason and rejects late run results", async ({ reason, timeout, stop }) => {
     const { scheduler, runReports, runtimes, store, directory, context, nextRun } = await setup();
     const blocked = createDeferred<Record<string, SourceStatus>>();
-    // Model the native runner's cancellation boundary, not an inline collector's private signal.
     runReports.mockImplementationOnce(({ runtime }) => {
       runtimes.push(runtime);
       return racePromiseWithAbortSignal(blocked.promise, runtime.signal, (signal) => signal.reason);
@@ -688,7 +678,6 @@ describe("Team Reports scheduler lifecycle", () => {
     );
     expect(await store.listPeriods()).toEqual([]);
     expect(context.serviceHealth.clearFailure).not.toHaveBeenCalled();
-    // The first scheduled run recovers the failed closed day.
     await vi.advanceTimersByTimeAsync(4 * 3_600_000);
     await nextRun();
     expect(github.collect).toHaveBeenCalledTimes(3);

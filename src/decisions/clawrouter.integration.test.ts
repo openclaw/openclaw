@@ -55,7 +55,6 @@ function routerConfig(origin: string, root: string, selector: string) {
           apiKey: "synthetic-router-only",
           api: "openai-responses",
           request: { allowPrivateNetwork: true },
-          // Custom endpoints need an authored row; native implicit inventory is host-scoped.
           models: [
             {
               id: "openai/gpt-6-luna",
@@ -118,7 +117,6 @@ it.each(["default", "per-agent"])(
             const evaluate = (agentId = "main") =>
               evaluateDecisionV2InRegistry(batch, decisionOptions({ agentId }), registry, config);
             try {
-              // Compile the lazy core executor and host SDK before the operation deadline starts.
               const instance = getPluginInstance(registry.decisionProviders[0]!.host.record)!;
               instance.loadModule("openclaw/plugin-sdk/agent-harness-runtime");
               await import("../agents/decision-inference.js");

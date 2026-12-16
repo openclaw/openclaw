@@ -1,12 +1,3 @@
-/**
- * Synthetic per-steer diagnostic lifecycle measurement; no Gateway, database or workspace I/O.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/diagnostic-state-measure.ts \
- *   --output <new-directory> [--baseline-dir <sparse-source-overlay> --expected-state idle]
- * Use four unchanged A/A runs, then five interleaved baseline/candidate pairs.
- * Repeat separately with --allocation or --cpu-profile; exclude profiled timings.
- * Acceptance: active exec stays processing, queued counts stay exact; report any CPU,
- * latency or allocation growth. This is a correctness repair, not a speedup claim.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -15,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
@@ -41,10 +33,7 @@ mkdirSync(output);
 const configPath = path.join(output, "openclaw.json");
 writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
 process.env = createGatewayBenchEnv(output, configPath, { startupTrace: false });
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const owners = ["src/logging/diagnostic-runtime.ts", "src/logging/message-lifecycle.ts"];
 const sourceHashes = Object.fromEntries(
@@ -97,7 +86,7 @@ const finishTool = attempt.beginTool({
   toolCallId: "held-exec",
   deadlineAtMs: Date.now() + 600_000,
 });
-message.markProcessing(); // A pending input remains queued throughout the measured dispatches.
+message.markProcessing();
 const state = getDiagnosticSessionState(ref);
 const dispatch = () => {
   const steer = createMessage();

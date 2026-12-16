@@ -81,7 +81,6 @@ describe("published embeddings during indexing", () => {
     expect(readMemoryIndex(db, command).value).toEqual(
       new Map(expected ? [["hash", [1, 2, 3]]] : []),
     );
-    // Ordinary cache reads keep their cache-only contract.
     expect(
       readMemoryIndex(db, { ...command, input: { ...command.input, published: undefined } }).value,
     ).toEqual(new Map());
@@ -122,7 +121,6 @@ describe("published embeddings during indexing", () => {
     };
     const read = () => readMemoryIndex(db, { type: "cache.read", input }).value;
     expect(read()).toEqual(new Map([["hash", [1, 2, 3]]]));
-    // An identity supplied only as a nonprimary permitted alias still matches.
     expect(
       readMemoryIndex(db, {
         type: "cache.read",
@@ -132,7 +130,6 @@ describe("published embeddings during indexing", () => {
         },
       }).value,
     ).toEqual(new Map());
-    // One result map cannot choose between conflicting vectors across requested paths.
     expect(
       readMemoryIndex(db, {
         type: "cache.read",
@@ -160,7 +157,6 @@ describe("published embeddings during indexing", () => {
     );
     expect(read()).toEqual(new Map([["hash", [9, 8, 7]]]));
     expect(db.prepare("SELECT count(*) AS n FROM memory_embedding_cache").get()).toEqual({ n: 1 });
-    // A disabled cache must not even query its table, including when valid rows exist.
     db.exec("DROP TABLE memory_embedding_cache");
     expect(
       readMemoryIndex(db, {

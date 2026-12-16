@@ -1,11 +1,15 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { spawnAndWait } from "../process/spawn-utils.js";
 import { detectBinary } from "./detect-binary.js";
 import { getWindowsSystem32ExePath } from "./windows-install-roots.js";
 import { isWSL } from "./wsl.js";
 
-/** Resolve the platform command used to open an HTTP(S) URL in a browser. */
+export type BrowserOpenOptions = {
+  browserCommand?: readonly string[];
+};
+
 async function resolveBrowserOpenCommand(): Promise<string[] | null> {
   const platform = process.platform;
   const env = process.env;
@@ -44,12 +48,10 @@ async function resolveBrowserOpenCommand(): Promise<string[] | null> {
   return (await detectBinary(command)) ? [command] : null;
 }
 
-/** Report whether browser opening is currently available. */
 export async function detectBrowserOpenSupport(): Promise<{ ok: boolean }> {
   return { ok: Boolean(await resolveBrowserOpenCommand()) };
 }
 
-/** Open a safe HTTP(S) URL in the user's browser when the platform supports it. */
 export async function openUrl(url: string): Promise<boolean> {
   if (process.env.VITEST || process.env.NODE_ENV === "test") {
     return false;
@@ -62,41 +64,40 @@ export async function openUrl(url: string): Promise<boolean> {
   return await openBrowserPath(normalizedUrl);
 }
 
-/**
- * Open a local file in the user's browser when the platform supports it.
- *
- * Unlike {@link openUrl}, this accepts a `file://` path for private browser
- * handoffs: the path contains no credential, so passing it as an opener
- * argument does not expose secret material through process command lines.
- * The target file itself is the caller's responsibility (for example a
- * mode-0600 document inside a mode-0700 directory).
- */
-export async function openLocalFile(filePath: string): Promise<boolean> {
+export async function openLocalFile(
+  filePath: string,
+  options?: BrowserOpenOptions,
+): Promise<boolean> {
   if (process.env.VITEST || process.env.NODE_ENV === "test") {
     return false;
   }
-  // Path-only seam: accept only a native absolute filesystem path (POSIX
-  // `/tmp/...` or Windows `C:\...`). URL-shaped strings such as
-  // `http://host/#token=...` are never absolute paths, so a caller cannot
-  // smuggle a credential URL through this function into opener argv.
-  // Checking the path form first also keeps Windows drive letters from being
-  // misread as URL schemes.
   const windows = process.platform === "win32";
   const platformPath = windows ? path.win32 : path.posix;
   if (!platformPath.isAbsolute(filePath)) {
     return false;
   }
   const normalizedPath = pathToFileURL(platformPath.resolve(filePath), { windows }).toString();
-  return await openBrowserPath(normalizedPath);
+  return await openBrowserPath(normalizedPath, options);
 }
 
-async function openBrowserPath(normalizedPath: string): Promise<boolean> {
-  const argv = await resolveBrowserOpenCommand();
+async function openBrowserPath(
+  normalizedPath: string,
+  options?: BrowserOpenOptions,
+): Promise<boolean> {
+  const argv = options?.browserCommand ?? (await resolveBrowserOpenCommand());
   if (!argv) {
     return false;
   }
   const command = [...argv, normalizedPath];
   try {
+    if (options?.browserCommand && process.platform !== "darwin") {
+      const child = await spawnAndWait({
+        argv: command,
+        options: { detached: true, stdio: "ignore", windowsHide: false },
+      });
+      child.unref();
+      return true;
+    }
     const result = await runCommandWithTimeout(command, { timeoutMs: 5_000 });
     return result.code === 0 && result.termination === "exit";
   } catch {

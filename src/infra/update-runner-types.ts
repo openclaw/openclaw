@@ -2,7 +2,7 @@ import type { SpawnResult } from "../process/exec-result.js";
 import type { CommandOptions } from "../process/exec.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import type { UpdateChannel } from "./update-channels.js";
-import type { DevUpdateTarget } from "./update-dev-target.js";
+import type { DevUpdateTarget, HistoricalDevCursor } from "./update-dev-target.js";
 import type { GlobalInstallManager } from "./update-global.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
@@ -43,16 +43,11 @@ type GitUpdateTarget = {
 export type UpdateRunnerOptions = {
   channel?: UpdateChannel;
   devTarget?: DevUpdateTarget;
-  /** Read-only admission before executing a fetched candidate; never stops a service. */
-  inspectGitTarget: (target: GitUpdateTarget) => Promise<void>;
-  /** Accepted candidate checks join the update's step results. */
+  inspectGitTarget: (target: GitUpdateTarget, cursor?: HistoricalDevCursor) => Promise<void>;
   validateCandidate: (root: string) => Promise<readonly UpdateStepResult[] | void>;
   beforeGitMutation: (target: GitUpdateTarget) => Promise<void>;
-  /** `--no-restart`: the next service start selects the release instead of this update. */
   deferReleaseActivation?: boolean;
-  /** The service's Node, which must load a Git release before the link names it. */
   releaseNode?: string;
-  /** Required work uses the caller's deadline; probes, cleanup, and optional replay keep finite defaults. */
   timeoutMs?: number;
   progress?: UpdateStepProgress;
 };

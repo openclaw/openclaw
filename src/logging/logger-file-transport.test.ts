@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
@@ -57,7 +58,6 @@ beforeAll(async () => {
 afterEach(async () => {
   await fileLogTransport.flush();
   vi.restoreAllMocks();
-  // Successful real writes end fixture failure streaks without clearing the transport owner.
   for (const file of failedLogPaths) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (stat?.isDirectory()) {
@@ -201,6 +201,38 @@ it("warns once per append failure streak and continues with later batches", asyn
   expect(warnings.join("\n")).not.toContain(secret);
 });
 
+it.skipIf(process.platform === "win32" || process.platform === "android")(
+  "names the unsafe home directory and its repair instead of blaming the log file",
+  async () => {
+    fs.mkdirSync(logPath);
+    const home = fs.realpathSync(logPath);
+    const stateDir = path.join(home, "state");
+    const file = path.basename(logPath);
+    const stderr = captureStderr();
+    const targetPreparation = fileLogTransport.prepareTarget(file, true, { options: { stateDir } });
+    vi.stubEnv("HOME", `${home}/`);
+    try {
+      fs.chmodSync(home, 0o775);
+      fileLogTransport.enqueue({ ...entry(file, "dropped\n"), targetPreparation });
+      await fileLogTransport.flush();
+      const [warning] = warningLines(stderr);
+      expect(warning).toContain(
+        `log directory unavailable; records dropped (file=${file}): Directory $HOME is writable by group or others and has no sticky bit.`,
+      );
+      expect(warning).toContain('chmod go-w "$HOME"');
+      expect(warning).toContain('chmod +t "$HOME"');
+      expect(warning).not.toContain(home);
+      expect(warning).not.toContain("writable regular file");
+    } finally {
+      fs.chmodSync(home, 0o755);
+      vi.unstubAllEnvs();
+    }
+    fileLogTransport.enqueue({ ...entry(file, "recovered\n"), targetPreparation });
+    await fileLogTransport.flush();
+    expect(read(path.join(stateDir, "logs", file))).toBe("recovered\n");
+  },
+);
+
 it("keeps failure streaks independent by file", async () => {
   const firstPath = logPathTracker.nextPath();
   const secondPath = logPathTracker.nextPath();
@@ -225,9 +257,6 @@ it("keeps failure streaks independent by file", async () => {
   expect(read(secondPath)).toContain("second-file-recovery");
 });
 
-// A deleted directory reached through its open descriptor mirrors a stale mounted
-// /tmp: children fail with ENOENT while the parent path still resolves, the shape
-// on which Node's recursive mkdirSync never returns.
 it.skipIf(process.platform !== "linux").each(["explicit", "default"])(
   "drops %s records with a warning when the log directory parent is deleted but still resolvable",
   async (target) => {

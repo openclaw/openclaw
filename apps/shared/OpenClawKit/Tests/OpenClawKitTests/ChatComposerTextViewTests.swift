@@ -5,6 +5,23 @@ import Testing
 
 @MainActor
 struct ChatComposerTextViewTests {
+    @Test func `a Finder file attaches without changing the draft`() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let file = URL(fileURLWithPath: "/tmp/Field notes.png")
+        pasteboard.writeObjects([file as NSURL])
+        pasteboard.setString(file.path, forType: .string)
+        let textView = ChatComposerTextViewFactory.makeConfiguredTextView()
+        textView.string = "My draft"
+        var files: [URL] = []
+        textView.onPasteFiles = { files.append(contentsOf: $0) }
+
+        _ = textView.readSelection(from: pasteboard, type: .string)
+
+        #expect(files == [file])
+        #expect(textView.string == "My draft")
+    }
+
     @Test func `configured composer text view enables undo`() {
         let textView = ChatComposerTextViewFactory.makeConfiguredTextView()
 

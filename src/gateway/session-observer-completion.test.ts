@@ -1,18 +1,19 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readFile } from "node:fs/promises";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { FailoverError } from "../agents/failover-error.js";
 import { runUtilityCompletion } from "../agents/utility-completion.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { extractErrorCode } from "../infra/errors.js";
+import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sleep } from "../utils/sleep.js";
-import {
-  createSessionObserverCompletion,
-  reportSessionObserverDegradation,
-} from "./session-observer-completion.js";
+import { createSessionObserverCompletion } from "./session-observer-completion.js";
 import type { defaultCompleteModel } from "./session-observer-model.js";
 import { observerState } from "./session-observer-state.test-support.js";
 import {
@@ -28,6 +29,9 @@ import {
 } from "./session-observer.test-utils.js";
 
 const { createHarness } = useObserverSuite();
+const logPaths = createSuiteLogPathTracker("quiet-session-observer-");
+beforeAll(() => logPaths.setup());
+afterAll(() => logPaths.cleanup());
 
 beforeEach(() => {
   setGatewayPluginMetadataSnapshot(
@@ -35,9 +39,6 @@ beforeEach(() => {
       plugins: [
         {
           id: "openai",
-          modelIdNormalization: {
-            providers: { openai: { aliases: { "private-manifest-alias": "gpt-test" } } },
-          },
           modelCatalog: { providers: { openai: { defaultUtilityModel: "gpt-test", models: [] } } },
         },
       ],
@@ -50,189 +51,80 @@ afterEach(() => {
   setCurrentPluginMetadataSnapshot(undefined);
 });
 
-it.each(["exact tool cap", "invalid schema", "manifest alias"])(
-  "warns once when %s failures disable observation, and retries on the next run",
-  async (failure) => {
+it.each([
+  { name: "explicit model", utilityModel: "openai/gpt-test", owned: true },
+  { name: "provider default", utilityModel: undefined, owned: false },
+  {
+    name: "configured fallback",
+    utilityModel: { fallbacks: ["openai/gpt-recovery"] },
+    owned: false,
+  },
+])(
+  "logs repeated failures without a conversation notice: $name",
+  async ({ utilityModel, owned }) => {
     const notices: AgentEventPayload[] = [];
     const unsubscribe = onAgentEvent((evt) => {
       if (evt.stream === "notice") {
         notices.push(evt);
       }
     });
-    const prepareModel = vi.fn(async () => {
-      if (failure === "exact tool cap") {
-        throw new Error('CLI backend "test-cli" cannot enforce this run\'s tool cap.');
-      }
-      return preparedModel();
-    });
-    const completeModel = vi.fn(async () =>
-      modelMessage({ headline: "Working", health: "on-track", planProgress: null }),
-    );
-    const harness = createHarness({
-      prepareModel,
-      completeModel,
-      config: {
-        gateway: { controlUi: { sessionObserver: true } },
-        agents: {
-          defaults: {
-            utilityModel:
-              failure === "manifest alias"
-                ? "openai/private-manifest-alias@private-profile"
-                : failure === "exact tool cap"
-                  ? "openai/gpt-test@private-profile"
-                  : "private-utility-alias@private-profile",
-            models: { "openai/gpt-test": { alias: "private-utility-alias" } },
-          },
-        },
-      },
-    });
-    const owner = claimAgentRunContext(
-      "run-1",
-      { sessionKey: "agent:main:session-1", agentId: "main" },
-      { exclusive: true },
-    );
+    const logPath = logPaths.nextPath();
+    setLoggerOverride({ level: "warn", consoleLevel: "silent", file: logPath });
+    const cfg = { agents: { defaults: { model: "openai/gpt-main", utilityModel } } };
+    const cause = "Synthetic utility model failure";
+    const completeModel = vi.fn<typeof defaultCompleteModel>().mockRejectedValue(new Error(cause));
+    const harness = createHarness({ completeModel, config: cfg });
+    const sessionKey = "agent:main:session-1";
+    const owner = owned
+      ? claimAgentRunContext("run-1", { sessionKey, agentId: "main" }, { exclusive: true })
+      : undefined;
+    const readDegradationLogs = async () => {
+      await flushLogger();
+      const text = await readFile(logPath, "utf8").catch((error: unknown) => {
+        if (extractErrorCode(error) === "ENOENT") {
+          return "";
+        }
+        throw error;
+      });
+      return text
+        .split("\n")
+        .filter((line) => line.includes("session observer disabled after consecutive failures"));
+    };
     try {
       await startAndAddToolNotes(harness.observer);
-      await advance(24_000);
-      expect(notices).toMatchObject([
-        {
-          runId: "run-1",
-          sessionKey: "agent:main:session-1",
-          data: {
-            phase: "warning",
-            message: expect.stringMatching(
-              /openai\/gpt-test.*choose a capable utility model.*utilityModel\.fallbacks/u,
-            ),
-          },
-        },
-      ]);
-      expect(notices[0]?.data.message).not.toMatch(
-        /private-profile|private-utility-alias|private-manifest-alias/u,
-      );
-      const callsAtDisable = prepareModel.mock.calls.length + completeModel.mock.calls.length;
+      await advance(12_000);
+      expect(completeModel).toHaveBeenCalledTimes(1);
+      expect(await readDegradationLogs()).toEqual([]);
+
+      await advance(12_000);
+      expect(completeModel).toHaveBeenCalledTimes(2);
+      const warnings = await readDegradationLogs();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(cause);
+      expect(warnings[0]).toContain('"consecutiveFailures":2');
+      expect(notices).toEqual([]);
+
       await harness.observer.handleEventAsync(
         event({ stream: "tool", data: { phase: "start", name: "read", args: { path: "more" } } }),
       );
       await advance(60_000);
-      expect(prepareModel.mock.calls.length + completeModel.mock.calls.length).toBe(callsAtDisable);
-      expect(notices).toHaveLength(1);
+      expect(completeModel).toHaveBeenCalledTimes(2);
 
-      prepareModel.mockImplementation(async () => preparedModel());
-      completeModel.mockImplementation(async () =>
-        modelMessage({ headline: "Working", health: "on-track" }),
-      );
+      completeModel.mockResolvedValue(modelMessage({ headline: "Working", health: "on-track" }));
       await startAndAddToolNotes(harness.observer, { runId: "run-2" });
       await advance(12_000);
       expectBroadcast(harness, { runId: "run-2", headline: "Working" });
-      expect(notices).toHaveLength(1);
+      expect(notices).toEqual([]);
+      expect(await readDegradationLogs()).toHaveLength(1);
     } finally {
       unsubscribe();
-      await harness.observer.disposeAsync();
-      releaseAgentRunContext("run-1", owner);
-    }
-  },
-);
-
-it.each([
-  { name: "provider default", utilityModel: undefined, agentUtilityModel: undefined, warnings: 0 },
-  {
-    name: "configured fallback",
-    utilityModel: { fallbacks: ["openai/gpt-recovery"] },
-    agentUtilityModel: undefined,
-    warnings: 1,
-  },
-  {
-    name: "per-agent model",
-    utilityModel: undefined,
-    agentUtilityModel: "openai/gpt-test",
-    warnings: 1,
-  },
-])(
-  "only posts a conversation warning for explicit utility settings: $name",
-  async ({ utilityModel, agentUtilityModel, warnings }) => {
-    const notices: AgentEventPayload[] = [];
-    const unsubscribe = onAgentEvent((evt) => {
-      if (evt.stream === "notice") {
-        notices.push(evt);
+      resetLogger();
+      if (owner) {
+        releaseAgentRunContext("run-1", owner);
       }
-    });
-    const prepareModel = vi.fn(async () => {
-      throw new Error("Synthetic utility model failure");
-    });
-    const harness = createHarness({
-      prepareModel,
-      config: {
-        agents: {
-          defaults: { model: "openai/gpt-main", utilityModel },
-          entries: { main: { utilityModel: agentUtilityModel } },
-        },
-      },
-    });
-    try {
-      await startAndAddToolNotes(harness.observer);
-      await advance(24_000);
-      expect(prepareModel).toHaveBeenCalledTimes(2);
-      expect(notices).toHaveLength(warnings);
-      await advance(60_000);
-      expect(prepareModel).toHaveBeenCalledTimes(2);
-    } finally {
-      unsubscribe();
     }
   },
 );
-
-it("names missing models and exhausted utility fallbacks without exposing provider error text", async () => {
-  const cfg = {
-    agents: {
-      defaults: {
-        utilityModel: {
-          primary: "fixture/missing@private-profile",
-          fallbacks: ["fixture/unavailable", "fixture/recovery"],
-        },
-      },
-    },
-  };
-  const notices: AgentEventPayload[] = [];
-  const unsubscribe = onAgentEvent((evt) => {
-    if (evt.stream === "notice") {
-      notices.push(evt);
-    }
-  });
-  const complete = vi.fn<NonNullable<Parameters<typeof runUtilityCompletion>[1]>>(
-    async (request) => {
-      throw new FailoverError("private-provider-error", {
-        reason: "model_not_found",
-        provider: request.provider,
-        model: request.model,
-      });
-    },
-  );
-  const request = {
-    config: cfg,
-    agentId: "main",
-    provider: "fixture",
-    model: "missing",
-    useUtilityModel: true,
-    prompt: "Synthetic task",
-    systemPrompt: "Return JSON",
-    timeoutMs: 1000,
-  };
-  try {
-    const error = await runUtilityCompletion(request, complete).catch((caught: unknown) => caught);
-    reportSessionObserverDegradation(
-      { ...observerState(), utilityModelRef: "fixture/missing@private-profile" },
-      error,
-      cfg,
-    );
-    expect(notices[0]?.data.message).toContain(
-      "Unavailable model IDs: fixture/missing, fixture/unavailable, fixture/recovery.",
-    );
-    expect(notices[0]?.data.message).toContain("Utility fallbacks exhausted");
-    expect(notices[0]?.data.message).not.toMatch(/private-profile|private-provider-error/u);
-  } finally {
-    unsubscribe();
-  }
-});
 
 function completionAfter(delay?: number) {
   return vi.fn(
@@ -270,6 +162,7 @@ it("reports a redacted, collapsed, bounded prefix of the last of two rejected re
     prepareModel: vi.fn(async () => ({ ...preparedModel(), config: {} })),
     completeModel,
     isCurrent: () => true,
+    readEntry: async () => undefined,
   });
   const error = await request(observerState(), []).catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(Error);
@@ -294,6 +187,12 @@ it("publishes a digest from a utility model that answers after 15s", async () =>
 
   await advance(12_000);
   expect(completeModel).toHaveBeenCalledOnce();
+  expect(completeModel.mock.calls[0]?.[0]).toMatchObject({
+    purpose: "session-observer",
+    answerTokenBudget: 300,
+    streamParams: { temperature: 0.2 },
+    streamParamsMode: "preferred",
+  });
   await advance(15_000);
 
   expect(completeModel.mock.calls[0]?.[0].abortSignal?.aborted).toBe(false);
@@ -301,8 +200,12 @@ it("publishes a digest from a utility model that answers after 15s", async () =>
 });
 
 it("gives the last utility fallback its own model budget after slow preparation", async () => {
+  const preparationStarted = Promise.withResolvers<void>();
+  const primaryStarted = Promise.withResolvers<void>();
+  const fallbackStarted = Promise.withResolvers<void>();
   const isolated = vi.fn(async (params: Parameters<typeof runUtilityCompletion>[0]) => {
     const recovers = params.provider === "anthropic";
+    (recovers ? fallbackStarted : primaryStarted).resolve();
     await sleep(recovers ? 29_000 : params.timeoutMs);
     if (!recovers) {
       throw new FailoverError("Candidate timed out", { reason: "timeout" });
@@ -321,14 +224,21 @@ it("gives the last utility fallback its own model budget after slow preparation"
       },
     }),
     prepareModel: vi.fn(async () => {
+      preparationStarted.resolve();
       await sleep(2_000);
       return { ...preparedModel(), useUtilityModel: true as const };
     }),
     completeModel,
     isCurrent: () => true,
+    readEntry: async () => undefined,
   });
   const settled = request(observerState(), []).catch((error: unknown) => error);
-  await advance(2_000 + 30_000 + 29_000);
+  await preparationStarted.promise;
+  await advance(2_000);
+  await primaryStarted.promise;
+  await advance(30_000);
+  await fallbackStarted.promise;
+  await advance(29_000);
   await expect(settled).resolves.toMatchObject({ headline: "Recovered", health: "on-track" });
 });
 
@@ -375,6 +285,7 @@ it("uses a healthy configured fallback when the primary returns invalid observer
     }),
     completeModel: (params) => runUtilityCompletion(params, complete),
     isCurrent: () => true,
+    readEntry: async () => undefined,
   });
   const result = await request(observerState({ utilityModelRef: "fixture/primary" }), []).catch(
     (error: unknown) => error,

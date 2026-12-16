@@ -26,41 +26,28 @@ export type TelegramSendOpts = {
   api?: TelegramApiOverride;
   retry?: RetryConfig;
   textMode?: "markdown" | "html";
-  /** Per-message link-preview override for literal copied content. */
   linkPreview?: boolean;
   tableMode?: MarkdownTableMode;
   textLimit?: number;
   chunkMode?: ChunkMode;
-  /** Send audio as voice message instead of audio file. Defaults to false. */
   asVoice?: boolean;
-  /** Send video as video note instead of regular video. Defaults to false. */
   asVideoNote?: boolean;
-  /** Send message silently (no notification). Defaults to false. */
   silent?: boolean;
-  /** Shared cursor keeps one transcript projection contiguous across concrete sends. */
   promptContextProjectionPlan?: {
     cursor: ReturnType<typeof createTelegramPromptContextProjectionCursor>;
     finalPart: boolean;
   };
-  /** Message ID to reply to (for threading) */
   replyToMessageId?: number;
-  /** Whether replyToMessageId came from ambient context or explicit payload/action input. */
   replyToIdSource?: "explicit" | "implicit";
-  /** Controls whether replyToMessageId is applied to every internal text chunk. */
   replyToMode?: ReplyToMode;
-  /** Quote text for Telegram reply_parameters. */
   quoteText?: string;
-  /** Bot API message_effect_id for the first sent message; private chats only. */
+  quotePosition?: number;
+  quoteEntities?: unknown[];
   messageEffectId?: string;
-  /** Forum topic thread ID (for forum supergroups) */
   messageThreadId?: number;
-  /** Channel Direct Messages topic ID. */
   directMessagesTopicId?: number;
-  /** Inline keyboard buttons (reply markup). */
   buttons?: TelegramInlineButtons;
-  /** Send image as document to avoid Telegram compression. Defaults to false. */
   forceDocument?: boolean;
-  /** Persist each concrete platform send before any later chunk can fail. */
   onDeliveryResult?: (result: TelegramSendResult) => Promise<void> | void;
   /** @internal Cancel remaining physical sends for the current delivery. */
   signal?: AbortSignal;
@@ -88,6 +75,13 @@ export type TelegramSendResult = {
   meta?: {
     telegramDeliveredText?: string;
     telegramHasInlineKeyboard?: boolean;
+    telegramPreparedRoute?: Readonly<{
+      requestedTo: string;
+      requestedThreadId?: number;
+      chatId: string;
+      threadId?: number;
+      threadScope?: "direct-messages" | "dm" | "forum" | "none";
+    }>;
   };
 };
 
@@ -96,6 +90,8 @@ export type TelegramLocationSendOpts = TelegramThreadedSendOpts &
     TelegramSendOpts,
     | "buttons"
     | "quoteText"
+    | "quotePosition"
+    | "quoteEntities"
     | "messageEffectId"
     | "promptContextProjectionPlan"
     | "silent"

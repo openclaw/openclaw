@@ -84,7 +84,6 @@ it("preserves the observed registry's golden exposition across cold and warm scr
       record(name as PrometheusMetricName, scalarHelp, labels, index + 1);
     }
   }
-  // Captured from the pre-optimization owner benchmark: 4,628 series / 60,154 rows.
   for (let scrape = 0; scrape < 2; scrape++) {
     const rendered = store.render();
     expect(createHash("sha256").update(rendered).digest("hex")).toBe(
@@ -130,7 +129,6 @@ it("caches headers and series independently across interleaved scrapes and updat
   expect(numbers).toHaveBeenCalledTimes(1);
   expect(format).not.toHaveBeenCalled();
 
-  // A newly admitted series can sort ahead of the previous header owner.
   first.counter(runs, "Earlier runs.\n", { worker: "a" });
   expectLines(first.render().toString(), `# HELP ${runs} Earlier runs.\\n`);
   expect(format).toHaveBeenCalledTimes(1);
@@ -243,7 +241,6 @@ it("exports a new plugin counter label set at 0 and leaves existing series untou
   for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
     store.plugin(jobs, { outcome: "invalid" }, invalid);
   }
-  // Core counters still skip 0, so an unknown model cost never renders as a measured $0.
   store.counter(runs, "Runs.", {}, 0);
   const first = store.render().toString();
   expect(samples(first, "openclaw_")).toEqual([
@@ -332,14 +329,36 @@ it("renders exact UTF-8 exposition bytes, including help, all sample kinds, and 
     `openclaw_run_duration_seconds_count${suffix} 1`,
     "",
   ].join("\n");
-  expect(store.render()).toEqual(Buffer.from(expected));
+  const first = store.render();
+  expect(first).toEqual(Buffer.from(expected));
+
+  store.histogram(duration, "Duration.", labels, 9.75, [1]);
+  const copy = vi.spyOn(Buffer.prototype, "copy");
+  const set = vi.spyOn(Uint8Array.prototype, "set");
+  const updated = store.render();
+  const copiedBytes =
+    copy.mock.results.reduce(
+      (total, result) => total + (result.type === "return" ? result.value : 0),
+      0,
+    ) + set.mock.calls.reduce((total, [source]) => total + source.length, 0);
+  set.mockRestore();
+  copy.mockRestore();
+
+  const updatedExpected = expected
+    .replace('le="+Inf"} 1', 'le="+Inf"} 2')
+    .replace(`${duration}_sum${suffix} 0.5`, `${duration}_sum${suffix} 10.25`)
+    .replace(`${duration}_count${suffix} 1`, `${duration}_count${suffix} 2`);
+  expect(updated).toEqual(Buffer.from(updatedExpected));
+  expect(first).toEqual(Buffer.from(expected));
+
+  const histogramRows = updatedExpected.slice(updatedExpected.indexOf(`${duration}_bucket`));
+  expect(copiedBytes).toBeLessThanOrEqual(updated.length + Buffer.byteLength(histogramRows));
 });
 
 it("does not retain unrelated pool slabs between scrapes while series stay live", async () => {
   const store = createPrometheusMetricStore();
   const churn = "x".repeat(Buffer.poolSize / 2 - 8);
   const markSeries = (index: number) => {
-    // Start beyond the previous pool, which may contain unrelated live buffers.
     Buffer.from(churn);
     Buffer.from(churn);
     Buffer.from(churn);
@@ -350,7 +369,6 @@ it("does not retain unrelated pool slabs between scrapes while series stay live"
     return [new WeakRef(before.buffer), new WeakRef(after.buffer)];
   };
   const references = Array.from({ length: 32 }, (_, index) => markSeries(index)).flat();
-  // Move Node's current pool past all marked slabs before checking store retention.
   for (let index = 0; index < 3; index++) {
     Buffer.from(churn);
   }

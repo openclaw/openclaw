@@ -346,6 +346,22 @@ indexed JSON objects; use `Array.from(...)` when you want a JSON array. Final
 returned values do not invoke custom `toJSON` methods. Convert special values
 explicitly, such as returning `date.toISOString()` for a date string.
 
+In model-facing text, a returned or emitted tool value renders as that tool's own
+recorded text. Text is recorded only when it is nonempty, smaller than the
+value's JSON, contains any `aggregated` output from the value, fits the cell's
+1 MiB recorded-text budget, and matches the text of every earlier call that
+returned an equal value. Otherwise, including when equal values came with
+different texts, the value stays JSON. An array whose every element
+is an object or array matching a recorded tool value, such as
+`await Promise.all([exec(a), exec(b)])`, renders as numbered plain-text blocks
+when those blocks are no larger than the array's JSON. Each block starts with a
+one-line header: the tool name, the executed `title` or first `command` line, and
+the exit code and duration when the result reports them. Repeated calls that
+return an equal value and text keep their label when their rendered headers
+match; when those headers conflict, the blocks show only the number. Arrays with
+any other element and other structured data stay JSON. The guest always receives
+the JSON value.
+
 Final value conversion runs within the cell. Output and tool calls created by
 property getters follow the ordinary settlement and suspension rules before
 the cell completes.
@@ -376,7 +392,7 @@ or failure diagnostic still share one `maxOutputBytes` serialized UTF-8 budget
 across all waits. Oversized errors retain their leading cause and end with
 `[error truncated]`; truncation does not turn a failure into success. For
 successful emitted or returned output that exceeds this budget, OpenClaw returns a bounded value
-with `truncated: true`, a UTF-8-safe `prefix`, `omittedBytes`, and guidance to
+with `truncated: true`, UTF-8-safe `prefix` and `suffix`, `omittedBytes`, and guidance to
 rerun with narrower arguments. Treat that marker as a successful partial result:
 reduce the search scope, paginate, select fewer files, or return a smaller
 projection. Non-serializable values are converted to plain strings or errors;
@@ -413,7 +429,7 @@ summary of that same original output.
 
 Model-facing `exec` and `wait` results also fit the effective model's per-result
 context and persistence limits. OpenClaw reserves the complete result envelope,
-including status, continuation, diagnostics, telemetry, and JSON formatting,
+including status, continuation, diagnostics, and JSON formatting,
 using the same compact representation for budget fitting and delivery before
 projecting output from its retained original source. Network-derived
 results retain the untrusted-content wrapper and its smaller content limit.

@@ -13,13 +13,9 @@ type DoctorDeprecationCompatOwner =
   | "tts";
 
 export type DoctorDeprecationCompatRecord = {
-  /** Stable inventory code for a doctor compatibility surface. */
   code: string;
-  /** Current lifecycle state for the compatibility surface. */
   status: DoctorDeprecationCompatStatus;
-  /** Area that owns the deprecated input or migration. */
   owner: DoctorDeprecationCompatOwner;
-  /** Date or release window when the compatibility surface first shipped. */
   introduced: string;
   deprecated?: string;
   warningStarts?: string;
@@ -58,25 +54,24 @@ function compatRecord(
   };
 }
 
+const DIRECT_UPGRADE_REMOVAL_BLOCKER =
+  "Removal blocker: releases in the 2026.6.33–6.35 and 2026.7.33–7.35 lines accept this input without running this migration. Under /gateway/doctor/config-migrations#retention-policy, keep the migration while a supported release can write or preserve the input on a direct upgrade.";
+
 function julyDeprecatedCompatRecord(
   code: string,
   record: Omit<CompatRecordInput, "previousRemoveAfter">,
 ): DoctorDeprecationCompatRecord {
-  return compatRecord(code, "deprecated", {
+  return compatRecord(code, "removal-pending", {
     previousRemoveAfter: "2026-09-18",
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
     ...record,
   });
 }
 
-// Doctor migrations and repair shims can outlive the runtime/config compatibility
-// path they repair. Release removals must check this inventory before deleting
-// doctor fixes, and replacement notes should be revalidated against the current
-// architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  // Restored after the August renewal; this is a new, unrenewed removal window.
   {
     code: "doctor-pre-july-retired-state",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "config",
     introduced: "2026-10-16",
     deprecated: "2026-10-16",
@@ -88,9 +83,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "canonical SQLite state and byte-preserving archives for obsolete sources",
     docsPath: "/cli/doctor/state-migrations",
     notes:
-      "Temporary fix for the #174343 upgrade dead end, restored by #174489; removal requested by Peter.",
+      "Temporary fix for the #174343 upgrade dead end, restored by #174489; removal requested by Peter. Removal blocker: #174343 showed the 2026.9.7 bridge failing for a 2026.5.26 state, and docs/install/updating.md promises that current Doctor imports these formats without an intermediate release. Removable once a bridge release completes for that state and the docs drop the direct-import promise.",
   },
-  compatRecord("doctor-context-budget-one-knob", "deprecated", {
+  compatRecord("doctor-context-budget-one-knob", "removal-pending", {
     previousRemoveAfter: "2026-11-16",
     owner: "config",
     introduced: "2026-08-16",
@@ -100,8 +95,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement:
       "models.providers.<provider>.models[].contextTokens active-input caps and per-model contextWindow metadata",
     docsPath: "/concepts/model-providers",
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
   }),
-  compatRecord("doctor-cli-backends-plugin-registration", "deprecated", {
+  compatRecord("doctor-cli-backends-plugin-registration", "removal-pending", {
     previousRemoveAfter: "2026-09-22",
     owner: "agent-runtime",
     introduced: "2026-07-21",
@@ -109,8 +105,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.cli-backends.ts",
     replacement: "registerCliBackend plugin registrations and model-scoped agentRuntime.id",
     docsPath: "/plugins/cli-backend-plugins",
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
   }),
-  compatRecord("doctor-model-compat-catalog-ownership", "deprecated", {
+  compatRecord("doctor-model-compat-catalog-ownership", "removal-pending", {
     previousRemoveAfter: "2026-09-22",
     owner: "provider",
     introduced: "2026-07-21",
@@ -118,6 +115,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.models.ts",
     replacement: "provider catalog compat metadata, with config compat reserved for custom routes",
     docsPath: "/gateway/config-tools",
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
   }),
   julyDeprecatedCompatRecord("doctor-tier-eval-tranche", {
     owner: "config",
@@ -185,6 +183,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.models.ts",
     replacement: "agents.defaults.model",
     docsPath: "/gateway/doctor",
+    notes:
+      "Removal blocker: retiring it can strand an upgrade on a stray root defaultModel (see #207863). Doctor would refuse a config that also holds a valid agents.defaults.model, and the 2026.9.5 bridge may not open databases a newer release has upgraded.",
   }),
   julyDeprecatedCompatRecord("doctor-session-prune-reset-aliases", {
     owner: "config",
@@ -221,8 +221,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   julyDeprecatedCompatRecord("doctor-phase1-channel-noops-aliases", {
     owner: "channel",
     introduced: "2026-07-18",
-    source:
-      "Telegram topics; Slack DM reply mode; WhatsApp exposeErrorText; Google Chat reactions; thread binding spawn aliases",
+    source: "Slack DM reply mode; Google Chat reactions; thread binding spawn aliases",
     migration: "src/commands/doctor/shared/legacy-config-migrations.channels.ts",
     replacement: "canonical channel settings or removal",
     docsPath: "/channels/channel-routing",
@@ -278,7 +277,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "gateway.bind host aliases such as 0.0.0.0 and localhost",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.gateway.ts",
-    replacement: "gateway.bind.mode values such as lan, loopback, custom, tailnet, and auto",
+    replacement: "Set gateway.bind to loopback for localhost or lan for 0.0.0.0",
     docsPath: "/gateway/configuration",
   }),
   compatRecord("doctor-audio-transcription-command", "removal-pending", {
@@ -289,13 +288,16 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "capability-tagged tools.media.models",
     docsPath: "/tools/media-overview",
   }),
-  compatRecord("doctor-channel-thread-binding-ttl", "removal-pending", {
+  compatRecord("doctor-channel-thread-binding-ttl", "removed", {
     owner: "channel",
     introduced: "2026-04-26",
-    source: "threadBindings.ttlHours",
-    migration: "src/commands/doctor/shared/legacy-config-migrations.channels.ts",
+    source:
+      "threadBindings.ttlHours in session and Discord, LINE, Matrix and Telegram channel and account settings",
+    migration: "src/commands/doctor/shared/retired-config-formats.ts",
     replacement: "threadBindings.idleHours",
-    docsPath: "/channels/channel-routing",
+    docsPath: "/gateway/doctor/config-migrations#retired-state-and-config-formats",
+    notes:
+      "Current Doctor refuses these inputs. Run OpenClaw 2026.9.5 Doctor with --fix before upgrading. Other plugins own their thread binding settings.",
   }),
   compatRecord("doctor-channel-dm-aliases", "removal-pending", {
     owner: "channel",
@@ -384,7 +386,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     notes:
       "Doctor preserves the shipped upgrade path only; runtime compatibility should stay behind explicit bundledDiscovery config.",
   }),
-  compatRecord("doctor-codex-supervisor-plugin-config", "deprecated", {
+  compatRecord("doctor-codex-supervisor-plugin-config", "removal-pending", {
     owner: "plugin",
     introduced: "2026-05-29",
     deprecated: "2026-07-09",
@@ -394,8 +396,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.providers.ts",
     replacement: "plugins.entries.codex.config.supervision",
     docsPath: "/plugins/codex-supervision",
-    notes:
-      "The core bootstrap migration must remain available when the external Codex plugin is not installed yet.",
+    notes: `The core bootstrap migration must remain available when the external Codex plugin is not installed yet. ${DIRECT_UPGRADE_REMOVAL_BLOCKER}`,
   }),
   compatRecord("doctor-web-search-plugin-config", "removal-pending", {
     owner: "provider",
@@ -418,9 +419,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",
     introduced: "2026-04-26",
-    source: "tools.web.x_search.apiKey",
+    source: "tools.web.x_search",
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
-    replacement: "plugins.entries.xai.config.webSearch.apiKey",
+    replacement:
+      "plugins.entries.xai.config.xSearch for settings, plugins.entries.xai.config.webSearch.apiKey for the API key",
+    notes:
+      "v2026.6.35 accepted six X Search options. Preserve them on upgrade and keep explicit plugin values.",
     docsPath: "/tools/grok-search",
   }),
   compatRecord("doctor-talk-provider-shape", "removal-pending", {
@@ -441,7 +445,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 
-/** List every doctor compatibility record, including removed or still-active entries. */
 export function listDoctorDeprecationCompatRecords(): readonly DoctorDeprecationCompatRecord[] {
   return DOCTOR_DEPRECATION_COMPAT_RECORDS;
 }

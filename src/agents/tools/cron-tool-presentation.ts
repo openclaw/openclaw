@@ -3,7 +3,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isWellFormedApprovalId } from "../../../packages/gateway-protocol/src/schema/approval-id.js";
 import { isRecord } from "../../utils.js";
 
-/** A recorded watcher observation, never a live resource or execution permission. */
 type ToolStreamLifecycle = {
   jobId: string;
   name: string;
@@ -11,7 +10,6 @@ type ToolStreamLifecycle = {
   status: "starting" | "running" | "restarting" | "stopped" | "disabled" | "error" | "unknown";
 };
 
-/** Only canonical job facts may supply the immediate tool outcome. */
 function readToolStreamLifecycle(value: unknown): ToolStreamLifecycle | undefined {
   const result = asOptionalRecord(value);
   if (
@@ -125,7 +123,7 @@ export function buildCronSelfDescription(params: {
   }
   return (
     inspection +
-    " scratch_get reads this job's checklist and revision; scratch_set replaces or clears content using expectedRevision from the read (reread after a revision conflict). record_result accepts one outcome (no_change, progress, done, blocked, needs_attention). Omit summary for no_change; other outcomes require a trimmed 1–2000-character summary. Unchanged state and repeated known blockers stay quiet with no_change and NO_REPLY; explicit recurring digests/reports still deliver as requested. Use existing deterministic condition triggers or scripts to skip inference for machine-checkable no-change. no_change or NO_REPLY keeps the response silent." +
+    " scratch_get reads this job's checklist and revision. When totalChars is present, check scratch.content.length equals (nextOffset ?? totalChars) minus (offset ?? 0). If cut, unparseable, or marked truncated, discard the page and retry the same offset with a smaller maxChars; otherwise follow nextRead until the end; scratch_set replaces or clears content using expectedRevision from the read (reread after a revision conflict). record_result accepts one outcome (no_change, progress, done, blocked, needs_attention). Omit summary for no_change; other outcomes require a trimmed 1–2000-character summary. Reserve blocked and needs_attention for problems the Gateway operator must act on — they stay flagged in Automations across quiet no_change checks until a later run records progress or done; a delivered report or alert that only asks recipients to act records done or progress. Return a required status or digest as the final reply even if unchanged; do not use no_change or NO_REPLY for it. Reserve those for intentionally quiet checks. Use existing deterministic condition triggers or scripts to skip inference for machine-checkable no-change. no_change or NO_REPLY keeps the response silent." +
     (params.nextCheckEnabled
       ? ' next_check in:"15m" proposes the next delay for this paced job or one-shot session continuation, including a scheduler-admitted restart continuation. A successful one-shot proposal rearms this same job from run end (minimum 2s); without one it completes normally.'
       : "")

@@ -312,9 +312,7 @@ it("shows the packaged avatar and lists its binary file without a text preview",
     expect(page.getByRole("button", { name: "assets/icon.png" })).toBeTruthy(),
   );
   fireEvent.click(page.getByRole("button", { name: "assets/icon.png" }));
-  await waitForSolid(() =>
-    expect(page.getByText("Package preview is unavailable for this version.")).toBeTruthy(),
-  );
+  await waitForSolid(() => expect(page.getByText("This preview isn’t available.")).toBeTruthy());
 });
 
 it("keeps the original card through a single explicit publication and pending receipt", async () => {
@@ -359,7 +357,11 @@ it("keeps the original card through a single explicit publication and pending re
   request.mockRejectedValue(new Error("offline"));
   await flow.checkPublication();
   await waitForSolid(() =>
-    expect(page.getByText("Status is temporarily unavailable. We’ll check again.")).toBeTruthy(),
+    expect(
+      page.getByText(
+        "OpenClaw couldn’t check your submission’s status. It’ll check again while this review is open.",
+      ),
+    ).toBeTruthy(),
   );
   expect(status()).toBe("Pending");
   expect(page.getByRole("link", { name: "View submission" }).getAttribute("href")).toBe(

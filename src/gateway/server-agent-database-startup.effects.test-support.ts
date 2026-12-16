@@ -24,7 +24,6 @@ import * as pdfExtract from "../media/pdf-extract.js";
 import * as webMedia from "../media/web-media.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 
-/** Observe native SQL per agent store, including workers retained across refusal. */
 export async function prepareHandoffEffectProbe(agentIds: string[], env: NodeJS.ProcessEnv) {
   const root = resolveStateDir(env);
   const armed = path.join(root, "handoff-effects-armed");
@@ -35,7 +34,6 @@ export async function prepareHandoffEffectProbe(agentIds: string[], env: NodeJS.
   );
   fs.mkdirSync(root, { recursive: true });
   fs.writeFileSync(trace, "");
-  // No bindings, SQL, credentials, or message contents leave the native observer.
   fs.writeFileSync(
     preload,
     `
@@ -171,7 +169,6 @@ DatabaseSync.prototype.prepare = function(sql) {
           stream: providerStream,
           streamSimple: providerStream,
         });
-        // Replace only external transport; preserve the real retained completion owner.
         const runtime = createLlmRuntime(registry);
         runtimes.set(agentId, runtime);
         const model = bindModelLlmRuntime(

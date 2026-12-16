@@ -65,7 +65,6 @@ export const {
   inactiveText: "No active music generation task is currently running for this session.",
   findActiveTask: (sessionKey, agentId) =>
     findActiveMusicGenerationTaskForSession(sessionKey, { agentId }),
-  // Prompt-only imports must not resolve duplicate guards until an action runs.
   findDuplicateTask: (sessionKey, request) =>
     findDuplicateGuardMusicGenerationTaskForSession(sessionKey, request),
   buildStatusText: buildMusicGenerationTaskStatusText,

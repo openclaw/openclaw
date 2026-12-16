@@ -148,7 +148,7 @@ remain available for existing third-party plugins without a contract change. Bun
 channels no longer use question reactions. New integrations should declare
 native question input through
 [`agentPrompt.questionInputMode`](/plugins/sdk-channel-plugins#what-your-plugin-owns)
-or let the agent ask in plain text. No removal date has been announced.
+or let the agent ask in plain text. Native controls use `questionGatewayRuntime.resolveOption` with `version: 2` and the verified channel, account, and sender identity in `caller`. This hosted path honors the question creator’s strict-collaboration setting and can return `denied`; keep the controls usable after denial. The existing operator-level resolver and reaction contracts are unchanged. No removal date has been announced.
 
 `openclaw/plugin-sdk/sandbox.resolveSandboxRuntimeStatus` is deprecated. Await
 `resolveSandboxRuntimeStatusAsync` for a session lookup, or use
@@ -301,22 +301,19 @@ and caller authority remain required at the effect. Custom released service obje
 retain their own explicitly selected compatibility contracts; the built-in Gateway
 never falls back to native SQL. See [placement preparation](/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
 
-`githubPublicationService.deferOrphanedRequests()` retains its `void` signature
-but now fails at invocation; use `await deferOrphanedRequestsAsync()` to defer
-orphaned requests. Other deprecated publication methods likewise retain their
-signatures only for migration discovery and fail with replacement guidance.
+`githubPublicationService.deferOrphanedRequests()`, `read(requestId)` and
+`personalStatus(...)` throw when called. Await `deferOrphanedRequestsAsync()`,
+`readAsync(requestId)` and `personalStatusAsync(...)` on that service. The
+deprecated request and confirmation methods also fail with replacement guidance.
 
-GitHub publication's opaque requester, `personalStatus`, and synchronous lifecycle methods, plus
-managed OAuth `cancelAuthorization` and `retireProfile`, and personal OAuth
-`cancelAuthorization` and `disconnect`, share the
-`github-publication` runtime warning budget. The OAuth methods retain
-their synchronous results until the same removal gate; migrate managed OAuth to
-`cancelAuthorizationAsync` and `retireProfileAsync`, and personal OAuth to
-`cancelAuthorizationAsync` and `disconnectAsync`. Publication status readers use
-`await personalStatusAsync(...)` with the same arguments. Follow the
+GitHub publication and the deprecated GitHub OAuth methods share the
+`github-publication` warning family. Each method warns once per plugin per
+Gateway process. Managed OAuth `cancelAuthorization` and `retireProfile` and
+personal OAuth `cancelAuthorization` and `disconnect` still complete
+synchronously. Migrate to the awaited `Async` versions. See the
 [V2 request and lifecycle migration](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations)
-for required host capabilities and callback ordering. This does not change the
-warning policy of the placement reader family.
+for required host capabilities and callback ordering. The placement reader
+policy stays separate.
 
 ### Approval callback timing
 
@@ -970,7 +967,7 @@ while those migrations remain unverified; their original dates are unchanged.
 | `memory-host-compatibility-aliases`               | Current memory cache/FTS tables                                   | Supported artifacts no longer pass table overrides, and legacy table data remains preserved.                         |
 | `plugin-runtime-api-compat-aliases`               | Namespaced plugin APIs and focused runtime methods                | All enumerated flat API/runtime aliases have no readers.                                                             |
 | `plugin-provider-manifest-compat-aliases`         | Manifest-owned kind/setup metadata and model catalog registration | Providers no longer publish runtime kind or legacy catalog hooks.                                                    |
-| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated and warnings start 2026-09-09; supported through 2026-11-30. Remove after that date once callers migrate. |
+| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated since 2026-09-09; removal is pending after 2026-11-30 until a published-plugin sweep verifies migrations. |
 
 The deprecated GitHub Copilot token-exchange exports have been removed from
 `provider-auth`: `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`,

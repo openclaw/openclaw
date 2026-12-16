@@ -18,6 +18,7 @@ import {
   resetGatewayTestState,
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
+import { productModelConfig } from "./server.chat-product.test-support.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
@@ -54,27 +55,13 @@ it("resumes a stale native dashboard session once, then rolls over on an ordinar
   try {
     const providerUrl = await listenLoopback(provider);
     const model = buildMockOpenAiResponsesProvider(`${providerUrl}/v1`, "rollover-proof");
+    const modelConfig = productModelConfig(home.workspaceDir, model);
     const cfg = {
       session: { reset: { mode: "daily", atHour: 4 } },
       agents: {
-        defaults: {
-          workspace: home.workspaceDir,
-          skipBootstrap: true,
-          model: { primary: model.modelRef },
-          models: {
-            [model.modelRef]: {
-              agentRuntime: { id: "openclaw" },
-              params: { transport: "sse", openaiWsWarmup: false },
-            },
-          },
-        },
+        defaults: modelConfig.defaults,
       },
-      models: {
-        mode: "replace",
-        providers: {
-          [model.providerId]: { ...model.config, request: { allowPrivateNetwork: true } },
-        },
-      },
+      models: modelConfig.models,
       plugins: { slots: { memory: "none" } },
       tools: { profile: "minimal" },
       gateway: {

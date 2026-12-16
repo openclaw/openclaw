@@ -8,7 +8,6 @@ export const TALK_READY_HISTORY_MESSAGE = {
 };
 
 export async function waitForTalkReady(page: Page): Promise<void> {
-  // Dictation keeps the microphone enabled before Talk's history/catalog admission.
   await page.getByText(TALK_READY_HISTORY_MESSAGE.content, { exact: true }).waitFor();
   await page.locator('[data-chat-talk-capability="realtime"]').waitFor({ state: "detached" });
 }
@@ -25,7 +24,7 @@ export async function dispatchOpenAiTalkEvent(page: Page, event: unknown) {
   }, event);
 }
 
-type TalkMediaFixtureProfile = "talk" | "video-native" | "video-blocked";
+type TalkMediaFixtureProfile = "talk" | "dictation" | "video-native" | "video-blocked";
 
 function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
   type InputProcessor = {
@@ -93,7 +92,7 @@ function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
       return nativeGetUserMedia(constraints);
     },
   });
-  if (profile === "talk") {
+  if (profile === "talk" || profile === "dictation") {
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
       configurable: true,
       value: async () => [
@@ -128,10 +127,17 @@ function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
       };
     }
 
-    createScriptProcessor() {
-      const processor = { connect() {}, disconnect() {}, onaudioprocess: null };
+    createScriptProcessor(bufferSize: number) {
+      const processor: InputProcessor = { onaudioprocess: null };
       state.inputProcessor = processor;
-      return processor;
+      if (profile === "dictation") {
+        queueMicrotask(() =>
+          processor.onaudioprocess?.({
+            inputBuffer: { getChannelData: () => new Float32Array(bufferSize) },
+          }),
+        );
+      }
+      return Object.assign(processor, { connect() {}, disconnect() {} });
     }
 
     createGain() {
@@ -293,8 +299,6 @@ export async function installMicrophoneLossWebRtcFixture(page: Page) {
       get trackState() {
         return microphone?.readyState ?? null;
       },
-      // Browser fault injection: exercise the native track event boundary,
-      // without claiming a physical microphone removal or permission revocation.
       endMicrophone: () => microphone?.dispatchEvent(new Event("ended")),
     };
     Object.defineProperty(window, "openclawMicrophoneLossE2e", { value: proof });
@@ -369,8 +373,11 @@ export function videoTalkCatalog(activeProvider: "google" | "openai") {
   };
 }
 
-export async function installTalkBrowserFixtures(page: Page) {
-  await page.addInitScript<TalkMediaFixtureProfile>(installTalkMediaBrowserFixture, "talk");
+export async function installTalkBrowserFixtures(
+  page: Page,
+  profile: "talk" | "dictation" = "talk",
+) {
+  await page.addInitScript<TalkMediaFixtureProfile>(installTalkMediaBrowserFixture, profile);
 }
 
 async function installWebRtcSdpResponseFixture(page: Page, fixture: WebRtcSdpResponseFixture) {
@@ -494,7 +501,6 @@ export async function captureMicrophoneLossProof(
   fileName: string,
 ) {
   const artifactDir = path.join(owner.artifactDir, "voice-controls");
-  // The error floats above the composer bounds; retain the real chat context.
   await page.screenshot({ path: path.join(artifactDir, fileName), fullPage: true });
 }
 

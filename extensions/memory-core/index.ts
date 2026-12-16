@@ -25,7 +25,7 @@ import { registerShortTermPromotionDreaming } from "./src/dreaming.js";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
 import {
   buildMemoryPromptSection,
-  buildProjectMemoryWriteInstruction,
+  buildMemoryFileInstructions,
   MEMORY_GET_TOOL_CONTRACT,
   MEMORY_SEARCH_TOOL_CONTRACT,
   resolveMemoryToolContext,
@@ -263,8 +263,6 @@ export default definePluginEntry({
         id: "memory-core-index",
         reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
         start({ config, logger }) {
-          // Restore watched indexes without opening untouched agents' databases
-          // and workers just because another agent used memory before this reload.
           const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
           if (agentIds.length === 0) {
             return;
@@ -281,11 +279,9 @@ export default definePluginEntry({
               }),
             );
           };
-          // Database preparation starts after services return; joining here deadlocks startup.
           indexStartup = api.lifecycle.runInBackgroundContext
             ? api.lifecycle.runInBackgroundContext(activate)
             : activate();
-          // Forced retirement may reject before the cleanup owner reaches this task.
           void indexStartup.catch(() => {});
         },
         stop: () => stopIndex(() => memoryRuntime.closeAllMemorySearchManagers?.()),
@@ -315,14 +311,13 @@ export default definePluginEntry({
       recallToolNames: ["memory_search", "memory_get"],
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
+      ...(memorySlotSelected ? { workspacePromptBuilder: buildMemoryFileInstructions } : {}),
       promptBuilder: (params) => {
-        // Curated writes use file tools, so project guidance is independent of recall availability.
-        const projectInstruction = buildProjectMemoryWriteInstruction(params.projectKey);
         if (
-          !params.availableTools.has("memory_search") &&
-          !params.availableTools.has("memory_get")
+          !memorySlotSelected ||
+          (!params.availableTools.has("memory_search") && !params.availableTools.has("memory_get"))
         ) {
-          return projectInstruction;
+          return [];
         }
         const liveConfig = api.runtime.config?.current ? api.runtime.config.current() : api.config;
         const context = resolveMemoryToolContext({
@@ -331,7 +326,7 @@ export default definePluginEntry({
           agentId: params.agentId,
           agentSessionKey: params.agentSessionKey,
         });
-        return [...(context ? buildMemoryPromptSection(params) : []), ...projectInstruction];
+        return context ? buildMemoryPromptSection(params) : [];
       },
       flushPlanResolver: buildMemoryFlushPlan,
       runtime: memoryRuntime,
@@ -396,7 +391,6 @@ export default definePluginEntry({
           agentId,
           prompt: event.prompt,
           assertCurrent: invocation.assertActive,
-          // Match the native chat identity the intent tool stores as its conversation scope.
           ...((ctx.chatId ?? ctx.channelId)
             ? { channel: (ctx.chatId ?? ctx.channelId) as string }
             : {}),

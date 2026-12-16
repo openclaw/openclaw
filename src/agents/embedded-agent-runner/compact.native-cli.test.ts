@@ -7,7 +7,13 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
+import { CLI_AUTH_EPOCH_VERSION } from "../cli-auth-epoch.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import {
+  loadPersistedSessionEntry,
+  seedSessionStore,
+  withTempSessionStore,
+} from "../command/session-store.test-support.js";
 import { createParticipationTestAuthority } from "../participation-ceiling.test-support.js";
 import { attachCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 
@@ -16,7 +22,6 @@ type CliRunParams = Parameters<typeof import("../cli-runner.js").runCliAgent>[0]
 type CliRunResult = Awaited<ReturnType<typeof import("../cli-runner.js").runCliAgent>>;
 
 const { runCliAgentMock, storedProfiles } = vi.hoisted(() => ({
-  // The runner reports the sizes from the backend's own compaction record.
   runCliAgentMock: vi.fn(async (_params: CliRunParams): Promise<CliRunResult> => ({
     meta: {
       durationMs: 1,
@@ -34,7 +39,6 @@ const { runCliAgentMock, storedProfiles } = vi.hoisted(() => ({
 }));
 
 vi.mock("../cli-runner.js", () => ({ runCliAgent: runCliAgentMock }));
-// The real CLI account selector runs against this store, as on the reply path.
 vi.mock("../auth-profiles/store-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auth-profiles/store-runtime.js")>()),
   loadAuthProfileStoreForRuntimeAsync: async () => ({ version: 1, profiles: storedProfiles }),
@@ -77,7 +81,7 @@ function compactParams(overrides: Record<string, unknown> = {}) {
     trigger: "manual",
     cliSessionBinding: { sessionId: "native-session", authProfileId: "anthropic:subscription" },
     sessionEntry: { execHost: "node", execNode: "paired-node" },
-    skillsSnapshot: { prompt: "stored skills prompt", skills: [] }, // stored copy: no catalogs
+    skillsSnapshot: { prompt: "stored skills prompt", skills: [] },
     customInstructions: "keep decisions",
     ...overrides,
   } as never;
@@ -129,6 +133,73 @@ it("resumes the bound backend session with the backend-owned command", async () 
   );
 });
 
+it("leaves a backend's unexplained compaction skip without a cause", async () => {
+  runCliAgentMock.mockResolvedValueOnce({
+    meta: {
+      durationMs: 1,
+      agentMeta: {
+        provider: "anthropic",
+        model: "opus",
+        sessionId: "native-session",
+        compactionCount: 0,
+      },
+    },
+  });
+  const result = await compactNativeCliSession({
+    runtime: "claude-cli",
+    compactParams: compactParams(),
+  });
+  expect(result).toMatchObject({ ok: true, compacted: false });
+  expect(result?.reason).toBeUndefined();
+});
+
+it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
+  await withTempSessionStore(async ({ storePath }) => {
+    const sessionKey = "agent:main:fork";
+    const sessionId = "local-child";
+    const binding = {
+      sessionId: "native-parent",
+      resumeCheckpointId: "checkpoint",
+      forkNextResume: true as const,
+    };
+    await seedSessionStore(storePath, {
+      [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
+    });
+    runCliAgentMock.mockImplementationOnce(async (run) => {
+      expect(run.forkCliSessionOnResume).toBe(true);
+      expect(await run.claimCliSessionFork?.()).toBe(true);
+      await run.persistCliSessionForkSuccessor?.("native-child");
+      return {
+        meta: {
+          durationMs: 1,
+          agentMeta: {
+            sessionId: "native-child",
+            provider: "claude-cli",
+            model: "opus",
+            cliSessionBinding: { sessionId: "native-child", resumeCheckpointId: "child-summary" },
+          },
+        },
+      };
+    });
+    const result = await compactEmbeddedAgentSessionDirect(
+      compactParams({
+        sessionKey,
+        sessionId,
+        sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
+        agentHarnessId: "claude-cli",
+        cliSessionBinding: binding,
+      }),
+    );
+    expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+    const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
+      "claude-cli"
+    ];
+    expect(saved?.sessionId).toBe("native-child");
+    expect(saved?.resumeCheckpointId).toBe("child-summary");
+    expect(saved?.forkNextResume).toBeUndefined();
+  });
+});
+
 describe("session pin conversion for the CLI child", () => {
   const apiKey = { type: "api_key", provider: "anthropic", key: "metered-key" }; // pragma: allowlist secret
   const cliAccount = {
@@ -160,12 +231,51 @@ describe("session pin conversion for the CLI child", () => {
     expect(runCliAgentMock.mock.calls[0]?.[0]?.authProfileId).toBeUndefined();
   });
 
-  it("forwards an explicitly selected API key", async () => {
+  it("refuses to compact a parent's checkpoint with a fork's different account", async () => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: {
+          sessionId: "native-parent",
+          authProfileId: "anthropic:parent",
+          forkNextResume: true,
+          resumeCheckpointId: "checkpoint",
+        },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result?.reason).toContain("Send a message in this fork first");
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a persisted fork successor that still carries the parent's account", async () => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: {
+          sessionId: "native-child",
+          authProfileId: "anthropic:parent",
+          authEpoch: "parent-epoch",
+          authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+        },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards an explicitly selected API key for the bound account", async () => {
     storedProfiles["anthropic:default"] = apiKey;
     await compactNativeCliSession({
       runtime: "claude-cli",
       compactParams: compactParams({
-        cliSessionBinding: { sessionId: "native-session" },
+        cliSessionBinding: { sessionId: "native-session", authProfileId: "anthropic:default" },
         authProfileId: "anthropic:default",
         authProfileIdSource: "user",
       }),
@@ -191,7 +301,6 @@ describe("session pin conversion for the CLI child", () => {
 
 describe("session maintenance identity", () => {
   function endedRunAuthority(ceiling?: Parameters<typeof createParticipationTestAuthority>[0]) {
-    // The triggering turn held the only reference and released it when it ended.
     const retain = () => {
       throw createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);
     };
@@ -246,7 +355,6 @@ describe("session maintenance identity", () => {
     );
 
     expect(result).toMatchObject({ ok: true, compacted: true });
-    // The participant lends nothing: the control operation runs as session maintenance.
     const admission = runCliAgentMock.mock.calls[0]?.[0]?.preparedRunAdmission;
     expect(admission?.readOperatorAuthority?.()).toBeUndefined();
   });

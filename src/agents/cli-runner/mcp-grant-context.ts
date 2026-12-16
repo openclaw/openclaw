@@ -1,16 +1,23 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js";
 import { resolveGatewayMessageChannel } from "../../utils/message-channel.js";
+import { isToolPolicyMessageProvider } from "../agent-tools.message-provider-policy.js";
 import { cloneExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import {
   bindCronManagementToolConstruction,
   captureCronRequesterGrantIssuer,
 } from "../cron-creator-authority-context.js";
 import type { DelegationCapability } from "../delegation-capability.js";
-import { buildHarnessHostRequester } from "../harness/host-requester.js";
+import {
+  buildHarnessHostRequester,
+  readCurrentUserInputProvenance,
+} from "../harness/host-requester.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
@@ -19,7 +26,6 @@ import type { RunCliAgentParams } from "./types.js";
 
 const cliMcpDelegationCapability = Symbol("cliMcpDelegationCapability");
 
-/** Final tool projection and host-only requester capture share the prepared CLI turn. */
 export function finalizeCliMcpGrant(
   context: McpLoopbackRequestContext | undefined,
   toolsAllow: string[] | undefined,
@@ -47,7 +53,6 @@ export function finalizeCliMcpGrant(
     context: {
       ...context,
       ...(toolsAllow !== undefined ? { toolsAllow: [...toolsAllow] } : {}),
-      // Only parent-observed native startup can fill this pending authority.
       ...(nativeAuthorityPending ? { nativeCronCreatorToolAllowlist: null } : {}),
     },
     ...(cronRequesterGrantIssuer ? { cronRequesterGrantIssuer } : {}),
@@ -136,7 +141,6 @@ export function buildCliMcpGrantContext(params: {
   modelProvider: string;
   modelId: string;
 }): McpLoopbackRequestContext {
-  // MCP owns a canonical main target even when the native callback is sessionless.
   const sessionKey = canonicalizeMainSessionAlias({
     cfg: params.config,
     agentId: params.agentId,
@@ -164,14 +168,17 @@ export function buildCliMcpGrantContext(params: {
   const groupChannel = normalizeOptionalString(params.run.groupChannel);
   const groupSpace = normalizeOptionalString(params.run.groupSpace);
   const spawnedBy = normalizeOptionalString(params.run.spawnedBy);
-  const messageProvider = resolveGatewayMessageChannel(
-    params.run.messageChannel ?? params.run.messageProvider,
-  );
+  const policyProvider = normalizeOptionalLowercaseString(params.run.messageProvider);
+  const messageProvider =
+    resolveGatewayMessageChannel(params.run.messageChannel ?? params.run.messageProvider) ??
+    (isToolPolicyMessageProvider(policyProvider) ? policyProvider : undefined);
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
+  const nativeChannelId = normalizeOptionalString(params.run.chatId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
-  // Trusted message-only completions stay restricted even when source routing
-  // is missing; the message tool must fail closed instead of widening authority.
+  const factoryInputProvenance =
+    params.run.inputProvenance ??
+    readCurrentUserInputProvenance(params.run, params.run.promptOrigin === "host");
   const sourceReplyOnly =
     params.run.inputProvenance?.kind === "inter_session" &&
     params.run.inputProvenance.sourceTool === "subagent_announce" &&
@@ -192,11 +199,11 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.trustedInternalHandoff
       ? { trustedInternalHandoff: params.run.trustedInternalHandoff }
       : {}),
-    // Loopback requester policy reads only external-user provenance and verified handoffs,
-    // so internal-system facts (an exec wake's starting run) reach plugin tools unchanged.
     ...(params.run.trustedInternalHandoff || params.run.inputProvenance?.kind === "internal_system"
       ? { inputProvenance: params.run.inputProvenance }
-      : {}),
+      : factoryInputProvenance
+        ? { recordedInputProvenance: factoryInputProvenance }
+        : {}),
     runtimePolicySessionKey,
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
     agentId: params.agentId,
@@ -213,10 +220,10 @@ export function buildCliMcpGrantContext(params: {
     workspaceDir: params.run.workspaceDir,
     ...(normalizeOptionalString(params.run.cwd) ? { cwd: params.run.cwd?.trim() } : {}),
     ...(params.run.toolOverrides?.webSearch === false ? { webSearchDisabled: true as const } : {}),
-    // Compaction lists the session's tools only so its request prefix matches the turns'.
-    ...(params.run.controlOperation ? { toolCallsRefused: true as const } : {}),
-    // Same enforcement point for the fallback delegation gate, so an
-    // unrestricted run keeps its exact prior grant shape.
+    ...(params.run.toolBindings ? { toolBindings: structuredClone(params.run.toolBindings) } : {}),
+    ...(params.run.toolExecutionAllow || params.run.controlOperation
+      ? { toolExecutionAllow: [...(params.run.toolExecutionAllow ?? [])] }
+      : {}),
     ...(delegationCapability ? { delegationCapability } : {}),
     ...(params.run.scheduledToolPolicy
       ? { scheduledToolPolicy: { ...params.run.scheduledToolPolicy } }
@@ -240,6 +247,7 @@ export function buildCliMcpGrantContext(params: {
     gatewayUiCommandTarget: params.run.gatewayUiCommandTarget,
     ...(params.run.pinnedWidgetAuthoring === true ? { pinnedWidgetAuthoring: true } : {}),
     currentChannelId,
+    ...(nativeChannelId ? { nativeChannelId } : {}),
     currentThreadTs: normalizeOptionalString(params.run.currentThreadTs),
     currentMessageId:
       params.run.currentMessageId == null

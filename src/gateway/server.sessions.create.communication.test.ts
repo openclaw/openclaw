@@ -17,13 +17,13 @@ import {
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import {
   dashboardTitleScheduleMocks,
-  setupSessionCreateTestHarness,
+  setupSessionCreateHandlerTestHarness,
 } from "./server.sessions.create.test-support.js";
 import { testState, writeSessionStore } from "./test-helpers.js";
 import { releaseGatewaySessionStoreFixture } from "./test/server-sessions-resources.test-helpers.js";
 import { getGatewayConfigModule, sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
 
-const { createSessionStoreDir } = setupSessionCreateTestHarness();
+const { createSessionStoreDir } = setupSessionCreateHandlerTestHarness();
 
 async function createFixture(
   suffix: string,
@@ -122,9 +122,6 @@ async function createFixture(
   };
 }
 
-// The suite WS connector supports shared credentials, not selected profile
-// authentication. Use its real RPC router: directSessionReq calls core handlers
-// directly and would skip the creator/admin check this regression must prove.
 async function request(
   context: GatewayRequestContext,
   client: GatewayClient,
@@ -180,8 +177,6 @@ test("sessions.create inherits communication for a new explicit child, not an ad
     loadSessionEntry({ sessionKey: f.targetKey, storePath: f.storePath }),
     "adopted target",
   );
-  // Parent linkage and the label prove that the existing-row write reached the
-  // old inherited spread, rather than being denied or returning a cached ACK.
   expect(after).toMatchObject({
     sessionId: before.sessionId,
     parentSessionKey: f.parentKey,
@@ -251,8 +246,6 @@ test("communication writes require the creator or admin and existing creates can
   expect(resetEntry.sessionId).toBe(beforeReset.sessionId);
   expect(resetEntry.lifecycleRevision).not.toBe(beforeReset.lifecycleRevision);
 
-  // Retire projection/readers and real SQLite workers through the fixture owner,
-  // then read the same candidate database through fresh RPC state.
   await disposeSessionReadContexts();
   await releaseGatewaySessionStoreFixture(f.dir);
   testState.sessionStorePath = f.storePath;
@@ -308,7 +301,6 @@ test.each([
     expect(described.payload).toMatchObject({
       session: { ...metadata, sessionId: before.sessionId, effectiveCommunication: effective },
     });
-    // Describing a sparse row projects defaults without backfilling stored overrides.
     expect(loadSessionEntry(scope)).toEqual(before);
     expect(loadSessionEntry(scope)).not.toHaveProperty("communication");
 

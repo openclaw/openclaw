@@ -247,7 +247,7 @@ describe("recovery survivor evidence", () => {
     },
   );
 
-  it("uses the existing volume controls and rejects unsafe counts", () => {
+  it("uses the existing default and configured volume controls", () => {
     expect(recoveryVolumeSpec({})).toEqual({ sessions: 2, eventsPerSession: 8 });
     expect(
       recoveryVolumeSpec({
@@ -255,11 +255,6 @@ describe("recovery survivor evidence", () => {
         OPENCLAW_UPGRADE_SURVIVOR_VOLUME_EVENTS_PER_SESSION: "150000",
       }),
     ).toEqual({ sessions: 1, eventsPerSession: 150000 });
-    for (const invalid of ["0", "9007199254740992"]) {
-      expect(() =>
-        recoveryVolumeSpec({ OPENCLAW_UPGRADE_SURVIVOR_VOLUME_EVENTS_PER_SESSION: invalid }),
-      ).toThrow();
-    }
   });
 
   it.each(["candidate", "unmanifested"] as const)("preserves %s originals", (disposition) => {

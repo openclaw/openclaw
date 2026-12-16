@@ -1,44 +1,30 @@
-/**
- * Subscription event queue: 8 concurrent subscribers, 1,000 events per subscriber.
- * Run five counterbalanced base/candidate pairs, one process per side:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/embedded-subscribe-events-measure.ts \
- *   --owner /path/to/saved/embedded-agent-subscribe.handlers.ts
- * Omit --owner for the current handler. CPU and allocation use separate passes;
- * --retained excludes minor-collected samples for promotion-oriented attribution.
- * Import/setup/warmup are excluded. Output includes source hash and host load.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { SubscribeEmbeddedAgentSessionParams } from "../../src/agents/embedded-agent-subscribe.types.js";
 import type { AgentSessionEvent } from "../../src/agents/sessions/index.js";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: { owner: { type: "string" }, retained: { type: "boolean", default: false } },
 });
 const ownerUrl = new URL("../../src/agents/embedded-agent-subscribe.handlers.ts", import.meta.url);
 const source = readFileSync(values.owner ?? ownerUrl, "utf8");
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hooks = registerHooks({
-  load(url, context, nextLoad) {
-    if (url !== ownerUrl.href) {
-      return nextLoad(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 const { subscribeEmbeddedAgentSession } =
   await import("../../src/agents/embedded-agent-subscribe.js");
 const { sessionManagerReadTranscriptStart } =
   await import("../../src/agents/sessions/session-manager-current-turn.js");
 hooks.deregister();
-assert(loaded, "The selected event owner must be loaded");
+assert(sourceLoader.loaded, "The selected event owner must be loaded");
 
 const subscribers = 8;
 const eventsPerSubscriber = 1_000;
@@ -53,7 +39,6 @@ async function round() {
   const gate = Promise.withResolvers<void>();
   const active = Array.from({ length: subscribers }, (_, index) => {
     let handler: ((event: AgentSessionEvent) => void) | undefined;
-    // Only the subscriber's session boundary is synthetic; all event handlers run.
     const session = {
       sessionManager: { [sessionManagerReadTranscriptStart]: () => null },
       subscribe(callback: typeof handler) {

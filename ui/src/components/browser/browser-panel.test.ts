@@ -157,7 +157,39 @@ describe("Browser panel", () => {
     const details = panel.querySelector("details");
     expect(details?.open).toBe(false);
     expect(details?.textContent).toContain("Synthetic initial browser failure");
+    expect(panel.querySelector(".empty-state__title")?.textContent).toBe(
+      "Couldn’t load the browser view",
+    );
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
+  });
+
+  it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
+    stubScreenshotMedia();
+    const url = "https://example.test/page";
+    const { client } = createBrowserClient(async ({ method, path }) => {
+      switch (path) {
+        case "/tabs":
+          return { running: true, tabs: [createBrowserPanelTestTab("tab-a", url, "Page")] };
+        case "/screenshot":
+          return { path: "/fresh.png", targetId: "raw-tab-a", url };
+        case "/act":
+          return createBrowserPanelTestMetrics(url, "Page");
+        case "/control":
+          return method === "GET"
+            ? { available: true, controlled: false, byYou: false }
+            : { available: true, controlled: true };
+        default:
+          throw new Error(`Unexpected browser route: ${path}`);
+      }
+    });
+    const { panel, mounted } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    mounted.getByRole("button", { name: "Take control" }).click();
+    await waitForSolid(() =>
+      expect(mounted.getByRole("alert").querySelector("details")?.textContent).toContain(
+        "Couldn’t confirm who has control of the browser.",
+      ),
+    );
   });
 
   it("renders async page loads and retains the page and focus through successful and failed refreshes", async () => {
@@ -235,7 +267,6 @@ describe("Browser panel", () => {
     persistedDock();
     const dock = document.createElement("openclaw-browser-panel");
     const embedded = document.createElement("openclaw-browser-panel");
-    // Chat side panels mount their Browser with the static `embedded` attribute.
     embedded.setAttribute("embedded", "");
     dock.available = embedded.available = true;
     mountSolid(() => [dock, embedded]);
@@ -366,6 +397,45 @@ describe("Browser panel", () => {
 
     expect(document.activeElement).toBe(panel.querySelector(".bp-url"));
   });
+  it("directs disabled element inspection to page annotation", async () => {
+    stubScreenshotMedia();
+    const { client, request } = createBrowserPageClient("target-1");
+    const { panel } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    const { dispatchPointer } = attachAnnotationOverlay(panel);
+    const inspect = async () =>
+      (await openBrowserActions(panel)).querySelector<HTMLButtonElement>(
+        '[role="menuitem"][aria-label="Inspect element"]',
+      )!;
+
+    const available = await inspect();
+    expect(available.disabled).toBe(false);
+    expect(available.title).toBe("Inspect element");
+    available.click();
+    await waitForSolid(() => expect(panel.querySelector(".bp-overlay--inspect")).not.toBeNull());
+    request.mockRejectedValueOnce(
+      new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Synthetic evaluation rejection",
+        details: { code: "ACT_EVALUATE_DISABLED" },
+      }),
+    );
+    dispatchPointer("pointermove", 10, 20);
+    await waitForSolid(() => expect(panel.querySelector(".bp-overlay--inspect")).toBeNull());
+
+    const disabled = await inspect();
+    const copy =
+      "Element inspection is turned off in OpenClaw. Use Annotate page to mark an area instead.";
+    expect({
+      alert: panel.querySelector('.bp-note--error[role="alert"]')?.textContent,
+      title: disabled.title,
+      label: disabled.textContent,
+      disabled: disabled.disabled,
+    }).toEqual({ alert: copy, title: copy, label: "Inspect element", disabled: true });
+    await annotate(panel);
+    await waitForSolid(() => expect(panel.querySelector(".bp-annotatebar")).not.toBeNull());
+  });
+
   describe("text entry", () => {
     function paste(text: string, types = ["text/plain"]) {
       const event = new Event("paste", { bubbles: true, composed: true, cancelable: true });
@@ -441,7 +511,6 @@ describe("Browser panel", () => {
         if (envelope.path === "/tabs/focus") {
           return { ok: true };
         }
-        // The panel's background takeover check; this node-routed tab carries no connection.
         if (envelope.path === "/control") {
           return { available: false, controlled: false, byYou: false };
         }
@@ -469,14 +538,96 @@ describe("Browser panel", () => {
       };
     }
 
+    it("selects a visible dropdown option without clicking through the preview", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [
+            { index: 0, label: "Choose month", selected: true },
+            { index: 1, label: "May" },
+          ],
+        },
+      });
+      input.click();
+      await waitForSolid(() =>
+        expect(
+          panel.querySelector<HTMLSelectElement>("select[size]")?.options[1]?.textContent,
+        ).toBe("May"),
+      );
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      list.value = "1";
+      list.options[1]!.click();
+      await flush();
+      expect(
+        request.mock.calls
+          .filter(([, envelope]) => envelope?.path === "/operator/input")
+          .map(([, envelope]) => envelope?.body?.inputs),
+      ).toEqual([
+        [{ kind: "clickCoords", x: 0, y: 0 }],
+        [{ kind: "selectOption", menuId: "month", index: 1 }],
+      ]);
+    });
+
+    it("lets Tab leave the picker and dismisses Chrome's menu when focus moves", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [{ index: 0, label: "May", selected: true }],
+        },
+      });
+      input.click();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).not.toBeNull());
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      const tab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(list.dispatchEvent(tab)).toBe(true);
+      const next = panel.querySelector<HTMLInputElement>(".bp-url")!;
+      next.focus();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).toBeNull());
+      expect(document.activeElement).toBe(next);
+      expect(request).toHaveBeenCalledWith(
+        "browser.request",
+        expect.objectContaining({
+          path: "/operator/input",
+          body: {
+            targetId: "form-tab",
+            inputs: [{ kind: "selectOption", menuId: "month", index: null }],
+          },
+        }),
+      );
+    });
+
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },
+      { outcome: "fallback failed", text: "synthetic fallback password" },
+      { outcome: "fallback refused", text: "synthetic unsupported password" },
     ])("consumes paste and redacts $outcome errors", async ({ outcome, text }) => {
       const { panel, request } = await mountForm({ evaluateDisabled: true });
       expect((await action(panel, "Inspect element")).getAttribute("aria-disabled")).toBe("true");
-      if (outcome === "failed") {
-        request.mockRejectedValueOnce(new Error(`Request failed: ${text}`));
+      const fallback = outcome === "fallback failed" || outcome === "fallback refused";
+      if (fallback) {
+        request.mockRejectedValueOnce(unsupported());
+      }
+      if (outcome === "fallback refused") {
+        const message = `Unsupported insertText: ${text}`;
+        request.mockRejectedValueOnce(
+          new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message,
+            details: { code: "ACT_EXISTING_SESSION_UNSUPPORTED", error: message },
+          }),
+        );
+      } else if (outcome !== "accepted") {
+        request.mockRejectedValueOnce(new Error(`ACT_EXISTING_SESSION_UNSUPPORTED: ${text}`));
       }
       const event = paste(text, ["text/plain", "text/html"]);
       const bubbled = vi.fn();
@@ -486,18 +637,43 @@ describe("Browser panel", () => {
 
       expect(event.defaultPrevented).toBe(true);
       expect(bubbled).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledExactlyOnceWith("browser.request", {
+      const sent = {
         method: "POST",
         path: "/operator/input",
         target: "node",
         node: "browser-node",
-        // Typed text is the person using the page, so the panel marks it as operator input.
         query: { operatorInput: true, profile: "work" },
         body: { targetId: "form-tab", inputs: [{ kind: "insertText", text }] },
-      });
-      if (outcome === "failed") {
-        await panel.updateComplete;
-        expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t paste");
+      };
+      expect(request).toHaveBeenNthCalledWith(1, "browser.request", sent);
+      if (fallback) {
+        expect(request).toHaveBeenNthCalledWith(2, "browser.request", {
+          ...sent,
+          path: "/act",
+          body: { targetId: "form-tab", kind: "insertText", text },
+        });
+      }
+      expect(request).toHaveBeenCalledTimes(fallback ? 2 : 1);
+      await panel.updateComplete;
+      if (outcome === "accepted") {
+        expect(panel.querySelector('[role="alert"]')).toBeNull();
+      } else {
+        const alert = await waitForSolid(() => {
+          const notice = panel.querySelector('[role="alert"]');
+          expect(notice).not.toBeNull();
+          return notice;
+        });
+        expect(alert?.firstElementChild?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "This browser doesn’t support inserting text this way. Use a browser managed by OpenClaw instead."
+            : "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.",
+        );
+        expect(alert?.querySelector("details")?.open).toBe(false);
+        expect(alert?.querySelector("details code")?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "No text was inserted by this action."
+            : "The text may already be in the field, even if the preview looks empty.",
+        );
         expect(panel.textContent).not.toContain(text);
       }
     });
@@ -603,7 +779,6 @@ describe("Browser panel", () => {
         await panel.updateComplete;
         const bursts = request.mock.calls.map(([, envelope]) => envelope?.body?.inputs);
         if (navigated) {
-          // Keys typed before the user saw the new document never reach it.
           expect(bursts).toEqual([[{ kind: "press", key: "a" }]]);
           expect(panel.querySelector('[role="status"]')?.textContent).toContain(
             "input typed before it loaded was not sent",
@@ -786,7 +961,6 @@ describe("Browser panel", () => {
       key(input, { key: "b", cancelable: true });
       key(input, { key: "c", cancelable: true });
       const fallbackB = createDeferred<unknown>();
-      // Burst [a] meets the unsupported profile and falls back; burst [b, c] follows.
       first.reject(unsupported());
       request.mockImplementationOnce(async () => ({ ok: true }));
       request.mockImplementationOnce(async () => fallbackB.promise);

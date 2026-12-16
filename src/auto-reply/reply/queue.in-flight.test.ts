@@ -19,7 +19,7 @@ let key: string;
 beforeEach(() => {
   key = `test-in-flight-${++sequence}`;
 });
-afterEach(() => clearFollowupQueue(key));
+afterEach(() => clearFollowupQueue(key, "reset"));
 
 function expectPending(prompts: string[], depth: number) {
   expect(getExistingFollowupQueue(key)?.items.map((item) => item.prompt)).toEqual(prompts);
@@ -100,7 +100,7 @@ describe("followup queue in-flight ownership", () => {
           await settleSources(pending);
         }
         expect(pendingComplete).toHaveBeenCalledTimes(dropPolicy === "old" ? 1 : 0);
-        expect(queue?.summaryEntries.map(({ source }) => source.prompt)).toEqual(
+        expect(queue?.summarySources.map((source) => source.prompt)).toEqual(
           dropPolicy === "summarize" ? ["pending"] : [],
         );
         if (rejectNew) {
@@ -225,7 +225,7 @@ describe("followup queue in-flight ownership", () => {
       expect(calls).toHaveLength(3);
     } finally {
       releaseActive.resolve();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       await settleSources(active, pending, tail);
     }
   });

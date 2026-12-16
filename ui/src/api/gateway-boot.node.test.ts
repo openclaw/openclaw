@@ -2,8 +2,8 @@
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EarlyGateway, takeEarlyGatewaySubscription } from "./gateway-boot.ts";
-import { useHandshakeHarness } from "./gateway-handshake.test-support.ts";
-import { getLatestWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
+import { challengeConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import { wsInstances } from "./gateway-socket.test-support.ts";
 import type { GatewayHelloOk } from "./gateway.ts";
 
 let nextRequestId = 0;
@@ -21,14 +21,7 @@ beforeEach(() => {
 afterEach(() => boot.client.stop());
 
 async function handshake() {
-  const socket = getLatestWebSocket();
-  socket.emitOpen();
-  socket.emitConnectChallenge({ nonce: "test-nonce", ts: 1_800_000_000_000 });
-  await vi.advanceTimersByTimeAsync(0);
-  const connect = socket.sent
-    .map((value) => JSON.parse(value))
-    .find((frame) => frame.method === "connect");
-  expect(connect).toBeDefined();
+  const { ws: socket, connectFrame: connect } = await challengeConnect(boot.client, "test-nonce");
   expect(socket.sent.map((value) => JSON.parse(value).method)).toEqual(["connect"]);
   return { socket, connect };
 }

@@ -14,7 +14,6 @@ export type WorkerEnvironmentSessionIdentity = {
   sessionLifecycleRevision?: string;
 };
 
-/** A secondary machine owned by a conversation, independent of its execution placement. */
 export type WorkerEnvironmentAttachment = WorkerEnvironmentSessionIdentity & {
   environmentId: string;
   ownerEpoch: number;
@@ -34,7 +33,6 @@ export type WorkerEnvironmentSessionCreateRequest = WorkerEnvironmentSessionIden
   os?: string;
 };
 
-/** Requester presentation must succeed before a newly reserved machine can be allocated. */
 export type WorkerEnvironmentSessionReservationHandler = (reservation: {
   environmentId: string;
   reused: boolean;

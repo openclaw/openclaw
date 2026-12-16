@@ -3,6 +3,7 @@ import { Loading, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { CronCompactJob, CronJobsListResult } from "../../../api/types.ts";
+import { t } from "../../../i18n/index.ts";
 import { createApplicationGateway } from "../../../test-helpers/application-context-fixtures.ts";
 import {
   compactCronJobFixture,
@@ -22,7 +23,6 @@ import type { ChatDetailsProps } from "./chat-details-types.ts";
 
 function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
   vi.useFakeTimers();
-  // jsdom has no Web Animations API; real geometry and motion are covered in browser proof.
   const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
   Object.defineProperty(Element.prototype, "animate", {
     configurable: true,
@@ -154,7 +154,9 @@ it("replaces cached progress after a failed child read settles", async () => {
     expect(view.container.textContent).toContain("Waiting for delegated work"),
   );
   view.update({ subagentSessionsUnavailable: true });
-  await waitForSolid(() => expect(view.container.textContent).toContain("No active work"));
+  await waitForSolid(() =>
+    expect(view.container.textContent).toContain(t("sessionProgressCard.runtime.idle")),
+  );
 });
 
 it("admits each real Environment content source without an empty section", async () => {
@@ -425,7 +427,6 @@ it("accepts one replacement-client page while its physical session row is restor
   const hello = source.gateway.snapshot.hello;
   const client = createTestGatewayClient(newRequest);
   source.publish({ ...source.gateway.snapshot, client, phase: "connecting", hello: null });
-  // The Gateway fixture publishes connection facts, not the session owner's Details props.
   view.update({ selectedSession: undefined });
   expect(newRequest).not.toHaveBeenCalled();
   source.publish({ ...source.gateway.snapshot, client, phase: "connected", hello });
@@ -482,11 +483,9 @@ it("resets reveals on physical identity changes without reapplying a pending rev
   button.click();
   flush();
   expect(request).toHaveBeenCalledOnce();
-  // The complete canonical inventory owns the next page; presentation still settles async.
   view.update({ selectedSession: undefined });
   view.update({ selectedSession: view.initial.selectedSession });
   expect(request).toHaveBeenCalledOnce();
-  // The pending read retains its current frame; the reset lands with that read.
   expect(count()).toBe(50);
 
   await advance();

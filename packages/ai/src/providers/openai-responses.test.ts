@@ -1,8 +1,8 @@
 import type { ClientOptions } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import type { Context, Model } from "../types.js";
+import type { Context, Model, StreamOptions } from "../types.js";
 
 const openAiMockState = vi.hoisted(() => ({
   configs: [] as ClientOptions[],
@@ -73,7 +73,9 @@ const nestedFormat = { type: "json_schema", ...nestedSchema };
 const nativeFormat = { ...nestedFormat, strict: null };
 
 describe("OpenAI Responses provider", () => {
+  beforeEach(() => vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined));
   afterEach(() => {
+    vi.unstubAllEnvs();
     openAiMockState.configs = [];
     openAiMockState.params = [];
     openAiMockState.requestOptions = [];
@@ -146,11 +148,12 @@ describe("OpenAI Responses provider", () => {
   it("routes the SDK fetch through the host guard without changing the request or response", async () => {
     const { hostResponse, hostFetch } = guardedResponse("synthetic rejection");
     const result = await runRequest({ apiKey: "sentinel-key" });
-    // Fail before a terminal usage event: zeros are unmeasured, not free.
     expect(result).toMatchObject({
       stopReason: "error",
-      usage: { input: 0, output: 0, totalTokens: 0, usageReport: { state: "unavailable" } },
+      usage: { input: 0, output: 0, totalTokens: 0 },
     });
+    expect(result.usage.usageReport).toBeUndefined();
+    expect(result.usage.contextUsage).toBeUndefined();
     expect(openAiMockState.configs).toHaveLength(1);
     expect(openAiMockState.configs[0]).toMatchObject({ maxRetries: 0 });
     const request = new Request("https://api.openai.com/v1/responses", {
@@ -283,6 +286,8 @@ describe("OpenAI Responses provider", () => {
   it.each([
     { id: "gpt-6.1-sol", reasoningEffort: undefined, expectedEffort: undefined },
     { id: "gpt-6.1-sol", reasoningEffort: "minimal", expectedEffort: "low" },
+    { id: "gpt-6.1-terra", reasoningEffort: "medium", expectedEffort: "medium" },
+    { id: "gpt-6.1-terra", reasoningEffort: "none", expectedEffort: "none" },
     { id: "gpt-6-luna", reasoningEffort: "max", expectedEffort: "max" },
   ] as const)(
     "honors $id reasoning and sampling without catalog metadata for $reasoningEffort",
@@ -295,4 +300,136 @@ describe("OpenAI Responses provider", () => {
       }
     },
   );
+});
+
+describe("Responses cache default", () => {
+  beforeEach(() => vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    openAiMockState.configs = [];
+    openAiMockState.params = [];
+    openAiMockState.requestOptions = [];
+  });
+  it.each([
+    { options: { cacheRetentionDefault: "none" }, key: false, ttl: undefined },
+    { options: { cacheRetentionDefault: "short" }, key: true, ttl: undefined },
+    { options: { cacheRetentionDefault: "long" }, key: true, ttl: "30m" },
+    {
+      options: { cacheRetentionDefault: "long", cacheRetention: "none", promptCacheTtl: "12h" },
+      key: false,
+      ttl: undefined,
+    },
+    {
+      options: { cacheRetentionDefault: "long", cacheRetention: "short" },
+      key: true,
+      ttl: undefined,
+    },
+    { options: { cacheRetentionDefault: "none", cacheRetention: "long" }, key: true, ttl: "30m" },
+    { options: { cacheRetentionDefault: "none", promptCacheTtl: "12h" }, key: true, ttl: "12h" },
+    { options: { cacheRetentionDefault: "none", promptCacheTtl: "30m" }, key: true, ttl: "30m" },
+  ] as const)(
+    "resolves late options consistently in managed and raw requests: $options",
+    async ({ options, key, ttl }) => {
+      const input = { sessionId: "cache-session", ...options };
+      for (const request of await bothRequests(input, {
+        id: "gpt-6.1-sol",
+        compat: { sendSessionIdHeader: true },
+      })) {
+        expect(request.prompt_cache_key).toBe(key ? "cache-session" : undefined);
+        expect(request.prompt_cache_options).toEqual(ttl ? { ttl } : undefined);
+        expect(request.store).toBe(false);
+      }
+      if (key) {
+        expect(openAiMockState.configs[0]?.defaultHeaders).toHaveProperty(
+          "session_id",
+          "cache-session",
+        );
+      } else {
+        expect(openAiMockState.configs[0]?.defaultHeaders).not.toHaveProperty("session_id");
+      }
+      expect(input).toEqual({ sessionId: "cache-session", ...options });
+    },
+  );
+  it.each(["none", "short", "long"] as const)(
+    "gives environment long precedence over %s default",
+    async (cacheRetentionDefault) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
+      for (const request of await bothRequests({ cacheRetentionDefault }, { id: "gpt-6.1-sol" })) {
+        expect(request.prompt_cache_options).toEqual({ ttl: "30m" });
+      }
+    },
+  );
+  it.each(["none", "long"] as const)(
+    "carries %s through simple options and preserves explicit headers",
+    async (cacheRetentionDefault) => {
+      await streamSimpleOpenAIResponses(model({ id: "gpt-6.1-sol" }), context, {
+        apiKey: "test",
+        sessionId: "session",
+        cacheRetentionDefault,
+        headers: { session_id: "caller", "x-sentinel": "preserved" },
+      }).result();
+      expect(openAiMockState.params[0]?.prompt_cache_key).toBe(
+        cacheRetentionDefault === "none" ? undefined : "session",
+      );
+      expect(openAiMockState.configs[0]?.defaultHeaders).toMatchObject({
+        session_id: "caller",
+        "x-sentinel": "preserved",
+      });
+    },
+  );
+  it.each(["openai-responses", "openclaw-openai-responses-transport"] as const)(
+    "admits the existing native %s route",
+    (api) => {
+      const request = buildOpenAIResponsesParams(
+        { ...model({ id: "gpt-6.1-sol" }), api },
+        context,
+        { cacheRetentionDefault: "long" },
+      );
+      expect(request.prompt_cache_options).toEqual({ ttl: "30m" });
+    },
+  );
+  it.each([
+    {
+      baseUrl: "https://proxy.example/v1",
+      compat: { supportsPromptCacheKey: true, supportsLongCacheRetention: true },
+    },
+    { provider: "other" },
+    { api: "openai-chatgpt-responses" },
+    { api: "openclaw-openai-chatgpt-responses-transport" },
+    { api: "azure-openai-responses" },
+    { api: "openclaw-azure-openai-responses-transport" },
+    { api: "openai-completions" },
+    { compat: { supportsPromptCacheKey: false } },
+    { compat: { supportsLongCacheRetention: false } },
+    { baseUrl: "https://api.openai.com/v1?proxy=1" },
+    { baseUrl: "https://sub.api.openai.com/v1" },
+  ] as const)("keeps excluded routes identical to baseline: %j", (override) => {
+    const selected = { ...model({ id: "gpt-6.1-sol" }), ...override };
+    const baseline = buildOpenAIResponsesParams(selected, context, { sessionId: "session" });
+    const fallback = buildOpenAIResponsesParams(selected, context, {
+      sessionId: "session",
+      cacheRetentionDefault: "long",
+    });
+    expect(fallback).toEqual(baseline);
+  });
+  it.each(["cacheRetention", "cacheRetentionDefault", "promptCacheTtl"] as const)(
+    "preserves invalid %s baseline handling",
+    (field) => {
+      const options: StreamOptions = { sessionId: "session", cacheRetentionDefault: "none" };
+      Object.assign(options, { [field]: "invalid" });
+      const selected = model({ id: "gpt-6.1-sol" });
+      const baseline = { ...options };
+      delete baseline.cacheRetentionDefault;
+      expect(buildOpenAIResponsesParams(selected, context, options)).toEqual(
+        buildOpenAIResponsesParams(selected, context, baseline),
+      );
+    },
+  );
+  it("keeps prewarm behavior with a disabled fallback", () => {
+    const request = buildOpenAIResponsesParams(model({ id: "gpt-6.1-sol" }), context, {
+      cacheRetentionDefault: "none",
+      cachePrewarm: true,
+    });
+    expect(request.prompt_cache_options).toEqual({ prewarm: true });
+  });
 });
