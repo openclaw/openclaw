@@ -203,34 +203,43 @@ it.each(["disconnects", "replaces the client"] as const)(
   },
 );
 
-it("keeps child membership scoped when the unread roster refreshes the same parent", async () => {
-  const roster = {
-    source: "agent-roster" as const,
-    archivedFilter: "all" as const,
-    limit: 300,
-    backgroundOnly: true,
-  };
-  const active = ["agent:main:active"];
-  const all = [...active, "agent:main:archived"];
-  let page = sessionsResult([{ ...background, childSessions: active }]);
-  const { sessions } = setup(async () => structuredClone(page));
-  const stop = sessions.subscribeList(roster, () => {});
-  try {
-    await sessions.refresh({ agentId: "main", force: true });
-    page = sessionsResult([
-      { ...background, snapshotAt: 200, label: "Renamed", childSessions: all },
-    ]);
-    await sessions.refreshList(roster);
-    expect(sessions.state.result?.sessions[0]).toMatchObject({
-      label: "Renamed",
-      childSessions: active,
-    });
-    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
-    page = sessionsResult([{ ...background, snapshotAt: 300 }]);
-    await sessions.refresh({ agentId: "main", force: true });
-    expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
-    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
-  } finally {
-    stop();
-  }
-});
+it.each([
+  [200, 300],
+  [300, 200],
+])(
+  "keeps child membership scoped with roster and Active snapshots %i and %i",
+  async (rosterAt, activeAt) => {
+    const roster = {
+      source: "agent-roster" as const,
+      archivedFilter: "all" as const,
+      limit: 300,
+      backgroundOnly: true,
+    };
+    const active = ["agent:main:active"];
+    const all = [...active, "agent:main:archived"];
+    let page = sessionsResult([{ ...background, childSessions: active }]);
+    const { sessions } = setup(async () => structuredClone(page));
+    const stop = sessions.subscribeList(roster, () => {});
+    try {
+      await sessions.refresh({ agentId: "main", force: true });
+      page = sessionsResult([
+        { ...background, snapshotAt: rosterAt, label: "Renamed", childSessions: all },
+      ]);
+      await sessions.refreshList(roster);
+      expect(sessions.state.result?.sessions[0]).toMatchObject({
+        label: "Renamed",
+        childSessions: active,
+      });
+      expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
+      page = sessionsResult([{ ...background, snapshotAt: activeAt }]);
+      await sessions.refresh({ agentId: "main", force: true });
+      expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+      if (activeAt < rosterAt) {
+        expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
+      }
+      expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
+    } finally {
+      stop();
+    }
+  },
+);

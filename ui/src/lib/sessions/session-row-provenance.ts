@@ -19,10 +19,39 @@ const enrichmentFields = [
   "activitySummary",
 ] as const;
 
+type Sample = Pick<GatewaySessionRow, "snapshotAt" | "updatedAt">;
+
+function isNewerSample(
+  current: Sample,
+  offered: Sample,
+  currentRevision: number,
+  offeredRevision: number,
+) {
+  if (current.snapshotAt !== undefined && offered.snapshotAt !== undefined) {
+    const currentAt = Math.max(current.snapshotAt, current.updatedAt ?? -Infinity);
+    const offeredAt = Math.max(offered.snapshotAt, offered.updatedAt ?? -Infinity);
+    if (currentAt !== offeredAt) {
+      return offeredAt > currentAt;
+    }
+    if (current.snapshotAt !== offered.snapshotAt) {
+      return offered.snapshotAt > current.snapshotAt;
+    }
+  }
+  if (
+    current.updatedAt != null &&
+    offered.updatedAt != null &&
+    current.updatedAt !== offered.updatedAt
+  ) {
+    return offered.updatedAt > current.updatedAt;
+  }
+  return offeredRevision >= currentRevision;
+}
+
 export function createSessionRowProvenance() {
   type Observation = {
     revision: number;
     archived?: boolean | "all";
+    childSample?: Sample & { revision: number };
     agentId: string | null;
     identity?: string | null;
     cleared?: ReadonlySet<string>;
@@ -62,6 +91,7 @@ export function createSessionRowProvenance() {
       revision,
       agentId: owner(row, agentId),
       archived: archived ?? observations.get(row)?.archived,
+      childSample: observations.get(row)?.childSample,
     });
   };
   return {
@@ -91,34 +121,9 @@ export function createSessionRowProvenance() {
       ) {
         return current;
       }
-      const currentAt =
-        current.snapshotAt === undefined
-          ? undefined
-          : Math.max(current.snapshotAt, current.updatedAt ?? -Infinity);
-      const offeredAt =
-        offered.snapshotAt === undefined
-          ? undefined
-          : Math.max(offered.snapshotAt, offered.updatedAt ?? -Infinity);
-      const newer =
-        offeredAt !== undefined && currentAt !== undefined && offeredAt !== currentAt
-          ? offeredAt > currentAt
-            ? offered
-            : current
-          : offered.snapshotAt !== undefined &&
-              current.snapshotAt !== undefined &&
-              offered.snapshotAt !== current.snapshotAt
-            ? offered.snapshotAt > current.snapshotAt
-              ? offered
-              : current
-            : offered.updatedAt != null &&
-                current.updatedAt != null &&
-                offered.updatedAt !== current.updatedAt
-              ? offered.updatedAt > current.updatedAt
-                ? offered
-                : current
-              : rowRevision(offered) >= rowRevision(current)
-                ? offered
-                : current;
+      const newer = isNewerSample(current, offered, rowRevision(current), rowRevision(offered))
+        ? offered
+        : current;
       const older = newer === offered ? current : offered;
       const olderValues: Record<string, unknown> = older;
       const next = { ...newer, key: current.key };
@@ -145,14 +150,26 @@ export function createSessionRowProvenance() {
           Object.assign(next, { [field]: olderValues[field] });
         }
       }
-      const scope = observations.get(current)?.archived;
-      const source = observations.get(offered)?.archived;
-      const differentScope = scope !== undefined && source !== undefined && scope !== source;
-      if (differentScope) {
-        if (current.childSessions === undefined) {
+      const held = observations.get(current);
+      const incoming = observations.get(offered);
+      let children = newer;
+      if (held?.archived !== undefined && incoming?.archived !== undefined) {
+        if (held.archived !== incoming.archived) {
+          children = current;
+        } else if (held.childSample || incoming.childSample) {
+          children = isNewerSample(
+            held.childSample ?? current,
+            incoming.childSample ?? offered,
+            held.childSample?.revision ?? held.revision,
+            incoming.childSample?.revision ?? incoming.revision,
+          )
+            ? offered
+            : current;
+        }
+        if (children.childSessions === undefined) {
           delete next.childSessions;
         } else {
-          next.childSessions = current.childSessions;
+          next.childSessions = children.childSessions;
         }
       }
       if (next.swarm && older.swarm) {
@@ -175,9 +192,20 @@ export function createSessionRowProvenance() {
           : next;
       const observation = observations.get(newer);
       if (observation) {
+        const childObservation = observations.get(children);
         observations.set(
           result,
-          differentScope ? { ...observation, archived: scope } : observation,
+          children === newer || !childObservation
+            ? observation
+            : {
+                ...observation,
+                archived: childObservation.archived,
+                childSample: childObservation.childSample ?? {
+                  snapshotAt: children.snapshotAt,
+                  updatedAt: children.updatedAt,
+                  revision: childObservation.revision,
+                },
+              },
         );
       }
       return result;
