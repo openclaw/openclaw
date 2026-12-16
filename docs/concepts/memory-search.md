@@ -18,7 +18,7 @@ trigram tokenizer, and `vector` for semantic search. Explicit
 `memory.search.provider: "none"` enables keyword-only search without `vector`;
 memory status reports this as `fts-only`. See
 [PostgreSQL memory search](/concepts/memory#postgresql-memory-search) for lifecycle
-behavior and [Database engines](/reference/database-engines#search-on-postgresql)
+behavior and [PostgreSQL operator guide](/gateway/postgresql#search-on-postgresql)
 for extension setup.
 
 On PostgreSQL, both body keywords and filename/path lookup use the admitted

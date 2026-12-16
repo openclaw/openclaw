@@ -32,7 +32,7 @@ For families already using PostgreSQL, Doctor records an intentional non-outcome
 for these SQLite-only migrations and leaves the engine anchor alone. Legacy
 memory sidecars remain unchanged; normal reindexing uses the authoritative
 memory sources to rebuild the PostgreSQL index and may re-embed them. See
-[Database engines](/reference/database-engines#legacy-data-and-postgresql).
+[PostgreSQL operator guide](/gateway/postgresql#prepare-and-port-to-postgresql).
 
 ## Checks 3-7b
 

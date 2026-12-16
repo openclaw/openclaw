@@ -108,7 +108,7 @@ row digest identifier. Older releases such as 2026.11.3 reject `typed-v1`
 exports before writing PostgreSQL data. If you roll back to one of those
 releases, restore its pre-upgrade backup instead.
 Existing format-1 SQLite snapshots remain readable. See
-[Database engines](/reference/database-engines#anchors-and-backups) for matched
+[PostgreSQL operator guide](/gateway/postgresql#backup-and-restore) for matched
 restore and update-recovery behavior.
 
 ## Local companion checkpoints

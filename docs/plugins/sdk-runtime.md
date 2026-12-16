@@ -851,7 +851,7 @@ Built-in engine-aware stores consume their boot-selected family through
 `openclaw/plugin-sdk/database-engine-runtime`. The host resolves the shared
 PostgreSQL secret once; plugin openers and reopens use this immutable choice.
 The experimental mixed-mode configuration is described in
-[Database engines](/reference/database-engines).
+[PostgreSQL operator guide](/gateway/postgresql).
 
 External stores continue using `resolveDatabaseEngineInput(config)`, which follows
 `database.engine` independently of the built-in family overrides.

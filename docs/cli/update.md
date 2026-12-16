@@ -736,7 +736,7 @@ change `updateAdmissionProtocol: 1` or its comparison rules. An absent field mea
 the installed driver checks the selected package or Git target for `postgres`
 before mutation. A target that lacks it is refused with `database-engine-preflight`:
 reverse-port to SQLite with the current compatible binary before updating, or
-stay on the current version. See [Database engines](/reference/database-engines).
+stay on the current version. See [PostgreSQL operator guide](/gateway/postgresql).
 SQLite-only installations keep the existing admission path and do not require
 the field. Candidate admission cannot override this installed-driver protection.
 
@@ -895,7 +895,7 @@ captures each PostgreSQL store as an unsanitized SQLite export image plus its ma
 and format-2 manifest. With `database.postgres.recoveryCaptures: "server"`,
 non-state PostgreSQL stores keep their rows in a `restore_<uuid>` schema on the
 same server instead; see
-[server recovery captures](/reference/database-engines#server-recovery-captures).
+[server recovery captures](/gateway/postgresql#server-recovery-captures).
 These private recovery captures preserve canonical data,
 transient rows, and allocation facts; ordinary sanitized user backups cannot
 replace them. Recovery receipts record the physical engine and store identity.

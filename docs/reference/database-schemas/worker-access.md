@@ -512,7 +512,7 @@ Each `openEngineStore` caller supplies `inspectSqlite()` with explicit
 whether an engine switch is safe. See
 [`admission-scope.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/admission-scope.ts),
 [`open.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/open.ts),
-and [Database engines](/reference/database-engines#anchors-and-backups).
+and [PostgreSQL operator guide](/gateway/postgresql#backup-and-restore).
 
 The [generated inventory](/reference/database-schemas/worker-access-inventory)
 classifies static call sites, not observed query counts:
