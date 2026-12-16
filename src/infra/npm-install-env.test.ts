@@ -3,7 +3,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { createNpmFreshnessBypassArgs, createNpmProjectInstallEnv } from "./npm-install-env.js";
+import {
+  applyNpmFreshnessBypassEnv,
+  createNpmFreshnessBypassArgs,
+  createNpmProjectInstallEnv,
+} from "./npm-install-env.js";
+import { mergeProcessEnv } from "./process-env.js";
 
 const FROZEN_NOW = new Date("2026-05-18T19:55:00.000Z");
 const BEFORE_ARGS = [`--before=${FROZEN_NOW.toISOString()}`];
@@ -72,6 +77,16 @@ describe("npm project install env", () => {
       });
     },
   );
+
+  it("keeps the Windows freshness override through case-insensitive env merging", () => {
+    withMockedPlatform("win32", () => {
+      const env: NodeJS.ProcessEnv = { NPM_CONFIG_BEFORE: "2026-01-01T00:00:00.000Z" };
+      applyNpmFreshnessBypassEnv(env, FROZEN_NOW);
+      expect(mergeProcessEnv([env], "win32")).toEqual({
+        npm_config_before: FROZEN_NOW.toISOString(),
+      });
+    });
+  });
 
   it("uses release-age args by default", () => {
     expect(createNpmFreshnessBypassArgs({}, FROZEN_NOW)).toEqual(["--min-release-age=0"]);

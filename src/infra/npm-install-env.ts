@@ -308,7 +308,8 @@ export function applyNpmFreshnessBypassEnv(
   const before =
     resolveNpmFreshnessBypassMode(env, scope) === "before" ? now.toISOString() : undefined;
   for (const key of NPM_FRESHNESS_BYPASS_KEYS) {
-    if (process.platform === "win32" && key.includes("-")) {
+    // Windows env keys are case-insensitive: a blank uppercase spelling would shadow the override.
+    if (process.platform === "win32") {
       delete env[key];
       continue;
     }
