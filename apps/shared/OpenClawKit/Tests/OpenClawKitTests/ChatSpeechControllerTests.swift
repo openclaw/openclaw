@@ -178,7 +178,8 @@ struct ChatSpeechControllerTests {
         let harness = SpeechHarness { _ in clip }
         let messageID = UUID()
 
-        harness.controller.toggle(messageID: messageID, text: "Long reply", playbackAllowed: { true })
+        let toggle = harness.controller.toggle(messageID:text:)
+        toggle(messageID, "Long reply")
         #expect(await waitForPhase(harness.controller, .speaking(messageID)))
 
         let stopCountBeforeToggle = harness.clipPlayer.stopCount

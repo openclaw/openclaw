@@ -141,7 +141,11 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
     }
 
     /// Starts speaking the message, or stops if it is already active.
-    public func toggle(
+    public func toggle(messageID: UUID, text: String) {
+        self.toggle(messageID: messageID, text: text, playbackAllowed: { true })
+    }
+
+    func toggle(
         messageID: UUID,
         text: String,
         playbackAllowed: @escaping @MainActor @Sendable () -> Bool)
