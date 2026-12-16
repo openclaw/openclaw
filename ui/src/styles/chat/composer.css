@@ -2042,7 +2042,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__inline-select[open]
   > .chat-controls__inline-select-trigger
-  .chat-controls__inline-select-chevron {
+  .chat-controls__inline-select-chevron,
+.chat-controls__model-more-toggle .chat-controls__inline-select-chevron {
   transform: rotate(0deg);
 }
 
@@ -2374,10 +2375,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   padding-block: 0;
 }
 
-.chat-controls__model-more-toggle .chat-controls__inline-select-chevron {
-  transform: rotate(0deg);
-}
-
 .chat-controls__auth-meta {
   display: inline-flex;
   align-items: center;
@@ -2541,7 +2538,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   display: contents;
 }
 
-.chat-controls__model-menu[data-chat-model-filtering] .chat-controls__provider-heading {
+.chat-controls__model-menu[data-chat-model-filtering] .chat-controls__provider-heading,
+.chat-controls__model-option[hidden],
+.chat-controls__model-more-toggle[hidden] {
   display: none;
 }
 
@@ -2553,11 +2552,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   contain-intrinsic-block-size: auto 0px;
   justify-content: flex-start;
   min-width: 0;
-}
-
-.chat-controls__model-option[hidden],
-.chat-controls__model-more-toggle[hidden] {
-  display: none;
 }
 
 .chat-controls__model-more-toggle {
@@ -3080,16 +3074,13 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       stroke-width: var(--chat-composer-glyph-stroke, var(--chat-composer-icon-stroke));
     }
 
-    .chat-controls__effort-gauge-dial {
+    .chat-controls__effort-gauge-dial,
+    .chat-controls__effort-gauge--off {
       opacity: var(--chat-mobile-row-muted-opacity, 1);
     }
 
     .chat-controls__effort-gauge-needle {
       stroke: var(--text-strong);
-    }
-
-    .chat-controls__effort-gauge--off {
-      opacity: var(--chat-mobile-row-muted-opacity, 1);
     }
 
     .chat-controls__effort-fast-badge {
