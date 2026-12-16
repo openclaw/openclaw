@@ -266,6 +266,8 @@ export type ChatItem =
         messageId: string;
         data: Record<string, unknown>;
       };
+      failure?: true;
+      files?: string;
       runError?: RunFailureNotice;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;

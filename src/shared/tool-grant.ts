@@ -31,3 +31,16 @@ export function createExactToolMatcher(grant: ExactToolGrant<readonly string[]>)
   const names = new Set(grant.allow.map(normalizeConcreteToolName).filter(Boolean));
   return (name: string) => names.has(normalizeConcreteToolName(name));
 }
+
+export function toolGrantPolicy(grant?: ToolGrant) {
+  return grant === undefined ? undefined : isExactToolGrant(grant) ? grant : { allow: grant };
+}
+
+export type ToolGrantOptions = { toolsAllow?: string[]; exactToolGrant?: ExactToolGrant };
+
+export function readToolGrant(options?: {
+  toolsAllow?: ToolGrant;
+  exactToolGrant?: ExactToolGrant;
+}): ToolGrant | undefined {
+  return options?.exactToolGrant ?? options?.toolsAllow;
+}
