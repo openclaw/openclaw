@@ -231,6 +231,12 @@ export function createMcpStartupBackoff(params: {
   const authorizationKey = JSON.stringify([...params.identity.slice(2), "oauth-authorization"]);
   const catalogRateLimitKey = JSON.stringify([...params.identity, "catalog-rate-limit"]);
   return {
+    getCatalogBackoff: () => {
+      const state = startups.get(catalogRateLimitKey);
+      return state && monotonicNow() < state.retryAfterMs
+        ? new McpStartupBackoffError(state, false, params.signal, params.recoveryRetryMs)
+        : undefined;
+    },
     get: () =>
       getMcpStartupBackoff(
         key,

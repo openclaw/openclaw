@@ -528,6 +528,10 @@ function createServerMcpRuntime(
             probe?.detach();
           }
         }
+        const catalogBackoff = startup.getCatalogBackoff();
+        if (catalogBackoff) {
+          throw catalogBackoff;
+        }
         if (session.client.getProtocolEra() === "modern" && !session.catalogSubscription) {
           const subscribedSession = session;
           const subscription = session.nativeBridge

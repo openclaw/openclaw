@@ -352,15 +352,21 @@ async function discover(runtime: SessionMcpRuntime) {
   return { catalog: await pending, waitedMs: Date.now() - started };
 }
 
-it.each(
-  (["embedded", "native"] as const).flatMap((mode) =>
-    (["seconds", "date", "invalid", "missing"] as const).map((header) => ({ mode, header })),
+it.each([
+  ...(["embedded", "native"] as const).flatMap((mode) =>
+    (["seconds", "date", "invalid", "missing"] as const).map((header) => ({
+      mode,
+      nextMode: mode,
+      header,
+    })),
   ),
-)(
-  "preserves a $mode listing cooldown across sessions with a $header Retry-After header",
-  async ({ mode, header }) => {
-    const discoverFor = async (runtime: SessionMcpRuntime) => {
-      if (mode === "embedded") {
+  { mode: "embedded", nextMode: "native", header: "seconds" } as const,
+  { mode: "native", nextMode: "embedded", header: "seconds" } as const,
+])(
+  "preserves a $mode-to-$nextMode listing cooldown with a $header Retry-After header",
+  async ({ mode, nextMode, header }) => {
+    const discoverFor = async (runtime: SessionMcpRuntime, selectedMode = nextMode) => {
+      if (selectedMode === "embedded") {
         return discover(runtime);
       }
       const started = Date.now();
@@ -390,7 +396,7 @@ it.each(
             : null;
     const delay = header === "seconds" || header === "date" ? 30_000 : 5_000;
     const first = makeRuntime();
-    const failed = await discoverFor(first);
+    const failed = await discoverFor(first, mode);
     expect(failed.waitedMs).toBe(0);
     expect(failed.catalog.diagnostics?.[0]?.message).toContain("HTTP 429");
     expect(listRequests).toBe(1);
@@ -408,13 +414,50 @@ it.each(
     await vi.advanceTimersByTimeAsync(1);
     const recovered = await discoverFor(next);
     await vi.advanceTimersByTimeAsync(0);
-    expect(toolNames(mode === "native" ? recovered.catalog : await next.getCatalog())).toEqual([
+    expect(toolNames(nextMode === "native" ? recovered.catalog : await next.getCatalog())).toEqual([
       "probe",
     ]);
     expect(listRequests).toBe(2);
     expect(initializes).toBe(2);
   },
 );
+
+it("holds connected catalog refreshes during a shared cooldown without blocking cached tools", async () => {
+  reachable = true;
+  const first = makeRuntime();
+  const sibling = makeRuntime();
+  expect(toolNames(await first.getCatalog())).toEqual(["probe"]);
+  expect(toolNames(await sibling.getCatalog())).toEqual(["probe"]);
+  const notify = (index: number) =>
+    transports[index]!.onmessage?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  listRateLimit = "30";
+  notify(0);
+  await discover(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await first.getCatalog()).diagnostics?.[0]?.message).toContain("HTTP 429");
+  expect(listRequests).toBe(3);
+
+  listRateLimit = undefined;
+  remoteToolName = "replacement";
+  notify(0);
+  notify(1);
+  expect(toolNames((await discover(first)).catalog)).toEqual(["probe"]);
+  expect(toolNames((await discover(sibling)).catalog)).toEqual(["probe"]);
+  await vi.advanceTimersByTimeAsync(0);
+  await first.callTool("remote", "probe", {});
+  await sibling.callTool("remote", "probe", {});
+  expect(listRequests).toBe(3);
+  expect(initializes).toBe(2);
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  await discover(first);
+  await discover(sibling);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames(await first.getCatalog())).toEqual(["replacement"]);
+  expect(toolNames(await sibling.getCatalog())).toEqual(["replacement"]);
+  expect(listRequests).toBe(5);
+  expect(initializes).toBe(2);
+});
 
 it.each(["connection", "listing"] as const)(
   "keeps %s failures stable while recovering without stalling healthy siblings",
