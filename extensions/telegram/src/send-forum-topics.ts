@@ -47,12 +47,11 @@ type TelegramCreateForumTopicParams = NonNullable<
   Parameters<TelegramApiContext["api"]["createForumTopic"]>[2]
 >;
 
-function topicScope(context: TelegramApiContext, chatId: string) {
+function topicScope(context: TelegramApiContext) {
   return resolveTelegramTopicNameCacheScope({
     cfg: context.cfg,
     accountId: context.account.accountId,
     ownerAgentId: context.ownerAgentId,
-    direct: resolveTelegramTargetChatType(chatId) === "direct",
   });
 }
 
@@ -172,9 +171,9 @@ export async function editForumTopicTelegram(
       chatId,
       messageThreadId,
       changes,
-      topicScope(context, chatId),
+      topicScope(context),
       "edit",
-      context.account.accountId,
+      "observe",
     ).catch((err: unknown) => {
       logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
     });
@@ -214,14 +213,7 @@ export async function controlForumTopicTelegram(
     const change = topicControlMetadata[action];
     const result = { ok: true, chatId, threadId, ...change };
     try {
-      await updateTopicMetadata(
-        chatId,
-        threadId,
-        change,
-        topicScope(context, chatId),
-        "edit",
-        context.account.accountId,
-      );
+      await updateTopicMetadata(chatId, threadId, change, topicScope(context), "edit", "observe");
       return result;
     } catch (err) {
       logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);
@@ -323,7 +315,7 @@ export async function deleteForumTopicTelegram(
       }
     }
     try {
-      await forgetTelegramTopic(chatId, threadId, topicScope(context, chatId));
+      await forgetTelegramTopic(chatId, threadId, topicScope(context));
     } catch {
       warnings.push("The cached topic name could not be cleared. Check local storage.");
     }
@@ -436,8 +428,8 @@ export async function createForumTopicTelegram(
           iconColor: result.icon_color ?? opts.iconColor,
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
-        topicScope(context, normalizedChatId),
-        account.accountId,
+        topicScope(context),
+        "observe",
       ).catch((err: unknown) => {
         logVerbose(`telegram: topic metadata persistence failed after creation: ${String(err)}`);
       });
