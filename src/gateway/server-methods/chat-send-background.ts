@@ -54,6 +54,7 @@ export function scheduleCreatedDashboardSessionTitle(
   cfg: OpenClawConfig,
   context: GatewayRequestContext,
   titleSource?: string,
+  submittedText?: string,
 ): void {
   if (!created.isNew || created.entry.incognito || !titleSource) {
     return;
@@ -64,7 +65,7 @@ export function scheduleCreatedDashboardSessionTitle(
     cfg,
     context,
     request: { rawMessage: titleSource, normalizedAttachments: [] },
-    submittedText: titleSource,
+    submittedText,
     sessionKey: created.key,
     storePath: created.storePath,
   });

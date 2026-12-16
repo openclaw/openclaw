@@ -40,6 +40,7 @@ import {
   readProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { isOrdinaryTitleMessage } from "../../shared/session-title-input.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
@@ -362,8 +363,7 @@ export function normalizeChatSendRequest(params: {
     !hasGoalOperation &&
     !stopCommand &&
     turnKind === "main" &&
-    !rawMessage.startsWith("/") &&
-    !rawMessage.startsWith("!");
+    (!rawMessage || isOrdinaryTitleMessage(rawMessage));
   if (
     mentions.value &&
     (!(isBrowserOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) ||

@@ -2,6 +2,11 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
 export const SESSION_TITLE_SOURCE_MAX_CHARS = 1_000;
 
+export function isOrdinaryTitleMessage(text: string): boolean {
+  const value = text.trimStart();
+  return Boolean(value) && !value.startsWith("/") && !value.startsWith("!");
+}
+
 const githubSubject =
   /^https:\/\/github\.com\/([a-z0-9-]{1,39})\/([a-z0-9_.-]{1,100})\/(issues|pull)\/([1-9]\d{0,14})(?=\/?(?:[?#]|[.,:;!?*]*(?:$|[\s<>|"')\]`])|[。，、；：！？]))/i;
 

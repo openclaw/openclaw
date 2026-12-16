@@ -35,6 +35,11 @@ vi.mock("../plugins/session-discussion-registry.js", () => ({
     return { id: "synthetic", open: titleMocks.open };
   },
 }));
+const resolveLinks = vi.hoisted(() => vi.fn());
+vi.mock(import("./session-title-links.js"), async (original) => ({
+  ...(await original()),
+  resolveSessionTitleLinks: resolveLinks,
+}));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 afterEach(async () => {
@@ -101,6 +106,27 @@ async function cleanupWorktree(context: unknown, storePath: string, key?: string
   await settleWorkspaceRuns(context, storePath, key, true);
   await removeOwnedSessionWorktree(key);
 }
+
+test.each(["widget", "command", "typed"])(
+  "names a deferred %s topic without treating generated input as a link request",
+  async (kind) => {
+    const { storePath } = await createSessionStoreDir();
+    const titleSource = `${kind === "command" ? "!echo" : "Review"} https://github.com/example/project/issues/42`;
+    resolveLinks.mockReset().mockResolvedValue(undefined);
+    titleMocks.generate.mockResolvedValue("Review issue");
+    const created = await request<{ key: string }>(
+      "sessions.create",
+      { agentId: "main", titleSource, ...(kind === "widget" ? { widgetPrompt: true } : {}) },
+      controlUiClient,
+    );
+    await vi.waitFor(() =>
+      expect(readEntry(storePath, created.key)?.displayName).toBe("Review issue"),
+    );
+    expect(resolveLinks.mock.calls.map(([value]) => value)).toEqual(
+      kind === "typed" ? [titleSource] : [],
+    );
+  },
+);
 
 test("names a remote session without blocking placement drain", async ({ signal }) => {
   const naming = createDeferredCore<string>();
