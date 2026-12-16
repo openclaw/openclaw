@@ -124,6 +124,7 @@ type SessionTitleParams = {
   sessionKey: string;
   storePath: string;
   currentUserMessage?: string;
+  titleLinkSource?: string;
   userMessage: string;
   commitGuard?: SessionSourceAssertion;
   withSource?: WorktreeSourceStage;
@@ -669,6 +670,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return false;
     }
 
+    const linkText =
+      params.titleLinkSource && resolveSessionTitleSource(params.titleLinkSource, skillCommands);
     const generate = (abortSignal?: AbortSignal) =>
       generateDashboardSessionTitle({
         cfg: params.cfg,
@@ -676,13 +679,13 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         entry: params.entry ?? entry,
         sourceText,
         linkSource:
-          currentText &&
-          (sourceText === currentText || sourceText.startsWith(`${currentText}\n`)) &&
+          linkText &&
+          (sourceText === linkText || sourceText.startsWith(`${linkText}\n`)) &&
           !memory &&
           !entry.incognito &&
           autoTitleSessionKind(sessionKey) === "dashboard" &&
           params.cfg.gateway?.controlUi?.automaticallyFetchFavicons !== false
-            ? currentText
+            ? linkText
             : undefined,
         streamParamsMode:
           autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,

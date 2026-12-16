@@ -377,6 +377,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       await maybeGenerateDashboardSessionTitle({
         ...titleParams(),
         currentUserMessage,
+        titleLinkSource: currentUserMessage,
         userMessage,
       });
       expect(mocks.links.mock.calls.map(([source]) => source)).toEqual(

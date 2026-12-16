@@ -189,6 +189,20 @@ it("keeps Stop normalization synchronous", () => {
   });
 });
 
+it("does not treat annotated or quoted URLs as typed links", async () => {
+  const link = "https://github.com/example/project/issues/42";
+  const annotation = await normalizeValue({
+    message: `Annotated page ${link}\n\nExplain this`,
+    attachments: [
+      { type: "image", mimeType: "image/png", fileName: "annotation.png", content: "YQ==" },
+    ],
+  });
+  expect(annotation.titleLinkSource).toBeUndefined();
+  expect(
+    (await normalizeValue({ message: `> ${link}\n\nExplain this` })).titleLinkSource,
+  ).toBeUndefined();
+  expect((await normalizeValue({ message: link })).titleLinkSource).toBe(link);
+});
 it("keeps chat context out of authored text while preserving the model payload", async () => {
   const workContext = { page: "chat", title: "Parser work", sessionKey: "agent:main:parser" };
   const value = await normalizeValue({ message: "Explain this task", workContext });

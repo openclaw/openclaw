@@ -7,6 +7,23 @@ export function isOrdinaryTitleMessage(text: string): boolean {
   return Boolean(value) && !value.startsWith("/") && !value.startsWith("!");
 }
 
+export function titleLookupText(
+  text: string | undefined,
+  attachments?: readonly { mimeType?: string; type?: string }[],
+) {
+  if (
+    !text ||
+    !isOrdinaryTitleMessage(text) ||
+    text.trimStart().startsWith(">") ||
+    attachments?.some(
+      (item) => item.type === "image" || item.mimeType?.toLowerCase().startsWith("image/"),
+    )
+  ) {
+    return undefined;
+  }
+  return text;
+}
+
 const githubSubject =
   /^https:\/\/github\.com\/([a-z0-9-]{1,39})\/([a-z0-9_.-]{1,100})\/(issues|pull)\/([1-9]\d{0,14})(?=\/?(?:[?#]|[.,:;!?*]*(?:$|[\s<>|"')\]`])|[。，、；：！？]))/i;
 

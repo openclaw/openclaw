@@ -14,7 +14,7 @@ import { resolveSessionPublicShare } from "../../config/sessions/session-public-
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
-import { isOrdinaryTitleMessage } from "../../shared/session-title-input.js";
+import { titleLookupText } from "../../shared/session-title-input.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
@@ -267,12 +267,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const { attachments, hasInitialTurn, message } = initialTurn;
     const submittedTopic = hasInitialTurn ? message : p.titleSource;
     const titleLinkSource =
-      !p.widgetPrompt &&
-      !toolRequester &&
-      sessionCreation.actor?.type !== "agent" &&
-      submittedTopic &&
-      isOrdinaryTitleMessage(submittedTopic)
-        ? submittedTopic
+      !p.widgetPrompt && !toolRequester && sessionCreation.actor?.type !== "agent"
+        ? titleLookupText(submittedTopic, attachments)
         : undefined;
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
@@ -491,7 +487,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           hasInitialTurn,
           label: explicitSessionLabel ?? preparedDisplayName,
           titleSource: initialTitleSource,
-          currentUserMessage: titleLinkSource,
+          currentUserMessage: message,
+          titleLinkSource,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
           runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
           signal,

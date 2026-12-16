@@ -296,7 +296,12 @@ it.each(["direct", "committed", "edited"])(
         await start(request.rawMessage, undefined, true, {
           request: {
             rawMessage: committedText ?? request.rawMessage,
-            normalizedAttachments: request.normalizedAttachments,
+            normalizedAttachments: [
+              {
+                mimeType: "text/plain",
+                content: Buffer.from("Attached incident description").toString("base64"),
+              },
+            ],
           },
           submittedText: request.titleLinkSource,
         });
@@ -304,8 +309,9 @@ it.each(["direct", "committed", "edited"])(
         expect(lookup.mock.calls.map(([text]) => text)).toEqual(
           mode !== "edited" && message.includes("https:") ? [message] : [],
         );
+        expect(generate.mock.calls[0]?.[0].userMessage).toContain("Attached incident description");
         if (mode === "edited") {
-          expect(generate.mock.calls[0]?.[0].userMessage).toBe(committedText);
+          expect(generate.mock.calls[0]?.[0].userMessage).toContain(committedText);
         }
       });
     }

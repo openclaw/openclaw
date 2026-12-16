@@ -471,6 +471,7 @@ export async function prepareSessionWorktreeCreation(params: {
   label?: string;
   titleSource: string;
   currentUserMessage?: string;
+  titleLinkSource?: string;
   useRequestedTitleSelection: boolean;
   runSetupScript: boolean;
   signal?: AbortSignal;
@@ -667,6 +668,7 @@ export async function prepareSessionWorktreeCreation(params: {
           sessionKey: lifecycleTarget.key,
           storePath: lifecycleTarget.storePath,
           currentUserMessage: params.currentUserMessage,
+          titleLinkSource: params.titleLinkSource,
           userMessage: params.titleSource,
           commitGuard,
           withSource,

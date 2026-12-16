@@ -91,7 +91,8 @@ export function scheduleChatDashboardSessionTitle(
       sessionId: params.admittedSessionId,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
-      currentUserMessage: params.submittedText,
+      currentUserMessage: params.request.rawMessage,
+      titleLinkSource: params.submittedText,
       userMessage: titleSource,
       ...(retryAfter ? { retryAfter } : {}),
       onFallback: () =>
