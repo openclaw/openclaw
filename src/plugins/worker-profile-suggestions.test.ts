@@ -11,19 +11,28 @@ vi.mock("./manifest-contract-eligibility.js", async (importOriginal) => ({
   loadManifestMetadataSnapshot,
 }));
 
-import { resolveSuggestedWorkerProfile } from "./worker-profile-suggestions.js";
+import { resolveSuggestedWorkerProfiles } from "./worker-profile-suggestions.js";
 
-describe("worker profile discovery public artifact", () => {
+const LEGACY_ARTIFACT =
+  'export async function discoverWorkerProfile({ refresh }) { return { id: "cloud", profile: { provider: "fixture", settings: { refreshed: refresh === true } } }; }\n';
+const LIST_ARTIFACT =
+  "export async function discoverWorkerProfiles({ refresh, profiles }) { return [" +
+  '{ id: "aws", profile: { provider: "fixture", settings: { refreshed: refresh === true, configured: Object.keys(profiles) } } },' +
+  '{ id: "taken", profile: { provider: "fixture" } },' +
+  '{ id: "aws", profile: { provider: "fixture", settings: { duplicate: true } } }' +
+  "]; }\n";
+
+describe.each([
+  ["legacy single", LEGACY_ARTIFACT],
+  ["list", LIST_ARTIFACT],
+])("worker profile discovery public artifact (%s)", (kind, artifact) => {
   let root: string;
 
   beforeAll(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-worker-profile-discovery-"));
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }));
     fs.writeFileSync(path.join(root, "index.js"), 'throw new Error("runtime must stay lazy");\n');
-    fs.writeFileSync(
-      path.join(root, "worker-profile-api.js"),
-      'export async function discoverWorkerProfile({ refresh }) { return { id: "cloud", profile: { provider: "fixture", settings: { refreshed: refresh === true } } }; }\n',
-    );
+    fs.writeFileSync(path.join(root, "worker-profile-api.js"), artifact);
     loadManifestMetadataSnapshot.mockReturnValue(
       createPluginMetadataSnapshotFixture({
         plugins: [
@@ -42,25 +51,37 @@ describe("worker profile discovery public artifact", () => {
 
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  it("loads only the declared discovery artifact before any profile exists", async () => {
-    expect(await resolveSuggestedWorkerProfile({ config: {} })).toEqual({
-      id: "cloud",
-      profile: { provider: "fixture", settings: { refreshed: false } },
-    });
-    expect(await resolveSuggestedWorkerProfile({ config: {}, refresh: true })).toEqual({
-      id: "cloud",
-      profile: { provider: "fixture", settings: { refreshed: true } },
-    });
+  it("loads only the declared discovery artifact and forwards refresh", async () => {
+    for (const refresh of [false, true]) {
+      const suggestions = await resolveSuggestedWorkerProfiles({ config: {}, refresh });
+      expect(suggestions[0]).toEqual(
+        kind === "list"
+          ? {
+              id: "aws",
+              profile: { provider: "fixture", settings: { refreshed: refresh, configured: [] } },
+            }
+          : { id: "cloud", profile: { provider: "fixture", settings: { refreshed: refresh } } },
+      );
+    }
   });
 
-  it("does not offer a suggestion when an explicit profile exists", async () => {
-    expect(
-      await resolveSuggestedWorkerProfile({
-        config: {
-          cloudWorkers: { profiles: { custom: { provider: "fixture" } } },
-        },
-      }),
-    ).toBeUndefined();
+  it("keeps legacy suppression and drops duplicate or configured ids from lists", async () => {
+    const suggestions = await resolveSuggestedWorkerProfiles({
+      config: { cloudWorkers: { profiles: { taken: { provider: "fixture" } } } },
+    });
+    expect(suggestions).toEqual(
+      kind === "list"
+        ? [
+            {
+              id: "aws",
+              profile: {
+                provider: "fixture",
+                settings: { refreshed: false, configured: ["taken"] },
+              },
+            },
+          ]
+        : [],
+    );
   });
 
   it.each([
@@ -69,6 +90,6 @@ describe("worker profile discovery public artifact", () => {
     { plugins: { deny: ["fixture"] } },
     { plugins: { allow: ["other"] } },
   ] satisfies OpenClawConfig[])("respects disabled discovery owners: %j", async (config) => {
-    expect(await resolveSuggestedWorkerProfile({ config })).toBeUndefined();
+    expect(await resolveSuggestedWorkerProfiles({ config })).toEqual([]);
   });
 });

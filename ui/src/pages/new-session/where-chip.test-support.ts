@@ -12,14 +12,14 @@ import { WhereChip } from "./where-chip.tsx";
 type PickerPresentation = {
   gatewayName?: string;
   environmentQuery?: string;
-  suggestedProfile?: NewSessionPlaceControlsOptions["gateway"]["suggestedProfile"];
+  suggestedProfiles?: NewSessionPlaceControlsOptions["gateway"]["suggestedProfiles"];
   catalogRead?: Promise<void>;
   onEnvironmentQueryInput?: (query: string) => void;
   onSelectDevice?: (id: string) => void;
   onSelectCloudProfile?: (id: string) => void;
   onApplyCloudDefaults?: (id: string) => void;
   onConnectMachine?: () => void;
-  onAdoptSuggestedProfile?: () => void;
+  onAdoptSuggestedProfile?: (id: string, selection: { os?: string; machine?: string }) => void;
   cloudProfileDisabledReason?: (profile: DraftCloudProfile) => string | undefined;
 };
 
@@ -73,8 +73,8 @@ export function pickerParams(
   vi.spyOn(place.cloudMachines, "applyPending").mockImplementation(
     presentation.onApplyCloudDefaults ?? vi.fn(),
   );
-  vi.spyOn(place.suggestedCloudProfile, "adopt").mockImplementation(async () =>
-    presentation.onAdoptSuggestedProfile?.(),
+  vi.spyOn(place.suggestedCloudProfile, "adopt").mockImplementation(async (id, choice) =>
+    presentation.onAdoptSuggestedProfile?.(id, choice),
   );
   vi.spyOn(browser, "environmentQuery", "get").mockReturnValue(presentation.environmentQuery ?? "");
   vi.spyOn(browser, "changeEnvironmentQuery").mockImplementation(
@@ -89,7 +89,7 @@ export function pickerParams(
   });
   Object.defineProperties(gateway, {
     gatewayName: { value: presentation.gatewayName ?? "" },
-    suggestedProfile: { value: presentation.suggestedProfile },
+    suggestedProfiles: { value: presentation.suggestedProfiles ?? [] },
     cloudProfilesRead: { value: presentation.catalogRead },
     inventory: { value: { read: presentation.catalogRead } },
   });

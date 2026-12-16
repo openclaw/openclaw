@@ -1,8 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type {
-  EnvironmentsListResult,
-  EnvironmentsAdoptSuggestedProfileResult,
-} from "../../../../packages/gateway-protocol/src/schema/environments.ts";
+import type { EnvironmentsAdoptSuggestedProfileResult } from "../../../../packages/gateway-protocol/src/schema/environments.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
@@ -12,7 +9,7 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import * as catalog from "./catalog-target.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
-import { requestPlaceCatalog } from "./cloud-target.ts";
+import { type DraftSuggestedCloudProfiles, requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftCloudProfile, DraftEnvironment } from "./discovery.ts";
 import { DraftEnvironmentInventory } from "./draft-environment-inventory.ts";
 import type { DraftGatewayCallbacks, DraftGatewaySnapshot } from "./draft-gateway-contract.ts";
@@ -35,6 +32,8 @@ import {
 registerNewSessionSetupEnglish();
 
 const CATALOG_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const;
+const SUGGESTION_CHECK_DELAY_MS = 2_000;
+const SUGGESTION_CHECK_MAX_ATTEMPTS = 40;
 
 export class DraftGatewayState {
   static requiredPlacement(gateway: DraftGatewayState, data: NewSessionRouteData | undefined) {
@@ -42,7 +41,7 @@ export class DraftGatewayState {
   }
 
   #cloudProfilesValue: DraftCloudProfile[] = [];
-  #suggestedProfileValue: EnvironmentsListResult["suggestedProfile"];
+  #suggestedProfilesValue: DraftSuggestedCloudProfiles = [];
   #gatewayAuthorityValue = "";
   readonly inventory = new DraftEnvironmentInventory(
     () => {
@@ -74,6 +73,8 @@ export class DraftGatewayState {
   #cloudProfileRetryAttempt = 0;
   #cloudProfileRefresh: Promise<void> | null = null;
   #cloudProfileRetryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #suggestionCheckTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #suggestionCheckAttempt = 0;
   readonly #preferences: DraftPreferenceState;
   #identityPreferences: PaletteIdentityPreferences | undefined;
   #stopPreferences: (() => void) | undefined;
@@ -170,12 +171,20 @@ export class DraftGatewayState {
     }
   }
 
-  #readCloudProfiles(args = this.#cloudProfileInput()): Promise<void> {
+  #readCloudProfiles(
+    args = this.#cloudProfileInput(),
+    options: { background?: boolean } = {},
+  ): Promise<void> {
     this.#cloudProfileArgs = args;
     const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, _runtimeId, policy] = args;
     const request = {};
     this.#cloudProfileRequest = request;
-    this.#cloudProfileStatus = client && policy ? "pending" : "initial";
+    globalThis.clearTimeout(this.#suggestionCheckTimer);
+    this.#suggestionCheckTimer = undefined;
+    if (!options.background) {
+      this.#suggestionCheckAttempt = 0;
+      this.#cloudProfileStatus = client && policy ? "pending" : "initial";
+    }
     if (!client || !policy) {
       this.callbacks.changed();
       return Promise.resolve();
@@ -187,13 +196,15 @@ export class DraftGatewayState {
             profiles: required?.providerId
               ? [{ ...required, providerId: required.providerId }]
               : [],
-            suggestedProfile: undefined,
+            suggestedProfiles: [],
+            suggestedProfilesChecking: false,
           })
         : requestPlaceCatalog(client, undefined, { projection: "profiles" }).then(
             (placeCatalog) => ({
               ...placeCatalog,
               profiles: placeCatalog.profiles,
-              suggestedProfile: isAdmin ? placeCatalog.suggestedProfile : undefined,
+              suggestedProfiles: isAdmin ? placeCatalog.suggestedProfiles : [],
+              suggestedProfilesChecking: isAdmin && placeCatalog.suggestedProfilesChecking,
             }),
           );
     this.#cloudProfileComplete = result
@@ -204,12 +215,21 @@ export class DraftGatewayState {
         this.#cloudProfileStatus = "complete";
         this.#resetCloudProfileRetry();
         this.#applyCloudProfiles(placeCatalog.profiles);
-        this.#suggestedProfileValue =
-          placeCatalog.profiles.length === 0 ? placeCatalog.suggestedProfile : undefined;
+        if (!placeCatalog.suggestedProfilesChecking || !options.background) {
+          this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
+        }
         this.#cloudProfilesReadyValue = true;
+        if (
+          placeCatalog.suggestedProfilesChecking ||
+          placeCatalog.suggestedProfiles.some((suggestion) => suggestion.checking)
+        ) {
+          this.#scheduleSuggestionCheck();
+        }
       })
       .catch(() => {
-        if (this.#cloudProfileRequest === request) {
+        if (this.#cloudProfileRequest === request && options.background) {
+          this.#scheduleSuggestionCheck();
+        } else if (this.#cloudProfileRequest === request) {
           this.#cloudProfileStatus = "error";
           this.#scheduleCloudProfileRetry();
         }
@@ -224,6 +244,8 @@ export class DraftGatewayState {
   }
 
   #retireCloudProfiles() {
+    globalThis.clearTimeout(this.#suggestionCheckTimer);
+    this.#suggestionCheckTimer = undefined;
     this.#cloudProfileRequest = undefined;
     this.#cloudProfileArgs = [];
     this.#cloudProfileStatus = "initial";
@@ -241,11 +263,14 @@ export class DraftGatewayState {
     return this.#cloudProfilesValue;
   }
 
-  get suggestedProfile(): EnvironmentsListResult["suggestedProfile"] {
-    return this.#suggestedProfileValue;
+  get suggestedProfiles(): DraftSuggestedCloudProfiles {
+    return this.#suggestedProfilesValue;
   }
 
-  async adoptSuggestedProfile(): Promise<string | undefined> {
+  async adoptSuggestedProfile(
+    id: string,
+    selection: { os?: string; machine?: string } = {},
+  ): Promise<string | undefined> {
     const client = this.#gatewayClientValue;
     const epoch = this.#gatewayConnectionEpochValue;
     const scope = this.sessionCreateScope;
@@ -253,13 +278,15 @@ export class DraftGatewayState {
       !client ||
       !this.#gatewayConnectedValue ||
       !this.read().isAdmin ||
-      !this.#suggestedProfileValue
+      !this.#suggestedProfilesValue.some(
+        (suggestion) => suggestion.id === id && !suggestion.unavailableReason,
+      )
     ) {
       return undefined;
     }
     const { profile } = await client.request<EnvironmentsAdoptSuggestedProfileResult>(
       "environments.adoptSuggestedProfile",
-      {},
+      { id, ...selection },
     );
     if (
       client !== this.#gatewayClientValue ||
@@ -270,9 +297,20 @@ export class DraftGatewayState {
     ) {
       return undefined;
     }
-    void this.#readCloudProfiles();
-    this.#applyCloudProfiles([profile]);
-    this.#suggestedProfileValue = undefined;
+    this.#cloudProfileRequest = {};
+    this.#cloudProfileStatus = "complete";
+    this.#cloudProfileComplete = Promise.resolve();
+    this.#cloudProfilesReadyValue = true;
+    this.#applyCloudProfiles([
+      ...this.#cloudProfilesValue.filter((existing) => existing.id !== profile.id),
+      profile,
+    ]);
+    this.#suggestedProfilesValue = this.#suggestedProfilesValue.filter(
+      (suggestion) => suggestion.id !== profile.id,
+    );
+    if (this.#suggestedProfilesValue.some((suggestion) => suggestion.checking)) {
+      this.#scheduleSuggestionCheck();
+    }
     this.callbacks.changed();
     return profile.id;
   }
@@ -477,7 +515,7 @@ export class DraftGatewayState {
     this.#cloudProfileRefresh = null;
     this.#retireCloudProfiles();
     this.#cloudProfilesValue = [];
-    this.#suggestedProfileValue = undefined;
+    this.#suggestedProfilesValue = [];
     this.#cloudProfilesReadyValue = false;
     this.inventory.retire(resetHostSelection);
     this.#resetCloudProfileRetry();
@@ -636,7 +674,7 @@ export class DraftGatewayState {
     this.#stopPreferences = undefined;
     this.#identityPreferences = undefined;
     this.#cloudProfilesValue = [];
-    this.#suggestedProfileValue = undefined;
+    this.#suggestedProfilesValue = [];
     this.#cloudProfilesReadyValue = false;
     this.inventory.retire(true);
     this.#cloudProfileRefresh = null;
@@ -677,6 +715,23 @@ export class DraftGatewayState {
     } else {
       this.callbacks.onCloudState(null);
     }
+  }
+
+  #scheduleSuggestionCheck() {
+    if (
+      this.#suggestionCheckTimer ||
+      this.#suggestionCheckAttempt >= SUGGESTION_CHECK_MAX_ATTEMPTS ||
+      !this.#gatewayConnectedValue
+    ) {
+      return;
+    }
+    this.#suggestionCheckAttempt += 1;
+    this.#suggestionCheckTimer = globalThis.setTimeout(() => {
+      this.#suggestionCheckTimer = undefined;
+      if (this.#gatewayConnectedValue && this.#cloudProfileStatus === "complete") {
+        void this.#readCloudProfiles(this.#cloudProfileInput(), { background: true });
+      }
+    }, SUGGESTION_CHECK_DELAY_MS);
   }
 
   #resetCloudProfileRetry() {

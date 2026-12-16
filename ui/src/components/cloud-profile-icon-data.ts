@@ -22,6 +22,13 @@ function cloudProfileBackendId(profile?: CloudProfileIdentity): string {
   return CLOUD_ALIASES.get(raw) ?? raw;
 }
 
+export function cloudProfileLabel(profile: CloudProfileIdentity & { id: string }): string {
+  const brand = CLOUD_PROVIDERS.get(cloudProfileBackendId(profile));
+  return brand && profile.id.trim().toLowerCase() === cloudProfileBackendId(profile)
+    ? brand.label
+    : profile.id;
+}
+
 export function compareCloudProfiles(
   left: CloudProfileIdentity & { id: string },
   right: CloudProfileIdentity & { id: string },

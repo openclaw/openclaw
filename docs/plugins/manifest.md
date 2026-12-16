@@ -511,20 +511,35 @@ catalog requests do not poll files for changes.
 
 `contracts.workerProfileSuggestions` lists worker provider IDs whose plugin exposes
 `worker-profile-api.ts` (or its built JavaScript artifact). The artifact exports
-`discoverWorkerProfile`, typed as `WorkerProfileSuggestionDiscovery` from
-`openclaw/plugin-sdk/plugin-entry`. It returns a proposed config entry or `undefined`.
+`discoverWorkerProfiles`, typed as `WorkerProfileSuggestionsDiscovery` from
+`openclaw/plugin-sdk/plugin-entry`. It receives the configured `profiles` and returns
+proposed config entries. Each entry may include provider-reported `machines` and
+`operatingSystems` for the picker, and an `unavailableReason` when the provider
+reports that it cannot allocate yet. Suggestions must skip backends that existing
+profiles already cover.
 
-When no cloud profiles exist, the Gateway loads only this declared setup surface,
-even when the plugin declares `activation.onStartup: false`. Plugin disablement,
-allowlists, and deny lists still apply. The artifact must stay lightweight, reuse
-plugin lifecycle caches, and avoid importing the full plugin entry. Discovery may
-inspect local CLI configuration and machine catalogs; it must not allocate machines
-or modify configuration. The explicit `refresh` option rechecks discovery when an
-administrator adopts the suggestion.
+To make `machines` and `operatingSystems` selectable, also return
+`resolveSelection({ os, machine })`. It returns the profile to save for that choice,
+with the same `provider` as the suggestion, and optionally the worker's
+`nodeRuntimeTarget` so the Gateway can choose a bundle or npm install. The Gateway
+publishes choices only for suggestions with a resolver, validates the chosen values
+against a fresh discovery, and refuses a resolver that returns another provider.
 
-Suggestions are not runtime profiles. The Gateway saves an adopted suggestion
-through its config owner before normal placement can use it. Existing profiles
-suppress suggestions. Discovery describes configured inputs, not live provider health;
+The earlier `discoverWorkerProfile` export, typed as `WorkerProfileSuggestionDiscovery`,
+remains supported. It returns one entry or `undefined`, and the Gateway asks it only
+when no cloud profiles exist.
+
+The Gateway loads only this declared setup surface, even when the plugin declares
+`activation.onStartup: false`. Plugin disablement, allowlists, and deny lists still
+apply. The artifact must stay lightweight, reuse plugin lifecycle caches, and avoid
+importing the full plugin entry. Discovery may inspect local CLI configuration, machine
+catalogs, and read-only readiness checks; it must not allocate machines or modify
+configuration. Cache results; the explicit `refresh` option rechecks discovery when an
+administrator adopts a suggestion.
+
+Suggestions are not runtime profiles. The Gateway validates their machine and
+operating-system choices, and saves an adopted suggestion through its config owner
+before normal placement can use it. A reported readiness is a point-in-time check;
 normal allocation retains its authentication and provisioning checks.
 
 ### Configuration validation
