@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getChannelPlugin } from "../../../channels/plugins/index.js";
-import * as selection from "../../../infra/outbound/channel-selection.js";
+import * as loader from "../../../plugins/loader.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
+  createDirectOutboundTestAdapter,
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
 import { createMessageCliProgram, messageCliMocks } from "./command.test-support.js";
@@ -19,8 +20,12 @@ describe("registerMessageThreadCommands", () => {
           source: "test",
           plugin: {
             ...createChannelTestPluginBase({ id: "topic-chat", label: "Topic chat" }),
+            outbound: createDirectOutboundTestAdapter({ channel: "topic-chat" }),
             actions: {
               resolveCliActionRequest: ({ action, args }: ActionRequest) => {
+                if (action === "topic-edit") {
+                  return { action, args: { ...args, target: "room-1", threadId: 77 } };
+                }
                 if (action === "thread-reply") {
                   return { action: "send", args };
                 }
@@ -40,6 +45,28 @@ describe("registerMessageThreadCommands", () => {
       ]),
     );
     messageCliMocks.command.mockClear();
+  });
+
+  it("preserves the inferred channel when a topic edit extracts the parent address", async () => {
+    await createMessageCliProgram("topic-chat|plain-chat").parseAsync(
+      [
+        "message",
+        "thread",
+        "edit",
+        "-t",
+        "topic-chat:room-1:topic:77",
+        "--thread-name",
+        "Builds",
+        "--dry-run",
+      ],
+      { from: "user" },
+    );
+    expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
+      action: "topic-edit",
+      channel: "topic-chat",
+      target: "room-1",
+      threadId: 77,
+    });
   });
 
   it("passes explicit icon removal and a rename to topic editing", async () => {
@@ -72,9 +99,14 @@ describe("registerMessageThreadCommands", () => {
     if (!plugin) {
       throw new Error("missing test plugin");
     }
-    const select = vi
-      .spyOn(selection, "resolveMessageChannelSelection")
-      .mockResolvedValueOnce({ channel: plugin.id, plugin });
+    setActivePluginRegistry(createTestRegistry([]));
+    const release = vi.fn(async () => {});
+    const inspection = vi
+      .spyOn(loader, "acquirePluginRegistryForInspection")
+      .mockResolvedValueOnce({
+        registry: createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+        release,
+      });
     try {
       await createMessageCliProgram("topic-chat").parseAsync(
         [
@@ -98,8 +130,9 @@ describe("registerMessageThreadCommands", () => {
         mediaUrls: ["./diagram.png"],
       });
       expect(call).not.toHaveProperty("media");
+      expect(release).toHaveBeenCalledOnce();
     } finally {
-      select.mockRestore();
+      inspection.mockRestore();
     }
   });
 

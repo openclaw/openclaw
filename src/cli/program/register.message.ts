@@ -133,27 +133,77 @@ function isGatewayOwnedMessageAction(
   return executionMode === "gateway";
 }
 
-async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
-  let action = requestedAction;
-  let args = options;
-  if (action === "thread-create" || action === "thread-reply" || action === "topic-edit") {
-    const { channel } = resolveMessageSecretScope(args);
-    let plugin = channel ? getChannelPlugin(channel) : undefined;
-    if (!channel) {
-      const { resolveMessageChannelSelection } =
-        await import("../../infra/outbound/channel-selection.js");
-      const selection = await resolveMessageChannelSelection({
-        cfg: await captureRuntimeConfigAsyncReader()(),
-        channel: typeof args.channel === "string" ? args.channel : undefined,
-      });
-      plugin = selection.plugin;
-      args = { ...args, channel: selection.channel };
+const readCommandConfig = async () =>
+  (
+    await (
+      await import("../command-config-snapshot.js")
+    ).readCommandConfigSnapshot({
+      observe: false,
+    })
+  ).snapshot.config;
+function messageRegistryOptions(
+  config: Awaited<ReturnType<typeof readCommandConfig>>,
+  scopedChannel?: string,
+) {
+  const discovery = { config, activationSourceConfig: config, env: process.env };
+  const pluginIds = scopedChannel
+    ? resolveDiscoverableScopedChannelPluginIds({
+        ...discovery,
+        channelIds: [scopedChannel],
+      })
+    : resolveConfiguredChannelPluginIds(discovery);
+  const activatedConfig = withActivatedPluginIds({ config, pluginIds }) ?? config;
+  return {
+    config: activatedConfig,
+    activationSourceConfig: activatedConfig,
+    onlyPluginIds: pluginIds,
+    throwOnLoadError: true,
+  };
+}
+
+type CliThreadAction = "thread-create" | "thread-reply" | "topic-edit";
+
+async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
+  const { channel } = resolveMessageSecretScope(args);
+  if (channel) {
+    const request = getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({ action, args });
+    if (request && !request.args.channel && request.args.target !== args.target) {
+      return { action: request.action, args: { ...request.args, channel } };
     }
-    const request = plugin?.actions?.resolveCliActionRequest?.({ action, args });
-    if (request) {
-      ({ action, args } = request);
-    }
+    return request ?? { action, args };
   }
+
+  // A cold CLI defers channel loading. Select and adapt while the inspection owns the plugins.
+  const config = await captureRuntimeConfigAsyncReader()();
+  const [{ acquirePluginRegistryForInspection }, { resolveMessageChannelSelection }] =
+    await Promise.all([
+      import("../../plugins/loader.js"),
+      import("../../infra/outbound/channel-selection.js"),
+    ]);
+  const inspection = await acquirePluginRegistryForInspection(messageRegistryOptions(config));
+  try {
+    return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
+      const selected = await resolveMessageChannelSelection({
+        cfg: config,
+        channel: typeof args.channel === "string" ? args.channel : undefined,
+        accountResolution: "read_only",
+        allowBootstrap: false,
+      });
+      const request = { action, args: { ...args, channel: selected.channel } };
+      return selected.plugin.actions?.resolveCliActionRequest?.(request) ?? request;
+    });
+  } finally {
+    await inspection.release();
+  }
+}
+
+async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
+  const { action, args }: { action: string; args: Record<string, unknown> } =
+    requestedAction === "thread-create" ||
+    requestedAction === "thread-reply" ||
+    requestedAction === "topic-edit"
+      ? await resolveCliThreadRequest(requestedAction, options)
+      : { action: requestedAction, args: options };
   // Gateway sends resolve attachments relative to the CLI's working directory.
   if (action === "send") {
     const { media, ...rest } = args;
@@ -252,30 +302,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               });
             });
           };
-          const readCommandConfig = async () =>
-            (
-              await (
-                await import("../command-config-snapshot.js")
-              ).readCommandConfigSnapshot({
-                observe: false,
-              })
-            ).snapshot.config;
-          const registryOptions = (config: Awaited<ReturnType<typeof readCommandConfig>>) => {
-            const discovery = { config, activationSourceConfig: config, env: process.env };
-            const pluginIds = scopedChannel
-              ? resolveDiscoverableScopedChannelPluginIds({
-                  ...discovery,
-                  channelIds: [scopedChannel],
-                })
-              : resolveConfiguredChannelPluginIds(discovery);
-            const activatedConfig = withActivatedPluginIds({ config, pluginIds }) ?? config;
-            return {
-              config: activatedConfig,
-              activationSourceConfig: activatedConfig,
-              onlyPluginIds: pluginIds,
-              throwOnLoadError: true,
-            };
-          };
           let explicitConfig: Awaited<ReturnType<typeof readCommandConfig>> | undefined;
           let sendRoute: SendRoute = "local";
           if (explicitGateway) {
@@ -289,7 +315,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               import("../../plugins/loader.js"),
               import("../../infra/outbound/channel-selection.js"),
             ]);
-            const inspection = await acquirePluginRegistryForInspection(registryOptions(config));
+            const inspection = await acquirePluginRegistryForInspection(
+              messageRegistryOptions(config, scopedChannel),
+            );
             try {
               sendRoute = await withPluginRuntimeRegistryScope(
                 inspection.registry,
@@ -362,7 +390,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               if (preloadPlugins) {
                 const config = explicitConfig ?? (await captureRuntimeConfigAsyncReader()());
                 const { loadPluginRegistryHandle } = await import("../../plugins/loader.js");
-                pluginRegistry = loadPluginRegistryHandle(registryOptions(config));
+                pluginRegistry = loadPluginRegistryHandle(
+                  messageRegistryOptions(config, scopedChannel),
+                );
               }
               const [{ messageCommand }, { createDefaultDeps }] = await Promise.all([
                 import("../../commands/message.js"),
