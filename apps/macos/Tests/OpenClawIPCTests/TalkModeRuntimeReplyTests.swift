@@ -499,51 +499,63 @@ extension TalkModeRuntime {
 
 @Suite(.testWaitLimit)
 struct TalkModeRuntimeReplyTests {
-    @Test(.serialized, arguments: [false, true])
-    func elevenLabsRequestsUseConfiguredEndpoint(configuredVoice: Bool) async throws {
-        TalkEndpointURLProtocol.requests.withLock { $0.removeAll() }
-        try #require(URLProtocol.registerClass(TalkEndpointURLProtocol.self))
-        defer { URLProtocol.unregisterClass(TalkEndpointURLProtocol.self) }
-        let received = OSAllocatedUnfairLock(initialState: [String]())
-        let fixture = try await DashboardHTTPFixture.start(transportResponseHandler: { request in
-            let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
-            received.withLock { $0.append(target) }
-            let voices = target.hasSuffix("/voices")
-            let body = voices
-                ? Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8)
-                : Data(repeating: 0, count: 4800)
-            let type = voices ? "application/json" : "application/octet-stream"
-            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\n" +
-                "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-            return .init(data: Data(header.utf8) + body)
-        })
-        TalkEndpointURLProtocol.endpoint.withLock { $0 = fixture.url() }
-        let baseURL = "https://api.eu.residency.elevenlabs.io/proxy"
-        let scenario = TalkReplyWire.Scenario.elevenLabs(baseURL: baseURL, configuredVoice: configuredVoice)
-        do {
-            try await withTalkReplyFixture(scenario) { runtime, wire, _ in
-                await runtime.sendAndSpeak("synthetic")
-                if !configuredVoice {
-                    await wire.setElevenLabsEndpoint("https://api.eu.residency.elevenlabs.io/changed")
-                    await runtime._test_enableForReply()
+    @Suite(.serialized)
+    struct NativeAudio {
+        @Test(arguments: [false, true])
+        func elevenLabsRequestsUseConfiguredEndpoint(configuredVoice: Bool) async throws {
+            TalkEndpointURLProtocol.requests.withLock { $0.removeAll() }
+            try #require(URLProtocol.registerClass(TalkEndpointURLProtocol.self))
+            defer { URLProtocol.unregisterClass(TalkEndpointURLProtocol.self) }
+            let received = OSAllocatedUnfairLock(initialState: [String]())
+            let fixture = try await DashboardHTTPFixture.start(transportResponseHandler: { request in
+                let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                received.withLock { $0.append(target) }
+                let voices = target.hasSuffix("/voices")
+                let body = voices
+                    ? Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8)
+                    : Data(repeating: 0, count: 4800)
+                let type = voices ? "application/json" : "application/octet-stream"
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\n" +
+                    "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                return .init(data: Data(header.utf8) + body)
+            })
+            TalkEndpointURLProtocol.endpoint.withLock { $0 = fixture.url() }
+            let baseURL = "https://api.eu.residency.elevenlabs.io/proxy"
+            let scenario = TalkReplyWire.Scenario.elevenLabs(baseURL: baseURL, configuredVoice: configuredVoice)
+            do {
+                try await withTalkReplyFixture(scenario) { runtime, wire, _ in
                     await runtime.sendAndSpeak("synthetic")
+                    if !configuredVoice {
+                        await wire.setElevenLabsEndpoint("https://api.eu.residency.elevenlabs.io/changed")
+                        await runtime._test_enableForReply()
+                        await runtime.sendAndSpeak("synthetic")
+                    }
                 }
+            } catch {
+                await fixture.stop()
+                throw error
             }
-        } catch {
             await fixture.stop()
-            throw error
+            let targets = received.withLock { $0 }
+            for target in targets { print("TALK_ENDPOINT_HIT \(fixture.url(target).absoluteString)") }
+            let requests = TalkEndpointURLProtocol.requests.withLock { $0 }
+            #expect(!requests.isEmpty)
+            #expect(requests.allSatisfy { $0.host == "api.eu.residency.elevenlabs.io" })
+            #expect(targets.contains("/proxy/v1/voices") == !configuredVoice)
+            #expect(targets.contains { $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
+            if !configuredVoice {
+                #expect(targets.contains("/changed/v1/voices"))
+                #expect(targets.contains { $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
+            }
         }
-        await fixture.stop()
-        let targets = received.withLock { $0 }
-        for target in targets { print("TALK_ENDPOINT_HIT \(fixture.url(target).absoluteString)") }
-        let requests = TalkEndpointURLProtocol.requests.withLock { $0 }
-        #expect(!requests.isEmpty)
-        #expect(requests.allSatisfy { $0.host == "api.eu.residency.elevenlabs.io" })
-        #expect(targets.contains("/proxy/v1/voices") == !configuredVoice)
-        #expect(targets.contains { $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
-        if !configuredVoice {
-            #expect(targets.contains("/changed/v1/voices"))
-            #expect(targets.contains { $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
+
+        @Test(arguments: [false, true])
+        func `Gateway PCM falls back to system speech only when no sample is complete`(truncated: Bool) async throws {
+            try await withTalkReplyFixture(.gatewayPCM(truncated: truncated)) { runtime, _, sink in
+                await runtime.sendAndSpeak("synthetic")
+                #expect(await sink.snapshot() == ["Matching reply"])
+                #expect(await sink.usedSystemVoice == truncated)
+            }
         }
     }
 
@@ -621,14 +633,6 @@ struct TalkModeRuntimeReplyTests {
         }
     }
 
-    @Test(.serialized, arguments: [false, true])
-    func `Gateway PCM falls back to system speech only when no sample is complete`(truncated: Bool) async throws {
-        try await withTalkReplyFixture(.gatewayPCM(truncated: truncated)) { runtime, _, sink in
-            await runtime.sendAndSpeak("synthetic")
-            #expect(await sink.snapshot() == ["Matching reply"])
-            #expect(await sink.usedSystemVoice == truncated)
-        }
-    }
 
     @Test func `terminal send ack never speaks the newer foreign reply`() async throws {
         try await withTalkReplyFixture(.terminalAck) { runtime, wire, sink in
