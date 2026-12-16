@@ -6,8 +6,9 @@ import {
 import { createDefaultProactiveJob } from "../default-proactive-job.js";
 import { saveProactiveJobsForTest } from "../proactive-job.test-support.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../store.js";
-import { applyJobPatch } from "./jobs.js";
+import { update } from "./ops-mutations.js";
 import { recoverCronRuns } from "./run-recovery.js";
+import { ensureLoaded } from "./store.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-proactive-upgrade-" });
 
@@ -37,8 +38,16 @@ it.each([true, false])(
     expect(jobs[1]?.enabled).toBe(true);
     const paused = (await restart())[0]!;
     expect(paused.state.proactiveOptInPending).toBe(true);
-    applyJobPatch(paused, { enabled });
-    await saveCronJobsStore(storePath, { version: 1, jobs: [paused, manual] });
+    const onDefinitionChange = vi.fn();
+    const state = createCronRegressionState({
+      storePath,
+      nowMs: () => now,
+      onDefinitionChange,
+      runIsolatedAgentJob: vi.fn(),
+    });
+    await ensureLoaded(state);
+    await update(state, paused.id, { enabled });
+    expect(onDefinitionChange).toHaveBeenCalledOnce();
     const decided = (await restart())[0]!;
     expect(decided.enabled).toBe(enabled);
     expect(decided.state.proactiveOptInPending).toBeUndefined();

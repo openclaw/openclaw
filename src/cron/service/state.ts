@@ -564,6 +564,7 @@ export function emitCronDefinitionChanges(
       }
       if (previousRevision === nextRevision) {
         inventoryChanged ||=
+          previous.state.proactiveOptInPending !== next.state.proactiveOptInPending ||
           previous.state.oneShotEnded !== next.state.oneShotEnded ||
           previous.pendingOwnerProfileId !== next.pendingOwnerProfileId;
         continue;

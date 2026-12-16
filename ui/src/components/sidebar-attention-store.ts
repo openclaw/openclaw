@@ -14,6 +14,7 @@ import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
+import { canManageCronJob } from "../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
@@ -112,7 +113,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
-  readonly #proactiveChecks = new Map<string, string>();
+  readonly #proactiveChecks = new Map<string, Pick<CronCompactJob, "name" | "ownerProfileId">>();
   readonly #scriptOffers = new Map<string, { name: string; tokensPerRun?: number }>();
   #buildAccountEntries?: typeof buildSidebarAttentionEntries;
   #modelAuthStatus: ModelAuthStatusResult | null = null;
@@ -325,21 +326,21 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         modelAuthAgentId: this.#modelAuthAgentId,
         now,
       }) ?? [];
-    const proactiveChecks = hasOperatorAdminAccess(gateway.hello?.auth ?? null)
-      ? [...this.#proactiveChecks].map(([id, name]): SidebarAttentionItem => ({
-          type: "attention",
-          category: "system",
-          kind: "proactiveOptIn",
-          dismissal: null,
-          requiresAction: true,
-          severity: "warning",
-          icon: "zap",
-          label: name,
-          detail: t("attention.proactiveOptIn"),
-          action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
-          signature: id,
-        }))
-      : [];
+    const proactiveChecks = [...this.#proactiveChecks]
+      .filter(([, job]) => canManageCronJob(this.sources.gateway, job))
+      .map(([id, job]): SidebarAttentionItem => ({
+        type: "attention",
+        category: "system",
+        kind: "proactiveOptIn",
+        dismissal: null,
+        requiresAction: true,
+        severity: "warning",
+        icon: "zap",
+        label: job.name,
+        detail: t("attention.proactiveOptIn"),
+        action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
+        signature: id,
+      }));
     const scriptOffers = [...this.#scriptOffers].map(([id, offer]): SidebarAttentionItem => ({
       type: "attention",
       category: "system",
@@ -403,9 +404,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (!this.#failedCronJobIds.delete(job.id) && !this.#healthyCronJobIds.delete(job.id)) {
       return;
     }
-    this.#proactiveChecks.delete(job.id);
-    if (job.state.proactiveOptInPending === true && !job.enabled && payload.action !== "removed") {
-      this.#proactiveChecks.set(job.id, job.name);
+    if (payload.action === "removed" || job.enabled || !job.state.proactiveOptInPending) {
+      this.#proactiveChecks.delete(job.id);
     }
     this.#scriptOffers.delete(job.id);
     if (job.state.scriptOffer && payload.action !== "removed") {
@@ -488,7 +488,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
                   if (job.proactiveOptInPending && !enabled) {
-                    this.#proactiveChecks.set(id, job.name);
+                    this.#proactiveChecks.set(id, {
+                      name: job.name,
+                      ownerProfileId: job.ownerProfileId,
+                    });
                   }
                   if (scriptOffer) {
                     this.#scriptOffers.set(id, { name: job.name, ...scriptOffer });

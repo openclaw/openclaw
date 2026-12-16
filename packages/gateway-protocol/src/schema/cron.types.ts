@@ -29,6 +29,7 @@ export type CronCompactJob = Pick<
   | "declarationKey"
   | "displayName"
   | "owner"
+  | "ownerProfileId"
   | "agentId"
   | "cyberAccessProgram"
   | "enabled"

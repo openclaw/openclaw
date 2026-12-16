@@ -78,6 +78,7 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     displayName: job.displayName || undefined,
     ...(job.cyberAccessProgram !== undefined ? { cyberAccessProgram: job.cyberAccessProgram } : {}),
     owner: job.owner,
+    ownerProfileId: job.state.proactiveOptInPending ? job.ownerProfileId : undefined,
     enabled: job.enabled,
     nextRunAt: timestampMsToIsoString(job.state.nextRunAtMs) ?? null,
     nextRunAtMs: job.state.nextRunAtMs ?? null,
