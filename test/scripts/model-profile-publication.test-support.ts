@@ -50,7 +50,7 @@ type ProfileCatalog = {
   expectedDefaults: Readonly<Record<string, string | undefined>>;
   installedProfiles: Readonly<Record<string, string>>;
   alternate: "off" | "low" | "high";
-  effectiveAlternate?: "max";
+  effectiveAlternate?: "low" | "max";
 };
 
 type ProfileRow = { id: string; compat?: { defaultThinkingLevel?: string } };
