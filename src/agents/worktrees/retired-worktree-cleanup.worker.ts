@@ -198,27 +198,23 @@ async function cleanup(): Promise<void> {
   }
 
   try {
-    if ((pressured = await hasIoPressure())) {
+    pressured = await hasIoPressure();
+    if (pressured && removalRoot?.ino !== 256) {
       process.exitCode = RETIRED_CHECKOUT_PRESSURE;
       return;
     }
     const subvolume = await inspectIdleRetiredCheckout(directory);
     if (process.platform === "linux") {
-      if ((pressured = await hasIoPressure())) {
-        process.exitCode = RETIRED_CHECKOUT_PRESSURE;
+      pressured = (await hasIoPressure()) || pressured;
+      if (subvolume && (await removeSubvolume(subvolume))) {
+        if (pressured || (await hasIoPressure())) {
+          process.exitCode = RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE;
+        }
         return;
       }
-      if (subvolume) {
-        if (await removeSubvolume(subvolume)) {
-          if (await hasIoPressure()) {
-            process.exitCode = RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE;
-          }
-          return;
-        }
-        if ((pressured = await hasIoPressure())) {
-          process.exitCode = RETIRED_CHECKOUT_PRESSURE;
-          return;
-        }
+      if (pressured || (subvolume && (pressured = await hasIoPressure()))) {
+        process.exitCode = RETIRED_CHECKOUT_PRESSURE;
+        return;
       }
     }
     const deadline = process.platform === "linux" ? performance.now() + 30_000 : Infinity;

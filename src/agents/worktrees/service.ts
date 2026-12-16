@@ -844,6 +844,45 @@ export class ManagedWorktreeService {
     }
   }
 
+  async collectArtifacts(
+    params: Pick<ManagedWorktreeGcParams, "admitUnretiredOrphan" | "signal" | "commitGuard">,
+  ): Promise<ManagedWorktreeGcResult> {
+    return withWorktreeRunEnd(this.env, async () => {
+      const progress = new WorktreeGcProgress();
+      const records = await readRegistryWorktrees(this.env);
+      await this.collectArtifactsInto(
+        { ...params, automatic: true },
+        records,
+        progress,
+        Date.now(),
+      );
+      return progress.result;
+    });
+  }
+
+  private async collectArtifactsInto(
+    params: ManagedWorktreeGcParams,
+    records: readonly ManagedWorktreeRecord[],
+    progress: WorktreeGcProgress,
+    now: number,
+  ): Promise<void> {
+    const result = await collectRetiredWorktreeArtifacts({
+      env: this.env,
+      getConfig: this.getConfig,
+      records,
+      expiresBefore: now - SNAPSHOT_RETENTION_MS,
+      retryDeferred: params.retryDeferred,
+      beforeOrphanRemoval: params.beforeOrphanRemoval,
+      admitUnretiredOrphan: params.admitUnretiredOrphan,
+      progress,
+      orphanFailures: this.orphanCleanupFailures,
+      guard: params,
+      beforeRemoval: params.beforeArtifactRemoval,
+      automatic: params.automatic,
+    });
+    Object.assign(progress.result, result);
+  }
+
   async gc(params: ManagedWorktreeGcParams = {}): Promise<ManagedWorktreeGcResult> {
     return withWorktreeRunEnd(this.env, async () => {
       const assertCurrent = () => {
@@ -873,7 +912,6 @@ export class ManagedWorktreeService {
       if (params.retryDeferred) {
         await this.maintainGit({ ...params, progress });
         assertCurrent();
-        this.orphanCleanupFailures.clear();
       }
       const { records, leases } = await readWorktreeCleanupState(this.env);
       const classification = { ...params, ...(await params.prepareOwners?.(records)) };
@@ -943,26 +981,14 @@ export class ManagedWorktreeService {
       }
       await params.checkpoint?.(progress.result);
       assertCurrent();
-      const { orphansDeleted, snapshotsPruned } = await collectRetiredWorktreeArtifacts({
-        env: this.env,
-        getConfig: this.getConfig,
-        records,
-        expiresBefore: now - SNAPSHOT_RETENTION_MS,
-        retryDeferred: params.retryDeferred,
-        beforeOrphanRemoval: params.beforeOrphanRemoval,
-        progress,
-        orphanFailures: this.orphanCleanupFailures,
-        guard: params,
-        beforeRemoval: params.beforeArtifactRemoval,
-        automatic: params.automatic,
-      });
+      if (!params.deferArtifacts) {
+        await this.collectArtifactsInto(params, records, progress, now);
+      }
       try {
         await reapWorktreeRunLeases(this.env, leases.staleScopes, assertCurrent);
       } catch (error) {
         progress.error("idle", error);
       }
-      progress.result.orphansDeleted = orphansDeleted;
-      progress.result.snapshotsPruned = snapshotsPruned;
       assertCurrent();
       if (!params.retryDeferred) {
         await this.maintainGit({ ...params, progress });

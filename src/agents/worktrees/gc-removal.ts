@@ -75,9 +75,11 @@ export type ManagedWorktreeGcParams = WorktreeCleanupOwnerPolicy &
   WorktreeMutationGuard & {
     beforeTemplateRemoval?: () => Promise<void>;
     beforeArtifactRemoval?: () => void;
-    beforeOrphanRemoval?: () => Promise<void>;
+    beforeOrphanRemoval?: (alreadyRetired?: boolean) => Promise<void>;
+    admitUnretiredOrphan?: () => Promise<boolean>;
     checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
     automatic?: boolean;
+    deferArtifacts?: boolean;
   };
 
 export async function removeWorktreeIfLossless(

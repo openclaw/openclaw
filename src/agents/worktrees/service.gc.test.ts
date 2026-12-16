@@ -660,6 +660,23 @@ describe("ManagedWorktreeService garbage collection", () => {
     await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
   });
 
+  it("drains later retirements while ordinary orphan removal is paced", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    await fs.mkdir(path.join(parent, "orphan"), { recursive: true });
+    for (const suffix of ["a", "b"]) {
+      const retired = path.join(
+        parent,
+        `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`,
+      );
+      await fs.mkdir(retired);
+
+      const result = await service.collectArtifacts({ admitUnretiredOrphan: async () => false });
+
+      expect(result).toMatchObject({ orphansDeleted: 1, deferredCount: 1, failedCount: 0 });
+      expect(await fs.readdir(parent)).toEqual(["orphan"]);
+    }
+  });
+
   const layouts = ["ancestor", "nested", "symlink"];
   if (process.platform !== "win32") {
     layouts.push("unavailable");
