@@ -16,6 +16,7 @@ enum TalkCustodyCase: Equatable, Sendable {
 private actor TalkReplyWire {
     enum Scenario: Equatable, Sendable {
         case gatewayPCM(truncated: Bool)
+        case voiceOverrides
         case terminalAck
         case terminalSendFailure
         case startupRefusals
@@ -47,6 +48,10 @@ private actor TalkReplyWire {
     private var historyCount = 0
     private var historyInputRunIDs: [[String]?] = []
     private var completed = false
+    private var replyContent = #"[{"type":"text","text":"Matching reply"}]"#
+    private var speechVoices: [String?] = []
+    private var speechModels: [String?] = []
+    private var rejectConfig = false
     private var custodyRunIDs: [[String]] = []
     private nonisolated let changed = AsyncTestSignal()
     private nonisolated let heldWaitEntered = AsyncTestGate()
@@ -77,6 +82,24 @@ private actor TalkReplyWire {
 
     func snapshot() -> (methods: [String], waitRunIDs: [String], sendKeys: [String], sendMessages: [String]) {
         (self.methods, self.waitRunIDs, self.sendKeys, self.sendMessages)
+    }
+
+    func setConfigUnavailable(_ unavailable: Bool) {
+        self.rejectConfig = unavailable
+    }
+
+    func configUnavailable() -> Bool {
+        self.rejectConfig
+    }
+
+    func setReplyText(_ text: String) throws {
+        self.replyContent = String(
+            decoding: try JSONEncoder().encode([["type": "text", "text": text]]),
+            as: UTF8.self)
+    }
+
+    func speechOverrides() -> (voices: [String?], models: [String?]) {
+        (self.speechVoices, self.speechModels)
     }
 
     func rejectStartupSend() -> Bool {
@@ -112,6 +135,8 @@ private actor TalkReplyWire {
         case "talk.config":
             return #"{"config":{"talk":{"resolved":{"provider":"fixture","config":{}},"interruptOnSpeech":false}}}"#
         case "talk.speak":
+            self.speechVoices.append(params["voiceId"] as? String)
+            self.speechModels.append(params["modelId"] as? String)
             if case let .gatewayPCM(truncated) = self.scenario {
                 let silence = Data(repeating: 0, count: truncated ? 1 : 4800).base64EncodedString()
                 return #"{"provider":"elevenlabs","audioBase64":"\#(silence)","outputFormat":"pcm_24000"}"#
@@ -211,6 +236,12 @@ private actor TalkReplyWire {
             """#
         }
         let messages: String = switch self.scenario {
+        case .voiceOverrides:
+            Self.message(
+                id: "matching",
+                runID: Self.runID,
+                text: "",
+                content: self.replyContent)
         case .truncatedHistory:
             Self.message(id: "msg-1", runID: Self.runID, text: "cut", truncated: true)
         case .unsupportedHistory(truncated: true):
@@ -350,6 +381,11 @@ private func makeTalkReplyFixture(
             if method == "talk.speak", let text = params["text"] as? String {
                 await sink.recordRequest(text)
             }
+            if method == "talk.config", await wire.configUnavailable() {
+                try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                    id: id, code: "UNAVAILABLE", message: "synthetic config outage", details: [:])))
+                return
+            }
             let isCustodyProbe = method == "chat.history" && params["inputRunIds"] != nil
             let payload = try await wire.payload(method: method, params: params)
             if method == "chat.send", await wire.rejectStartupSend() {
@@ -424,6 +460,19 @@ extension TalkModeRuntime {
         await self.commitTalkConfig(self.fetchTalkConfig())
     }
 
+    fileprivate func _test_setSpeechConfig(provider: String, voice: String?, model: String?) {
+        let snapshot = TalkConfigSnapshot(
+            ["resolved": AnyCodable([
+                "provider": provider,
+                "config": ["voiceAliases": ["preferred": "nova", "single": "echo"]],
+            ])],
+            defaultProvider: "elevenlabs",
+            defaultSilenceTimeoutMs: 1500)
+        self.commitTalkConfig(TalkModeGatewayConfigState(
+            snapshot: snapshot, voiceId: voice, modelId: model, outputFormat: nil, apiKey: nil,
+            referenceAudioPath: nil, referenceText: nil))
+    }
+
     fileprivate func _test_setPhase(_ phase: TalkModePhase) {
         self.phase = phase
     }
@@ -431,6 +480,48 @@ extension TalkModeRuntime {
 
 @Suite(.testWaitLimit)
 struct TalkModeRuntimeReplyTests {
+    @Test func `persistent speech overrides stay within their provider`() async throws {
+        try await withTalkReplyFixture(.voiceOverrides) { runtime, wire, _ in
+            await runtime._test_setSpeechConfig(provider: "elevenlabs", voice: "default-eleven-voice", model: "eleven_v3")
+            try await wire.setReplyText(
+                #"{"voice":"pMsXgVXv3BLzUgSXRplE","model":"eleven_v3"}"# + "\nFirst reply")
+            await runtime.sendAndSpeak("first")
+
+            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
+            try await wire.setReplyText("After switching providers")
+            await runtime.sendAndSpeak("switch")
+
+            try await wire.setReplyText(#"{"voice":"preferred","model":"tts-1"}"# + "\nSet persistent overrides")
+            await runtime.sendAndSpeak("override")
+            await runtime._test_setSpeechConfig(provider: " OpenAI ", voice: "shimmer", model: "tts-1-hd")
+            try await wire.setReplyText("Same provider, new defaults")
+            await runtime.sendAndSpeak("reload")
+            await wire.setConfigUnavailable(true)
+            let unavailableConfig = await runtime.fetchTalkConfig()
+            await runtime.commitTalkConfig(unavailableConfig)
+            await wire.setConfigUnavailable(false)
+            try await wire.setReplyText("Refresh failure keeps the last provider")
+            await runtime.sendAndSpeak("recovered config")
+
+            try await wire.setReplyText(
+                #"{"voice":"single","model":"tts-1-hd","once":true}"# + "\nOne reply only")
+            await runtime.sendAndSpeak("once")
+            try await wire.setReplyText("Persistent overrides resume")
+            await runtime.sendAndSpeak("resume")
+
+            await runtime._test_setSpeechConfig(provider: "fixture", voice: nil, model: nil)
+            await runtime.sendAndSpeak("another provider")
+            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
+            await runtime.sendAndSpeak("switch back")
+
+            let requests = await wire.speechOverrides()
+            #expect(requests.voices == ["alloy", "nova", "nova", "nova", "echo", "nova", nil, "alloy"])
+            #expect(requests.models == [
+                "gpt-4o-mini-tts", "tts-1", "tts-1", "tts-1", "tts-1-hd", "tts-1", nil, "gpt-4o-mini-tts",
+            ])
+        }
+    }
+
     @Test func `startup refusal keeps the spoken turn until admitted once`() async throws {
         try await withTalkReplyFixture(.startupRefusals) { runtime, wire, sink in
             await runtime.sendAndSpeak("synthetic")
