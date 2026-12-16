@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createRealtimeVoiceAudioPortSender } from "openclaw/plugin-sdk/realtime-voice";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { createRealtimePlaybackFixture } from "./realtime-playback.integration.test-support.js";
 
 it("acknowledges scoped marks only when the real resource consumes their PCM", async () => {
@@ -824,10 +824,10 @@ it("plays overlapping speaker responses in order without replacing another lane'
     second.playback.handleResponseDone({ status: "completed" });
 
     const currentState = player.state;
-    expect(currentState.status).not.toBe(voiceSdk.AudioPlayerStatus.Idle);
-    if (currentState.status === voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("speaker overlap stopped playback");
-    }
+    assert(
+      currentState.status !== voiceSdk.AudioPlayerStatus.Idle,
+      "speaker overlap stopped playback",
+    );
     expect(currentState.resource).toBe(firstResource);
     expect(second.playback.retainedExactSpeechTexts()).toEqual(["second answer"]);
 
