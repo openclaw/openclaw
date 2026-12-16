@@ -20,7 +20,6 @@ beforeAll(() => {
 });
 afterAll(() => configureAiTransportHost(initialTransportHost));
 
-/** One plugin registration whose state store stops working once its registry is retired. */
 function register(storedUnsupported: string[], options: { failWrites?: boolean } = {}) {
   let retired = false;
   let failWrites = options.failWrites ?? false;
@@ -65,7 +64,6 @@ function register(storedUnsupported: string[], options: { failWrites?: boolean }
   };
 }
 
-/** Sends one fast-mode request through a registration; Anthropic rejects `speed` when asked to. */
 async function send(provider: ProviderPlugin, modelId: string, rejectSpeed = false) {
   const payload: Record<string, unknown> = {};
   const base: StreamFn = (model, _context, options) => {
@@ -88,7 +86,6 @@ async function send(provider: ProviderPlugin, modelId: string, rejectSpeed = fal
 }
 
 it("reads stored fast-mode answers through the registration serving the request", async () => {
-  // The Gateway's registration stays live; a prepared model runtime registers again and is retired.
   const live = register(["claude-opus-5"]);
   const prepared = register([]);
   prepared.retire();

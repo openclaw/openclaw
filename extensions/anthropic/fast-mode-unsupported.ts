@@ -3,7 +3,6 @@ export type FastModeUnsupportedStore = {
   register(key: string, value: { learnedAt: number }): Promise<unknown>;
 };
 
-/** Answers shared by every registration: `unsaved` ids have no saved row yet, `saving` ids a write in flight. */
 export type FastModeUnsupportedAnswers = {
   known: Set<string>;
   unsaved: Set<string>;
@@ -34,7 +33,6 @@ export function createFastModeUnsupportedModels(params: {
       .then(() => unsaved.delete(modelId), onError)
       .finally(() => saving.delete(modelId));
   };
-  /** A retired registration's plugin runtime refuses to open its store, so it is no longer live. */
   const live = () => {
     try {
       params.openStore();
@@ -61,7 +59,6 @@ export function createFastModeUnsupportedModels(params: {
         },
       ));
   return {
-    /** Resolves whether this registration's store loaded and is still live; each call retries unsaved answers quietly. */
     ready: () =>
       load().then((readable) => {
         for (const modelId of unsaved) {
