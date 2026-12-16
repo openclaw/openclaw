@@ -42,6 +42,7 @@ struct ChatToolActivityItem: Identifiable, Equatable {
     /// A result shown at its own position in a split envelope, apart from its call's row.
     var isResultFragment = false
     var isCatalogTruncated = false
+    var catalogPreviewMessageID: String?
     var liveReviews: [ChatToolReview] = []
 
     var isVisible: Bool {
@@ -581,9 +582,10 @@ enum ChatToolActivity {
         liveTools: [OpenClawChatPendingToolCall] = []) -> [ChatToolActivityItem]
     {
         var items = self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
-        if message.isCatalogTruncated {
+        if message.sourceMetadata?.catalogSource == true {
             for index in items.indices where items[index].resultText != nil || items[index].outcomeText != nil {
-                items[index].isCatalogTruncated = true
+                items[index].isCatalogTruncated = message.isCatalogTruncated
+                if message.isTruncated { items[index].catalogPreviewMessageID = message.transcriptMessageID }
             }
         }
         return items
@@ -731,6 +733,58 @@ enum ChatToolActivity {
                 isResultFragment: !recordedResults.isEmpty)
         })
         return items
+    }
+}
+
+struct ChatCatalogToolOutput<Content: View>: View {
+    let item: ChatToolActivityItem
+    let preview: String
+    @ViewBuilder let content: (String) -> Content
+    @Environment(OpenClawChatViewModel.self) private var model: OpenClawChatViewModel?
+    @State private var loaded: (id: String, output: ChatCatalogOutput?)?
+
+    private var request: (id: String, reader: ChatFullMessageReaderRequest)? {
+        guard let model, let messageID = self.item.catalogPreviewMessageID else { return nil }
+        let reader = ChatFullMessageReaderRequest(viewModel: model, messageID: messageID)
+        return ("\(reader.id)\u{0}\(model.fullMessageRevision(for: messageID))", reader)
+    }
+
+    var body: some View {
+        let request = self.request
+        let resolved = self.loaded.flatMap { $0.id == request?.id ? $0 : nil }
+        self.content(resolved?.output?.text ?? self.preview)
+            .task(id: request?.id) {
+                guard let request else { return }
+                let message = try? await request.reader.load()
+                guard !Task.isCancelled else { return }
+                self.loaded = (request.id, message.flatMap { self.item.catalogOutput(from: $0) })
+            }
+        if self.item.isCatalogTruncated || resolved?.output?.isIncomplete == true {
+            ChatCatalogCutoffLabel()
+        } else if self.item.catalogPreviewMessageID != nil, resolved?.output == nil {
+            if request != nil, resolved == nil {
+                ProgressView()
+            } else {
+                ChatCatalogCutoffLabel()
+            }
+        }
+    }
+}
+
+struct ChatCatalogOutput: Equatable {
+    let text: String
+    let isIncomplete: Bool
+}
+
+extension ChatToolActivityItem {
+    func catalogOutput(from message: OpenClawChatMessage) -> ChatCatalogOutput? {
+        guard let id = self.catalogPreviewMessageID, message.transcriptMessageID == id,
+              message.sourceMetadata?.catalogSource == true,
+              message.isCatalogTruncated == self.isCatalogTruncated else { return nil }
+        let results = message.ingestedMessages.flatMap { ChatToolActivity.items(message: $0) }
+            .filter { $0.id == self.id }
+        guard results.count == 1, let text = results.first?.resultText, !text.isEmpty else { return nil }
+        return ChatCatalogOutput(text: text, isIncomplete: message.isTruncated)
     }
 }
 
@@ -1043,7 +1097,15 @@ struct ChatToolActivityRowContent: View {
                 .font(OpenClawChatTypography.caption)
                 .foregroundStyle(.secondary)
         }
-        if self.resolvedDiff != nil {
+        if self.item.catalogPreviewMessageID != nil || self.item.isCatalogTruncated {
+            if self.resolvedDiff != nil { self.diffRows }
+            ChatCatalogToolOutput(item: self.item, preview: self.item.resultText ?? self.openedResult) { output in
+                Text(verbatim: output)
+                    .font(OpenClawChatTypography.mono(size: 12, relativeTo: .footnote))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        } else if self.resolvedDiff != nil {
             self.diffRows
             // The result text carries the outcome (success summary or the
             // error diagnostic); hiding it would misrepresent failed edits
@@ -1069,7 +1131,7 @@ struct ChatToolActivityRowContent: View {
             .font(OpenClawChatTypography.caption)
             .foregroundStyle(self.item.isError ? self.failureTint : .secondary)
 
-        if self.isResultTruncated {
+        if self.isResultTruncated, self.item.catalogPreviewMessageID == nil, !self.item.isCatalogTruncated {
             Button {
                 self.showsFullResult.toggle()
             } label: {

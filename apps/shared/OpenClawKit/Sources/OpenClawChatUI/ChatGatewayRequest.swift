@@ -604,11 +604,12 @@ public enum OpenClawChatGatewayRequests {
     public static func fullMessage(
         sessionKey: String,
         agentID: String?,
-        messageID: String) -> OpenClawChatGatewayRequest
+        messageID: String,
+        maxChars: Int? = 500_000) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["messageId"] = AnyCodable(messageID)
-        params["maxChars"] = AnyCodable(500_000)
+        params["maxChars"] = maxChars.map(AnyCodable.init)
         return OpenClawChatGatewayRequest(
             method: "chat.message.get",
             params: params,

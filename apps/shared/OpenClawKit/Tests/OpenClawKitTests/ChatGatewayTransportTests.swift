@@ -85,6 +85,44 @@ struct ChatGatewayTransportTests {
         #expect(requests[2].params["runId"]?.value as? String == "run-1")
     }
 
+    @Test(arguments: [OpenClawChatSessionTargetPolicy.preserveBareKeys, .scopeBareKeysToSelectedAgent])
+    func `full output uses the selected transcript and matches only the recorded operation`(
+        policy: OpenClawChatSessionTargetPolicy) async throws
+    {
+        let output = "BEGIN" + String(repeating: "read 🌎", count: 1800) + "MIDDLE" + String(
+            repeating: "b",
+            count: 9000) + "END"
+        let transport: any OpenClawChatTransport = Transport(policy: policy, request: { request in
+            #expect(request.method == "chat.message.get")
+            #expect(request.params["sessionKey"]?.stringValue == "global")
+            #expect(request.params["agentId"]?.stringValue == "reviewer")
+            return Data(#"""
+            {"ok":true,"message":{"role":"assistant","__openclaw":{"id":"saved","catalogSource":true},
+             "content":[{"type":"toolResult","toolCallId":"report","name":"read",
+              "content":[{"type":"text","text":"\#(output)"}]}]}}
+            """#.utf8)
+        })
+        let preview = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(#"""
+        {"role":"assistant","__openclaw":{"id":"saved","catalogSource":true,"truncated":true},
+         "content":[{"type":"toolResult","toolCallId":"report","name":"read",
+          "content":[{"type":"text","text":"BEGIN…"}]}]}
+        """#.utf8))
+        let cached = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(preview))
+        let items = cached.ingestedMessages.flatMap { ChatToolActivity.items(message: $0) }
+        let item = try #require(items.first)
+        #expect(item.catalogPreviewMessageID == "saved")
+        let fetched = try await transport.requestFullMessage(sessionKey: "global", messageID: "saved")
+        let full = try #require(fetched)
+        #expect(item.catalogOutput(from: full) == ChatCatalogOutput(text: output, isIncomplete: false))
+        #expect(item.catalogOutput(from: preview) == ChatCatalogOutput(text: "BEGIN…", isIncomplete: true))
+        let stale = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(#"""
+        {"role":"assistant","__openclaw":{"id":"other","catalogSource":true},
+         "content":[{"type":"toolResult","toolCallId":"report","name":"read",
+          "content":[{"type":"text","text":"Different saved result"}]}]}
+        """#.utf8))
+        #expect(item.catalogOutput(from: stale) == nil)
+    }
+
     @Test func `branch operations use the platform authority hook and propagate its rejection`() async throws {
         let recorder = RequestRecorder()
         let transport: any OpenClawChatTransport = Transport(

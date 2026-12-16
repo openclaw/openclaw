@@ -88,7 +88,8 @@ extension OpenClawChatGatewayTransport {
         let data = try await self.requestChatGateway(OpenClawChatGatewayRequests.fullMessage(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
-            messageID: messageID))
+            messageID: messageID,
+            maxChars: nil))
         let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
         guard result.ok, let encodedMessage = result.message else { return nil }
         return try JSONDecoder().decode(

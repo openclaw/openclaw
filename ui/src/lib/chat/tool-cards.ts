@@ -381,16 +381,17 @@ function extractToolCards(message: unknown): ToolCard[] {
         ? { subagentCollectionErrors: collectionErrors }
         : {}),
       ...(catalogSource && metadata?.catalogTruncated === true ? { catalogTruncated: true } : {}),
-      resultMessageId: catalogSource
-        ? undefined
-        : !standalone && metadata && Object.hasOwn(metadata, "id")
+      resultMessageId:
+        !standalone && metadata && Object.hasOwn(metadata, "id")
           ? readNonBlankString(metadata.id)
-          : transcriptMessageId,
+          : catalogSource
+            ? catalogMetadata?.truncated === true
+              ? readNonBlankString(catalogMetadata.id)
+              : undefined
+            : transcriptMessageId,
       outputTruncated:
-        (metadata && Object.hasOwn(metadata, "truncated")
-          ? metadata
-          : asNullableRecord(m["__openclaw"])
-        )?.truncated === true,
+        (metadata && Object.hasOwn(metadata, "truncated") ? metadata : catalogMetadata)
+          ?.truncated === true,
       toolOutput: readToolOutputMetadata(item) ?? readToolOutputMetadata(m),
       ...(details !== undefined ? { details } : {}),
       ...(isError !== undefined ? { isError } : {}),

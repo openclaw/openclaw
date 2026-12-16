@@ -39,7 +39,9 @@ import * as sessionCreation from "../session-create-service.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { listProjectedSessions } from "../session-utils-list.js";
+import { chatHistoryHandlers } from "./chat-history-handler.js";
 import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
+import { chatMessageGetHandlers } from "./chat-message-get-handler.js";
 import { catalogHost, catalogSession } from "./session-catalog.fixtures.test-support.js";
 import { sessionCatalogHandlers } from "./session-catalog.js";
 import {
@@ -342,6 +344,88 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
       expect(fixture.entry()?.visibility ?? "shared").toBe("shared");
     }));
+
+  it("reads the preserved catalog output by transcript ID without rereading the source", () =>
+    withCatalog(async (fixture) => {
+      const text = `BEGIN\n${"Field report 🌎\n".repeat(650)}MIDDLE\n${"Observation\n".repeat(850)}END`;
+      const item = { type: "toolResult" as const, toolName: "read", toolCallId: "report", text };
+      fixture.source.splice(
+        0,
+        fixture.source.length,
+        { ...item, id: "one" },
+        {
+          ...item,
+          id: "two",
+          toolCallId: "partial",
+          text: "Only retained",
+          truncated: true,
+        },
+      );
+      await fixture.expectImport(true);
+      const stored = await fixture.transcript();
+      const messageId = stored[1]!.entryId;
+      const get = async (id: string, client = fixture.client, maxChars?: number) => {
+        const respond = vi.fn<RespondFn>();
+        const method = "chat.message.get";
+        await chatMessageGetHandlers[method]!({
+          req: { type: "req", id: "get-import", method },
+          isWebchatConnect: () => false,
+          params: { sessionKey: fixture.key, messageId: id, ...(maxChars ? { maxChars } : {}) },
+          client,
+          context: fixture.context,
+          respond,
+        });
+        return respond;
+      };
+      const output = (value: string, metadata: object) => ({
+        ok: true,
+        message: expect.objectContaining({
+          __openclaw: expect.objectContaining({ catalogSource: true, ...metadata }),
+          content: [
+            expect.objectContaining({
+              type: "toolResult",
+              content: [{ type: "text", text: value }],
+            }),
+          ],
+        }),
+      });
+      const history = vi.fn<RespondFn>();
+      await chatHistoryHandlers["chat.history"]!({
+        req: { type: "req", id: "read-import", method: "chat.history" },
+        isWebchatConnect: () => false,
+        params: { sessionKey: fixture.key },
+        client: fixture.client,
+        context: fixture.context,
+        respond: history,
+      });
+      const full = await get(messageId);
+      expectSuccess(history, {
+        messages: expect.arrayContaining([
+          expect.objectContaining({
+            __openclaw: expect.objectContaining({
+              id: messageId,
+              catalogSource: true,
+              truncated: true,
+            }),
+            content: [
+              expect.objectContaining({
+                content: [{ type: "text", text: `${text.slice(0, 499)}…` }],
+              }),
+            ],
+          }),
+        ]),
+      });
+      expectSuccess(full, output(text, { id: messageId }));
+      expect(full.mock.calls[0]?.[1]).not.toHaveProperty("message.__openclaw.catalogTruncated");
+      expect(full.mock.calls[0]?.[1]).not.toHaveProperty("message.__openclaw.truncated");
+      expectSuccess(await get(messageId, fixture.client, 5), output("BEGIN", { truncated: true }));
+      expectSuccess(
+        await get(stored[2]!.entryId),
+        output("Only retained", { catalogTruncated: true }),
+      );
+      expectFailure(await get(messageId, fixture.other), { code: "INVALID_REQUEST" });
+      expect(fixture.read).toHaveBeenCalledTimes(1);
+    }, true));
 
   it("reopens preserved tool records through the shared display conversion", () =>
     withCatalog(async (fixture) => {

@@ -1982,6 +1982,7 @@ extension OpenClawChatView {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if role == "assistant",
            message.isTruncated,
+           !(message.sourceMetadata?.catalogSource == true && message.content.contains(where: \.isToolResult)),
            let messageID = message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !messageID.isEmpty
         {

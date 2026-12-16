@@ -48,6 +48,73 @@ function expectDisplay(message: unknown, text: string) {
   expect(displayed(message)).toBe(text);
 }
 
+it.each([
+  { catalog: "with tool call IDs", identity: { toolName: "read", toolCallId: "report" } },
+  { catalog: "without tool call IDs", identity: {} },
+])("loads full output by saved transcript ID from a catalog $catalog", async ({ identity }) => {
+  const text = `BEGIN${"a".repeat(600)}MIDDLE${"b".repeat(600)}END`;
+  const item = {
+    type: "toolResult" as const,
+    id: "native",
+    ...identity,
+    text,
+  };
+  const stored = {
+    role: "assistant",
+    content: catalogItemTextPrefix(item.type) + text,
+    __openclaw: { id: "saved", catalogDisplay: catalogDisplayFacts(item) },
+  };
+  const [preview] = projectPreservedCatalogMessageForDisplay(stored);
+  const [full] = projectPreservedCatalogMessageForDisplay(stored, "full");
+  expect(
+    extractToolCardsCached(projectCatalogItemForDisplay(item))[0]?.resultMessageId,
+  ).toBeUndefined();
+  expect(extractToolCardsCached(preview)[0]).toMatchObject({
+    resultMessageId: "saved",
+    outputTruncated: true,
+  });
+  expect(extractToolCardsCached(full)[0]).toMatchObject({
+    outputTruncated: false,
+    outputText: text,
+  });
+  const rows = coalesceToolActivityMessages([
+    {
+      kind: "message",
+      key: "call",
+      message: projectCatalogItemForDisplay({
+        type: "toolCall",
+        id: "native-call",
+        ...identity,
+      }),
+    },
+    { kind: "message", key: "result", message: preview },
+  ]);
+  const cards = rows.flatMap((row) =>
+    row.kind === "message" ? extractToolCardsCached(row.message) : [],
+  );
+  const card = cards.find((candidate) => candidate.completed);
+  if (!card) {
+    throw new Error("Missing imported result");
+  }
+  const loadFullMessage = vi.fn(async () => ({ ok: true, message: full }));
+  root = mountSolid(
+    () =>
+      createComponent(ChatToolOutput, {
+        content: { kind: "tool-output", card, sessionKey: "global", agentId: "reviewer" },
+        loadFullMessage,
+      }),
+    { container },
+  );
+  await vi.waitFor(() => expect(container.textContent).toContain(text));
+  expect(loadFullMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessionKey: "global",
+      agentId: "reviewer",
+      messageId: "saved",
+    }),
+  );
+});
+
 it("localizes retained message copy labels, catalog truncation, and the open output panel", async () => {
   const messages = [
     {

@@ -30,7 +30,7 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
 struct ChatFullMessageReader: View {
     private enum Phase {
         case loading
-        case loaded(String)
+        case loaded(String, incomplete: Bool)
         case failed(String)
     }
 
@@ -54,7 +54,7 @@ struct ChatFullMessageReader: View {
                             .font(OpenClawChatTypography.body)
                             .foregroundStyle(.secondary)
                     }
-                case let .loaded(markdown):
+                case let .loaded(markdown, incomplete):
                     ScrollView {
                         ChatMarkdownRenderer(
                             text: markdown,
@@ -65,6 +65,7 @@ struct ChatFullMessageReader: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(20)
+                        if incomplete { ChatCatalogCutoffLabel() }
                     }
                 case let .failed(message):
                     ContentUnavailableView(
@@ -111,7 +112,7 @@ struct ChatFullMessageReader: View {
                 self.phase = .failed(String(localized: "The full message has no readable text."))
                 return
             }
-            self.phase = .loaded(markdown)
+            self.phase = .loaded(markdown, incomplete: message.isCatalogTruncated || message.isTruncated)
         } catch is CancellationError {
             return
         } catch {

@@ -166,6 +166,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
                 includeCommentaryFallbacks: true,
                 includePluginSteering,
                 maxChars: effectiveMaxChars,
+                fullCatalogOutput: true,
                 resolveCurrentUserProfileDisplay,
                 resolveCronJobName,
               })
