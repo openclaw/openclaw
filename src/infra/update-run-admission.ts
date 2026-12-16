@@ -36,11 +36,11 @@ export function runUpdateRunAdmission<T>(
     options,
   );
   assertCurrent?.("transaction");
+  const orphanHint =
+    "Update history has orphaned task delivery rows. Run openclaw doctor --fix before retrying.";
   if (inspection) {
     if (inspection.repairable && !recoverTaskDeliveryOrphans) {
-      throw new Error(
-        "Update history has orphaned task delivery rows. Run openclaw doctor --fix before retrying.",
-      );
+      throw new Error(orphanHint);
     }
     try {
       return runExistingOpenClawStateWriteTransaction(
@@ -57,7 +57,7 @@ export function runUpdateRunAdmission<T>(
     } catch (error) {
       if (inspection.repairable) {
         throw new Error(
-          `Update admission could not recover orphaned task delivery rows: ${formatErrorMessage(error)}`,
+          `${orphanHint} Update admission could not recover them: ${formatErrorMessage(error)}`,
           { cause: error },
         );
       }

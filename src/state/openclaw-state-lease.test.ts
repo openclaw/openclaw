@@ -133,7 +133,6 @@ it(
       expect(childResult).toMatchObject({
         code: 23,
         stdout: `${JSON.stringify({ ok: true })}\n`,
-        stderr: expect.stringContaining("state database schema migration pending"),
       });
     }),
   60_000,

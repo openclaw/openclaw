@@ -87,10 +87,18 @@ export function assertOrphanTaskDeliveryRecoveryShape(database: DatabaseSync): v
       "SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'task_delivery_state'",
     )
     .get();
+  // No canonical table references task_delivery_state; deleting orphans would cascade into or orphan a dependent.
+  const dependents = database
+    .prepare(
+      `SELECT 1 FROM sqlite_schema AS m, pragma_foreign_key_list(m.name) AS f
+       WHERE m.type = 'table' AND f."table" = 'task_delivery_state' COLLATE NOCASE LIMIT 1`,
+    )
+    .get();
   if (
     JSON.stringify(columns) !== JSON.stringify(expected) ||
     JSON.stringify(foreignKeys) !== JSON.stringify(canonicalForeignKey) ||
-    triggers
+    triggers ||
+    dependents
   ) {
     throw new Error(
       "Orphan task delivery recovery refused an unrecognized table, foreign key, or trigger.",

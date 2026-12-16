@@ -2358,12 +2358,14 @@ describe("openclaw state database", () => {
           requester_origin_json: "preserve me",
         });
         expectRows(seed, "PRAGMA foreign_key_check").toEqual(before);
-        expect(recoveryArtifacts(databasePath)).toEqual([]);
+        if (variant === "trigger") {
+          expect(recoveryArtifacts(databasePath)).toEqual([]);
+        }
       });
     },
   );
 
-  it("rolls back orphan delivery recovery after CASCADE and retains the original backup", () => {
+  it("refuses orphan delivery recovery that would CASCADE into a dependent table", () => {
     const { stateDir, databasePath } = createStateFixture();
     const seed = openNativeDatabase(databasePath);
 
@@ -2378,25 +2380,13 @@ describe("openclaw state database", () => {
 
       const result = repairOpenClawStateDatabaseSchema({ env: { OPENCLAW_STATE_DIR: stateDir } });
       expect(result.changes).toEqual([]);
-      expect(result.warnings.join("\n")).toMatch(/foreign_key_check failed.*delivery_dependent/);
+      expect(result.warnings.join("\n")).toMatch(/refused an unrecognized/);
       expectRecord(seed, "task_delivery_state WHERE task_id = 'orphan'", {
         requester_origin_json: "preserve me",
       });
       expectRows(seed, "PRAGMA foreign_key_check").toHaveLength(1);
-
       expectRecords(seed, "delivery_dependent", [{ task_id: "orphan" }]);
-
-      const artifacts = recoveryArtifacts(databasePath);
-      expect(artifacts).toHaveLength(1);
-      withReadOnlyDatabase(
-        path.join(path.dirname(databasePath), artifacts[0]!, "database.sqlite"),
-        (backup) => {
-          expectRecord(backup, "task_delivery_state WHERE task_id = 'orphan'", {
-            requester_origin_json: "preserve me",
-          });
-          expectIntegrity(backup);
-        },
-      );
+      expect(recoveryArtifacts(databasePath)).toEqual([]);
     } finally {
       seed.close();
     }

@@ -45,7 +45,13 @@ it.each(["fix", "recover"])(
     });
     expect(readPersistedQuarantineRow(sqlitePath, { env: store.env })).toBeDefined();
     if (mode === "recover") {
-      const report = await runDoctorSessionSqlite({ env: store.env, store: store.storePath, mode });
+      // `openclaw doctor` always requests a check (quick by default).
+      const report = await runDoctorSessionSqlite({
+        env: store.env,
+        store: store.storePath,
+        mode,
+        integrityCheck: "quick",
+      });
       expect(report.totals.issues).toBe(0);
       expect(report.targets[0]?.corruptRecovery).toBeUndefined();
     } else {

@@ -238,7 +238,12 @@ it.each([false, true])(
     expect(compact.targets[0]?.compact?.skipped).toBe(false);
     createCanonicalCacheIndexDrift(sqlitePath);
     quarantine(store, sqlitePath, "canonical cache index drift");
-    const report = await runDoctorSessionSqlite({ ...selection, mode: "recover" });
+    // `openclaw doctor` always requests a check (quick by default).
+    const report = await runDoctorSessionSqlite({
+      ...selection,
+      mode: "recover",
+      integrityCheck: "quick",
+    });
     expect(report.totals.issues).toBe(0);
     expect(report.targets[0]?.corruptRecovery).toBeUndefined();
     expect(fs.existsSync(sqlitePath)).toBe(true);
