@@ -406,6 +406,7 @@ async function cleanupGatewayTestHome(options: { restoreEnv: boolean }) {
     await closeGatewayTestHomeDatabases(tempHome);
   }
   if (options.restoreEnv) {
+    vi.unstubAllEnvs();
     gatewayEnvSnapshot?.restore();
     gatewayEnvSnapshot = undefined;
     gatewayEnvBeforeHelperStubs.restore();
