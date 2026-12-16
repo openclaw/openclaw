@@ -11,7 +11,7 @@ import {
   cronAgentReviewedRecently,
   CRON_REVIEW_MIN_RUNS,
   isCronReviewCandidate,
-  parseCronReviewOffer,
+  parseCronReviewReply,
   type CronCompletedRun,
   type CronReviewOffer,
 } from "../cron/review/review.js";
@@ -113,7 +113,7 @@ async function reviewCronRun(
   const reviewedAtMs = Date.now();
   const fork = async (tools: string[]) => {
     const { forkSessionLatestTurn } = await import("../agents/session-fork-run.js");
-    return await forkSessionLatestTurn<string | undefined>({
+    return await forkSessionLatestTurn<{ text?: string; error?: unknown }>({
       cfg,
       agentId,
       owner: "cron:automation-review",
@@ -134,22 +134,30 @@ async function reviewCronRun(
       abortSignal: operatorAuthority?.signal ?? new AbortController().signal,
       assertCurrent,
       run: (work) => work(),
-      onSettled: (outcome) => (outcome.ok ? outcome.text : undefined),
+      onSettled: (outcome) => (outcome.ok ? { text: outcome.text } : { error: outcome.error }),
     });
   };
-  let result = await fork(allowed("exec") ? ["exec"] : []);
-  if (result.status === "refused") {
-    result = await fork([]);
+  let tools = allowed("exec") ? ["exec"] : [];
+  let result = await fork(tools);
+  if (result.status === "refused" && tools.length > 0) {
+    tools = [];
+    result = await fork(tools);
   }
   if (result.status !== "settled") {
+    log.warn(`automation review of job ${job.id} refused by tool policy`);
+    return;
+  }
+  if (result.value.error !== undefined) {
+    log.warn(`automation review of job ${job.id} failed: ${String(result.value.error)}`);
     return;
   }
   assertCurrent();
-  const offer = result.value
-    ? parseCronReviewOffer(result.value, job, (script) =>
-        context.cron.acceptsScriptPayload(job, script),
-      )
-    : undefined;
+  const { choice, offer } = parseCronReviewReply(result.value.text ?? "", job, (script) =>
+    context.cron.acceptsScriptPayload(job, script),
+  );
+  log.info(
+    `automation review of job ${job.id}: ${choice}${offer ? " (offered)" : ""}, tools ${tools.join(",") || "read-only"}`,
+  );
   await context.cron.recordReview(job.id, {
     reviewedAtMs,
     configRevision,

@@ -137,6 +137,16 @@ describe("startCronRunReview", () => {
     });
   });
 
+  it("records nothing when the review fails, so a later run retries it", async () => {
+    fork.mockImplementation(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
+      status: "settled",
+      value: await input.onSettled({ ok: false, error: new Error("provider down") }),
+    }));
+    const { recordReview, settled } = setup();
+    await settled;
+    expect(recordReview).not.toHaveBeenCalled();
+  });
+
   it("waits for five runs, counting the finished run once, and for the agent's daily window", async () => {
     const early = setup({ runs: 3 });
     await early.settled;

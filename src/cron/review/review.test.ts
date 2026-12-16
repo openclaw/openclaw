@@ -8,7 +8,7 @@ import {
   cronAgentReviewedRecently,
   CRON_REVIEW_INTERVAL_MS,
   isCronReviewCandidate,
-  parseCronReviewOffer,
+  parseCronReviewReply,
 } from "./review.js";
 
 function job(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
@@ -70,7 +70,9 @@ it("allows one review per agent per day", () => {
   expect(cronAgentReviewedRecently([reviewedAt(now - CRON_REVIEW_INTERVAL_MS)], now)).toBe(false);
 });
 
-describe("parseCronReviewOffer", () => {
+describe("parseCronReviewReply", () => {
+  const offerFrom = (...args: Parameters<typeof parseCronReviewReply>) =>
+    parseCronReviewReply(...args).offer;
   const accepts = () => true;
 
   it("reads a script offer, including from a fenced block after other text", () => {
@@ -80,7 +82,7 @@ describe("parseCronReviewOffer", () => {
       JSON.stringify({ kind: "script", script: " return {}; ", reason: "Same steps." }),
       "```",
     ].join("\n");
-    expect(parseCronReviewOffer(text, job(), accepts)).toEqual({
+    expect(offerFrom(text, job(), accepts)).toEqual({
       kind: "script",
       script: "return {};",
       reason: "Same steps.",
@@ -89,13 +91,13 @@ describe("parseCronReviewOffer", () => {
 
   it("drops a script the Gateway would not save", () => {
     const text = JSON.stringify({ kind: "script", script: "return {};", reason: "Same." });
-    expect(parseCronReviewOffer(text, job(), () => false)).toBeUndefined();
+    expect(offerFrom(text, job(), () => false)).toBeUndefined();
   });
 
   it("reads a prompt offer but not one that repeats the current instructions", () => {
     const current = job();
     const offer = (message: string) =>
-      parseCronReviewOffer(
+      offerFrom(
         JSON.stringify({ kind: "prompt", message, reason: "Less noise." }),
         current,
         accepts,
@@ -108,12 +110,20 @@ describe("parseCronReviewOffer", () => {
     expect(offer(" Check disk usage; say so above 85%. ")).toBeUndefined();
   });
 
+  it("reports what the review chose when nothing is offered", () => {
+    const choice = (text: string, accepts = () => true) =>
+      parseCronReviewReply(text, job(), accepts).choice;
+    expect(choice('{"kind":"none","reason":"Fine."}')).toBe("none");
+    expect(choice("Looks good to me.")).toBe("unreadable");
+    expect(choice('{"kind":"script","script":"x","reason":"y"}', () => false)).toBe(
+      "script-refused",
+    );
+  });
+
   it("returns nothing for none, a missing reason or unreadable text", () => {
-    expect(
-      parseCronReviewOffer('{"kind":"none","reason":"Fine."}', job(), accepts),
-    ).toBeUndefined();
-    expect(parseCronReviewOffer('{"kind":"prompt","message":"x"}', job(), accepts)).toBeUndefined();
-    expect(parseCronReviewOffer("Looks good to me.", job(), accepts)).toBeUndefined();
+    expect(offerFrom('{"kind":"none","reason":"Fine."}', job(), accepts)).toBeUndefined();
+    expect(offerFrom('{"kind":"prompt","message":"x"}', job(), accepts)).toBeUndefined();
+    expect(offerFrom("Looks good to me.", job(), accepts)).toBeUndefined();
   });
 });
 

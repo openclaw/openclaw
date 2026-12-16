@@ -121,23 +121,24 @@ function lastJsonObject(text: string): unknown {
   }
 }
 
-export function parseCronReviewOffer(
+/** Reads the review's final reply: what it chose, and the offer when it is usable. */
+export function parseCronReviewReply(
   text: string,
   job: CronStoredJob,
   acceptsScript: (script: string) => boolean,
-): CronReviewOffer | undefined {
+): { choice: string; offer?: CronReviewOffer } {
   const reply = lastJsonObject(text);
-  if (!isRecord(reply) || job.payload.kind !== "agentTurn") {
-    return undefined;
+  if (!isRecord(reply) || typeof reply.kind !== "string" || job.payload.kind !== "agentTurn") {
+    return { choice: "unreadable" };
   }
   const { kind, script, message, reason } = reply;
   if (typeof reason !== "string" || !reason.trim()) {
-    return undefined;
+    return { choice: kind };
   }
   if (kind === "script" && typeof script === "string" && script.trim()) {
     return acceptsScript(script.trim())
-      ? { kind, script: script.trim(), reason: reason.trim() }
-      : undefined;
+      ? { choice: kind, offer: { kind, script: script.trim(), reason: reason.trim() } }
+      : { choice: "script-refused" };
   }
   if (
     kind === "prompt" &&
@@ -145,7 +146,7 @@ export function parseCronReviewOffer(
     message.trim() &&
     message.trim() !== job.payload.message.trim()
   ) {
-    return { kind, message: message.trim(), reason: reason.trim() };
+    return { choice: kind, offer: { kind, message: message.trim(), reason: reason.trim() } };
   }
-  return undefined;
+  return { choice: kind };
 }
