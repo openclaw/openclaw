@@ -142,12 +142,7 @@ export async function prepareNodeRuntimeUpdate(params: {
   ): Promise<PreparedNodeRuntimeUpdate | { invalidRuntime: string }> => {
     const layout = resolveNpmGlobalPrefixLayoutFromPrefix(generationRoot);
     const packageRoot = path.join(layout.globalRoot, "openclaw");
-    const prepared: PreparedNodeRuntimeUpdate = {
-      runtimeRoot: generationRoot,
-      packageRoot,
-      version,
-      integrity,
-    };
+    const prepared = { runtimeRoot: generationRoot, packageRoot, version, integrity };
 
     return await withUpdateCommandExecutor(randomUUID(), async (executor) => {
       const fence = await executor.enter(generationRoot);
@@ -302,30 +297,28 @@ export async function prepareNodeRuntimeUpdate(params: {
               params.signal,
             );
             assertCurrent();
-            if (candidate.ok) {
-              const { releaseRoot } = candidate;
-              const lifecycle = await runPackageUpdateLifecycle({
-                packageRoot: releaseRoot,
-                manager,
-                timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
-                env,
-                runStep: runInstallStep,
-                verifyCompleted: () => verifyPackage(releaseRoot),
-                steps: [],
-              });
-              if (lifecycle.status === "failed") {
-                throw new Error(lifecycle.step.stderrTail ?? `${lifecycle.step.name} failed`);
-              }
-              await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: releaseRoot });
-              await fs.mkdir(layout.globalRoot, { recursive: true });
-              assertCurrent();
-              await renameStagedNpmPackageRoot(releaseRoot, packageRoot);
-              assertCurrent();
-              return prepared;
+            if (!candidate.ok) {
+              throw new Error(candidate.stderrTail);
             }
-            prepared.warnings = [
-              `Fast node update preparation failed; using the global install: ${candidate.stderrTail}`,
-            ];
+            const { releaseRoot } = candidate;
+            const lifecycle = await runPackageUpdateLifecycle({
+              packageRoot: releaseRoot,
+              manager,
+              timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+              env,
+              runStep: runInstallStep,
+              verifyCompleted: () => verifyPackage(releaseRoot),
+              steps: [],
+            });
+            if (lifecycle.status === "failed") {
+              throw new Error(lifecycle.step.stderrTail ?? `${lifecycle.step.name} failed`);
+            }
+            await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: releaseRoot });
+            await fs.mkdir(layout.globalRoot, { recursive: true });
+            assertCurrent();
+            await renameStagedNpmPackageRoot(releaseRoot, packageRoot);
+            assertCurrent();
+            return prepared;
           } finally {
             await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
           }
@@ -392,11 +385,8 @@ export async function prepareNodeRuntimeUpdate(params: {
           result.afterVersion !== version
         ) {
           throw new Error(
-            [
-              ...(prepared.warnings ?? []),
-              result.failedStep?.stderrTail ??
-                "Node auto-update private installation could not be verified.",
-            ].join("; "),
+            result.failedStep?.stderrTail ??
+              "Node auto-update private installation could not be verified.",
           );
         }
         return prepared;
@@ -413,7 +403,7 @@ export async function prepareNodeRuntimeUpdate(params: {
     if ("invalidRuntime" in replacement) {
       throw new Error(replacement.invalidRuntime);
     }
-    return { ...replacement, warnings: [initial.invalidRuntime, ...(replacement.warnings ?? [])] };
+    return { ...replacement, warnings: [initial.invalidRuntime] };
   } catch (cause) {
     throw new Error(
       `${initial.invalidRuntime}; fresh installation failed: ${formatErrorMessage(cause)}`,

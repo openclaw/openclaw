@@ -526,7 +526,7 @@ describe("private node runtime installation", () => {
     await expectAbsent(path.join(candidate.packageRoot, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH));
   });
 
-  it("falls back to the global install when Windows npm is refused", async () => {
+  it("fails the update when package preparation refuses Windows npm", async () => {
     const run = mocks.command.getMockImplementation();
     const pack = mocks.pack.getMockImplementation();
     const { platform } = process;
@@ -539,9 +539,10 @@ describe("private node runtime installation", () => {
       Object.defineProperty(process, "platform", { value: platform });
       return argv.at(-1) === "--version" ? commandResult("12.0.1") : await run?.(argv, options);
     });
-    const candidate = await prepare(tempDirs.make("openclaw-node-fallback-"));
-    expect(await readPackage(candidate.packageRoot)).toMatchObject({ version: VERSION });
-    expect(candidate.warnings?.[0]).toContain("npm 12.0.1 on Windows");
+    await expect(prepare(tempDirs.make("openclaw-node-refused-"))).rejects.toThrow(
+      "npm 12.0.1 on Windows",
+    );
+    expect(mocks.command.mock.calls.some(([argv]) => argv.includes("-g"))).toBe(false);
   });
 
   it("leaves the current selection and old runtime intact when npm fails", async () => {
@@ -561,9 +562,7 @@ describe("private node runtime installation", () => {
         : commandResult("", 1, "registry offline"),
     );
 
-    await expect(prepare(stateDir)).rejects.toThrow(
-      /Fast node update preparation failed.*registry offline/s,
-    );
+    await expect(prepare(stateDir)).rejects.toThrow("registry offline");
     expect(await fs.realpath(path.join(runtimeDir, "current"))).toBe(oldRoot);
     expect(await fs.readFile(path.join(oldRoot, "running"), "utf8")).toBe("old runtime");
   });
