@@ -39,47 +39,92 @@ function pluginConfig(config: Record<string, unknown>, id = "voice-call") {
 
 describe("Voice Call speaker migration", () => {
   it.each([
-    ["openai", { voiceId: "legacy" }, { speakerVoice: "legacy" }],
-    [
-      "microsoft",
-      { voiceId: "old", voice: "new", rate: "+4%" },
-      { speakerVoice: "new", rate: "+4%" },
-    ],
-    ["edge", { voice: " ", voiceId: "other" }, { speakerVoice: "other" }],
-    ["elevenlabs", { voice: "old", voiceId: "other" }, { speakerVoiceId: "old" }],
-    ["openai", { speakerVoice: "kept", voiceId: "old" }, { speakerVoice: "kept" }],
-    ["elevenlabs", { speakerVoiceId: "kept", voice: "old" }, { speakerVoiceId: "kept" }],
-    ["xai", { voiceId: "eve" }, { speakerVoiceId: "eve" }],
-    ["google", { voiceName: "Kore" }, { speakerVoice: "Kore" }],
+    ["openai", { voice: "coral" }, { speakerVoice: "coral" }],
+    ["microsoft", { voice: "new", rate: "+4%" }, { speakerVoice: "new", rate: "+4%" }],
+    ["edge", { voice: "other" }, { speakerVoice: "other" }],
+    ["elevenlabs", { voiceId: "id" }, { speakerVoiceId: "id" }],
+    ["openai", { speakerVoice: "kept", voice: "old" }, { speakerVoice: "kept" }],
+    ["elevenlabs", { speakerVoiceId: "kept", voiceId: "old" }, { speakerVoiceId: "kept" }],
+    ["xai", { speakerVoiceId: "  ", voiceId: "sal" }, { speakerVoiceId: "sal" }],
   ] as const)(
-    "maps %s aliases to the provider's declared speaker field (%j)",
+    "maps %s aliases without changing the selected voice (%j)",
     (id, previous, expected) => {
-      const input = { tts: { providers: { [id]: previous } } };
+      const input = { tts: { provider: id, providers: { [id]: previous } } };
       const cfg = pluginConfig(input);
       const original = structuredClone(cfg);
       const rule = expectDefined(legacyConfigRules[0], "speaker rule");
-      expect(rule.match(input)).toBe(true);
+      expect(rule.match(input, cfg)).toBe(true);
       const { config, changes } = normalizeCompatibilityConfig({ cfg });
       expect(changes).toHaveLength(1);
-      expect(config).toEqual(pluginConfig({ tts: { providers: { [id]: expected } } }));
+      expect(config).toEqual(
+        pluginConfig({ tts: { provider: id, providers: { [id]: expected } } }),
+      );
       expect(cfg).toEqual(original);
-      expect(rule.match(config.plugins?.entries?.["voice-call"]?.config)).toBe(false);
+      const saved = config.plugins?.entries?.["voice-call"]?.config;
+      expect(resolvePreferredTtsVoice(normalizeVoiceCallConfig(saved))).toBe(
+        resolvePreferredTtsVoice(normalizeVoiceCallConfig(input)),
+      );
+      expect(legacyConfigRules.some((item) => item.match(saved, config))).toBe(false);
       expect(normalizeCompatibilityConfig({ cfg: config })).toEqual({ config, changes: [] });
     },
   );
 
-  it("repairs a number override before the default voice is merged", () => {
+  it.each([
+    ["elevenlabs", { voice: "native", voiceId: "stream" }],
+    ["elevenlabs", { voice: "native" }],
+    ["openai", { voiceId: "native" }],
+    ["microsoft", { voiceId: "native" }],
+    ["xai", { speakerVoiceId: "female", voice: "male" }],
+    ["google", { voiceName: "Kore" }],
+    ["openai", { voice: " " }],
+  ] as const)("leaves ambiguous %s fields for review (%j)", (id, previous) => {
+    const input = { tts: { provider: id, providers: { [id]: previous } } };
+    for (const pluginId of ["voice-call", "@openclaw/voice-call"]) {
+      const cfg = pluginConfig(input, pluginId);
+      const original = structuredClone(cfg);
+      const matching = legacyConfigRules.filter(
+        (rule) => rule.path[2] === pluginId && rule.match(input, cfg),
+      );
+      expect(matching).toEqual([
+        expect.objectContaining({
+          path: ["plugins", "entries", pluginId, "config"],
+          reviewOnly: true,
+          message: expect.stringContaining("streaming"),
+        }),
+      ]);
+      expect(normalizeCompatibilityConfig({ cfg })).toEqual({ config: original, changes: [] });
+    }
+  });
+
+  it("keeps a number's inherited voice when only the route uses an alias", () => {
     const input = {
       tts: { provider: "openai", providers: { openai: { speakerVoice: "coral", speed: 1 } } },
       numbers: { "+12": { tts: { providers: { openai: { voiceId: "alloy" } } } } },
     };
-    const { config, changes } = normalizeCompatibilityConfig({ cfg: pluginConfig(input) });
-    expect(changes.join(" ")).not.toContain("+12");
+    const cfg = pluginConfig(input);
+    const { config, changes } = normalizeCompatibilityConfig({ cfg });
+    expect(changes).toEqual([]);
     const defaults = normalizeVoiceCallConfig(config.plugins?.entries?.["voice-call"]?.config);
     const route = resolveVoiceCallEffectiveConfig(defaults, "+12").config;
     expect(resolvePreferredTtsVoice(defaults)).toBe("coral");
-    expect(resolvePreferredTtsVoice(route)).toBe("alloy");
-    expect(route.tts?.providers?.openai).toEqual({ speakerVoice: "alloy", speed: 1 });
+    expect(resolvePreferredTtsVoice(route)).toBe("coral");
+    expect(route.tts?.providers?.openai).toEqual({
+      speakerVoice: "coral",
+      voiceId: "alloy",
+      speed: 1,
+    });
+  });
+
+  it("leaves a shared default in place when the number or global config supplies the other layer", () => {
+    const input = { tts: { provider: "openai", providers: { openai: { voice: "marin" } } } };
+    const override = { tts: { providers: { openai: { speakerVoice: "coral" } } } };
+    for (const cfg of [
+      { ...pluginConfig(input), ...override },
+      pluginConfig({ ...input, numbers: { "+12": override } }, "@openclaw/voice-call"),
+    ]) {
+      const original = structuredClone(cfg);
+      expect(normalizeCompatibilityConfig({ cfg })).toEqual({ config: original, changes: [] });
+    }
   });
 });
 

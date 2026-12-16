@@ -360,7 +360,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "speakerVoice and speakerVoiceId",
     notes:
-      "v2026.5.7 supported provider and persona voice fields. Voice Call v2026.12.12 accepts both aliases for defaults and number routes. Its Doctor contract maps them to the provider's declared field.",
+      "v2026.5.7 supported provider and persona voice fields. Voice Call v2026.12.12 accepts voice and voiceId for defaults and numbers. Its Doctor contract leaves ambiguous or layered speakers for review.",
     docsPath: "/tools/tts",
   }),
   compatRecord("doctor-bundled-plugin-load-paths", "removal-pending", {

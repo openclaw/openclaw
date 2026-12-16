@@ -9,65 +9,93 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveVoiceCallStorePath } from "./src/store-path.js";
-import { preferredProviderVoice } from "./src/tts-provider-voice.js";
 import { stateMigrations as retiredStateMigrations } from "./state-retention-api.js";
 
 const VOICE_CALL_IDS = ["voice-call", "@openclaw/voice-call"];
 const SPEAKER_ALIASES = ["voice", "voiceId", "voiceName"] as const;
+const SPEAKER_KEYS = [...SPEAKER_ALIASES, "speakerVoice", "speakerVoiceId"];
 
-function* legacySpeakerSettings(value: unknown) {
+function speakerRepair(provider: string, record: Record<string, unknown>) {
+  const byId = "voiceId" in record;
+  if (
+    "voiceName" in record ||
+    (byId &&
+      ("voice" in record ||
+        "speakerVoice" in record ||
+        provider === "openai" ||
+        provider === "microsoft")) ||
+    (!byId && ("speakerVoiceId" in record || provider === "elevenlabs"))
+  ) {
+    return undefined;
+  }
+  const field = byId ? "speakerVoiceId" : "speakerVoice";
+  const current = record[field];
+  const value = normalizeOptionalString(current)
+    ? current
+    : normalizeOptionalString(byId ? record.voiceId : record.voice);
+  return value ? { [field]: value } : undefined;
+}
+
+function legacySpeakerSettings(value: unknown, root: unknown) {
   const config = asOptionalRecord(value);
-  const numbers = asOptionalRecord(config?.numbers);
-  // Repair each route before it inherits the defaults. Otherwise a default
-  // speakerVoice masks the route's legacy voice during the deep merge.
-  for (const scope of [config, ...Object.values(numbers ?? {})]) {
+  if (!config) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const layered = new Set<string>();
+  const candidates = [];
+  const numbers = asOptionalRecord(config.numbers);
+  for (const scope of [root, config, ...Object.values(numbers ?? {})]) {
     const tts = asOptionalRecord(asOptionalRecord(scope)?.tts);
-    for (const [provider, settings] of Object.entries(asOptionalRecord(tts?.providers) ?? {})) {
+    for (const [id, settings] of Object.entries(asOptionalRecord(tts?.providers) ?? {})) {
       const record = asOptionalRecord(settings);
-      if (record && SPEAKER_ALIASES.some((key) => typeof record[key] === "string")) {
-        yield { provider, record };
+      if (!record || !SPEAKER_KEYS.some((key) => key in record)) {
+        continue;
+      }
+      const name = id.trim().toLowerCase();
+      const provider = name === "edge" ? "microsoft" : name;
+      if (seen.has(provider)) {
+        layered.add(provider);
+      }
+      seen.add(provider);
+      if (scope !== root && SPEAKER_ALIASES.some((key) => typeof record[key] === "string")) {
+        candidates.push({ provider, record });
       }
     }
   }
+  return candidates.map(({ provider, record }) => ({
+    record,
+    repair: layered.has(provider) ? undefined : speakerRepair(provider, record),
+  }));
 }
 
-export const legacyConfigRules = VOICE_CALL_IDS.map((id) => ({
-  path: ["plugins", "entries", id, "config"],
-  match: (value: unknown) => !legacySpeakerSettings(value).next().done,
-  message: 'Voice Call TTS settings use legacy speaker fields. Run "openclaw doctor --fix".',
-}));
+export const legacyConfigRules = VOICE_CALL_IDS.flatMap((id) =>
+  [false, true].map((reviewOnly) => ({
+    path: ["plugins", "entries", id, "config"],
+    match: (value: unknown, root: unknown) =>
+      legacySpeakerSettings(value, root).some(
+        ({ repair }) => (repair === undefined) === reviewOnly,
+      ),
+    reviewOnly: reviewOnly ? (true as const) : undefined,
+    message: reviewOnly
+      ? "Check Voice Call TTS defaults, numbers and global TTS together. Choose speakerVoice or speakerVoiceId for each provider after comparing native and streaming playback."
+      : 'Voice Call TTS settings use legacy speaker fields. Run "openclaw doctor --fix".',
+  })),
+);
 
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }) {
   const config = structuredClone(cfg);
   let repaired = false;
   for (const id of VOICE_CALL_IDS) {
     const plugin = config.plugins?.entries?.[id]?.config;
-    for (const { provider, record } of legacySpeakerSettings(plugin)) {
+    for (const { record, repair } of legacySpeakerSettings(plugin, cfg)) {
+      if (!repair) {
+        continue;
+      }
+      Object.assign(record, repair);
+      delete record.voice;
+      delete record.voiceId;
       repaired = true;
-      // The Voice Call manifest accepts both aliases for a single field on
-      // these providers. Other providers keep the generic name and ID slots.
-      const field =
-        provider === "elevenlabs"
-          ? "speakerVoiceId"
-          : provider === "openai" || provider === "microsoft" || provider === "edge"
-            ? "speakerVoice"
-            : undefined;
-      if (field) {
-        const preferred =
-          preferredProviderVoice(record) ?? normalizeOptionalString(record.voiceName);
-        if (preferred && !normalizeOptionalString(record[field])) {
-          record[field] = preferred;
-        }
-      }
-      for (const key of SPEAKER_ALIASES) {
-        if (typeof record[key] !== "string") {
-          continue;
-        }
-        if (!field) {
-          record[key === "voiceId" ? "speakerVoiceId" : "speakerVoice"] ??= record[key];
-        }
-        delete record[key];
-      }
     }
   }
   return repaired

@@ -40,7 +40,8 @@ fallback chain are tried instead.
 Behavior notes:
 
 - Legacy `tts.<provider>` keys inside plugin config (`openai`, `elevenlabs`, `microsoft`, `edge`) are repaired by `openclaw doctor --fix`; committed config should use `tts.providers.<provider>`.
-- For both the default voice and each number, Doctor keeps a nonblank `speakerVoice` (OpenAI, Microsoft or Edge) or `speakerVoiceId` (ElevenLabs). Otherwise it uses `voice`, then `voiceId`. Each number can override the default voice.
+- Doctor can rename `voice` to `speakerVoice` for OpenAI and Microsoft, or `voiceId` to `speakerVoiceId` for ElevenLabs. A nonblank value in the destination field wins.
+- If Doctor asks you to review a voice, compare global TTS, the Voice Call defaults and the number's settings before editing. Native calls can use `voice` while ElevenLabs streaming uses `voiceId`. Check both playback paths before removing either value.
 - Core TTS is used when Twilio media streaming is enabled; otherwise calls fall back to provider-native voices.
 - If a Twilio media stream is already active, Voice Call does not fall back to TwiML `<Say>`. If telephony TTS is unavailable in that state, the playback request fails instead of mixing two playback paths.
 - When telephony TTS falls back to a secondary provider, Voice Call logs a warning with the provider chain (`from`, `to`, `attempts`) for debugging.

@@ -154,19 +154,40 @@ describe("legacy migrate provider-shaped config", () => {
       constructor: { tts: legacy },
       slack: { accounts: { prototype: { tts: legacy } } },
     };
+    migrateAtPaths([["messages.tts", legacy, expected]]);
+
+    const layered = {
+      ...expected,
+      providers: { microsoft: { lang: "en-US", rate: "+4%", voice: "en-US-AvaNeural" } },
+    };
     migrateAtPaths([
-      ["messages.tts", legacy, expected],
-      [
-        "plugins.entries.voice-call.config.tts",
-        legacy,
-        {
-          ...expected,
-          providers: { microsoft: { lang: "en-US", rate: "+4%", voice: "en-US-AvaNeural" } },
-        },
-      ],
+      ["messages.tts", legacy, layered],
+      ["plugins.entries.voice-call.config.tts", legacy, layered],
       ["channels", blocked, blocked],
       ["plugins.entries.custom.config.tts", legacy, legacy],
     ]);
+  });
+
+  it("preserves layered global speaker fields while moving unrelated voices", () => {
+    const routes = { "+12": { tts: speaker("elevenlabs", "voiceId", "number") } };
+    const plugins = voiceCall({ tts: speaker("openai", "voice", "alloy"), numbers: routes });
+    const layered = { openai: { voice: "coral" }, elevenlabs: { voiceId: "global" } };
+    const tts = { providers: { ...layered, microsoft: { voice: "Ava" } } };
+    const result = migrateLegacyConfig({ tts, plugins });
+    expect(result.config).toEqual({
+      plugins,
+      tts: { providers: { ...layered, microsoft: { speakerVoice: "Ava" } } },
+    });
+    expect(migrateLegacyConfig(result.config)).toEqual({ config: null, changes: [] });
+  });
+
+  it("does not hide an inherited voice behind a blank canonical override", () => {
+    const plugins = voiceCall({
+      tts: speaker("openai", "speakerVoice", " "),
+      numbers: { "+12": { tts: speaker("elevenlabs", "speakerVoiceId", " ") } },
+    });
+    const tts = { providers: { openai: { voice: "coral" }, elevenlabs: { voiceId: "global" } } };
+    expect(migrateLegacyConfig({ tts, plugins })).toEqual({ config: null, changes: [] });
   });
 
   it("moves speaker selection fields only in supported TTS locations", () => {
