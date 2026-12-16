@@ -503,14 +503,35 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     }
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
+  const isSuperseded = (index: number | undefined) => {
+    if (index === undefined) {
+      return false;
+    }
+    const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+    return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
+  };
+  const keepsReleasedContent = (payload: BlockReplyPayload) =>
+    hasAssistantVisibleReply(
+      !payload.isReasoning && isSuperseded(getReplyPayloadMetadata(payload)?.assistantMessageIndex)
+        ? { ...payload, text: undefined }
+        : payload,
+    );
+  const holdsEarlierSegmentRelease = () => {
+    const segmentEnd = state.answerSegments.at(-1)?.messageEnd;
+    return (
+      segmentEnd !== undefined &&
+      state.deferredBlockReplies.some((payload) => {
+        const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+        return (
+          !payload.isReasoning &&
+          index !== undefined &&
+          index <= segmentEnd &&
+          keepsReleasedContent(payload)
+        );
+      })
+    );
+  };
   const releaseDeferredReplies = () => {
-    const isSuperseded = (index: number | undefined) => {
-      if (index === undefined) {
-        return false;
-      }
-      const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
-      return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
-    };
     for (const scope of deferredAssistantScopes) {
       const delivery = scope.delivery;
       if (delivery && isSuperseded(delivery.blockIndex)) {
@@ -660,6 +681,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     assistantTexts,
     clearAssistantStream,
     clearDeferredBlockReplies,
+    holdsEarlierSegmentRelease,
     emitAssistantStreamData,
     emitBlockReply,
     finalizeAssistantTexts,

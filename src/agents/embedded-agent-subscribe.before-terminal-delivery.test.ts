@@ -270,29 +270,46 @@ const earlierTurns = {
       "toolUse",
     ),
   ],
+  "a caption-less attachment then a tool-only message": [
+    assistantMessage(
+      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+      "toolUse",
+    ),
+    assistantMessage([readCall()], "toolUse"),
+  ],
   "a tool call only": [assistantMessage([readCall()], "toolUse")],
   "a silent reply": [assistantMessage([{ type: "text", text: "NO_REPLY" }, readCall()], "toolUse")],
   "a visible reply": [
     assistantMessage([{ type: "text", text: "Earlier reply." }, readCall()], "toolUse"),
   ],
 };
-const earlierReplyAfterSteer: Record<keyof typeof earlierTurns, boolean> = {
-  "text then a tool-only message": false,
-  "a caption-less attachment": true,
-  "a tool call only": false,
-  "a silent reply": false,
-  "a visible reply": true,
+// What the earlier segment would still send once released: block handlers release superseded
+// media too, while without one only the segment's final answer is built.
+const earlierReplyAfterSteer: Record<
+  keyof typeof earlierTurns,
+  Record<"handler" | "none", boolean>
+> = {
+  "text then a tool-only message": { handler: false, none: false },
+  "a caption-less attachment": { handler: true, none: true },
+  "a caption-less attachment then a tool-only message": { handler: true, none: false },
+  "a tool call only": { handler: false, none: false },
+  "a silent reply": { handler: false, none: false },
+  "a visible reply": { handler: true, none: true },
 };
 
 const revisionCases = Object.keys(earlierTurns).flatMap((earlier) =>
   [true, false].map((steered) => ({ earlier: earlier as keyof typeof earlierTurns, steered })),
 );
 
-it.each(revisionCases)(
-  "reports an earlier reply after $earlier only when a steer closed it (steered: $steered)",
-  async ({ earlier, steered }) => {
+it.each(
+  revisionCases.flatMap((testCase) =>
+    (["handler", "none"] as const).map((mode) => Object.assign({ mode }, testCase)),
+  ),
+)(
+  "reports an earlier reply after $earlier only when a steer closed it ($mode, steered: $steered)",
+  async ({ earlier, steered, mode }) => {
     const onBeforeTerminalDelivery = vi.fn(async () => undefined);
-    const h = setup({ onBeforeTerminalDelivery });
+    const h = setup({ onBeforeTerminalDelivery, blockHandler: mode === "handler" });
     for (const [index, turn] of earlierTurns[earlier].entries()) {
       h.message(turn);
       h.tool("read", undefined, false, `read-${index}`);
@@ -305,7 +322,7 @@ it.each(revisionCases)(
     await h.finish([draft]);
     expect(onBeforeTerminalDelivery).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        hasEarlierAnswerSegment: steered && earlierReplyAfterSteer[earlier],
+        hasEarlierAnswerSegment: steered && earlierReplyAfterSteer[earlier][mode],
       }),
     );
   },
@@ -336,7 +353,10 @@ it.each(revisionCases)(
       media: h.replies().flatMap((payload) => payload.mediaUrls ?? []),
     }).toEqual({
       texts: [],
-      media: !steered && earlier === "a caption-less attachment" ? ["/tmp/earlier-chart.png"] : [],
+      media:
+        !steered && earlier.startsWith("a caption-less attachment")
+          ? ["/tmp/earlier-chart.png"]
+          : [],
     });
   },
 );

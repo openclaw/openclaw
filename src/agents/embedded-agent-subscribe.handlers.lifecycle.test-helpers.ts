@@ -68,6 +68,7 @@ export function createContext(
     releaseDeferredReplies: vi.fn(),
     clearAssistantStream: vi.fn(),
     clearDeferredBlockReplies: vi.fn(),
+    holdsEarlierSegmentRelease: vi.fn(() => false),
     resolveCompactionRetry: vi.fn(),
     maybeResolveCompactionWait: vi.fn(),
   } as unknown as EmbeddedAgentSubscribeContext;

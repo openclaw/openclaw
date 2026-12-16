@@ -99,6 +99,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const {
     clearAssistantStream,
     clearDeferredBlockReplies,
+    holdsEarlierSegmentRelease,
     emitAssistantStreamData,
     emitBlockReply,
     finalizeAssistantTexts,
@@ -350,6 +351,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     releaseDeferredReplies,
     clearAssistantStream,
     clearDeferredBlockReplies,
+    holdsEarlierSegmentRelease,
     resetForCompactionRetry,
     finalizeAssistantTexts,
     trimMessagingToolSent,

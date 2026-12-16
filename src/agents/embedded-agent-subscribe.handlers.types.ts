@@ -117,6 +117,7 @@ export type EmbeddedAgentSubscribeContext = {
   releaseDeferredReplies: () => void;
   clearAssistantStream: () => void;
   clearDeferredBlockReplies: (options?: { keepToolMedia?: boolean }) => void;
+  holdsEarlierSegmentRelease: () => boolean;
 };
 
 export type ToolHandlerContext = Pick<
