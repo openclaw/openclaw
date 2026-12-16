@@ -563,6 +563,79 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
+  it("gives missing templates, checkouts and on-disk templates each a first turn", async () => {
+    let clock = Date.now();
+    const generations = [];
+    for (let index = 0; index < 7; index++) {
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey: `commit-${index}`,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: `commit-${index}`,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+      });
+      await template!.release();
+      generations.push(template!);
+    }
+    const missing = generations.slice(0, 4);
+    const present = generations.slice(4, 6);
+    for (const template of missing) {
+      await fs.rm(template.path, { recursive: true, force: true });
+    }
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    for (const suffix of ["a", "b", "c", "d", "e", "f"]) {
+      await fs.mkdir(
+        path.join(parent, `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`),
+        { recursive: true },
+      );
+    }
+    let elapsed = 0;
+    const failing = new Set(missing.map(({ id }) => id));
+    const deleteRow = templateRegistry.deleteTemplateAsync;
+    vi.spyOn(templateRegistry, "deleteTemplateAsync").mockImplementation(async (...args) => {
+      if (failing.has(args[1])) {
+        elapsed += 2;
+        throw new Error("synthetic Git cleanup timeout");
+      }
+      return await deleteRow(...args);
+    });
+    const deleteCheckout = retiredCleanup.deleteRetiredCheckout;
+    vi.spyOn(retiredCleanup, "deleteRetiredCheckout").mockImplementation(async (...args) => {
+      await deleteCheckout(...args);
+      elapsed += 2;
+    });
+    const remove = nativeWorktreeFilesystem.remove;
+    vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
+      await remove(target, options);
+      elapsed += 1;
+    });
+    const sweep = () => {
+      elapsed = 0;
+      return service.collectArtifacts({ admitOrphanRemoval: () => elapsed < 4 });
+    };
+    const templateIds = async () => (await listTemplatesAsync(env)).map(({ id }) => id);
+    try {
+      expect((await sweep()).failedCount).toBe(2);
+      expect((await sweep()).orphansDeleted).toBe(2);
+      await sweep();
+
+      const remaining = await templateIds();
+      expect(remaining).not.toEqual(expect.arrayContaining([present[0]!.id]));
+      expect(remaining).not.toEqual(expect.arrayContaining([present[1]!.id]));
+      expect(remaining).toEqual(expect.arrayContaining(missing.map(({ id }) => id)));
+      expect(await fs.readdir(parent)).toHaveLength(4);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
