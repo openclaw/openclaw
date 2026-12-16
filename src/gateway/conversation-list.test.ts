@@ -368,7 +368,9 @@ describe("runGatewayConversationList", () => {
             parent,
             entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
             resolve: ({ target }) =>
-              target.startsWith(parent + "/") ? { target, threadId: target.split("/")[1]! } : undefined,
+              target.startsWith(parent + "/")
+                ? { target, threadId: target.split("/")[1]! }
+                : undefined,
             onRegistered,
           }),
         },
@@ -532,7 +534,8 @@ describe("worker conversation reads", () => {
       prepareThreadListing: async ({ parent }) => ({
         parent,
         entries: name ? [{ kind: "user", id: "chat/11", name }] : [],
-        resolve: ({ target }) => target === "chat/11" ? { target, threadId: "11", name } : undefined,
+        resolve: ({ target }) =>
+          target === "chat/11" ? { target, threadId: "11", name } : undefined,
       }),
     });
     vi.spyOn(outboundSession, "resolveOutboundSessionRoute").mockImplementation(

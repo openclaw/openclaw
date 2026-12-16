@@ -260,7 +260,10 @@ export async function runGatewayConversationList(params: {
             continue;
           }
           if (listing && expected) {
-            const resolved = listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId });
+            const resolved = listing.resolve({
+              target: identity.deliveryTarget,
+              threadId: identity.threadId,
+            });
             if (resolved?.target !== expected.target || resolved.threadId !== expected.threadId) {
               routesComplete = false;
               continue;
