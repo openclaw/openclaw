@@ -40,7 +40,7 @@ export type ContextTokenResolutionParams = {
   modelContextTokens?: number;
   allowAsyncLoad?: boolean;
   allowUnscopedModelLookup?: boolean;
-  /** Reports with admitted model facts must not reuse a different cache generation. */
+  claudeCli1M?: boolean;
   allowCacheLookup?: boolean;
 };
 
@@ -76,7 +76,6 @@ function resolveProviderModelRef(params: {
   return provider && model ? { provider, model } : undefined;
 }
 
-/** Preserve shipped self-prefixed context refs after exact configured-row selection. */
 function resolveConfiguredProviderModel(
   cfg: OpenClawConfig | undefined,
   provider: string,
@@ -110,7 +109,6 @@ function resolveConfiguredRuntimeModel(
   return resolveConfiguredProviderModel(cfg, canonicalProvider, model);
 }
 
-/** Returns only the per-model contextTokens value authored in OpenClaw config. */
 export function resolveAuthoredModelContextTokens(
   params: Pick<ContextTokenResolutionParams, "cfg" | "provider" | "modelProvider" | "model">,
 ): number | undefined {
@@ -141,7 +139,6 @@ export function resolveAnthropicFixedContextWindow(
   if (!isAnthropicProvider) {
     return undefined;
   }
-  // Native 1M models precede the older CLI opt-in gate; Mythos remains direct-API only.
   if (
     /^claude-fable-5(?=$|[^a-z0-9])/.test(modelId) ||
     (provider !== "claude-cli" && /^claude-mythos-5(?=$|[^a-z0-9])/.test(modelId)) ||
@@ -159,13 +156,11 @@ export function resolveAnthropicFixedContextWindow(
   return ANTHROPIC_CONTEXT_1M_TOKENS;
 }
 
-/** Resolves an authored cap without lowering it to discovered model metadata. */
 export function resolveConfiguredContextTokenLimits(
   params: Pick<ContextTokenResolutionParams, "cfg" | "modelProvider"> & {
     provider: string;
     model: string;
   },
-  // Guards require whole finite tokens; cache lookup retains its existing numeric projection.
   normalize: (
     value: number | undefined,
   ) => number | null | undefined = normalizePositiveContextTokens,
@@ -190,7 +185,10 @@ export function resolveConfiguredContextTokenLimits(
 }
 
 function resolveConfiguredContextTokenLimitsForModel(
-  params: Pick<ContextTokenResolutionParams, "cfg"> & { provider: string; model: string },
+  params: Pick<ContextTokenResolutionParams, "cfg" | "claudeCli1M"> & {
+    provider: string;
+    model: string;
+  },
   configuredModel: ConfigModelEntry | undefined,
   normalize: (value: number | undefined) => number | null | undefined,
 ) {
@@ -206,12 +204,10 @@ function resolveConfiguredContextTokenLimitsForModel(
       ? extraParamSources.modelParams.context1m
       : extraParamSources.defaultParams?.context1m;
   const fixedContextWindow = resolveAnthropicFixedContextWindow(provider, model, {
-    claudeCli1M: effectiveContext1M === true,
+    claudeCli1M: params.claudeCli1M || effectiveContext1M === true,
   });
   const configuredContextTokens = normalize(configuredModel?.contextTokens) ?? undefined;
   const configuredContextWindow = normalize(configuredModel?.contextWindow) ?? undefined;
-  // Fixed provider contracts deliberately ignore materialized catalog windows.
-  // Other runtimes must still keep an authored effective cap below its native window.
   const configuredTokenLimit = fixedContextWindow ?? configuredContextWindow;
   return {
     configuredContextWindow,
@@ -248,7 +244,12 @@ export function resolveModelContextTokenProjectionFromCache(
     authoredContextTokens = normalizePositiveContextTokens(configuredModel?.contextTokens);
     const { effectiveConfiguredTokens, configuredContextWindow, fixedContextWindow } =
       resolveConfiguredContextTokenLimitsForModel(
-        { cfg: params.cfg, provider: explicitProvider, model: ref.model },
+        {
+          cfg: params.cfg,
+          provider: explicitProvider,
+          model: ref.model,
+          claudeCli1M: params.claudeCli1M,
+        },
         configuredModel,
         normalizePositiveContextTokens,
       );
@@ -285,7 +286,6 @@ export function resolveModelContextTokenProjectionFromCache(
     return { contextTokens: params.fallbackContextTokens, authoredContextTokens };
   }
 
-  // Model-only calls use the raw discovery key.
   const bareResult = lookupContextTokens(params.model);
   const bareWindow = lookupContextWindow(params.model);
   const bareCap = minPositiveContextTokens(bareResult, bareWindow);

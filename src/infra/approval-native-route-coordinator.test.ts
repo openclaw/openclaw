@@ -27,7 +27,7 @@ beforeEach(() => {
   coordinator = createApprovalNativeRouteCoordinator();
 });
 
-function reporterOptions(overrides: Partial<ReporterOptions> = {}): ReporterOptions {
+function reporterOptions(overrides: Partial<ReporterOptions>): ReporterOptions {
   return {
     shouldHandle: () => true,
     classifyRoute: () => "unbound",
@@ -82,7 +82,7 @@ function expectNotice(
   gateway: ReturnType<typeof createGatewayRequestMock>,
   id: string,
   message: string,
-  overrides: Record<string, unknown> = {},
+  overrides: Record<string, unknown>,
 ) {
   expect(gateway).toHaveBeenCalledWith("send", {
     channel: "slack",
@@ -433,7 +433,7 @@ describe("createApprovalNativeRouteReporter", () => {
     expectNotice(
       requestGateway,
       request.id,
-      "Approval required. I could not deliver the native approval request.\n" +
+      "Approval required. OpenClaw couldn’t deliver the approval request automatically.\n" +
         "Reply with: /approve deadbeef allow-once|deny\n" +
         "If the short code is ambiguous, use the full id in /approve.",
       { channel: "discord" },

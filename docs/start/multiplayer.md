@@ -111,10 +111,11 @@ tools. To keep the defaults and add browser access instead, use:
 }
 ```
 
-Both fields require `maxInvitedAccess` and `others: "invited"`. Setting both is a
+Both fields require `maxInvitedAccess`. Setting both is a
 config error, even if either list is empty. Omit both, or use
 `invitedAlsoAllow: []`, to keep the defaults. These include file, shell, web,
-discovery, skill, image, progress, GitHub publication, and native child tools.
+discovery, skill, image, progress, GitHub publication, native child, and
+[conversation move](/tools/session-project) tools.
 Both lists accept ordinary tool names, groups, and wildcards for core, plugin,
 and MCP tools that are otherwise offered and authorized. There is no fixed upper
 allowlist, but the `openclaw` tool and Gateway configuration, role, membership,
@@ -274,6 +275,21 @@ are explicitly invited into. A session creator or administrator can select that
 person in an @mention to invite them. The person's actual profile role, agent
 allowlist, and sandbox requirement still apply.
 
+To let a person read every shared session but participate only where invited,
+add an invitation ceiling to a `"view"` (or `"suggest"`) role:
+
+```json5 validate=false
+{
+  sessions: { others: "view", maxInvitedAccess: "send", invitedPermission: "read-only" },
+  scopes: ["operator.sessions.read"],
+}
+```
+
+Sessions they are not a member of keep the role-wide `"view"` access. In
+sessions a creator or administrator invites them to, the invitation sets their
+level, up to the ceiling, with the same participant permission, tool and sandbox
+limits as an `"invited"` role.
+
 #### Coding as a guest
 
 A sandbox-required guest can work without an administrator role. With the default
@@ -328,6 +344,131 @@ guest pull requests come from the fork, where GitHub withholds secrets from
 - Mention the bot in the allowed team channel and confirm it replies there.
 - Open the Control UI as two different people: both should see the session, its owner avatar, and each other's presence.
 - Run `openclaw security audit` on the host and resolve anything it flags about inbound access or exposure.
+
+### Test roles locally
+
+Roles apply only to people with their own sign-in. A shared token or password
+signs everyone in as the one owner profile, which cannot hold a role. To try
+roles on one machine before you set up an identity provider, put a small
+password-protected reverse proxy in front of the Gateway on the same host. This
+setup is for testing with test accounts only. Read the warning at the end of
+this section first.
+
+1. Configure the Gateway for a same-host proxy, with one identity scope grant
+   and one role per test account:
+
+   ```json5
+   {
+     gateway: {
+       bind: "loopback",
+       trustedProxies: ["127.0.0.1"],
+       controlUi: { allowedOrigins: ["http://127.0.0.1:8080"] },
+       auth: {
+         mode: "trusted-proxy",
+         trustedProxy: {
+           userHeader: "x-forwarded-user",
+           allowUsers: ["alice@example.test", "bob@example.test"],
+           allowLoopback: true,
+         },
+         identityScopes: {
+           "alice@example.test": ["operator.admin"],
+           "bob@example.test": ["operator.read", "operator.write"],
+         },
+       },
+       roles: {
+         default: "viewer",
+         definitions: {
+           administrator: {
+             sessions: { others: "write" },
+             agents: "*",
+             scopes: ["operator.admin"],
+           },
+           member: {
+             sessions: { others: "write" },
+             agents: "*",
+             scopes: ["operator.read", "operator.write"],
+           },
+           viewer: {
+             sessions: { others: "view" },
+             agents: "*",
+             scopes: ["operator.sessions.read"],
+           },
+         },
+       },
+     },
+   }
+   ```
+
+   Also set `OPENCLAW_GATEWAY_PASSWORD` for the Gateway and for your local
+   maintenance shell. Trusted-proxy mode does not accept a shared token, and
+   local commands such as `openclaw users list` use this password.
+
+2. Run a proxy that signs people in and passes their name to the Gateway. This
+   example uses [Caddy](https://caddyserver.com/). Create each password hash
+   with `caddy hash-password`:
+
+   ```caddy
+   {
+     admin off
+     auto_https off
+   }
+   http://127.0.0.1:8080 {
+     bind 127.0.0.1
+     basic_auth {
+       alice@example.test <alice-password-hash>
+       bob@example.test <bob-password-hash>
+     }
+     reverse_proxy 127.0.0.1:18789 {
+       header_up X-Forwarded-User {http.auth.user.id}
+       header_up X-Forwarded-For 192.0.2.10
+     }
+   }
+   ```
+
+   Caddy replaces any `X-Forwarded-User` header the browser sends. The Gateway
+   rejects proxied requests whose client address is a loopback address, so the
+   proxy sends a fixed documentation address (`192.0.2.10`) as the client
+   address instead.
+
+3. Sign in as each test account through `http://127.0.0.1:8080`. If the Control
+   UI asks to [pair the browser](/gateway/trusted-proxy-auth#control-ui-pairing-behavior),
+   run `openclaw devices approve <requestId>` for that request in the maintenance
+   shell and wait for the browser to connect. The first successful connection
+   creates a profile with the default role. Once both accounts have
+   connected, list their profile IDs and assign roles from the maintenance shell.
+   `users.setRole` takes a profile ID, not an email address:
+
+   ```bash
+   openclaw users list --json
+   openclaw gateway call users.setRole \
+     --params '{"profileId":"<alice-profile-id>","role":"administrator"}' --json
+   openclaw gateway call users.setRole \
+     --params '{"profileId":"<bob-profile-id>","role":"member"}' --json
+   ```
+
+4. Reconnect as each account. A role sets a ceiling and does not grant scopes
+   by itself. In this example Alice gets `operator.admin`, and Bob gets
+   `operator.read` and `operator.write` but cannot use administrator methods.
+
+<Warning>
+With `allowLoopback`, the Gateway trusts every process on the host as much as
+the proxy. A local program that connects straight to the Gateway port, skipping
+the proxy, can send its own `X-Forwarded-User` and `X-Forwarded-For` headers and
+act as any allowed account, including the administrator. The proxy password does
+not protect that path, and `requiredHeaders` does not help: the Gateway checks
+only that those headers are present, not their values. Keep the test narrow:
+
+- Bind the Gateway and the proxy to loopback only.
+- List only the proxy's own address in `trustedProxies`, and only test accounts
+  in `allowUsers` and `identityScopes`.
+- Use a separate state directory with no real sessions, channels, or
+  credentials.
+- Do not run it on a shared host or next to programs you do not trust, and stop
+  it when you are done.
+
+For a real team, use an identity-aware proxy on a separate address with
+`allowLoopback` off. See [Trusted proxy auth](/gateway/trusted-proxy-auth).
+</Warning>
 
 ## Production deployment
 

@@ -101,6 +101,43 @@ describe("nodes-cli coverage", () => {
     callGateway.mockReset().mockImplementation(gatewayResponse);
   });
 
+  it.each(["pending", "list"])(
+    "shows requested commands in nodes %s without changing JSON",
+    async (command) => {
+      const pending = [
+        {
+          requestId: "r1\u001b[2J\nnext",
+          nodeId: "n1",
+          commands: ["camera.snap", "camera.ptz.control\u001b[2J\nnext\u0007"],
+          ts: 1,
+        },
+      ];
+      const paired = [{ nodeId: "n1", commands: ["camera.snap"] }];
+      callGateway.mockImplementation(async ({ method }) =>
+        method === "node.pair.list"
+          ? { pending, paired }
+          : { nodes: [{ nodeId: "n1", paired: true, commands: [] }] },
+      );
+
+      await parseNodes(["nodes", command]);
+
+      const output = runtimeLogs.join("\n");
+      expect(output).toContain("r1\\nnext: commands camera.snap, camera.ptz.control\\nnext (new)");
+      expect(output).not.toContain("\u001b");
+      expect(output).not.toContain("\u0007");
+      expect(runtimeErrors).toEqual([]);
+
+      runtimeLogs.length = 0;
+      await parseNodes(["nodes", command, "--json"]);
+      expect(defaultRuntime.writeJson).toHaveBeenLastCalledWith(
+        command === "pending"
+          ? pending
+          : { pending, paired: [{ ...paired[0], paired: true, commands: [] }] },
+      );
+      expect(runtimeLogs.join("\n")).not.toContain(": commands ");
+    },
+  );
+
   it("escapes node mutation confirmations without changing request or JSON values", async () => {
     const nodeId = "ios-node\u001b[2J\nnext";
     const name = "Desk\u001b[2J\nrenamed\u0007";

@@ -48,7 +48,6 @@ descendant.once("message", async () => {
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, TMPDIR: root, TMP: root, TEMP: root },
     requireProcessTreeExit: process.platform !== "win32",
-    // No command timeout: this signal only rescues a failed regression in finally.
     signal: rescue.signal,
     onReady: (owned) => {
       child = owned;
@@ -66,7 +65,6 @@ descendant.once("message", async () => {
     const outcome = await Promise.race([
       command,
       new Promise<never>((_, reject) => {
-        // The owner has a 5-second cleanup allowance; this only detects a missing cleanup.
         guard = setTimeout(
           () => reject(new Error("owned cleanup did not settle after leader exit")),
           7_000,
@@ -76,7 +74,6 @@ descendant.once("message", async () => {
     if (process.platform === "win32") {
       expect(outcome).toBe(7);
     } else {
-      // Strict POSIX still reports an unexpected surviving group after extinguishing it.
       expect(outcome).toMatchObject({
         code: "EPROCESSGROUP_CLEANUP_FAILED",
         processTreeState: "terminated",

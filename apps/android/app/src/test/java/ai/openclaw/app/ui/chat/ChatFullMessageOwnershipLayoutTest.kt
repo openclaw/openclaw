@@ -5,6 +5,7 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatFullMessageState
 import ai.openclaw.app.chat.ChatFullMessageUnavailable
 import ai.openclaw.app.closeNodeRuntimeTestFixture
@@ -60,6 +61,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
@@ -67,12 +69,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
@@ -192,6 +197,100 @@ class ChatFullMessageOwnershipLayoutTest {
         runtime.serverName.value == "full-message-${gateway.operatorConnection.get()}"
     }
     selectChat(FULL_MESSAGE_FIRST_CHAT)
+  }
+
+  @Test
+  fun rewindDoesNotReplaceADraftClearedAndRetypedWhileWaiting() {
+    val earlier = "Plan the garden beds."
+    val draft = "Check the planting dates."
+    gateway.historyRole = "user"
+    gateway.historyTruncated = false
+    gateway.historyTextOverride = earlier
+    refreshSelectedChat()
+    val input = composeRule.onNode(hasSetTextAction())
+    input.performTextInput(draft)
+    composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
+    val rewind = clickRewindAndAwaitRequest()
+    input.performTextClearance()
+    input.performTextInput(draft)
+    gateway.releaseFullResponses()
+    awaitRewind { rewind.isCompleted }
+    assertFalse(rewind.isCancelled)
+    assertEquals(draft, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun rewindRestoresPromptAfterReplyInAnotherChat() = rewindAcrossChatSwitch(reply = true)
+
+  @Test
+  fun rewindRestoresPromptAfterReturningWithoutReply() = rewindAcrossChatSwitch(reply = false)
+
+  private fun rewindAcrossChatSwitch(reply: Boolean) {
+    val earlier = "Plan the garden beds."
+    val other = "Please check the weather."
+    gateway.historyRole = "user"
+    gateway.historyTruncated = false
+    gateway.historyTextOverride = earlier
+    refreshSelectedChat()
+    val input = composeRule.onNode(hasSetTextAction())
+
+    fun inputText() = input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
+    val rewind = clickRewindAndAwaitRequest()
+    gateway.holdHistoryFor = FULL_MESSAGE_FIRST_CHAT
+    gateway.releaseFullResponses()
+    awaitRewind { gateway.heldResponses.value.isNotEmpty() }
+    gateway.historyTextOverride = other
+    selectChat(FULL_MESSAGE_SECOND_CHAT)
+    gateway.holdHistoryFor = null
+    gateway.releaseFullResponses()
+    awaitRewind { rewind.isCompleted }
+    assertFalse(rewind.isCancelled)
+    assertEquals("", inputText())
+    if (reply) {
+      composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
+      composeRule.onNodeWithText("Reply").performClick()
+      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { inputText() == "> $other\n\n" }
+    }
+    gateway.historyTextOverride = "Which project should we plan next?"
+    selectChat(FULL_MESSAGE_FIRST_CHAT)
+    if (reply) {
+      System.getenv("OPENCLAW_REWIND_FRAME")?.let { name ->
+        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        File(name).outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+      }
+    }
+    assertEquals("Rewound chat's composer after returning", earlier, inputText())
+  }
+
+  private fun clickRewindAndAwaitRequest(): Job {
+    // Capture the caller at the real RPC: its lifetime includes applying the result after history returns.
+    val field = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
+
+    @Suppress("UNCHECKED_CAST")
+    val original = field.get(runtime.chat) as suspend (String, String, String?) -> String
+    val rewind = AtomicReference<Job>()
+    val observe: suspend (String, String, String?) -> String = { gatewayId, method, params ->
+      if (method == "sessions.rewind") rewind.set(currentCoroutineContext().job)
+      original(gatewayId, method, params)
+    }
+    field.set(runtime.chat, observe)
+    try {
+      composeRule.onNodeWithText("Rewind to here").performClick()
+      awaitRewind { gateway.heldResponses.value.isNotEmpty() }
+      return checkNotNull(rewind.get())
+    } finally {
+      field.set(runtime.chat, original)
+    }
+  }
+
+  private fun awaitRewind(condition: () -> Boolean) {
+    composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      condition()
+    }
   }
 
   @Test
@@ -1991,6 +2090,8 @@ internal class FullMessageGateway : AutoCloseable {
 
   @Volatile var holdFullResponses = false
 
+  @Volatile var holdHistoryFor: String? = null
+
   @Volatile var fullResponseOverride: JsonObject? = null
 
   @Volatile var includeToolCall = false
@@ -2169,6 +2270,14 @@ internal class FullMessageGateway : AutoCloseable {
               }
             }
 
+            "sessions.rewind" -> {
+              buildJsonObject { put("editorText", JsonPrimitive(historyText(session))) }
+            }
+
+            "sessions.branches.list" -> {
+              buildJsonObject { put("branches", JsonArray(emptyList())) }
+            }
+
             "chat.message.get" -> {
               fullReads += FullMessageRead(connection, session, params["agentId"]?.jsonPrimitive?.content.orEmpty(), params["messageId"]?.jsonPrimitive?.content.orEmpty(), params["maxChars"]?.jsonPrimitive?.content?.toIntOrNull())
               if (fullReadRpcError) {
@@ -2223,7 +2332,7 @@ internal class FullMessageGateway : AutoCloseable {
               }
             }
           }
-        if (method == "chat.message.get" && holdFullResponses) {
+        if ((method == "chat.message.get" && holdFullResponses) || method == "sessions.rewind" || (method == "chat.history" && session == holdHistoryFor)) {
           heldResponses.update {
             it + {
               webSocket.send(response)

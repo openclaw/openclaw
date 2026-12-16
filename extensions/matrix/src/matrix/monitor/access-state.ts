@@ -25,7 +25,6 @@ function normalizeMatrixEntry(raw?: string | null): string | null {
 
 const matrixIngressIdentity = defineStableChannelIngressIdentity({
   key: "sender-id",
-  // The homeserver authenticates event senders (federation signatures); names never match here.
   authentication: "verified",
   normalize: normalizeMatrixEntry,
   matchEntry({ subject, entry }) {
@@ -48,7 +47,7 @@ function resolveMatrixGroupIngress(params: {
   if (params.effectiveRoomUsers.length > 0) {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveRoomUsers };
   }
-  if (params.groupPolicy === "allowlist" && params.effectiveGroupAllowFrom.length > 0) {
+  if (params.groupPolicy === "allowlist") {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveGroupAllowFrom };
   }
   return { groupPolicy: "open", groupAllowFrom: [] };

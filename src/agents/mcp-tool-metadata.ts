@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ProtocolErrorCode,
   ProtocolError,
@@ -18,6 +19,8 @@ type McpToolCatalogDisposition = "include" | "denied" | "exclude";
 
 export type McpToolCatalogMetadata = {
   validatorForCall(toolName: string): McpToolResultValidator | undefined;
+  inputSchemaForCall(toolName: string): Tool["inputSchema"] | undefined;
+  rejectInputSchema(definition: Pick<Tool, "name" | "inputSchema">): void;
 };
 
 function createResultValidator(
@@ -44,7 +47,6 @@ function createResultValidator(
   };
 }
 
-/** Canonicalizes one server catalog before policy, publication, and call metadata diverge. */
 export function normalizeMcpToolCatalog(
   tools: readonly Tool[],
   schemaValidator: jsonSchemaValidator,
@@ -68,8 +70,7 @@ export function normalizeMcpToolCatalog(
   const deniedTools: Tool[] = [];
   const excludedTools: Tool[] = [];
   const outputSchemas = new Map<string, NonNullable<Tool["outputSchema"]>>();
-  // Compiled on first call: most listed tools are never called, and every
-  // session runtime normalizes its own catalog (#199327).
+  const inputSchemas = new Map<string, Tool["inputSchema"] | null>();
   const resultValidators = new Map<string, McpToolResultValidator>();
   const validatorForCall = (toolName: string): McpToolResultValidator | undefined => {
     const cached = resultValidators.get(toolName);
@@ -83,8 +84,6 @@ export function normalizeMcpToolCatalog(
   };
   for (const [index, sourceTool] of tools.entries()) {
     const toolName = canonicalNames[index] ?? "";
-    // One wire name is one operation. Ambiguous aliases are safer omitted than
-    // published under multiple model names with conflicting metadata.
     if (!toolName) {
       continue;
     }
@@ -101,8 +100,6 @@ export function normalizeMcpToolCatalog(
     const previous = getPublishedRuntimeToolInputSchema(previousInputSchemas?.get(toolName));
     let input;
     if (previous) {
-      // The fresh wire schema must match declaration order and values. JSON can
-      // parse an overflowing number that stringify would silently encode as null.
       try {
         let finite = true;
         const json = JSON.stringify(tool.inputSchema, (_key, value: unknown) => {
@@ -112,9 +109,7 @@ export function normalizeMcpToolCatalog(
         if (finite && json === previous.json) {
           input = previous.projection;
         }
-      } catch {
-        // The publisher handles serialization failures and schema depth limits.
-      }
+      } catch {}
     }
     input ??= publishRuntimeToolInputSchema(tool.inputSchema, "inputSchema");
     if (input.violations.length === 0 && !wasToolSchemaTruncated(input.schema)) {
@@ -130,11 +125,9 @@ export function normalizeMcpToolCatalog(
     }
     if (disposition === "include") {
       included.push(tool);
+      inputSchemas.set(toolName, sourceTool.inputSchema);
       if (tool.outputSchema) {
         outputSchemas.set(toolName, tool.outputSchema);
-        // Acquiring a schema also registers its `$id` resources for other
-        // tools' `$ref`s, so a schema that declares one still compiles here,
-        // in catalog order. The key scan may over-match; that only costs laziness.
         if (JSON.stringify(tool.outputSchema).includes('"$id"')) {
           validatorForCall(toolName);
         }
@@ -147,7 +140,27 @@ export function normalizeMcpToolCatalog(
   return {
     tools: included,
     excludedTools,
-    metadata: { validatorForCall },
+    metadata: {
+      validatorForCall,
+      inputSchemaForCall(name) {
+        const schema = inputSchemas.get(name);
+        if (schema === null) {
+          throw new Error(`MCP tool "${name}" is waiting for its updated input schema`);
+        }
+        return schema;
+      },
+      rejectInputSchema({ name, inputSchema }) {
+        const current = inputSchemas.get(name);
+        if (!current) {
+          return;
+        }
+        try {
+          if (isDeepStrictEqual(current, inputSchema)) {
+            inputSchemas.set(name, null);
+          }
+        } catch {}
+      },
+    },
     deniedTools,
   };
 }

@@ -42,6 +42,8 @@ struct GatewayErrorsTests {
         for detail in [
             GatewayConnectAuthDetailCode.authBootstrapTokenInvalid,
             .authVerifiedUserRequired,
+            .authDeviceTokenStale,
+            .authDeviceTokenLegacy,
         ] {
             let error = GatewayConnectAuthError(
                 message: "authentication failed",
@@ -62,6 +64,14 @@ struct GatewayErrorsTests {
             GatewayConnectAuthDetailCode.authDeviceTokenMismatch,
             GatewayConnectionProblem.Kind.deviceTokenMismatch,
             "This device's saved device token is no longer valid", "Repair pairing"),
+        (
+            GatewayConnectAuthDetailCode.authDeviceTokenStale,
+            GatewayConnectionProblem.Kind.deviceTokenMismatch,
+            "Pair this device again", "Pair again"),
+        (
+            GatewayConnectAuthDetailCode.authDeviceTokenLegacy,
+            GatewayConnectionProblem.Kind.deviceTokenMismatch,
+            "Pair this device again", "Pair again"),
     ])
     func `invalid device credentials keep distinct actionable problems`(
         detail: GatewayConnectAuthDetailCode,
@@ -461,6 +471,25 @@ struct GatewayErrorsTests {
         #expect(problem?.titlePresentation == .localized("Gateway certificate is not trusted"))
         #expect(problem?.messagePresentation == .localized(
             "The TLS challenge came from a different host or port than the requested Gateway."))
+    }
+
+    @Test func `a Gateway command is the fix unless the problem is the network's`() {
+        func problem(_ owner: GatewayConnectionProblem.Owner, command: String?) -> GatewayConnectionProblem {
+            GatewayConnectionProblem(
+                kind: owner == .network ? .connectionRefused : .pairingRequired,
+                owner: owner,
+                title: "Connection problem",
+                message: "Something is wrong.",
+                actionCommand: command,
+                retryable: owner == .network,
+                pauseReconnect: false)
+        }
+
+        #expect(problem(.gateway, command: "openclaw devices approve 7f3k").commandIsTheFix)
+        #expect(problem(.both, command: "openclaw devices approve 7f3k").commandIsTheFix)
+        // A refused port offers a new setup code as an alternate route; retrying stays the fix.
+        #expect(!problem(.network, command: "openclaw qr").commandIsTheFix)
+        #expect(!problem(.gateway, command: nil).commandIsTheFix)
     }
 
     @Test func `untrusted TLS mismatch cannot be recovered in app`() {

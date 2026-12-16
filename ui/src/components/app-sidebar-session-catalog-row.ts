@@ -1,10 +1,12 @@
 import type { SessionCatalogSession } from "../../../packages/gateway-protocol/src/index.ts";
+import { t } from "../i18n/index.ts";
+import { formatRelativeTimestamp } from "../lib/format.ts";
 import type { CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import {
   groupCatalogSessionsByPerson,
   groupCatalogSessionsByProject,
-  type CatalogProjectGrouping,
-} from "../lib/sessions/catalog-project-grouping.ts";
+} from "../lib/sessions/catalog-session-groups.ts";
 import { projectSidebarSessionReference } from "./app-sidebar-agent-session-rows.ts";
 import type {
   CatalogBackingSessionDisplay,
@@ -15,6 +17,22 @@ import { sidebarCatalogLiveRows } from "./app-sidebar-session-snooze-visibility.
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarProjectionHost } from "./sidebar-projection-memo.ts";
+
+export function formatSidebarTimestamp(timestampMs: number | null | undefined): string {
+  const now = Date.now();
+  if (
+    timestampMs != null &&
+    Number.isFinite(timestampMs) &&
+    timestampMs <= now &&
+    now - timestampMs < 60_000
+  ) {
+    return t("common.now");
+  }
+  return formatRelativeTimestamp(timestampMs, {
+    fallback: "",
+    suffix: timestampMs != null && timestampMs > now,
+  });
+}
 
 export type SidebarCatalogRuntime = {
   memoizedSidebarCatalogRows: typeof memoizedSidebarCatalogRows;
@@ -41,7 +59,6 @@ export function createCatalogSessionRowRef(
     nativeSessionKey: string | undefined;
   },
 ): NonNullable<CatalogBackingSessionDisplay["rowRef"]> {
-  // Menu focus lives outside the row while its replacement mounts.
   let restoreReleasedMenuFocus = false;
   return (element, controls, previousFocus) => {
     const row = readRow();
@@ -84,7 +101,6 @@ export function createCatalogSessionRowRef(
     }
     return () => {
       stop();
-      // Releasing an adopted row must also release its native menu and trigger.
       if (mountedSessionKey && host.sidebarMenus.sessionMenu?.session.key === mountedSessionKey) {
         restoreReleasedMenuFocus = true;
         host.sidebarMenus.closeSessionMenu();
@@ -93,7 +109,6 @@ export function createCatalogSessionRowRef(
   };
 }
 
-/** Converted entries share one prepared tree map across disclosure, rendering and activity. */
 export function memoizedSidebarCatalogRows(
   memo: SidebarProjectionMemo<ReadonlyMap<string, SidebarRecentSession>>,
   host: SidebarProjectionHost,
@@ -151,7 +166,6 @@ export function catalogSessionGroups(
       : null;
 }
 
-/** The lazy placement owner reveals every boundary once per native navigation epoch. */
 export function revealSidebarCatalogSelection(
   host: SidebarProjectionHost &
     Pick<SessionListHost, "toggleSection" | "setVisibleSessionLimit"> & {

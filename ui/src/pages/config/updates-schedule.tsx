@@ -40,8 +40,6 @@ export function UpdatesSchedule(props: {
   onChange: (expression: string | undefined) => void;
 }) {
   const parsed = createMemo(() => readSchedule(props.expression));
-  // Custom is an editing mode, not another persisted representation. Preserve it
-  // while typing a cron expression that happens to match one of the presets.
   const [custom, setCustom] = createSignal(false);
   const preset = () => (custom() ? "custom" : parsed().preset);
   const expression = createMemo(() => props.expression ?? "0 * * * *");
@@ -69,6 +67,7 @@ export function UpdatesSchedule(props: {
   return (
     <>
       <SettingsRow
+        setting="update.auto.schedule"
         title={t("updates.page.schedule")}
         description={t("updates.page.scheduleDescription")}
         stacked
@@ -87,6 +86,7 @@ export function UpdatesSchedule(props: {
       />
       <Show when={preset() === "daily" || preset() === "weekly"}>
         <SettingsRow
+          setting="updates.scheduleTime"
           title={t("updates.page.scheduleTime")}
           control={
             <input
@@ -102,6 +102,7 @@ export function UpdatesSchedule(props: {
       </Show>
       <Show when={preset() === "weekly"}>
         <SettingsRow
+          setting="updates.scheduleDay"
           title={t("updates.page.scheduleDay")}
           control={
             <select
@@ -122,6 +123,7 @@ export function UpdatesSchedule(props: {
       </Show>
       <Show when={preset() === "custom"}>
         <SettingsRow
+          setting="updates.scheduleCron"
           title={t("updates.page.scheduleCron")}
           description={t("updates.page.scheduleCronHint")}
           stacked

@@ -155,7 +155,6 @@ it.skipIf(process.platform === "win32").each(["model.json", "model.onnx"])(
     let neededWriter = false;
     let writer: ReturnType<typeof spawn> | undefined;
     let writerExited = Promise.resolve();
-    // Rescue a regressed blocking open with EOF, so it fails instead of hanging the worker.
     const rescue = setTimeout(() => {
       neededWriter = true;
       writer = spawn(

@@ -77,6 +77,37 @@ function captureFailure(capture: () => unknown) {
   return captureThrown(capture, "Expected capture to fail");
 }
 
+it("rejects changed private worker bytes during host receipt verification and retires the directory", async () => {
+  const source = fixture(Buffer.from("initial"), "handoff.dat");
+  const createBatch = fsSafeAdvanced.createRootFileOpenBatchSync;
+  let changed: string | undefined;
+  vi.spyOn(fsSafeAdvanced, "createRootFileOpenBatchSync").mockImplementation(() => {
+    const batch = createBatch();
+    return {
+      ...batch,
+      openFile(params) {
+        if (
+          !changed &&
+          path.basename(params.absolutePath) === "handoff.dat" &&
+          params.absolutePath !== source.filename
+        ) {
+          changed = params.rootPath;
+          fs.writeFileSync(params.absolutePath, "changed");
+        }
+        return batch.openFile(params);
+      },
+    };
+  });
+  await expect(
+    preparePluginGenerationArtifact({ rootDir: source.directory, source: source.filename }).then(
+      async ({ artifact }) => artifact.disposeAsync(),
+    ),
+  ).rejects.toThrow(reloadError);
+  expect(changed).toBeDefined();
+  expect(fs.existsSync(changed!)).toBe(false);
+  expectBytes(source.filename, source.bytes);
+});
+
 it.each(["changed bytes", "escaping link"])(
   "rejects tampered retained source: %s",
   async (change) => {
@@ -154,10 +185,8 @@ it("streams native bytes into a stable snapshot", () => {
 
   expect(wholeFileReads).toBe(0);
   expect(largestBuffer).toBeLessThanOrEqual(1024 * 1024);
-  // Receipt replay reads the copied payload; portable copies add one transfer.
   const passes = process.platform === "linux" || process.platform === "darwin" ? 1 : 2;
   expect(streamedBytes).toBeLessThanOrEqual(bytes.length * passes);
-  // SHA-256 of the existing package/directory/file receipt framing and this fixed payload.
   expect(artifact.sourceDigest).toBe(
     "390ebb32ae31f0b3ece04de41d05633762bff6932973d5d02ae284bf78e23d30",
   );
@@ -210,7 +239,6 @@ it.each(["cold", "warm", "lazy"] as const)(
     const capture = () => (lazy ? lazy.captureResolvedModule(source.filename) : source.capture());
     expect(capture).toThrow(reloadError);
     if (lazy) {
-      // A failed acquisition must not make the substituted pathname reusable.
       expect(capture).toThrow(reloadError);
       for (const specifier of [pathToFileURL(source.filename).href, "./fixture.js"]) {
         expect(() =>

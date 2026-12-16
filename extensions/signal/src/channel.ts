@@ -536,7 +536,6 @@ export const signalPlugin: ChannelPlugin<ResolvedSignalAccount, SignalProbe> =
             channel: "signal",
             accountId: ctx.accountId ?? undefined,
           });
-          // Standalone whitespace cannot be sent. Keep the raw fallback when no formatted packet remains.
           let chunks = markdownToSignalTextChunks(ctx.text, limit ?? Number.POSITIVE_INFINITY, {
             tableMode,
             chunkMode:

@@ -13,14 +13,11 @@ import { withJobSecretEgress } from "./job-egress.js";
 import { resolveSecretRefString } from "./resolve.js";
 
 export type ConfiguredModelEgress = {
-  /** Opaque API-key substitute for the remote application. */
   sentinel: string;
   baseUrl: string;
   model: string;
   allowedHosts: readonly string[];
-  /** Authenticated loopback proxy environment; keep it on the credential-owning host. */
   hostEnv: Readonly<Record<string, string>>;
-  /** Public trust bundle contents, suitable for the remote application's CA file. */
   caBundle: string;
   onOutputChunk?: (chunk: Buffer, stream: "stdout" | "stderr") => void;
 };
@@ -115,7 +112,6 @@ function resolveModelEgressSelection(params: ConfiguredModelEgressOptions) {
   };
 }
 
-/** Owns one explicit CLI job's protected model credential and its revocable egress path. */
 export async function withConfiguredModelEgress<T>(
   params: ConfiguredModelEgressOptions,
   run: (egress: ConfiguredModelEgress) => Promise<T>,

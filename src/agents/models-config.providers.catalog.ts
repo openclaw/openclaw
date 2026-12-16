@@ -1,4 +1,3 @@
-/** Materializes authored rows and finalizes catalog rows without credential resolution. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelRef } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeProviderCatalogModelIdForConfig } from "../config/model-input.js";
@@ -7,6 +6,7 @@ import {
   materializeConfiguredProviderModelRows,
   mergeNormalizedProviderModel,
 } from "../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelProviderConfig as ProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
@@ -89,18 +89,20 @@ function normalizeProviderModelMap(
   return mutated ? next : providers;
 }
 
-/** Resolves authored aliases once, before discovery consumes configured model membership. */
 export function materializeConfiguredProviderCatalogModels(
   providers: ModelsConfig["providers"],
-  options: ModelManifestNormalizationContext = {},
+  options: ModelManifestNormalizationContext & { useListing?: boolean } = {},
 ): ModelsConfig["providers"] {
   const normalizeModelId = createConfiguredProviderCatalogModelIdNormalizer(options);
   return normalizeProviderModelMap(providers, (providerKey, provider) =>
-    materializeConfiguredProviderModelRows(provider, (id) => normalizeModelId(providerKey, id)),
+    materializeConfiguredProviderModelRows(
+      projectOmlxModelDefaults(providerKey, provider, options.useListing === true),
+      (id) => normalizeModelId(providerKey, id),
+      providerKey,
+    ),
   );
 }
 
-/** Finalizes emitted rows without applying authored aliases to their identities. */
 export function normalizeProviderCatalogModelsForConfig(
   providers: ModelsConfig["providers"],
 ): ModelsConfig["providers"] {

@@ -34,9 +34,6 @@ function requestPermissionChange(
   return withAuthorizedPermissionChange(change.owner, mode, () => change.request(mode));
 }
 
-// The mocked harness only supports the OpenAI route, so these params keep the
-// plugin harness selected. Falling back to the built-in host harness would drag
-// the whole OpenClaw tool graph into this shard and prove the wrong owner.
 function createPluginHarnessRunParams(state: OpenClawTestState) {
   return {
     ...createOverflowRunParams(state),
@@ -52,7 +49,7 @@ describe("embedded run permissions and timeout delivery", () => {
   let runEmbeddedAgent: TestRunEmbeddedAgent;
   let buildEmbeddedRunPayloads: typeof import("./run/payloads.js").buildEmbeddedRunPayloads;
   let createReplyDispatcher: typeof import("../../auto-reply/reply/reply-dispatcher.js").createReplyDispatcher;
-  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]> = {}) =>
+  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]>) =>
     runEmbeddedAgent({ ...createPluginHarnessRunParams(state), ...overrides });
 
   beforeAll(async () => {
@@ -112,7 +109,6 @@ describe("embedded run permissions and timeout delivery", () => {
       ]);
       expect(result.meta.error).toBeUndefined();
     }
-    // Mock call/result histories must not become an artificial transcript owner.
     vi.clearAllMocks();
     const control = new WeakRef({ unowned: true });
     await nextTurn();

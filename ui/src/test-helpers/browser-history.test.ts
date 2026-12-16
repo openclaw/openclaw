@@ -28,10 +28,6 @@ describe("browser history isolation", { concurrent: false }, () => {
   });
 
   it("restores both route and history state before the next test", () => {
-    expect(window.history.state).not.toEqual({ isolated: true });
-    expect(window.location.pathname).not.toBe("/settings/appearance");
-    expect(window.location.search).not.toBe("?tab=test");
-    expect(window.location.hash).not.toBe("#details");
     expect(window.history.state).toEqual({ retained: true });
     expect(`${window.location.pathname}${window.location.search}${window.location.hash}`).toBe(
       baselineUrl,

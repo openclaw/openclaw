@@ -90,12 +90,13 @@ function writeSessions(
   }, options);
 }
 
-function reset(runtime: Parameters<typeof resetCommand>[0], dryRun = false) {
+function reset(runtime: Parameters<typeof resetCommand>[0], dryRun = false, allowPartial = false) {
   return resetCommand(runtime, {
     scope: "config+creds+sessions",
     yes: true,
     nonInteractive: true,
     dryRun,
+    allowPartial,
   });
 }
 
@@ -125,7 +126,6 @@ async function snapshotFiles(root: string) {
   const entries = (await listDirectoryTreeStrict(root)).map((walkEntry) => walkEntry.dirent);
   return await Promise.all(
     entries
-      // Read-only WAL access may create coordination sidecars without changing committed state.
       .filter((entry) => entry.isFile() && !/\.sqlite-(?:wal|shm)$/.test(entry.name))
       .map((entry) => path.join(entry.parentPath, entry.name))
       .toSorted((left, right) => left.localeCompare(right))
@@ -156,6 +156,68 @@ function archiveRow(kind: "published" | "pending") {
 }
 
 describe("reset canonical sessions", () => {
+  it.each(["sessions", "newer-state"] as const)(
+    "previews the config-selected state for %s without publishing its environment",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const selectedState = state.path("selected-state");
+        const defaultState = path.join(state.home, ".openclaw");
+        const selectedStore = path.join(
+          selectedState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        const defaultStore = path.join(
+          defaultState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        for (const [stateDir, storePath, sessionId] of [
+          [selectedState, selectedStore, "selected-preview"],
+          [defaultState, defaultStore, "default-decoy"],
+        ] as const) {
+          await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+            await seedTranscript(sessionScope(state, "main", storePath), sessionId);
+            await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+          });
+        }
+        const stateDatabase = path.join(selectedState, "state", "openclaw.sqlite");
+        if (kind === "newer-state") {
+          await fs.mkdir(path.dirname(stateDatabase), { recursive: true });
+          using db = new DatabaseSync(stateDatabase);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        await state.writeConfig({
+          env: { vars: { OPENCLAW_STATE_DIR: selectedState } },
+          agents: { ownership: "explicit", entries: { main: { workspace: state.workspaceDir } } },
+        });
+        const before = await snapshotFiles(state.root);
+        const { runtime, log, error } = silentRuntime();
+
+        await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
+          await reset(runtime, true);
+          expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+        });
+
+        const output = log.mock.calls.flat().join("\n");
+        expect(error).not.toHaveBeenCalled();
+        expect(output).not.toContain(path.relative(state.home, defaultStore));
+        if (kind === "sessions") {
+          expect(output).toContain(selectedStore);
+          expect(output).toContain("agent:main:chat");
+        } else {
+          expect(output).toContain(`Skipping ${stateDatabase} (schema 9999;`);
+          expect(output).toContain("[dry-run] Partial reset only; nothing was removed.");
+          expect(output).not.toContain("remove session history");
+        }
+        expect(await snapshotFiles(state.root)).toEqual(before);
+      }),
+  );
+
   it.each(["default", "custom"])(
     "previews and removes %s session history while preserving unrelated state",
     (store) =>
@@ -220,7 +282,6 @@ describe("reset canonical sessions", () => {
           coldPath = resolveSessionColdArchivePath(mainStore, cold!.archive_name);
           embeddedColdPath = resolveSessionColdArchivePath(mainStore, embedded!.archive_name);
           const embeddedBytes = await fs.readFile(embeddedColdPath);
-          // Restored backups own embedded bytes, not a coincident file at the old archive path.
           writeSessions(options, (db) =>
             db
               .updateTable("session_transcript_cold_archives")
@@ -358,6 +419,36 @@ describe("reset canonical sessions", () => {
         expect(log.mock.calls.flat().join("\n")).not.toMatch(/^Next:/m);
         await fs.access(paths[failedRemoval]);
         await expectMissing(removed);
+      }),
+  );
+
+  it.each(["state", "agent"] as const)(
+    "keeps the newer %s database and requires consent before removing other data",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const credentials = await state.writeText("credentials/fixture", "keep credentials");
+        const config = await fs.readFile(state.configPath, "utf8");
+        const databasePath =
+          kind === "state"
+            ? state.statePath("state", "openclaw.sqlite")
+            : sessionScope(state).storePath;
+        await fs.mkdir(path.dirname(databasePath), { recursive: true });
+        {
+          using db = new DatabaseSync(databasePath);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        const { runtime, error } = silentRuntime();
+
+        await expect(reset(runtime)).rejects.toMatchObject({ name: "ExitError", code: 1 });
+
+        expect(error).toHaveBeenCalledWith(expect.stringContaining("--allow-partial"));
+        await expectFileText(state.configPath, config);
+        await expectFileText(credentials, "keep credentials");
+
+        const before = await fs.readFile(databasePath);
+        await reset(runtime, false, true);
+        await expectMissing(state.configPath, credentials);
+        expect(await fs.readFile(databasePath)).toEqual(before);
       }),
   );
 

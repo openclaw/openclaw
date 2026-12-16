@@ -17,13 +17,17 @@ import {
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { holdPackageReleaseLease } from "../infra/package-release-lease.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
-import { withDeferredDebugProxyCapture } from "../proxy-capture/runtime-deferral.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
+import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
 import {
   normalizeGeneratedHelpCommandArgv,
   normalizeRootHelpTargetArgv,
+  resolveCliArgvInvocation,
+} from "./argv-invocation.js";
+import {
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -56,6 +60,7 @@ import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors
 import { getSubCliEntriesCore } from "./program/subcli-descriptors.js";
 import {
   findSubcommand,
+  isCommanderParseExit,
   isOfflineSetupExplanation,
   normalizeRootNoColorArgvForProgram,
   resolveRootOptionRole,
@@ -74,11 +79,14 @@ import {
   shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
+  requireInteractiveTty,
   TUI_REQUIRES_TTY,
 } from "./run-main-policy.js";
 import {
-  bootstrapCliProxyCaptureAndDispatcher,
+  bootstrapCliProxyBeforeDispatch,
   ensureCliEnvProxyDispatcher,
+  initializeCliProxyCapture,
+  withCliCaptureDeferral,
 } from "./run-main-proxy.js";
 import { tryRunUpdateAdmissionBeforeStartup } from "./run-main-update-admission.js";
 import type {
@@ -105,22 +113,10 @@ import { normalizeWindowsArgv } from "./windows-argv.js";
 
 const UNKNOWN_COMMAND_DISPLAY_LIMIT = 128;
 
-function requireInteractiveTty(message: string): boolean {
-  if (process.stdin.isTTY && process.stdout.isTTY) {
-    return true;
-  }
-  console.error(message);
-  process.exitCode = 1;
-  return false;
-}
-
-async function tryRunGatewayRunFastPath(
+async function runGatewayRunFastPath(
   argv: string[],
   startupTrace: ReturnType<typeof createGatewayDispatchStartupTrace>,
-): Promise<boolean> {
-  if (!isGatewayRunFastPathArgv(argv)) {
-    return false;
-  }
+): Promise<void> {
   const [
     { Command },
     { addGatewayRunCommand, bootstrapGatewayRun },
@@ -178,9 +174,9 @@ async function tryRunGatewayRunFastPath(
     if (!isCommanderParseExit(error)) {
       throw error;
     }
+    reportLauncherUsageError(error.exitCode);
     process.exitCode = error.exitCode;
   }
-  return true;
 }
 
 async function resolveBareRootLaunchTarget(): Promise<BareRootLaunchTarget> {
@@ -216,8 +212,6 @@ async function resolveConfiguredTuiLaunchTarget(
     if (gatewayResolution.kind !== "missing-configured-model") {
       return { kind: "tui", local: false, ...target };
     }
-    // The connected Gateway is authoritative. Never fall back to a model in
-    // this client's local config when that server still needs inference.
     return remote ? { kind: "remote-gateway-inference", target } : { kind: "onboarding" };
   }
   const { listAgentIds, resolveAgentEffectiveModelPrimary } =
@@ -255,15 +249,12 @@ async function resolveReachableGateway(
       continue;
     }
     const gateway = toReachableGateway(target, auth);
-    // A cold-restarting configured Gateway remains the authoritative route.
-    // Keep its safe endpoint so one failed probe cannot reopen local onboarding.
     if (options.hasConfiguredGateway && !configuredGateway) {
       configuredGateway = gateway;
     }
     const { remote, ...connection } = gateway;
     const probe = await probeGatewayConfiguredModel({
       ...connection,
-      // A configured remote origin stays remote through a loopback tunnel.
       ...(remote ? { config, originScopedDeviceAuth: true, configuredRemote: true } : {}),
       ...(config.gateway?.remote?.edgeAuth ? { config } : {}),
       ...(target.preauthHandshakeTimeoutMs
@@ -372,8 +363,6 @@ async function resolveLocalGatewayProbeTargets(
   const hasExplicitPort = Boolean(normalizeOptionalString(process.env.OPENCLAW_GATEWAY_PORT));
   const activePort = hasExplicitPort ? undefined : await readActiveGatewayLockPort();
   const port = activePort ?? configuredPort;
-  // Supplying the selected local port keeps inherited remote URL overrides out
-  // of bare-root routing while reusing canonical local TLS/fingerprint logic.
   const connection = await resolveGatewayClientBootstrap({
     config,
     authPolicy: "probe",
@@ -418,19 +407,6 @@ async function resolveLocalGatewayProbeTargets(
           },
         ];
   return { targets, auth: connection.auth };
-}
-
-function isCommanderParseExit(error: unknown): error is { exitCode: number } {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const candidate = error as { code?: unknown; exitCode?: unknown };
-  return (
-    typeof candidate.exitCode === "number" &&
-    Number.isInteger(candidate.exitCode) &&
-    typeof candidate.code === "string" &&
-    candidate.code.startsWith("commander.")
-  );
 }
 
 function findBuiltInCommandDescriptor(primary: string) {
@@ -613,6 +589,11 @@ export async function runCli(
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
   } = {},
 ) {
+  delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
+  const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  if (installRoot) {
+    holdPackageReleaseLease(installRoot);
+  }
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
@@ -620,7 +601,7 @@ export async function runCli(
     return;
   }
   const builtInMachineOutput = resolveBuiltInMachineOutput(originalInvocation);
-  const invoke = () =>
+  const invoke = (resumeCapture?: () => void) =>
     withConsoleLogsRoutedToStderrForJson(
       originalArgv,
       () => {
@@ -636,6 +617,7 @@ export async function runCli(
                     runtimeRecoveryEnv,
                     builtInMachineOutput,
                     harnessCleanup,
+                    resumeCapture,
                     serviceInstallation,
                     onGatewayResourcesSettled: (outcome) => {
                       gatewayCleanup = outcome;
@@ -646,7 +628,6 @@ export async function runCli(
             const resources = harnessCleanup?.pluginResources;
             return await (resources ? resources.run(invokeCommand) : invokeCommand());
           } catch (error) {
-            // Selection and Commander preactions run before the Gateway action's failure boundary.
             if (isGatewayRunInvocationArgv(originalArgv) && !originalInvocation.hasHelpOrVersion) {
               const { handleGatewayStartupMaintenance } =
                 await import("./gateway-cli/startup-maintenance.js");
@@ -656,9 +637,6 @@ export async function runCli(
             }
             throw error;
           } finally {
-            // Includes preflight failures before runtime dispatch installs its hooks.
-            // Once Gateway custody reports a disposition, it remains that owner
-            // even after failed cleanup; never retry it with an unscoped sweep.
             const resources = harnessCleanup?.pluginResources;
             try {
               if (gatewayCleanup === undefined) {
@@ -672,8 +650,6 @@ export async function runCli(
             }
           }
         };
-        // Nested registrars and late actions share this lightweight owner, even when no
-        // top-level plugin preparation is needed. Gateway retains its boot/process owner.
         const gatewayRun = isGatewayRunInvocationArgv(originalArgv);
         return withCliPluginInvocation(gatewayRun, run);
       },
@@ -683,12 +659,7 @@ export async function runCli(
         retainRoutingUntilProcessExit: options.retainConsoleRoutingUntilProcessExit,
       },
     );
-  const invocation = resolveCliArgvInvocation(rewriteUpdateFlagArgv(originalArgv));
-  return withCliFailureContext(() =>
-    !invocation.hasHelpOrVersion && ["update", "doctor", "proxy"].includes(invocation.primary ?? "")
-      ? withDeferredDebugProxyCapture(invoke)
-      : invoke(),
-  );
+  return withCliFailureContext(() => withCliCaptureDeferral(originalArgv, invoke));
 }
 
 async function withSnapshotReuseForMaintenance<T>(
@@ -708,6 +679,7 @@ async function runCliWithPreparedOutputMode(
     additionalStartupTrace?: ReturnType<typeof createGatewayDispatchStartupTrace>;
     builtInMachineOutput: boolean;
     harnessCleanup?: CliHarnessCleanup;
+    resumeCapture?: () => void;
     onGatewayResourcesSettled: (outcome: "drained" | "retained") => void;
     runtimeRecoveryEnv: NodeJS.ProcessEnv;
     serviceInstallation: GatewayServiceInstallationContext;
@@ -738,6 +710,7 @@ async function runCliWithPreparedOutputMode(
   if (!parsedContainer.ok) {
     await installConsoleCapture();
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error(parsedContainer.error);
   }
   const containerTargetName =
@@ -745,8 +718,6 @@ async function runCliWithPreparedOutputMode(
   const parsedProfile = parseCliProfileArgs(parsedContainer.argv, containerTargetName);
   const hasPreHelpValidationError =
     !parsedProfile.ok || (containerTargetName !== null && parsedProfile.profile !== null);
-  // Console formatting is a process-wide invariant. Install capture before
-  // container dispatch or validation can bypass the pure help/version path.
   if (
     !originalInvocation.hasHelpOrVersion ||
     containerTargetName !== null ||
@@ -756,6 +727,7 @@ async function runCliWithPreparedOutputMode(
   }
   if (!parsedProfile.ok) {
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error(parsedProfile.error);
   }
   if (parsedProfile.profile) {
@@ -763,6 +735,7 @@ async function runCliWithPreparedOutputMode(
   }
   if (containerTargetName && parsedProfile.profile) {
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error("--container cannot be combined with --profile/--dev");
   }
 
@@ -788,12 +761,9 @@ async function runCliWithPreparedOutputMode(
   const isGatewayRunInvocation = isGatewayRunInvocationArgv(normalizedArgv);
   const isDatabaseInvocation = normalizedInvocation.commandPath[0] === "database";
   const offlineSetup = await isOfflineSetupExplanation(normalizedInvocation);
-  // Gateway pre-bootstrap owns state/config dotenv selection. This phase only
-  // needs the workspace file, so avoid importing the loader when it is absent.
   const loadGlobalEnv = !isGatewayRunInvocation;
   startupTrace.mark("argv");
 
-  // Enforce the minimum supported runtime before gateway selection can read or recover config.
   const { assertSupportedRuntime, isCurrentRuntimeSupported } =
     await import("../infra/runtime-guard.js");
   await assertSupportedRuntime(
@@ -812,6 +782,11 @@ async function runCliWithPreparedOutputMode(
     return;
   }
 
+  if (isGatewayRunInvocation && !isHelpOrVersionInvocation && !process.versions.bun) {
+    const { enableGatewayExternalMemoryAccounting } = await import("../../worker-heap-flag.mjs");
+    enableGatewayExternalMemoryAccounting();
+  }
+
   if (
     !isHelpOrVersionInvocation &&
     (isGatewayRunInvocation ||
@@ -820,7 +795,6 @@ async function runCliWithPreparedOutputMode(
         (normalizedInvocation.commandPath[1] === "run" ||
           normalizedInvocation.commandPath[1] === "worker")))
   ) {
-    // Gateway config selection and CLI bootstrap can create SQLite workers before the action.
     const { initializeSqliteRuntime } = await import("../infra/sqlite-runtime-initialize.js");
     await initializeSqliteRuntime();
   }
@@ -879,16 +853,12 @@ async function runCliWithPreparedOutputMode(
     const { ensureOpenClawCliOnPath } = await import("../infra/path-env.js");
     ensureOpenClawCliOnPath();
   }
-  // Cheap import gate only. Session-ref owns the authoritative URL/options parse.
   const mayContainBareSessionUrl = normalizedArgv.slice(2).some((arg) => arg.includes("://"));
   const bareSessionInvocation =
     !isHelpOrVersionInvocation && mayContainBareSessionUrl
       ? (await import("./session-ref.js")).parseBareSessionInvocation(normalizedArgv)
       : null;
 
-  // Activate operator-managed proxy routing for network-capable commands.
-  // Local Gateway/control-plane commands keep direct loopback access while
-  // runtime, provider, plugin, update, and manifest/metadata-owned plugin commands route egress.
   let proxyHandle: ProxyHandle | null = null;
   let proxyStopPromise: Promise<void> | undefined;
   let proxySignalHandlers: Array<[NodeJS.Signals | "exit", () => void]> = [];
@@ -919,10 +889,8 @@ async function runCliWithPreparedOutputMode(
           return configIo.readSourceConfigBestEffort();
         }
         const readOptions: Parameters<typeof configIo.readBestEffortConfig>[0] = {
-          // Routing must not create state before Doctor decides whether migrations are needed.
           observe: false,
           ...(isGatewayRunInvocation ? { isolateEnv: true } : {}),
-          // Built-in proxy routing needs core config. Command admission owns plugin validation.
           ...(builtInCommand || proxyStartupPolicy.validateConfigOnly || isGatewayRunInvocation
             ? { pluginValidation: "core-only" }
             : { skipPluginValidation: true }),
@@ -999,7 +967,6 @@ async function runCliWithPreparedOutputMode(
   let uninstallGatewayRunRuntimeHooks: (() => void) | null = null;
   let unhandledRejectionHandlerInstalled = false;
   if (options.harnessCleanup) {
-    // The outer owner joins admitted tails after this tracked invocation unwinds.
     options.harnessCleanup.releaseManagedProxy = stopStartedProxy;
   }
 
@@ -1038,6 +1005,10 @@ async function runCliWithPreparedOutputMode(
     if (!isHelpOrVersionInvocation && isGatewayRunInvocation) {
       const { installGatewayRunRuntimeHooks } = await import("./gateway-cli/runtime-hooks.js");
       uninstallGatewayRunRuntimeHooks = installGatewayRunRuntimeHooks({
+        startDebugProxyCapture: async () => {
+          options.resumeCapture?.();
+          await initializeCliProxyCapture(startupTrace);
+        },
         onProcessResourcesSettled: options.onGatewayResourcesSettled,
         releaseManagedProxy: stopStartedProxy,
         refreshManagedProxy: replaceStartedProxy,
@@ -1073,8 +1044,6 @@ async function runCliWithPreparedOutputMode(
       }
     }
 
-    // Genuine help fast paths have returned. Any remaining help/version-shaped
-    // invocation can still fail validation and must honor the console style.
     await installConsoleCapture();
 
     if (bareSessionInvocation) {
@@ -1086,11 +1055,6 @@ async function runCliWithPreparedOutputMode(
       return;
     }
 
-    // Reject unowned command roots before help/version routing, so that
-    // `openclaw <typo> --help` surfaces the same Unknown command error as
-    // `openclaw <typo>` instead of silently showing generic top-level help.
-    // Runs after legitimate precomputed help fast paths so known help commands
-    // still dispatch normally. See #81077.
     if (resolveUnownedCliPrimaryCandidate(normalizedArgv)) {
       const config = await readBestEffortCliConfig();
       await assertCliPrimaryOwned({
@@ -1153,9 +1117,8 @@ async function runCliWithPreparedOutputMode(
 
     const bootstrapProxyBeforeFastPath =
       shouldUseCliEnvProxy && shouldBootstrapCliProxyBeforeFastPath();
-    // Gateway execution can return before full CLI bootstrap, so install the
-    // shared process policy before the fast path can start asynchronous work.
-    if (isGatewayRunFastPathArgv(normalizedArgv)) {
+    const gatewayFastPath = isGatewayRunFastPathArgv(normalizedArgv);
+    if (gatewayFastPath) {
       const { installUnhandledRejectionHandler } = await startupTrace.measure(
         "unhandled-rejection-handler-import",
         () => import("../infra/unhandled-rejections.js"),
@@ -1164,21 +1127,19 @@ async function runCliWithPreparedOutputMode(
       unhandledRejectionHandlerInstalled = true;
     }
     if (
-      !bootstrapProxyBeforeFastPath &&
-      (await tryRunGatewayRunFastPath(normalizedArgv, startupTrace))
+      !isHelpOrVersionInvocation &&
+      !isDatabaseInvocation &&
+      (!gatewayFastPath || bootstrapProxyBeforeFastPath)
     ) {
-      return;
+      await bootstrapCliProxyBeforeDispatch(
+        startupTrace,
+        isGatewayRunInvocation,
+        shouldUseCliEnvProxy,
+      );
     }
 
-    if (!isHelpOrVersionInvocation && !isDatabaseInvocation) {
-      await bootstrapCliProxyCaptureAndDispatcher(startupTrace, shouldUseCliEnvProxy);
-    }
-
-    if (
-      bootstrapProxyBeforeFastPath &&
-      (await tryRunGatewayRunFastPath(normalizedArgv, startupTrace))
-    ) {
-      return;
+    if (gatewayFastPath) {
+      return await runGatewayRunFastPath(normalizedArgv, startupTrace);
     }
 
     if (!isHelpOrVersionInvocation) {
@@ -1226,8 +1187,6 @@ async function runCliWithPreparedOutputMode(
       installCliUncaughtExceptionHandler(normalizedArgv);
 
       const invocation = resolveCliArgvInvocation(parseArgv);
-      // Register the primary command (builtin or subcli) so help and command parsing
-      // are correct even with lazy command registration.
       const { primary } = invocation;
       if (primary) {
         await startupTrace.measure("register-primary", async () => {
@@ -1286,7 +1245,6 @@ async function runCliWithPreparedOutputMode(
         const resources = options.harnessCleanup?.pluginResources;
         await resources?.waitForRegistrations();
         pluginCliSession?.close();
-        // The invocation's cache scope survives closed preparation through action completion.
         const parse = () =>
           startupTrace.measure("parse", () => program.parseAsync(parseArgv), {
             timeline: false,
@@ -1298,6 +1256,7 @@ async function runCliWithPreparedOutputMode(
         if (!isCommanderParseExit(error)) {
           throw error;
         }
+        reportLauncherUsageError(error.exitCode);
         if (isJsonOutputModeActive(parseArgv) && error.exitCode !== 0) {
           throw error;
         }
@@ -1305,9 +1264,6 @@ async function runCliWithPreparedOutputMode(
         completedHelpOrVersion = isHelpOrVersionInvocation && error.exitCode === 0;
       }
       if (completedHelpOrVersion) {
-        // Lazy command-group registrars can import native/runtime resources solely to
-        // render complete help. Request an exit now; the top-level finally flushes it
-        // after shared async teardown completes.
         requestExitAfterOneShotOutput();
       }
     } finally {
@@ -1317,9 +1273,7 @@ async function runCliWithPreparedOutputMode(
     pluginCliSession?.close();
     uninstallGatewayRunRuntimeHooks?.();
     if (!options.harnessCleanup) {
-      // Gateway hooks and borrowed calls retain their existing proxy lifetime.
       await runCliDisposer("managed-proxy", stopStartedProxy);
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

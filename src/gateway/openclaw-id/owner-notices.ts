@@ -1,23 +1,37 @@
-// Owner notices (spec sections 6 and 8): when the authority reports
-// `notify_owners`, the Gateway mails a hint to every owner device through
-// Discovery: a pending invite redemption, a resolved one, or a recovery kit used
-// to enroll a device. A notice carries only the
-// event and a reference (invite id or key fingerprint) and is never authority:
-// owner devices confirm at the Gateway directly before acting.
 import type { AuthorityEvent } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import type { OpenClawIdAuthority } from "./authority.js";
 import type { DiscoveryClient } from "./discovery-client.js";
+import type { createServiceGatewayKey } from "./service-gateway-key.js";
 
 type NoticeEvent = Extract<AuthorityEvent, { type: "notify_owners" }>;
 
 type NoticeLogger = { info: (message: string) => void; warn: (message: string) => void };
 
-/**
- * Sends one notice per `notify_owners` event. Best effort: without a Discovery
- * registration (or when Discovery fails) the Gateway logs and carries on.
- */
+export async function discoveryNoticeTarget(params: {
+  config: GatewayOpenClawIdConfig | undefined;
+  getAuthority: () => Promise<OpenClawIdAuthority>;
+  gatewayKey: Pick<ReturnType<typeof createServiceGatewayKey>, "tryLoad">;
+  signal: AbortSignal;
+}) {
+  const { config, signal } = params;
+  const record = (await params.getAuthority()).current();
+  if (!config?.discoveryUrl || !record?.discovery.owner_account_id) {
+    return undefined;
+  }
+  const { createDiscoveryClient } = await import("./discovery-client.js");
+  const key = await params.gatewayKey.tryLoad();
+  if (signal.aborted || !key.ok) {
+    return undefined;
+  }
+  return {
+    clawId: record.claw_id,
+    client: createDiscoveryClient({ baseUrl: config.discoveryUrl, signer: key.signer, signal }),
+  };
+}
+
 export async function sendOwnerNotices(params: {
   events: readonly AuthorityEvent[];
-  /** The registered claw and a K_gw-signing client, or undefined before registration. */
   target: () => Promise<
     { clawId: string; client: Pick<DiscoveryClient, "sendOwnerNotice"> } | undefined
   >;

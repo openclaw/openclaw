@@ -37,7 +37,6 @@ type SpeakerSession = {
   session: DiscordRealtimeSpeakerSession;
 };
 
-/** The room shares its agent and player; each provider connection has one immutable speaker. */
 export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   private readonly player: DiscordRealtimePlayer;
   private readonly speakers = new Map<string, SpeakerSession>();
@@ -112,7 +111,6 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     }
     clearInterval(this.idleTimer);
     this.idleTimer = undefined;
-    // Retire the physical player first: lane teardown must not start the next queued response.
     this.player.close();
     if (this.warmSession) {
       void this.closeSpeaker(this.warmSession, speakerDisposition);
@@ -156,8 +154,6 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       ? recordingInput.initialReceipt.capture
       : this.params.entry.transcripts;
     if (speaker && speaker.transcripts !== transcripts) {
-      // Subscription replacement fences transcript delivery, but must not cut a valid spoken
-      // answer short. The old connection drains with its original source and receives no new input.
       this.speakers.delete(userId);
       speaker.session.drain();
       speaker = undefined;
@@ -184,8 +180,6 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       this.speakers.set(userId, speaker);
       this.sessions.add(speaker);
       if (!warm) {
-        // Provider queues own pre-ready audio; create the bridge synchronously before capture
-        // sends its first chunk, while connection errors remain local to this speaker.
         void session.connect().catch((error: unknown) => this.handleSpeakerFailure(session, error));
       }
     }
@@ -249,7 +243,15 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       return;
     }
     if (this.warmSession === session) {
-      this.params.onTerminalError(toStringifiedError(error));
+      if (!this.idleTimer) {
+        this.params.onTerminalError(toStringifiedError(error));
+        return;
+      }
+      logger.warn(
+        `discord voice: realtime standby connection failed: ${formatErrorMessage(error)}`,
+      );
+      this.warmSession = undefined;
+      void this.closeSpeaker(session);
       return;
     }
     for (const speaker of this.sessions) {
@@ -266,7 +268,12 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   }
 
   private notify(text: string): void {
-    const session = this.warmSession ?? this.sessions.values().next().value?.session;
+    let session = this.warmSession ?? this.sessions.values().next().value?.session;
+    if (!session && this.preparedProvider) {
+      const warm = this.createSession(this.preparedProvider);
+      this.warmSession = session = warm;
+      void warm.connect().catch((error: unknown) => this.handleSpeakerFailure(warm, error));
+    }
     session?.notify(text);
   }
 
@@ -407,8 +414,6 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       assertOriginals();
       this.changingVoice = true;
       retired = true;
-      // Provider close drains final speech, not accepted agent work. The source harness retains
-      // that completed history so replacements can include tails delivered during cleanup.
       const pendingDrains: Promise<void>[] = [];
       this.player.transition(() => {
         for (const original of originals) {
@@ -430,8 +435,6 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       if (retired && !this.callAbort.signal.aborted) {
         await discardCandidates();
         try {
-          // The former sockets are closed. Recovery recreates their previous voice and final
-          // history under the room lifecycle, even if the requesting tool timed out or was cancelled.
           const recoveryProvider = await this.prepareProvider(previousVoice);
           await prepare(previousVoice, recoveryProvider, this.callAbort.signal, assertOriginals);
           assertOriginals();
@@ -523,7 +526,6 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   }
 
   private retireSpeaker(speaker: SpeakerSession, reason: string): void {
-    // A draining generation can finish after this user's replacement has started.
     if (this.speakers.get(speaker.userId) === speaker) {
       this.speakers.delete(speaker.userId);
     }

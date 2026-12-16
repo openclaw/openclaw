@@ -1,4 +1,3 @@
-// Verifies that auth labels name the credential inference selects for configured providers.
 import { describe, expect, it } from "vitest";
 import {
   createApiKeyCredential,

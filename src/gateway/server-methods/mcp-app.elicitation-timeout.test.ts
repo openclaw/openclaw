@@ -6,6 +6,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSessionMcpRuntime } from "../../agents/agent-bundle-mcp-runtime.js";
 import type { McpAppViewLease } from "../../agents/mcp-ui-resource.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { mcpAppHandlers } from "./mcp-app.js";
 import { appView } from "./mcp-app.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -130,9 +131,12 @@ afterEach(async () => {
 
 function invoke() {
   const respond = vi.fn();
-  const pending = mcpAppHandlers["mcp.app.callTool"]!({
+  const method = "mcp.app.callTool";
+  const params = { sessionKey: "agent:main:main", viewId: view.viewId, toolName: "pick" };
+  const pending = mcpAppHandlers[method]!({
+    req: gatewayRequest("test", method, params),
     respond,
-    params: { sessionKey: "agent:main:main", viewId: view.viewId, toolName: "pick" },
+    params,
     client: { connect: { scopes: ["operator.write"] } },
     context: { getRuntimeConfig: () => cfg },
   } as unknown as GatewayRequestHandlerOptions);

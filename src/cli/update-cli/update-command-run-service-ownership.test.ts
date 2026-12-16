@@ -130,7 +130,6 @@ it.each([
           JSON.stringify({ update: { channel }, database: { engine: "sqlite" } }),
         );
       }
-      // An earlier run gives the service profile its state database, so it is not fresh.
       const { runId: previousRunId } = createUpdateRun({ trigger: "cli" }, { env: serviceEnv });
       updateRunLedger.finishUpdateRun(previousRunId, { status: "succeeded" }, { env: serviceEnv });
       await closeStateDatabaseForTest();
@@ -154,8 +153,6 @@ it.each([
         `[Service]\nExecStart=${serviceNode} ${root}/dist/entry.js gateway\n`,
       );
     }
-    // POSIX cold recovery reads create and remove their schema-custody directory.
-    // Only its parent's mtime is incidental; keep every identity and file byte.
     const snapshot = () =>
       snapshotUpdateFixtureTree(home).map((entry) =>
         pending && process.platform !== "win32" && entry[0] === path.relative(home, serviceState)
@@ -213,7 +210,6 @@ it.each([
     if (scenario === "native-rejection") {
       bus.mockRejectedValue(nativeFailure);
     }
-    // Keep the real command reader with independently verified native runtime facts.
     const service = createMockGatewayService({
       isLoaded: async () => true,
       readRuntime: async () => ({ status: "running", systemd: { managerUid: 2001 } }),
@@ -229,7 +225,6 @@ it.each([
       expect(getUpdateRun(run.runId, { env: run.env })?.status).toBe("running");
     };
     if (runsCommand) {
-      // Distinct slots expose caller-state leakage before any release is prepared.
       for (const [state, selectedRoot] of [
         [callerState, foreignRoot],
         [serviceState, root],
@@ -280,7 +275,9 @@ it.each([
         expect(snapshotUpdateFixtureTree(callerState)).toEqual(callerBefore);
         expect(
           JSON.parse(fs.readFileSync(serviceOverrides.OPENCLAW_CONFIG_PATH, "utf8")),
-        ).toMatchObject({ update: { channel: "beta" } });
+        ).toMatchObject({
+          update: { channel: scenario === "owned-command-channel" ? "stable" : "beta" },
+        });
         expect(fs.readdirSync(path.join(serviceState, "git-install", "releases"))).toEqual([]);
       } finally {
         process.exitCode = exitCode;
@@ -391,9 +388,7 @@ it.each([
 ] as const)(
   "preserves service admission authority ($platform, $outcome)",
   async ({ platform, outcome }) => {
-    // Keep the host runtime intact so its SQLite transport matches its workers.
     const serviceNode = getNodeRuntimeFixture().execPath;
-    // Platform simulation cannot host native reconciliation workers.
     vi.spyOn(updateRunLedger, "reconcileAbandonedUpdateRunsAsync").mockResolvedValue([]);
     const { home, callerState, serviceState, serviceOverrides } = admissionHome(
       "update-service-admission-",

@@ -1,4 +1,3 @@
-// Browser tests cover fault-tolerant batch cookie injection.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let addCookies: ReturnType<typeof vi.fn>;
@@ -31,7 +30,11 @@ beforeEach(() => {
 describe("cookiesSetManyViaPlaywright", () => {
   it("continues later batches after rejecting one cookie", async () => {
     const cookies = Array.from({ length: 750 }, (_, i) => cookie(i === 1 ? "bad" : `c${i}`));
-    const result = await cookiesSetManyViaPlaywright({ cdpUrl: "http://x", cookies });
+    const result = await cookiesSetManyViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl: "http://x",
+      cookies,
+    });
     expect(result).toEqual({ added: 749 });
     expect(addCookies).toHaveBeenCalledTimes(1 + 500 + 1);
   });

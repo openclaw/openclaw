@@ -42,7 +42,6 @@ export function holdNextReply(
   const ready = createDeferredCore<Extract<SqliteWorkerReply, { ok: true }>>();
   let deliver: ((error?: Error) => void) | undefined;
   let target: { worker: Worker; id: number } | undefined;
-  // Restored spies retain native call-through; Reflect.apply supplies each live Worker.
   const postMessage = vi.spyOn(Worker.prototype, "postMessage");
   postMessage.mockRestore();
   const posts = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (

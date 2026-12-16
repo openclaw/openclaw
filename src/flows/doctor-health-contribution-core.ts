@@ -36,7 +36,6 @@ function createDoctorHealthCheckContext<T extends object>(ctx: DoctorHealthFlowC
   };
 }
 
-/** The bundled and plugin checks `runStructuredHealthRepairs` runs in repair mode. */
 async function resolveStructuredHealthRepairChecks(
   ctx: DoctorHealthFlowContext,
   resolveCoreChecks: () => Promise<readonly DoctorHealthCheck[]>,
@@ -61,11 +60,6 @@ async function resolveStructuredHealthRepairChecks(
   return { availabilityFindings, checks, context };
 }
 
-/**
- * Read-only: whether `runStructuredHealthRepairs` would repair, i.e. a plugin check with a
- * repair reports a finding. It runs those checks' detects, which `doctor --lint` also runs
- * read-only, so each such detect runs twice under `--fix`.
- */
 async function checkStructuredHealthRepairsPending(
   ctx: DoctorHealthFlowContext,
   resolveCoreChecks: () => Promise<readonly DoctorHealthCheck[]>,
@@ -80,7 +74,6 @@ async function checkStructuredHealthRepairsPending(
 export async function checkStructuredHealthRepairsContributionPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
-  // The contribution list owns the core check inventory the plugin checks must not claim.
   const { resolveDoctorContributionHealthChecks } =
     await import("./doctor-health-contributions.js");
   return checkStructuredHealthRepairsPending(ctx, resolveDoctorContributionHealthChecks);
@@ -119,7 +112,6 @@ function createCoreContributionContext(ctx: DoctorHealthFlowContext) {
   });
 }
 
-/** Read-only: whether `runCoreContributionHealth` would repair any of these checks. */
 export async function checkCoreContributionRepairsPending(
   ctx: DoctorHealthFlowContext,
   checkIds: readonly string[],
@@ -156,8 +148,17 @@ export async function runCoreHealthFindingNote(
   checkId: string,
   options?: HealthFindingNoteOptions,
 ): Promise<void> {
+  const report = await prepareCoreHealthFindingNote(ctx, checkId, options);
+  await report();
+}
+
+export async function prepareCoreHealthFindingNote(
+  ctx: DoctorHealthFlowContext,
+  checkId: string,
+  options?: HealthFindingNoteOptions,
+) {
   const { CORE_HEALTH_CHECKS } = await import("./doctor-core-checks.js");
-  await renderHealthFindingNote(
+  return prepareHealthFindingNote(
     ctx,
     CORE_HEALTH_CHECKS.find((candidate) => candidate.id === checkId),
     options,
@@ -165,11 +166,9 @@ export async function runCoreHealthFindingNote(
 }
 
 type HealthFindingNoteOptions = {
-  /** Print info findings as a doctor note under this title; the summary only shows fix-now items. */
   infoNoteTitle?: string;
 };
 
-/** Plain `openclaw doctor` note for one bundled plugin check (structured runs cover --lint/--fix). */
 export async function runBundledHealthFindingNote(
   ctx: DoctorHealthFlowContext,
   checkId: string,
@@ -181,24 +180,31 @@ export async function runBundledHealthFindingNote(
     cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
     env: ctx.env,
   });
-  await renderHealthFindingNote(ctx, getHealthCheck(checkId));
+  const report = await prepareHealthFindingNote(ctx, getHealthCheck(checkId));
+  await report();
+}
+
+async function prepareHealthFindingNote(
+  ctx: DoctorHealthFlowContext,
+  check: Pick<DoctorHealthCheck, "detect"> | undefined,
+  options?: HealthFindingNoteOptions,
+) {
+  const findings =
+    (await check?.detect(
+      createDoctorHealthCheckContext(ctx, {
+        mode: "doctor" as const,
+        cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
+        allowExecSecretRefs: ctx.options.allowExec === true,
+      }),
+    )) ?? [];
+  return () => renderHealthFindingNote(ctx, findings, options);
 }
 
 async function renderHealthFindingNote(
   ctx: DoctorHealthFlowContext,
-  check: Pick<DoctorHealthCheck, "detect"> | undefined,
+  findings: readonly HealthFinding[],
   options?: HealthFindingNoteOptions,
-): Promise<void> {
-  if (!check) {
-    return;
-  }
-  const findings = await check.detect(
-    createDoctorHealthCheckContext(ctx, {
-      mode: "doctor" as const,
-      cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
-      allowExecSecretRefs: ctx.options.allowExec === true,
-    }),
-  );
+) {
   if (findings.length === 0) {
     return;
   }

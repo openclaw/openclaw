@@ -238,6 +238,7 @@ describe("agent exec command composition", () => {
             codeModeOverride: false,
             operatorDirectRoot: true,
           });
+          expect(invocation.timeout).toBeUndefined();
           expect(getRuntimeConfigSnapshot()).toMatchObject({
             agents: {
               defaults: {

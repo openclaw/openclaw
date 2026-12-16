@@ -3,7 +3,6 @@ import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { maxAsk, minSecurity } from "../../infra/exec-approvals-policy.js";
 
-/** Compare effective execution policy, including an inherited/default permission mode. */
 export async function isParticipationPermissionTightening(params: {
   cfg: OpenClawConfig;
   agentId: string;

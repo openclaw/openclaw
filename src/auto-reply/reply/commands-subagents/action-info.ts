@@ -72,12 +72,15 @@ export async function handleSubagentsInfoAction(
               (run.execution.endedAt ?? Date.now()) - run.execution.startedAt,
             ) ?? "n/a")
           : "n/a";
-      const outcomeError = sanitizeRunStatusText(run.execution.outcome?.error, {
-        errorContext: true,
-      });
-      const outcome = run.execution.outcome
-        ? `${subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome)}${outcomeError ? ` (${outcomeError})` : ""}`
-        : "n/a";
+      const ended = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
+      const outcomeError =
+        ended === "killed"
+          ? ""
+          : sanitizeRunStatusText(run.execution.outcome?.error, { errorContext: true });
+      const outcome =
+        run.execution.outcome || run.endedReason
+          ? `${ended}${outcomeError ? ` (${outcomeError})` : ""}`
+          : "n/a";
       const taskText = sanitizeRunStatusText(run.task) || "n/a";
       const progressText = sanitizeRunStatusText(run.completion?.resultText);
       const taskSummaryText = sanitizeRunStatusText(
@@ -89,7 +92,6 @@ export async function handleSubagentsInfoAction(
         run,
         readContext.list.pendingDescendants.get(run.childSessionKey) ?? 0,
       );
-      // Old runs can still be selected by ID after they leave the activity snapshot.
       const observation = readContext.list.execution.get(run.runId);
       const activity =
         hasSubagentRunEnded(run) || run.execution.status === "terminal"

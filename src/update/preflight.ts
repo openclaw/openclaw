@@ -11,38 +11,78 @@ import {
 } from "../cli/update-cli/schema-preflight.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
+import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
 import { resolveServiceAccountName } from "../daemon/systemd-service-account-command.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
-import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
+import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
-import {
-  parsePackageOpenClawSchemaVersions,
-  type OpenClawSchemaVersions,
-} from "../state/openclaw-schema-versions.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
-    try {
-      await fs.access(current);
+    // The filesystem root is returned unchecked; a missing root fails at the caller's realpath.
+    if (
+      path.dirname(current) === current ||
+      (await fs.access(current).then(() => true, ignoreMissingPath))
+    ) {
       return current;
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT") || path.dirname(current) === current) {
-        throw error;
-      }
     }
   }
 }
 
+export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const command = [npm, "--version"];
+  let detail: string;
+  try {
+    const result = await runCommandWithTimeout(command, {
+      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
+      timeoutMs,
+      killProcessTree: true,
+    });
+    if (result.code === 0) {
+      return null;
+    }
+    detail = `exit ${result.code ?? result.termination}`;
+  } catch (error) {
+    detail = formatErrorMessage(error);
+  }
+  return {
+    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
+    detail: `${command.join(" ")}: ${detail}`,
+  };
+}
+
+const SERVICE_PIN_REASON = "service-pins-release";
+
+export async function checkGatewayReleasePin(prefix: string, env: NodeJS.ProcessEnv) {
+  const location =
+    process.platform === "linux"
+      ? await readSystemdServiceCommandLocation(env).catch(ignoreNonCleanupCommandError)
+      : undefined;
+  if (location?.kind !== "command") {
+    return undefined;
+  }
+  const { command } = location;
+  const pinned = await findPinnedGatewayReleaseEntry(command, path.join(prefix, "releases"));
+  return pinned
+    ? {
+        reason: SERVICE_PIN_REASON,
+        message: `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+      }
+    : undefined;
+}
+
 export async function preflight(params: {
-  kind: UpdateTarget["kind"];
   target: UpdateTarget;
+  runningRoot: string;
+  checkoutToCheck?: string;
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
@@ -58,11 +98,7 @@ export async function preflight(params: {
   try {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
-    const installPath =
-      params.target.kind === "git"
-        ? params.target.checkout
-        : ((await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? params.prefix);
-    const realInstallPath = await fs.realpath(await existingAncestor(installPath));
+    const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
     if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
@@ -72,12 +108,18 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
+    reason = SERVICE_PIN_REASON;
+    const pin = await checkGatewayReleasePin(params.prefix, env);
+    if (pin) {
+      return { ok: false, ...pin };
+    }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
-    reason = "missing-tool";
-    // Git releases provision the target's pinned pnpm during preparation.
-    const tools = params.kind === "git" ? ["git"] : ["npm"];
-    for (const tool of tools) {
+    const node = params.node ?? process.execPath;
+    const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
+    if (params.target.kind === "git" || bun) {
+      reason = "missing-tool";
+      const tool = params.target.kind === "git" ? "git" : "npm";
       const result = await runCommandWithTimeout(
         tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
         { env, timeoutMs: 10_000, killProcessTree: true },
@@ -90,31 +132,34 @@ export async function preflight(params: {
       }
     }
     if (params.target.kind === "git") {
-      // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(params.target.checkout), {
+      const checkout = params.checkoutToCheck ?? params.runningRoot;
+      const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
         env,
         timeoutMs: 30_000,
         killProcessTree: true,
       });
-      if (status.code !== 0 || status.stdout.trim()) {
+      let changes = status.stdout.trim().split("\n").filter(Boolean);
+      if (changes.includes("?? .openclaw-launcher")) {
+        const marker = await fs
+          .readFile(path.join(checkout, ".openclaw-launcher"), "utf8")
+          .catch(ignoreMissingPath);
+        if (marker === `${path.join(params.prefix, "openclaw-launcher.mjs")}\n`) {
+          changes = changes.filter((line) => line !== "?? .openclaw-launcher");
+        }
+      }
+      if (status.code !== 0 || changes.length > 0) {
         return refuse(
           reason,
           "This checkout has local changes. Commit your changes and retry, or run `openclaw triage` for help.",
         );
       }
     }
-    let engine: string | undefined;
-    let schemaVersions: OpenClawSchemaVersions | undefined =
-      params.target.kind === "package" ? params.target.schemaVersions : undefined;
-    if (params.target.kind === "package" && params.target.engines) {
-      engine = params.target.engines.node;
-    } else {
+    let engine = params.target.engines?.node;
+    if (params.target.kind === "package" && !params.target.engines) {
       reason = "target-metadata-unavailable";
       const metadata = await runCommandWithTimeout(
-        params.target.kind === "git"
-          ? ["git", "-C", params.target.checkout, "show", `${params.target.sha}:package.json`]
-          : resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
+        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
         { env, timeoutMs: 30_000, killProcessTree: true },
       );
       if (metadata.code !== 0) {
@@ -123,16 +168,10 @@ export async function preflight(params: {
           metadata.stderr.slice(-8192) || "Could not read the target's Node requirements.",
         );
       }
-      const parsed: { engines?: { node?: string }; node?: string } = JSON.parse(
-        metadata.stdout || "{}",
-      );
-      engine = params.target.kind === "git" ? parsed.engines?.node : parsed.node;
-      if (params.target.kind === "git") {
-        schemaVersions = parsePackageOpenClawSchemaVersions(parsed);
-      }
+      const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
+      engine = parsed.node;
     }
-    const node = params.node ?? process.execPath;
-    if (isBunRuntime(node) || (node === process.execPath && process.versions.bun)) {
+    if (bun) {
       reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
       if (runtime.status === "probe-failed") {
@@ -160,10 +199,12 @@ export async function preflight(params: {
         );
       }
     }
-    if (schemaVersions) {
+    if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
       const context = await captureTargetDatabaseSchemaContext(env);
-      const schemas = await checkTargetDatabaseSchemasForContexts(schemaVersions, [context]);
+      const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
+        context,
+      ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
       }
@@ -180,9 +221,7 @@ export async function preflight(params: {
   } catch (error) {
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
-      (hasErrnoCode(error, "EACCES") ||
-        hasErrnoCode(error, "EPERM") ||
-        hasErrnoCode(error, "EROFS"))
+      ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))
     ) {
       try {
         const ancestor = await fs.realpath(await existingAncestor(params.prefix));
@@ -211,9 +250,7 @@ export async function preflight(params: {
           }
         }
         return refuse("prefix-not-writable", message);
-      } catch {
-        // Preserve the original permission failure if ownership cannot be inspected.
-      }
+      } catch {}
     }
     return refuse(reason, formatErrorMessage(error));
   }

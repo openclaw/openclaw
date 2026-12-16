@@ -325,8 +325,7 @@ an empty replacement when it cannot select a held store. Doctor prints the exact
 restore and delete commands using the regular agent's ID, such as `main`.
 The reserved system agents `openclaw` and `crestodian` cannot be added or deleted;
 a deletion record for either is invalid and is quarantined. Doctor preserves
-their stores and any held internal SQLite coordination artifacts without
-recommending an impossible `agents add` command. Do not assign a preserved
+their stores without recommending an impossible `agents add` command. Do not assign a preserved
 system-agent database to a different agent ID.
 
 These holds are visible warnings, not update refusals: leaving the stores in
@@ -336,8 +335,12 @@ inventory or ownership problem, then rerun `openclaw doctor --fix`.
 
 Invalid configuration also leaves the journal unavailable: Doctor cannot record
 a complete recovery inventory until it can validate configured ownership paths.
-Repair the configuration, then rerun `openclaw doctor --fix` to discover and hold
-external stores before reconstruction.
+When `openclaw doctor --fix` itself migrates the configuration, such as a legacy
+`agents.list` roster, it reconstructs the journal from the saved configuration
+in the same pass. A configuration that uses `$include` is saved later in that
+pass, so it still needs a second `openclaw doctor --fix`. Otherwise repair the
+configuration, then rerun `openclaw doctor --fix` to discover and hold external
+stores before reconstruction.
 
 The intact historical shared schema written by `2026.7.35` predates the deletion
 journal. Doctor recognizes that schema and initializes the journal during the

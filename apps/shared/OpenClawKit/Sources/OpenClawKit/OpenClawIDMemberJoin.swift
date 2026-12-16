@@ -1,18 +1,12 @@
 import CryptoKit
 import Foundation
 
-/// An owner's member invite link, `https://<claw>/join#i=<invite_id>.<secret>&r=<fp(R) hex>`
-/// (invites.ts). The secret is transient: it is never Codable, logged or shown, and it is erased
-/// once the redemption proof is computed.
 public struct OpenClawIDInviteLink: Sendable {
     public let hostname: String
     public let inviteID: String
-    /// fp(R) of the claw's owner root: the pin the joined device is verified against.
     public let rootFingerprint: String
     private var secret: Data
 
-    /// Parses an invite link as the Control UI builds it. Fragment fields other than `i` and `r`
-    /// are ignored, as the reference parser does; a repeated `i` or `r` is refused.
     public init(_ text: String) throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf16.count <= 2048, let url = URLComponents(string: text), url.scheme == "https",
@@ -46,7 +40,6 @@ public struct OpenClawIDInviteLink: Sendable {
         self.rootFingerprint = "fp:" + fields["r"]!
     }
 
-    /// The invite proof key, HKDF(secret, "openclaw/invite/v1", "proof-key"). Erases the secret.
     mutating func consumeProofKey() -> SymmetricKey {
         defer {
             self.secret.resetBytes(in: 0..<self.secret.count)
@@ -60,7 +53,6 @@ public struct OpenClawIDInviteLink: Sendable {
     }
 }
 
-/// A member device admitted with its invite's role.
 public struct OpenClawIDMemberJoined: Sendable, Equatable {
     public let hostname: String
     public let clawID: String
@@ -68,17 +60,11 @@ public struct OpenClawIDMemberJoined: Sendable, Equatable {
     public let role: String
 }
 
-/// Invite redemption for an app (owner-key spec section 6.3), the native counterpart of the
-/// loader's join.ts: D self-signs an InviteRedemption for this account and W, Discovery carries it
-/// to the claw's Gateway, and an owner approves it. Nothing here admits anything: the device joins
-/// only once the claw's K_gw-signed snapshot lists W as a member, verified against fp(R) from the
-/// link. Members get no node.
 public struct OpenClawIDMemberJoinClient: Sendable {
     private let discovery: OpenClawIDDiscoveryAccount
     private let trustStore: any OpenClawIDNodeTrustStore
     private let now: @Sendable () -> Int64
 
-    /// `trustStore` keeps the pin and W's restart inputs, as for an owner device.
     public init(
         discoveryOrigin: URL,
         trustStore: any OpenClawIDNodeTrustStore,
@@ -90,9 +76,6 @@ public struct OpenClawIDMemberJoinClient: Sendable {
         self.now = now
     }
 
-    /// The claw id behind the link's hostname: from the account's claws when it already belongs to
-    /// the claw, else from a Discovery join ticket, which an invitee may request. Unverified: the
-    /// redemption proof covers it, and admission is verified against fp(R).
     public func clawID(hostname: String, session: OpenClawIDDiscoverySession) async throws -> String {
         if let claw = try await self.discovery.listClaws(session).first(where: { $0.hostname == hostname }) {
             return claw.id
@@ -104,8 +87,6 @@ public struct OpenClawIDMemberJoinClient: Sendable {
         }
     }
 
-    /// Binds D and W to the account, which Discovery requires before this device can send mail.
-    /// `label` names this device to the owner and in the member's devices.
     public func bind(
         session: OpenClawIDDiscoverySession,
         device: OpenClawIDNodeIdentity,
@@ -115,8 +96,6 @@ public struct OpenClawIDMemberJoinClient: Sendable {
         try await self.discovery.bindDevice(session, device: device, peer: peer, label: label)
     }
 
-    /// Mails the InviteRedemption from bound D to the claw's Gateway, where it waits for an owner.
-    /// Consumes the link's secret.
     public func redeem(
         _ link: inout OpenClawIDInviteLink,
         clawID: String,
@@ -140,8 +119,6 @@ public struct OpenClawIDMemberJoinClient: Sendable {
             ]))
     }
 
-    /// One check of a pending join: the member entry for W in the claw's verified snapshot, with
-    /// its role, or nil while no owner has approved it. Persists the pin once W is listed.
     public func admitted(
         hostname: String,
         clawID: String,
@@ -149,9 +126,15 @@ public struct OpenClawIDMemberJoinClient: Sendable {
         session: OpenClawIDDiscoverySession,
         peer: OpenClawIDNodeIdentity) async throws -> OpenClawIDMemberJoined?
     {
-        // Discovery serves the claw's descriptor only once the account belongs to it.
         guard try await self.discovery.listClaws(session).contains(where: { $0.id == clawID }) else { return nil }
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: clawID)
+        try await self.trustStore.prepareEnrollment(.init(
+            hostname: hostname,
+            clawID: clawID,
+            rootFingerprint: rootFingerprint,
+            discoveryOrigin: self.discovery.origin,
+            response: response,
+            now: self.now()))
         let assessment = try await OpenClawIDNodeTrust.assessDevice(
             response: response,
             hostname: hostname,
@@ -173,9 +156,6 @@ public struct OpenClawIDMemberJoinClient: Sendable {
         }
     }
 
-    /// InviteRedemption signed by D, with proof = hex HMAC-SHA-256(proof key,
-    /// "openclaw/invite-proof/v1\0" || JCS({claw_id, invite_id, account_id, device_pub, peer_key})).
-    /// The label is signed but not part of the proof.
     static func redemption(
         link: inout OpenClawIDInviteLink,
         clawID: String,
@@ -202,7 +182,6 @@ public struct OpenClawIDMemberJoinClient: Sendable {
         return try OpenClawIDStatement.sign("InviteRedemption", body: .object(body), signer: device)
     }
 
-    /// The role of the member listing `peerKey` in an already verified snapshot response.
     static func role(of peerKey: String, in response: Data) throws -> String {
         let snapshot = try OpenClawIDCanonicalJSON.parse(response).fields(["descriptor", "snapshot"])["snapshot"]!
         guard case let .object(envelope) = snapshot, case let .object(body)? = envelope["body"],

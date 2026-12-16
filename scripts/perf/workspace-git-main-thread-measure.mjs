@@ -1,10 +1,3 @@
-// Synthetic, read-only owner workload. Run through node --import ./scripts/tsx.mjs.
-// --source selects a pinned source checkout; use the same fixture for A/A and A/B.
-// --mode counts|timing|allocation keeps counters and allocation sampling out of timing.
-// Pass --workspace <nested Git workspace> --checkout <linked worktree> --plain <non-Git path>.
-// Each sample represents 600 display reads and 30 bootstrap preparations per minute.
-// This counts JavaScript sync fs API calls, not kernel syscalls. Git workers retain the
-// metadata work; thread CPU/allocations cover the main thread, process CPU includes workers.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";

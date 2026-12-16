@@ -16,22 +16,20 @@ and 2 are implemented; the job-mode migration remains.
 
 ## Problem
 
-Users reply to messages they can see. Before #168996, many messages that a chat
-showed were not in that chat's model history, and some entries in model history
-were never shown:
+Users reply to messages they can see. When cron and outbound delivery wrote
+history separately, a chat could show messages that its model never saw:
 
 - Cron results that went to another chat reached the recipient only as a
   transcript-only mirror or a `System:` awareness note. Cron results that went to
   the creating chat used a separate canonical writer.
-- Messages that a job sends with the `message` tool are stored in the receiving
-  chat as transcript-only mirrors. Provider replay skips them
-  ([#168683](https://github.com/openclaw/openclaw/issues/168683)).
-- Failure alerts are sent but not written to any transcript
-  ([#168684](https://github.com/openclaw/openclaw/issues/168684)).
-- A job with `sessionTarget: "session:<key>"` that delivers to a different chat
-  adds its whole run to the `<key>` conversation, which showed nothing.
+- The receiving chat stored messages a job sent with the `message` tool only as
+  transcript mirrors. Provider replay skipped them.
+- Jobs sent failure alerts without writing them to a transcript.
 
-Each path had its own rules, so each edge case needed its own fix.
+Each path had its own rules, so each edge case needed its own fix. The remaining
+job-mode problem is the reverse: a job with `sessionTarget: "session:<key>"` that
+delivers to another chat still adds its whole run to the `<key>` conversation,
+which showed nothing.
 
 ## Decision
 
@@ -49,6 +47,25 @@ Allowed exceptions, each recorded as a `warn` run diagnostic:
   message is sent; there is no honest text to write.
 - A recovered receipt cannot prove the final delivered content.
 - Route discovery lost its live lookup authority after delivery was accepted.
+
+Some channel code sends directly through its platform client, outside core
+delivery, so the writer never sees the send. Accepted classes:
+
+- **A reply of the turn running in that chat.** The turn owns its own history:
+  native command replies (Discord interaction replies, Telegram native command
+  replies) and approval outcomes sent back to the requesting chat.
+- **Access control before a conversation exists.** Pairing codes, "not
+  allowed" and "not authorized" replies, and provider login device codes. These
+  carry codes that must never enter a transcript.
+- **Last-resort failure notices.** Telegram's "Something went wrong" after
+  dispatch itself threw, and the unavailable ACP binding notice. They bypass
+  core delivery so they still arrive when delivery is the failing part.
+
+Approval prompts are not an exception. Telegram and Signal send them through
+core delivery, so a prompt for another conversation's approval enters the
+approver chat's history once. Approval prompts on Discord, Slack, Matrix,
+WhatsApp, iMessage, Microsoft Teams and Google Chat, and Matrix's shared DM
+notice, still send directly and are not yet recorded.
 
 ### Rule 2: a job runs in a chat, or in the background
 
@@ -71,8 +88,7 @@ send: automation results, failure alerts, `message`-tool sends, and subagent
 announcements. It skips a second write only when the producer and resolved
 destination have the same canonical session store key. A delivery address or
 routing hint never proves that two sessions are the same chat.
-That skip prevents the duplicate replies described in
-[#99470](https://github.com/openclaw/openclaw/issues/99470).
+That skip prevents duplicate replies.
 A same-session reply succeeds without another row. Other skipped writes report a diagnostic.
 Cron keeps only generation custody and diagnostics.
 The shared writer also owns internal-channel payload and media publication.
@@ -95,8 +111,14 @@ Destination lookup uses the carried route, then a caller-pinned session whose
 delivery address matches, then an exact current local binding, and finally the
 plugin resolver. The producer's delivery hint does not select the destination.
 The local query includes account, address, and thread before detecting ambiguous
-owners. Conversation-reference lookups and deduplicated listings cannot answer
-that question. It uses existing tables and indexes.
+owners. A shared DM participant can own history when ingress observed that
+address. Otherwise, the saved reply address is only a hint. If it also matches
+a group or channel, the channel route must confirm that primary's session key
+and chat type. If the hint stands alone, the channel must still identify the
+destination session. A direct alias (such as an IRC nick) confirms Home only
+if its session key matches both the stored participant and the configured Home
+key, and no account on the channel can isolate DMs. Conflicting primary
+bindings or observed participants remain ambiguous.
 
 ## Considered options
 
@@ -141,7 +163,7 @@ that question. It uses existing tables and indexes.
 
 - **Repeated assistant turns.** Canonical results survive replay even when their
   text matches the previous assistant message. Transcript-only delivery mirrors
-  remain excluded. See [#169369](https://github.com/openclaw/openclaw/pull/169369).
+  remain excluded.
 - **Native action settlement.** A plugin action can send through durable delivery
   and also return a native receipt. The two recording adapters can add duplicate
   destination rows. Consolidating them must preserve receipt-only plugin handlers.

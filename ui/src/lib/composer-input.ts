@@ -1,4 +1,3 @@
-/** Compatibility boundary for composer owners. Values and offsets remain raw text. */
 export type ComposerEditorBridge = {
   element: HTMLElement;
   focusElement: HTMLElement;
@@ -9,16 +8,13 @@ export type ComposerEditorBridge = {
   isAtomicRange: (from: number, to: number) => boolean;
   sync: () => void;
   requestSync: () => void;
-  focus: (options?: FocusOptions) => void;
+  focus: () => void;
   select: (start: number, end: number, direction?: "forward" | "backward" | "none") => void;
   replace: (text: string, start: number, end: number) => void;
-  /** Replace the whole draft as one isolated history step. */
   replaceAll: (text: string) => void;
-  /** Step the editor's own history back, restoring mention identities with the text. */
   undo: () => void;
 };
 const activations = new WeakMap<HTMLTextAreaElement, () => void>();
-/** Native fields still need to admit rich layout after an owner restores a draft. */
 export function registerComposerActivation(input: HTMLTextAreaElement, activate: () => void) {
   activations.set(input, activate);
   return () => activations.delete(input);
@@ -37,7 +33,6 @@ export function composerInputElement(input: HTMLElement): HTMLElement {
 export function composerInputFocusElement(input: HTMLTextAreaElement): HTMLElement {
   return editors.get(input)?.focusElement ?? input;
 }
-/** For controlled-value writers; the editor reconciles after the current commit. */
 export function syncComposerInput(input: HTMLTextAreaElement) {
   const editor = editors.get(input);
   if (editor) {
@@ -56,13 +51,24 @@ export function focusComposerInput(
   const editor = editors.get(input);
   if (editor) {
     editor.sync();
-    editor.focus(options);
+    editor.focus();
   } else {
     input.focus(options);
   }
 }
 export function composerInputHasFocus(input: HTMLTextAreaElement | null | undefined) {
   return Boolean(input && composerInputElement(input).contains(input.ownerDocument.activeElement));
+}
+export function preserveComposerActionTarget(event: MouseEvent) {
+  if (
+    event.button === 0 &&
+    event.target instanceof Element &&
+    event.target.closest(
+      ":is(.agent-chat__input--chat, [data-ipad-browser]) :is(.agent-chat__composer-input-row, .cmd-palette__entry):focus-within ~ .agent-chat__composer-footer .chat-send-btn",
+    )
+  ) {
+    event.preventDefault();
+  }
 }
 export function selectComposerInput(
   input: HTMLTextAreaElement | null | undefined,

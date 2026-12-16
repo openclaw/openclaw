@@ -1,6 +1,5 @@
 import { asProtocolRecord } from "./protocol-value-normalization.js";
 
-/** Ephemeral, quoted UI references. These fields never carry configuration values. */
 export const SYSTEM_AGENT_PLUGIN_REFERENCE_MAX_CHARS = 1024;
 export const SYSTEM_AGENT_PLUGIN_ID_MAX_CHARS = 128;
 export const SYSTEM_AGENT_PLUGIN_NAME_MAX_CHARS = 96;
@@ -34,8 +33,6 @@ function addDeclaredCapabilities(reference: SystemAgentPluginReference, value: u
   if (!raw) {
     return;
   }
-  // Reserve the omission marker before adding names. The setting keeps priority
-  // and no clipped identifier can be mistaken for an actual tool or provider.
   const declared: PluginDeclaredCapabilities = { incomplete: true };
   reference.declared = declared;
   const fits = () => JSON.stringify(reference).length <= SYSTEM_AGENT_PLUGIN_REFERENCE_MAX_CHARS;
@@ -122,8 +119,6 @@ export function normalizeSystemAgentPluginReference(
       reference.setting = { path: [...setting.path], label: setting.label.trim() };
     }
   }
-  // JSON escaping can expand control characters sixfold. Bound the serialized
-  // reference as well as individual fields; never trim a structural path.
   if (JSON.stringify(reference).length > SYSTEM_AGENT_PLUGIN_REFERENCE_MAX_CHARS) {
     delete reference.setting;
   }

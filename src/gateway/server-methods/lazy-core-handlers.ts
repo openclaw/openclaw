@@ -7,7 +7,6 @@ import type {
 
 const preparations = new WeakMap<GatewayRequestHandler, () => Promise<GatewayRequestHandler>>();
 
-/** Resolve forwarding wrappers without mistaking them for actual handler entry. */
 export async function prepareGatewayRequestHandler(
   handler: GatewayRequestHandler,
   entry?: GatewayRequestEntry,
@@ -47,7 +46,6 @@ export function createLazyCoreHandlers(params: {
         const handlers = await params.loadHandlers();
         const handler = handlers[method];
         if (!handler) {
-          // Advertised core methods must exist once their family resolves.
           throw new Error(`lazy gateway handler not found: ${method}`);
         }
         return handler;

@@ -109,12 +109,13 @@ function approve(
   requestParams: JsonObject,
   options: Omit<
     ApprovalRequest,
-    "threadId" | "turnId" | "requestParams" | "paramsForRun" | "method"
-  > & { method?: string } = {},
+    "threadId" | "turnId" | "requestParams" | "paramsForRun" | "method" | "defaultCwd"
+  > & { method?: string; defaultCwd?: string } = {},
 ) {
   return handleCodexAppServerApprovalRequest({
     method: "item/commandExecution/requestApproval",
     ...codexTestTurnIds(),
+    defaultCwd: "/workspace",
     ...options,
     paramsForRun: params,
     requestParams: { ...codexTestTurnIds(), itemId: "cmd", ...requestParams },
@@ -286,6 +287,55 @@ describe("Codex app-server approval bridge", () => {
     });
   });
 
+  it.each(["allow-once", "allow-always", "deny"] as const)(
+    "shows complete, distinct network destinations before %s",
+    async (decision) => {
+      const hosts = [
+        "acme-build-artifacts.s3.eu-central-1.cloudhost.example",
+        "acme-build-artifacts.s3.eu-central-1.cloudhost-cdn.test",
+        `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(61)}`,
+        `*.${"a".repeat(63)}.${"b".repeat(63)}.example.test`,
+      ];
+      for (const [index, host] of hosts.entries()) {
+        mockApprovalDecision(`plugin:network-${index}`, decision);
+        const result = await approve({
+          networkApprovalContext: { host, protocol: "https" },
+          proposedNetworkPolicyAmendments: [{ host, action: "allow" }],
+          availableDecisions: ["accept", "acceptForSession", "cancel"],
+        });
+        expect(result).toEqual({
+          decision:
+            decision === "allow-once"
+              ? "accept"
+              : decision === "allow-always"
+                ? "acceptForSession"
+                : "decline",
+        });
+        const request = requestApproval.mock.calls[index]?.[0];
+        expect(request?.description.split("\n")[0]).toBe(`Network: https://${host}`);
+        expect(request?.description.length).toBeLessThanOrEqual(512);
+        expect(request?.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
+      }
+    },
+  );
+
+  it("keeps the complete persistent network target ahead of the bounded preview", async () => {
+    const host = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.example.test`;
+    const decision = {
+      applyNetworkPolicyAmendment: { network_policy_amendment: { host, action: "allow" } },
+    };
+    mockApprovalDecision("plugin:network-persistent", "allow-always");
+    expect(
+      await approve({
+        networkApprovalContext: { host, protocol: "https" },
+        proposedNetworkPolicyAmendments: [{ host, action: "allow" }],
+        availableDecisions: ["accept", decision, "cancel"],
+      }),
+    ).toEqual({ decision });
+    expect(gatewayRequestPayload().description).toContain(`Network host: "${host}"`);
+    expect(String(gatewayRequestPayload().description).length).toBeLessThanOrEqual(512);
+  });
+
   it("passes the exact native command cwd to the host policy capability", async () => {
     params.cwd = "/attempt/worktree";
     const runBeforeToolCall: AgentHarnessHostCapabilities["runBeforeToolCall"] = vi.fn(
@@ -358,7 +408,7 @@ describe("Codex app-server approval bridge", () => {
         rawPayload: {
           hook_event_name: "PreToolUse",
           tool_use_id: "cmd",
-          tool_name: "exec_command",
+          tool_name: "Bash",
           openclaw_approval_mode: "report",
           cwd: "/workspace",
           session_id: "thread-1",
@@ -551,6 +601,9 @@ describe("Codex app-server approval bridge", () => {
       command: "cat /tmp/private_key",
     });
     expect(result).toEqual({ decision: "decline" });
+    expect(beforeToolCall).toHaveBeenCalledWith(
+      expect.objectContaining({ requiresUnchangedParams: true }),
+    );
     expectNoHumanApproval();
     approvalEvent(params, {
       status: "denied",
@@ -633,6 +686,27 @@ describe("Codex app-server approval bridge", () => {
       params: { command: "printf safe" },
     });
     approvalEvent(params, { status: "pending", command: visible });
+  });
+
+  it("names the command directory only when it differs from the turn directory", async () => {
+    params = createParams({ prepareMutableFileApproval: noMutableFile });
+    mockApprovalDecision("plugin:approval-turn-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/workspace" });
+    mockApprovalDecision("plugin:approval-other-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing" });
+    mockApprovalDecision("plugin:approval-spaced-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing  old\u202e\u001b[2K" });
+    mockApprovalDecision("plugin:approval-edge-space-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing " });
+    mockApprovalDecision("plugin:approval-home-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/home/alice/project" });
+    expect(requestApproval.mock.calls.map(([request]) => request.description)).toEqual([
+      "Command: rm -rf build",
+      "CWD: /srv/billing\nCommand: rm -rf build",
+      'CWD: "/srv/billing\\u{20}\\u{20}old\\u{202E}\\u{1B}[2K"\nCommand: rm -rf build',
+      'CWD: "/srv/billing\\u{20}"\nCommand: rm -rf build',
+      "CWD: /home/alice/project\nCommand: rm -rf build",
+    ]);
   });
 
   it("fails closed when no approval route is available", async () => {
@@ -807,6 +881,7 @@ describe("Codex app-server approval bridge", () => {
         command: "pnpm test",
       },
       paramsForRun: params,
+      defaultCwd: "/workspace",
     });
     expect(result).toBeUndefined();
     expectNoHumanApproval();

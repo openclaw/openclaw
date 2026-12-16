@@ -60,7 +60,7 @@ export function respondSessionFileNotFound(respond: RespondFn, filePath: string,
   );
 }
 
-export function rejectDeviceFolderFiles(
+export function rejectDeviceFolderFileChanges(
   entry: Pick<InternalSessionEntry, "deviceFolder"> | undefined,
   respond: RespondFn,
 ): boolean {
@@ -72,7 +72,7 @@ export function rejectDeviceFolderFiles(
     undefined,
     sessionFilesError(
       "device_folder_files_unavailable",
-      "Files access is unavailable for existing folders on paired devices. Use the session's file tools on the selected device.",
+      "Files in an existing folder on a paired device can only be changed or revealed on that device. Use the session's file tools on the selected device.",
     ),
   );
   return true;

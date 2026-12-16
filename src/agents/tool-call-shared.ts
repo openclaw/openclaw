@@ -1,4 +1,3 @@
-/** Shared replay decisions; adapters retain payloads or payload-free metadata, never both. */
 import type { AgentMessage } from "@openclaw/agent-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -13,7 +12,6 @@ import {
   collectToolPairingMessageFact,
   makeMissingToolResult,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { replaceCompactionReplayOwnerContent } from "../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { normalizeLowercaseStringSet } from "../shared/normalized-string-set.js";
 import { collectToolCallIds, isContractToolCallBlock } from "../shared/tool-block-contract.js";
 import { isThinkingLikeBlock } from "./thinking-block.js";
@@ -21,7 +19,6 @@ import { isThinkingLikeBlock } from "./thinking-block.js";
 const TOOL_CALL_NAME_MAX_CHARS = 64;
 const TOOL_CALL_NAME_RE = /^[A-Za-z0-9_:.-]+$/;
 
-/** Normalize an optional iterable of allowed tool names for lookup. */
 export function normalizeAllowedToolNames(allowedToolNames?: Iterable<string>): Set<string> | null {
   if (!allowedToolNames) {
     return null;
@@ -30,7 +27,6 @@ export function normalizeAllowedToolNames(allowedToolNames?: Iterable<string>): 
   return normalized.size > 0 ? normalized : null;
 }
 
-/** Return whether a model-supplied tool call name is syntactically and policy allowed. */
 export function isAllowedToolCallName(
   name: unknown,
   allowedToolNames: Set<string> | null,
@@ -45,7 +41,6 @@ export function isAllowedToolCallName(
   return !allowedToolNames || allowedToolNames.has(trimmed.toLowerCase());
 }
 
-/** Completed replay facts survive capability removal without granting live tool authority. */
 export function createCompletedToolCallPredicate(
   messages: readonly AgentMessage[],
   pairing?: ReturnType<typeof classifyToolUseResultPairing>,
@@ -55,8 +50,7 @@ export function createCompletedToolCallPredicate(
     completed.has(block) && isAllowedToolCallName(block.name, null);
 }
 
-export type ReplayToolBlockFacts = {
-  /** Contract calls include snake_case aliases; ID rewriting uses only the camelCase types. */
+type ReplayToolBlockFacts = {
   toolCall: boolean;
   idToolCall: boolean;
   thinking: boolean;
@@ -79,7 +73,6 @@ export const TOOL_RESULT_ID_FIELDS = [
 ] as const;
 type ReplayToolResultIdField = (typeof TOOL_RESULT_ID_FIELDS)[number];
 export type ReplayToolResultFacts = {
-  /** Raw strings, including whitespace and empty strings, preserve alias rewrite semantics. */
   ids: Partial<Record<ReplayToolResultIdField, string>>;
   name?: string;
 };
@@ -89,17 +82,12 @@ export type ReplayToolResultUpdate = Partial<Record<ReplayToolResultIdField, str
 };
 type MissingReplayToolResult = Parameters<typeof makeMissingToolResult>[0];
 
-/**
- * Metadata getters must describe the current value after every update. Implementations
- * return the original value when unchanged. Block identities survive unmodified rows.
- * No accessor needs argument, text, image, thinking-signature or attachment payloads.
- */
 export interface ToolReplayAdapter<Message, Block> {
   valid(message: Message): boolean;
   role(message: Message): string | undefined;
   content(message: Message): readonly Block[] | undefined;
   block(message: Message, block: Block): ReplayToolBlockFacts;
-  withContent(message: Message, content: Block[], repair: "inputs" | "ids"): Message;
+  withContent(message: Message, content: Block[]): Message;
   withBlock(block: Block, update: ReplayToolBlockUpdate): Block;
   pairing(message: Message): ToolPairingMessageFact | undefined;
   result(message: Message): ReplayToolResultFacts;
@@ -121,8 +109,7 @@ export function hasReplayToolCallInput(block: {
   );
 }
 
-/** Derive once while a source row is decoded; none of the returned fields retains payloads. */
-export function collectReplayToolBlockFacts(
+function collectReplayToolBlockFacts(
   message: { role?: unknown; stopReason?: unknown },
   block: unknown,
 ): ReplayToolBlockFacts {
@@ -165,7 +152,7 @@ export function collectReplayToolBlockFacts(
   };
 }
 
-export function collectReplayToolResultFacts(message: object): ReplayToolResultFacts {
+function collectReplayToolResultFacts(message: object): ReplayToolResultFacts {
   const record = asOptionalObjectRecord(message)!;
   const ids: ReplayToolResultFacts["ids"] = {};
   for (const field of TOOL_RESULT_ID_FIELDS) {
@@ -187,7 +174,6 @@ export function replayToolResultIds(facts: ReplayToolResultFacts): string[] {
   return [...ids];
 }
 
-/** Completed ownership comes from the same occurrence classifier as transcript pairing. */
 export function createCompletedToolCallPredicateWithAdapter<Message, Block>(
   messages: readonly Message[],
   adapter: ToolReplayAdapter<Message, Block>,
@@ -210,22 +196,18 @@ export function createCompletedToolCallPredicateWithAdapter<Message, Block>(
   return (block) => completed.has(block);
 }
 
-/** The array adapter is the only payload-aware implementation used by public repair APIs. */
 export const agentMessageToolReplayAdapter: ToolReplayAdapter<AgentMessage, unknown> = {
   valid: (message) => typeof message === "object" && message !== null,
   role: (message) => message?.role,
   content: (message) =>
     message && "content" in message && Array.isArray(message.content) ? message.content : undefined,
   block: (message, block) => collectReplayToolBlockFacts(message, block),
-  withContent(message, content, repair) {
+  withContent(message, content) {
     if (message.role !== "assistant") {
       return message;
     }
     // SAFETY: repair kernels only filter this assistant's blocks or rewrite their call IDs/names.
-    const nextContent = content as typeof message.content;
-    return repair === "inputs"
-      ? replaceCompactionReplayOwnerContent(message, nextContent)
-      : { ...message, content: nextContent };
+    return { ...message, content: content as typeof message.content };
   },
   withBlock(block, update) {
     const next = {

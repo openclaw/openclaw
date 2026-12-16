@@ -17,6 +17,7 @@ import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { readAgentDatabaseReadAdmissionRefusal } from "../state/agent-database-admission.js";
 import { getOrLoadAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
@@ -44,6 +45,8 @@ import {
   resolveSubagentConfiguredModelSelection,
 } from "./model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
+import { normalizeProviderMapKeys } from "./models-config.merge.js";
+import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import type {
   PreparedConfiguredRuntimeModel,
   PreparedRuntimeCapabilityModel,
@@ -52,7 +55,6 @@ import type {
 import type { AuthStorageData } from "./sessions/auth-storage.js";
 import { resolveEffectiveAgentRuntime } from "./thinking-runtime.js";
 
-/** Collects scoped config refs and optional exact selections for a read-only request. */
 export function collectPreparedModelRuntimeConfiguredRefs(
   config: OpenClawConfig,
   agentId: string | undefined,
@@ -70,8 +72,6 @@ export function collectPreparedModelRuntimeConfiguredRefs(
         }
       : config,
   );
-  // Decision profiles select credentials, not catalog identity. Keep other literal
-  // model suffixes intact and leave the shared raw-config collector lossless.
   for (const ref of refs) {
     if (ref.capability === "decision") {
       ref.value = splitTrailingAuthProfile(ref.value).model;
@@ -85,6 +85,19 @@ export function collectPreparedModelRuntimeConfiguredRefs(
     });
   }
   return refs;
+}
+
+export function customContextProviderIds(
+  config: OpenClawConfig,
+  metadataSnapshot?: Pick<PluginMetadataSnapshot, "manifestRegistry">,
+): string[] {
+  const declared = normalizeProviderMapKeys(config.models?.providers);
+  return Object.entries(declared).flatMap(([provider, entry]) =>
+    servingContextDiscoveryModels(entry).length > 0 &&
+    resolveProviderRefOwnership({ provider, config, metadataSnapshot }).status === "unowned"
+      ? [provider]
+      : [],
+  );
 }
 
 export function collectPreparedModelRuntimeProviderIds(
@@ -109,6 +122,9 @@ export function collectPreparedModelRuntimeProviderIds(
       if (hasConfiguredSecretInput(providerConfig.apiKey)) {
         addProviderId(providerId);
       }
+    }
+    for (const id of customContextProviderIds(config)) {
+      providerIds.add(id);
     }
   }
   for (const ref of configuredModelRefs) {
@@ -192,8 +208,6 @@ export function prepareConfiguredRuntimeModels(params: {
         provider,
         modelId,
       });
-    // Match request-time fallback precedence exactly: manifest/runtime-discovery rows win,
-    // and the provider-static catalog fills only models absent from that surface.
     let model =
       params.resolveStaticCatalogModel({ provider, modelId }) ??
       findPreparedProviderStaticCatalogModel({
@@ -209,8 +223,6 @@ export function prepareConfiguredRuntimeModels(params: {
       const providerConfig =
         inlineModel &&
         findNormalizedProviderValue(params.config.models?.providers, inlineModel.provider);
-      // Excluding an implicit catalog must not discard an authored transport definition.
-      // Missing authored API metadata remains unresolved, matching request-time inline lookup.
       if (inlineModel?.api && providerConfig) {
         model = completeInlineProviderModel(inlineModel, providerConfig);
       }
@@ -222,7 +234,6 @@ export function prepareConfiguredRuntimeModels(params: {
   return prepared;
 }
 
-/** Resolve concrete runtime capabilities once while materializing agent facts. */
 export function prepareRuntimeCapabilityModels(params: {
   config: OpenClawConfig;
   agentId?: string;
@@ -305,7 +316,6 @@ export function listConfiguredOwnerInputs(
   defaultWorkspaceDir?: string,
   allowGatewaySubagentBinding?: boolean,
   preservedWorkspaceByAgentDir?: ReadonlyMap<string, ReadonlyMap<string, string>>,
-  /** The published inventory; refreshes inside a lifecycle lease cannot read it from cache. */
   pluginMetadataSnapshot?: PluginMetadataSnapshot,
 ): PreparedModelRuntimeInput[] {
   const compatibilityAgentId = tryResolveLegacyCompatibilityAgentId(config);
@@ -355,8 +365,6 @@ export function listConfiguredOwnerInputs(
           provider: configured?.provider,
           model: configured?.model,
           requestedRouteResolution: "resolved",
-          // Session policy can narrow either configured chain after admission waits. Prepare
-          // their owners once so nested execution never expands an already frozen generation.
           fallbacksOverride: [
             ...resolveConfiguredModelFallbacks({ cfg: config, agentId }),
             ...(subagentModel ? [subagentModel] : []),

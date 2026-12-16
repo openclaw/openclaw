@@ -43,7 +43,6 @@ export function removalDeferralReason(
   return undefined;
 }
 
-/** Keep a failed attempt with the registry revision that still owns its checkout. */
 export async function deferFailedWorktreeRemoval(params: {
   env: NodeJS.ProcessEnv;
   id: string;
@@ -63,8 +62,6 @@ export async function deferFailedWorktreeRemoval(params: {
     params.assertCurrent();
     assertClaim?.();
   };
-  // An admitted deletion can outlive cancellation and update its snapshot before
-  // failing. Capture the revision under retained custody before releasing the claim.
   const observed =
     params.observed ??
     (await readRegistryWorktreeForMutation({

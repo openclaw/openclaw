@@ -70,7 +70,6 @@ export async function requestGuidedOnboardingConsent(params: {
       })) === "quick";
   }
   let acknowledgedConfig = await requireRiskAcknowledgement({
-    // Quick start acknowledges here; Custom keeps the full note and confirmation.
     opts: quickstart ? { ...opts, acceptRisk: true } : opts,
     prompter,
     config: existingConfig,

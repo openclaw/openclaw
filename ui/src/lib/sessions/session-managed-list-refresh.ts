@@ -8,6 +8,7 @@ import {
   isAwaitingGatewayFailure,
   resolveGatewayReadRetryDelayMs,
 } from "../gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
@@ -93,7 +94,6 @@ export function publishManagedList(
   }
 }
 
-/** Own admitted reads and their successors; selection and membership consume their own receipts. */
 export function createSessionManagedListRefresh(
   host: SessionListRefreshHost,
   {
@@ -160,7 +160,7 @@ export function createSessionManagedListRefresh(
     }
     const previous = entry.snapshot.result;
     const agentId = entry.query.agentId;
-    const observed = observations.accept(result, entry.snapshot, host.readState().result, agentId);
+    const observed = observations.accept(result, entry.snapshot, agentId);
     const nextResult =
       observed && next.append && requestParams.offset && previous
         ? appendSessionResults(previous, observed)
@@ -177,7 +177,6 @@ export function createSessionManagedListRefresh(
     ) {
       entry.coordinator.schedule();
     }
-    // Server window receipts remain separate from locally filtered/decorated rows.
     const appending = Boolean(next.append && requestParams.offset && previous);
     const receivedKeys = new Set(appending ? entry.receivedKeys : []);
     for (const row of response.sessions) {
@@ -188,6 +187,7 @@ export function createSessionManagedListRefresh(
     const pageEnd = (response.offset ?? requestParams.offset ?? 0) + response.sessions.length;
     const hasMore = response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount);
     const pagination = {
+      prefixSampledAt: !requestParams.offset ? response.ts : undefined,
       count: receivedKeys.size,
       totalCount,
       hasMore,
@@ -250,7 +250,6 @@ export function createSessionManagedListRefresh(
       const response = window?.result ?? null;
       read.expiry = window?.expiry;
       if (readIsCurrent(read) && (read.managed || hasDemand())) {
-        // Settled reads are no longer joinable from synchronous publication listeners.
         entry.reads.delete(read);
         if (read.managed && !managedIsCurrent(read)) {
           publishManagedList(entry, { ...entry.snapshot, loading: false }, () =>
@@ -260,7 +259,12 @@ export function createSessionManagedListRefresh(
           if (!response && read.managed) {
             throw new Error("The session query did not return a result. Try again.");
           }
-          result = host.reconcileList(response, read.revision, read.params.agentId);
+          result = host.reconcileList(
+            response,
+            read.revision,
+            read.params.agentId,
+            read.params.archived,
+          );
           if (read.managed && response) {
             acceptManaged(read, response, result);
           }
@@ -287,6 +291,7 @@ export function createSessionManagedListRefresh(
             loading: false,
             error: isAwaitingGatewayFailure(error, host.snapshot()) ? null : formatUiError(error),
             readSucceeded: false,
+            retryableError: isRetryableGatewayReadError(error, "sessions.list"),
             startupPending,
           },
           () => readIsCurrent(read),
@@ -323,7 +328,6 @@ export function createSessionManagedListRefresh(
         }
         consumer.completion.resolve(attempt);
       }
-      // Both concrete demand sources advance here, after this attempt's consumers settle.
       const managed = read.managed;
       if (managed) {
         const queued = entry.queued;
@@ -373,8 +377,6 @@ export function createSessionManagedListRefresh(
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
-    // Join only the same shape and freshness interval: a later mutation cannot
-    // reconcile its membership or caller outcome from a pre-invalidation read.
     const key = sessionListRequestKey(params);
     let read = [...entry.reads].find(
       (candidate) =>

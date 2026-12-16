@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import type { runBtwSideQuestion } from "../agents/btw.js";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
+import type { runSessionSideFork } from "../agents/session-side-fork.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -10,6 +11,7 @@ import {
   onInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
 } from "../infra/diagnostic-events.js";
+import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import {
   withPluginRuntimeGatewayRequestScope,
   withPluginRuntimePluginScope,
@@ -34,9 +36,9 @@ import type {
 import { createGatewaySubagentRuntime } from "./server-plugin-subagent-runtime.js";
 import { requireSessionRowProjection } from "./session-row-projection-access.js";
 
-const sideQuestion = vi.hoisted(() => vi.fn<typeof runBtwSideQuestion>());
+const sideQuestion = vi.hoisted(() => vi.fn<typeof runSessionSideFork>());
 // mock-isolation: the Gateway admission is real; the provider runtime is replaced at its boundary.
-vi.mock("../agents/btw.js", () => ({ runBtwSideQuestion: sideQuestion }));
+vi.mock("../agents/session-side-fork.js", () => ({ runSessionSideFork: sideQuestion }));
 const isolated = vi.hoisted(() => vi.fn<typeof runIsolatedCompletion>());
 // mock-isolation: keep provider runtime state outside the real Gateway admission and queue.
 vi.mock("../agents/isolated-completion.js", () => ({ runIsolatedCompletion: isolated }));
@@ -136,19 +138,47 @@ describe("plugin session forks", () => {
           model: "research-model",
           sessionKey,
           sessionEntry: { sessionId: "parent-session" },
-          sessionFork: expect.any(Function),
+          owner: `plugin:${PLUGIN_ID}`,
+          prompt: "Review the current work",
+          tools: [],
+          forkModel: "latest-turn",
           isNewSession: false,
         });
         expect(params.opts).not.toHaveProperty("onBlockReply");
         expect(params.operatorAuthority).toBeDefined();
         params.assertCurrent?.();
-        params.onUsage?.({ input: 6, output: 4, cacheRead: 20, total: 30 });
-        return { text: "Looks correct." };
+        return {
+          text: "Looks correct.",
+          usage: { input: 6, output: 4, cacheRead: 20, total: 30 },
+        };
       });
       await expect(fork(client)).resolves.toEqual({
         text: "Looks correct.",
         usage: { inputTokens: 6, outputTokens: 4, cacheReadTokens: 20, totalTokens: 30 },
       });
+    });
+  });
+
+  it("leaves an unavailable side question to its caller and reports other fork failures", async () => {
+    await withSession(async (client) => {
+      const logError = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
+      const unavailable = Object.assign(
+        new AgentHarnessPreflightError("Tool policy restricts the fork"),
+        {
+          code: "SIDE_QUESTION_UNAVAILABLE",
+        },
+      );
+      sideQuestion.mockRejectedValueOnce(unavailable);
+      await expect(fork(client)).rejects.toBe(unavailable);
+      expect(logError).not.toHaveBeenCalled();
+
+      const failure = new AgentHarnessPreflightError("The model runtime failed to start");
+      sideQuestion.mockRejectedValueOnce(failure);
+      await expect(fork(client)).rejects.toBe(failure);
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining("lane task error:"),
+        expect.objectContaining({ taskKind: "plugin-session-fork" }),
+      );
     });
   });
 

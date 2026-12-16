@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import type { AuthProfileStore, OAuthCredential } from "./types.js";
 
+export const dpopCredential: NonNullable<OAuthCredential["dpop"]> = {
+  jwk: { kty: "EC", crv: "P-256", x: "test-x", y: "test-y", d: "test-private-key" },
+  nonce: "initial-nonce",
+};
+
 export function createApiKeyCredential(provider: string, key: string) {
   return { type: "api_key" as const, provider, key };
 }
@@ -42,7 +47,6 @@ export function createAuthProfileUsageStore(
   };
 }
 
-/** Stored claims stand in for an ID token verified by the provider before persistence. */
 export function oidcIdentity(claims: Record<string, unknown> = {}) {
   const issuer = "https://issuer.example.test";
   const clientId = "client-test";

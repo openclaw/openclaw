@@ -552,7 +552,7 @@ function childResultAllowsLockRelease() {
 // A side-effecting failure that ended on its own leaves the same evidence as a
 // clean exit once the full drain observes the group dead and every inherited
 // notification-pipe holder gone: only an escaped, fd-closing daemonizer stays
-// invisible, the residual a clean exit already accepts (#124583). Signals,
+// invisible, the residual a clean exit already accepts. Signals,
 // lingering group work, open pipes, and controller loss keep the lock sticky.
 function failedOperationDrainAllowsLockRelease() {
   return (
@@ -595,9 +595,9 @@ async function waitForOperationDrain() {
       return "drained";
     }
     if (killDeadline && Date.now() >= killDeadline) {
-      // Release needs the leader's post-join completion marker (ClawSweeper P1, PR #124614).
-      // The pipe is diagnostic; a clean escapee has the same residual blind spot as an
-      // fd-closing daemonizer already has on main (#124583).
+      // Release needs the leader's post-join completion marker.
+      // The pipe is diagnostic; a clean escapee has the same residual blind spot as a
+      // daemonizer that closes its file descriptors.
       if (
         groupStatus === "dead" &&
         !notificationEnded &&

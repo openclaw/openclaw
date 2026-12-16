@@ -108,15 +108,11 @@ if (tool === "installer") {
 }
 `,
   );
-  // Exercise the restart helper itself below; this fixture checks workflow ordering.
   for (const tool of ["xcrun", "xcodebuild", "pnpm", "uname", "sysctl", "installer", "simslim"]) {
     const executable = path.join(bin, tool);
     writeFileSync(executable, `#!/bin/sh\nexec '${process.execPath}' '${runner}' '${tool}' "$@"\n`);
     chmodSync(executable, 0o755);
   }
-  // The build runner also uses Python to execute its logged shell command. Only
-  // intercept the restart helper; the inline build wrapper must still execute.
-  // Interpreter identity is stable across cases; wrappers and executions stay fixture-local.
   if (pythonExecutable === undefined) {
     const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
       encoding: "utf8",
@@ -315,16 +311,19 @@ it.skipIf(process.platform === "win32")(
 );
 
 describe("iOS simulator owner selection", () => {
-  it.each(["apps/swabble/Sources/SwabbleKit/Speech.swift", "scripts/lib/swift-toolchain.sh"])(
-    "selects both groups for shared owner %s",
-    (file) => {
-      const selected = resolveIosSimulatorTestSelection([file]);
-      expect(selected).toMatchObject({ voice: { selected: true }, lifecycle: { selected: true } });
-      for (const group of [selected.voice, selected.lifecycle]) {
-        expect(group.reasons.some((reason: string) => reason.includes(file))).toBe(group.selected);
-      }
-    },
-  );
+  it.each([
+    "apps/swabble/Sources/SwabbleKit/Speech.swift",
+    "scripts/lib/swift-toolchain.sh",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatCameraFlipButton.swift",
+  ])("selects both groups for shared owner %s", (file) => {
+    const selected = resolveIosSimulatorTestSelection([file]);
+    expect(selected).toMatchObject({ voice: { selected: true }, lifecycle: { selected: true } });
+    for (const group of [selected.voice, selected.lifecycle]) {
+      expect(group.reasons.some((reason: string) => reason.includes(file))).toBe(group.selected);
+    }
+  });
 
   it("does not force full coverage for an unadmitted job", () => {
     expect(
@@ -379,6 +378,7 @@ it.skipIf(process.platform === "win32").each([
   { owner: "apps/ios/Tests/TalkModeConfigParsingTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/TalkTranscriptCompletionTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/ChatSendHydrationTests.swift", groups: ["lifecycle"] },
+  { owner: "apps/ios/Tests/ChatTypingFocusTests.swift", groups: ["lifecycle"] },
   {
     owner: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift",
     groups: ["lifecycle"],

@@ -30,7 +30,7 @@ import type {
 import { resolveChatAttachmentLimits } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { createChatAttachmentDropHandlers } from "./chat-attachments.ts";
-import { ChatCommentController } from "./chat-comment-controller.ts";
+import { ChatCommentController } from "./chat-comment-controller.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { MessageGroup } from "./chat-message-group-view.tsx";
 import type { ChatModelControlsProps } from "./chat-model-controls.types.ts";
@@ -43,7 +43,6 @@ const StreamGroup = lazy(() => import("./chat-message-stream-view.tsx"), {
   export: "StreamGroup",
 });
 
-/** Adapt pane facts only after Side Chat's first presentation loads this module. */
 export function ChatSessionRailPanel(
   props: SidebarPanelDefinitionParams & { registerPanelHost?: SidebarPanelHostRegistration },
 ) {
@@ -117,8 +116,6 @@ const COMPANION_HINT_KEYS = {
   Parameters<typeof t>[0]
 >;
 
-// Questions and answers render as main-transcript groups, so bubbles, footer
-// identity, relative timestamps and message actions share one owner.
 function companionGroup(
   role: "user" | "assistant",
   content: string,
@@ -136,7 +133,6 @@ function companionGroup(
   };
 }
 
-// Side chat history records one time per exchange; local turns keep their send time.
 function companionQuestionTime(turn: ChatSessionCompanionTurn): number {
   return turn.status === "answered" ? turn.ts : turn.startedAt;
 }
@@ -182,7 +178,6 @@ function ChatSessionRailContent(props: ChatSessionRailProps, host: ChatSessionRa
     const config = props.uploadConfig;
     return config && projectOwner(config, (owner) => owner);
   });
-  // The synchronous companion owner mutates settled turns in place. Snapshot its published fields.
   const turns = createMemo(() => props.companion.turns.map((turn) => ({ ...turn, source: turn })));
   const pending = () => props.companion.turns.some((turn) => turn.status === "pending");
   const attachmentProps = createMemo<ChatAttachmentControlsProps>(() => {
@@ -231,7 +226,6 @@ function ChatSessionRailContent(props: ChatSessionRailProps, host: ChatSessionRa
         focusRequest = request;
         cancelLayout(host);
         if (request) {
-          // The mobile panel must commit before consuming the pane's focus intent.
           scheduleLayout(host, () => () => {
             if (host.presented && request()) {
               focusComposer();
@@ -264,8 +258,6 @@ function ChatSessionRailContent(props: ChatSessionRailProps, host: ChatSessionRa
   const groupOptions = createMemo(() => ({
     showReasoning: false,
     showToolCalls: false,
-    // Side chat is one person and one agent: identity sits in the footer, as in
-    // direct main chats without an avatar gutter, and own questions stay unnamed.
     avatarPlacement: "footer" as const,
     showOwnSenderName: false,
     assistantName: props.assistantName,
@@ -365,7 +357,6 @@ function ChatSessionRailContent(props: ChatSessionRailProps, host: ChatSessionRa
                     <>
                       <Show when={working()}>
                         {(waiting) => (
-                          // The main transcript's working group, shown while a run has no output yet.
                           <ChatLazyBoundary
                             fallback={
                               <div class="chat-group" role="status">

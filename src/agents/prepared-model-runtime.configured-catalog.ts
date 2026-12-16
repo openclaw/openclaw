@@ -31,7 +31,6 @@ export function prepareConfiguredRuntimeFacts(params: ConfiguredRuntimeFactsInpu
   return prepareRuntimeFacts(params, false);
 }
 
-/** Startup exposes captured rows; full refresh overlays only configured membership. */
 export function prepareCapturedRuntimeFacts(params: ConfiguredRuntimeFactsInput) {
   return prepareRuntimeFacts(params, true);
 }
@@ -110,12 +109,10 @@ function prepareRuntimeFacts(
     manifestCatalog.filter((entry) => entry.inference !== undefined),
     keyOf,
   );
-  // Preserve raw identities for configured membership before publishing canonical provider aliases.
   for (const entry of capturedEntries) {
     const provider = normalizeProvider(entry.provider);
     if (provider !== entry.provider) {
       entry.provider = provider;
-      // Both the configured alias and its canonical row may expose these mutable options.
       if (entry.contextWindows) {
         entry.contextWindows = entry.contextWindows.map(copyContextWindowOption);
       }
@@ -125,14 +122,10 @@ function prepareRuntimeFacts(
     [
       ...facts.modelCatalog.entries.map((entry) => {
         const declared = declaredByIdentity.get(keyOf(entry));
-        // Configured membership must retain the exact route's inference contract.
-        // Route changes clear its capabilities without promoting typed rows to chat.
         return declared
           ? { ...entry, inference: overlayCatalogMetadata(declared, entry).inference }
           : entry;
       }),
-      // Typed-only rows have no conversational registry Model. Carry their canonical
-      // manifest facts into the same prepared generation instead of inventing chat defaults.
       ...manifestCatalog.filter((entry) => entry.inference?.chat === false),
       ...capturedEntries,
     ],

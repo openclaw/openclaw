@@ -94,7 +94,6 @@ async function recoverComposer({ page, gateway, composer }: DraftFixture, persis
     await gateway.resolveDeferred("connect");
     const error = page.locator("openclaw-new-session-page .lazy-view-error");
     await error.waitFor({ state: "visible", timeout: 5000 });
-    // Retrying a persistent failure must not trigger a third document load.
     await error.getByRole("button", { name: "Retry", exact: true }).click();
     await error.waitFor({ state: "visible" });
     expect(await page.evaluate(() => sessionStorage.getItem("test.newSessionBoots"))).toBe("2");
