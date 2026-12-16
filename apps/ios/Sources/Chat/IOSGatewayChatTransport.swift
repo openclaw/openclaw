@@ -981,9 +981,8 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
                     timeoutMs: request.timeoutMs,
                     ifCurrentRoute: route,
                     as: OpenClawChatHistoryPayload.self)
-                // Older Gateways accept the budget but cannot page the omitted rows by cursor.
                 if cursor == nil, params["maxBytes"] != nil,
-                   payload.hasMore == true, payload.olderCursor == nil
+                   Self.requiresDefaultOpeningHistoryWindow(payload)
                 {
                     params.removeValue(forKey: "maxBytes")
                     continue
@@ -996,6 +995,11 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
                 params.removeValue(forKey: "maxBytes")
             }
         }
+    }
+
+    static func requiresDefaultOpeningHistoryWindow(_ payload: OpenClawChatHistoryPayload) -> Bool {
+        // Active snapshots share the message budget; older Gateways can omit rows without a usable cursor.
+        payload.inFlightRun != nil || (payload.hasMore == true && payload.olderCursor == nil)
     }
 
     private static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {

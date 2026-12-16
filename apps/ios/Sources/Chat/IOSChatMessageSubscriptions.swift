@@ -121,8 +121,7 @@ actor IOSChatMessageSubscriptions {
               let history = response.initialHistory, history.ok, let page = history.payload,
               page.sessionKey == response.key, page.kind != "reset", page.kind != "delta",
               page.messages != nil else { return nil }
-        // Fall back to standalone history when this Gateway can only continue by numeric offset.
-        if page.hasMore == true, page.olderCursor == nil { return nil }
+        if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(page) { return nil }
         return page
     }
 
