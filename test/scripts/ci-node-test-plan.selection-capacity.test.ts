@@ -548,7 +548,6 @@ it("shares selected serial setup within the shortest contributing timeout", () =
       const entry = {
         kind: "group" as const,
         name: group.shard_name,
-        // Worker admission does not need an include-file artifact.
         plan: { ...group, includePatterns: undefined },
       };
       expect(buildChildEnv(entry, job.env ?? {}, ".", 0).OPENCLAW_VITEST_MAX_WORKERS).toBe(

@@ -4296,7 +4296,6 @@ export function createSelectedNodeTestShardBundles(
         canonicalFamilies.set(group, compactStripeFamily(group));
         return [group];
       }
-      // Preserve the runner's minimum worker ceiling when selected owners are repacked.
       const inheritedWorkers = shard.env?.OPENCLAW_VITEST_MAX_WORKERS;
       const groupEnv =
         inheritedWorkers !== undefined
@@ -4360,7 +4359,6 @@ export function createSelectedNodeTestShardBundles(
       return [projectedGroup];
     });
     const env = { ...shard.env };
-    // Runtime fallback can replace a group's limit, so retain a still-needed job ceiling.
     if (
       groups.every(
         (group) =>
