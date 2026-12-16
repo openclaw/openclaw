@@ -146,6 +146,8 @@ delivery/removal operation retain their 10-second limits. The notification UI
 test allows 160 seconds to observe the complete sequence. The manual workflow
 counts setup against a 75-minute execution budget from its first step, leaving
 headroom within the 90-minute job for cancellation, owned cleanup and upload.
+Setup steps are individually bounded; their combined capability-mode limits are
+under 70 minutes, so a stalled installer cannot consume the finalization window.
 
 Run `OpenClawWatchTests` through the `OpenClawWatchApp` scheme for configuration,
 call lifecycle, and native codec coverage. These tests and signed simulator

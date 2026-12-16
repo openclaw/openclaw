@@ -845,6 +845,29 @@ describe("release qualification workflow authority", () => {
     const proof = JSON.parse(readFileSync(path.join(root, "ios-release-e2e-proof.json"), "utf8"));
     expect(proof).toMatchObject({ status: "failed", trials: [] });
   });
+  it("bounds capability setup and finalization within the workflow deadline", () => {
+    const context = { inputs: { capability_fidelity: true, client_sha: "", mode: "compare" } };
+    let setupMinutes = 0;
+    for (const step of workflow.jobs.qualify.steps) {
+      if (step.name === "Run native qualification") break;
+      const admitted =
+        !step.if ||
+        evaluateWorkflow(step.if.startsWith("${{") ? step.if : `\${{ ${step.if} }}`, context);
+      if (!admitted) continue;
+      const limit =
+        typeof step["timeout-minutes"] === "number"
+          ? step["timeout-minutes"]
+          : evaluateWorkflow(step["timeout-minutes"], context);
+      expect(Number.isInteger(limit) && limit > 0 && limit <= 20, step.name).toBe(true);
+      setupMinutes += limit;
+    }
+    expect(setupMinutes).toBeLessThanOrEqual(70);
+    for (const name of ["Complete sanitized timing proof", "Upload sanitized proof only"]) {
+      const step = requiredWorkflowStep(workflow.jobs.qualify.steps, name);
+      expect(evaluateWorkflow(step["timeout-minutes"], context)).toBeLessThanOrEqual(5);
+    }
+  });
+
   it("isolates App Store qualification from the release checkout before accessing signing assets", () => {
     const releaseJob = release.jobs.release;
     const qualification = release.jobs[releaseJob.needs];
@@ -1209,7 +1232,9 @@ it.each([
   "cancel-during-headroom",
   "capability-headroom-timeout",
   "capability-headroom-timeout-simslim",
+  "capability-build-incomplete",
   "capability-test-failure",
+  "capability-test-timeout",
   "capability-test-results-failure",
   "capability-mock-exit",
   "capability-cancel-during-boot",
@@ -1332,6 +1357,9 @@ it.each([
   let requestLog = "";
   let xctestrunPath = "";
   nativeMocks.build.mockImplementation(async (options) => {
+    if (scenario === "capability-build-incomplete") {
+      throw new Error("native-build-products-incomplete");
+    }
     const derivedDataPath = path.join(options.buildDir, "DerivedData");
     xctestrunPath = path.join(derivedDataPath, "Build/Products/OpenClawUITests.xctestrun");
     await options.build(derivedDataPath);
@@ -1717,6 +1745,7 @@ it.each([
             "OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control\n",
         );
         stderr.write("fatal: Authorization: Bearer private-native-token\n");
+        if (scenario === "capability-test-timeout") throw commandFailure("ETIMEDOUT");
         return 65;
       }
       const reader = selectedTest === IOS_RELEASE_TESTS[1];
@@ -1954,6 +1983,7 @@ it.each([
   const failedPreflight = scenario.startsWith("gateway-preflight-");
   const admissionFailures: [boolean, Partial<Diagnostic>][] = [
     [dirtySource, diagnostic("source-status", "dirty-source")],
+    [scenario === "capability-build-incomplete", diagnostic("native-build", "failed")],
     [scenario === "invalid-xcode-output", diagnostic("xcode-version", "failed")],
     [invalidRuntime, diagnostic("simulator-runtime", "not-found")],
     [
@@ -1995,6 +2025,11 @@ it.each([
     if (failedInstall) {
       expect(nativeMocks.gateway).not.toHaveBeenCalled();
     }
+    if (scenario === "capability-build-incomplete") {
+      expect(nativeMocks.build).toHaveBeenCalledOnce();
+      expect(created).toBe(0);
+      expect(lifecycle).not.toContain("mock-start");
+    }
     if (failedPreflight) {
       expect(preflightCleanup).toHaveBeenCalledOnce();
       expect(instances).toEqual([]);
@@ -2034,7 +2069,11 @@ it.each([
         expect(nativeMocks.gateway).not.toHaveBeenCalled();
         expect(nativeMocks.rpc).not.toHaveBeenCalled();
         expect(nativeMocks.headroom).not.toHaveBeenCalled();
-        expect(nativeMocks.build).not.toHaveBeenCalled();
+        expect(nativeMocks.build).toHaveBeenCalledOnce();
+        expect(nativeMocks.build.mock.calls[0]?.[0].buildDir).toMatch(/capability-build$/u);
+        expect(nativeMocks.build.mock.calls[0]?.[0].identity.buildArgs).toContain(
+          "-only-testing:OpenClawUITests/SimulatorCapabilityFidelityUITests",
+        );
         expect(proof.nativeBuildKind).toBe("uncached-capabilities");
         expect(proof.gateway).toEqual({
           kind: "not-required",
@@ -2078,8 +2117,8 @@ it.each([
           expect(failure).toMatchObject({
             diagnostic: {
               operation: "native-test",
-              code: "exit",
-              exitCode: 65,
+              code: scenario === "capability-test-timeout" ? "timeout" : "exit",
+              ...(scenario === "capability-test-timeout" ? {} : { exitCode: 65 }),
               context: containing([
                 "xcode-output-unclassified",
                 "xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control",

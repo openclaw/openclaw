@@ -66,6 +66,7 @@ jobs:
       CAPABILITY_FIDELITY: ${{ inputs.capability_fidelity && '1' || '0' }}
     steps:
       - name: Initialize failure proof and validate inputs
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         id: start
         shell: bash
         run: |
@@ -106,12 +107,14 @@ jobs:
         run: sudo -n /usr/bin/mdutil -i off /System/Volumes/Data
 
       - name: Checkout exact qualification target
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Verify target and require target-owned harness
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -175,6 +178,7 @@ jobs:
           record-install-clock: "true"
 
       - name: Prepare capability Node environment
+        timeout-minutes: ${{ inputs.capability_fidelity && 15 || 240 }}
         if: inputs.capability_fidelity
         uses: ./.github/actions/setup-node-env
         with:
@@ -183,6 +187,7 @@ jobs:
           cache-mode: "off"
 
       - name: Prepare capability workflow test tools
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
         if: inputs.capability_fidelity
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: |
@@ -190,6 +195,7 @@ jobs:
           brew list --versions bash coreutils
 
       - name: Check capability harness
+        timeout-minutes: ${{ inputs.capability_fidelity && 15 || 240 }}
         if: inputs.capability_fidelity
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: |
@@ -197,7 +203,7 @@ jobs:
           coreutils_prefix="$(brew --prefix coreutils)"
           "$bash_prefix/bin/bash" --noprofile --norc -c 'test "${BASH_VERSINFO[0]}" -ge 5'
           export PATH="/bin:$PATH:$bash_prefix/bin:$coreutils_prefix/libexec/gnubin"
-          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ci-workflow*.test.ts test/scripts/ci-swift-cache-lifetime.test.ts test/scripts/macos-native-test-launch.test.ts --maxWorkers=1
+          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ios-release-e2e-build.test.ts test/scripts/ci-workflow*.test.ts test/scripts/ci-swift-cache-lifetime.test.ts test/scripts/macos-native-test-launch.test.ts --maxWorkers=1
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           pnpm check:workflows
           pnpm deadcode:unused-files
@@ -207,6 +213,7 @@ jobs:
           git diff --exit-code -- apps/.i18n/native-source.json
 
       - name: Select Xcode and install pinned native tools
+        timeout-minutes: ${{ inputs.capability_fidelity && 20 || 240 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -225,6 +232,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install pinned comparison meter
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
         id: simslim
         if: inputs.mode == 'compare' || inputs.capability_fidelity
         shell: bash
@@ -235,6 +243,7 @@ jobs:
           echo "binary=$install_dir/simslim" >> "$GITHUB_OUTPUT"
 
       - name: Finish shared toolchain installation clock
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         id: install-end
         run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
 
@@ -264,6 +273,7 @@ jobs:
             --gateway-selection "$GATEWAY_SELECTION_DIR" "${client_args[@]}"
 
       - name: Complete sanitized timing proof
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         if: always()
         env:
           START_EPOCH: ${{ steps.start.outputs.epoch }}
@@ -285,6 +295,7 @@ jobs:
           PY
 
       - name: Upload sanitized proof only
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

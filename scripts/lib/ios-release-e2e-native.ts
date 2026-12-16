@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -223,6 +223,9 @@ export async function createNativeDependencies(options: {
           preserveResources();
         }
         const failure = operationError(operation, error, `${stderr}\n${stdout}`);
+        if (options.capabilitySuite && operation === "native-test") {
+          failure.diagnostic.context.push(...summarizeXcodeFailure(`${stderr}\n${stdout}`));
+        }
         failure.diagnostic.context.push(...((await failureContext) ?? []));
         throw failure;
       }
@@ -439,34 +442,7 @@ export async function createNativeDependencies(options: {
     ];
     let derivedDataPath = "";
     let xctestrunPath = "";
-    if (options.capabilitySuite) {
-      derivedDataPath = path.join(root, "capability-build");
-      await assertCurrentSource();
-      await command("native-generate", "pnpm", ["ios:gen"], { cwd: clientRoot });
-      await command(
-        "native-build",
-        "xcodebuild",
-        [
-          ...buildArgs,
-          "-derivedDataPath",
-          derivedDataPath,
-          "-destination",
-          "generic/platform=iOS Simulator",
-          `-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`,
-          "build-for-testing",
-        ],
-        { cwd: clientRoot, timeoutMs: 1_800_000 },
-      );
-      const products = path.join(derivedDataPath, "Build", "Products");
-      const testRuns = (await readdir(products)).filter((file) => file.endsWith(".xctestrun"));
-      if (testRuns.length !== 1) {
-        throw new OperationError("native-build", "failed");
-      }
-      xctestrunPath = path.join(products, testRuns[0]!);
-      await assertCurrentSource();
-      options.proof.nativeBuildKind = "uncached-capabilities";
-      options.proof.nativeBuildMs = performance.now() - nativeStarted;
-    } else if (!options.gatewayOnly) {
+    if (!options.gatewayOnly) {
       const { prepareIOSReleaseNativeBuild } = await import("./ios-release-e2e-build.js");
       const sdkVersion = await command("xcode-version", "xcrun", [
         "--sdk",
@@ -476,9 +452,14 @@ export async function createNativeDependencies(options: {
       const developerDir = await realpath(
         await command("xcode-version", "xcode-select", ["--print-path"]),
       );
-      const build = await phase("native-build-reuse", () =>
+      const selectors = options.capabilitySuite
+        ? [`-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`]
+        : IOS_RELEASE_TESTS.map((test) => `-only-testing:${test}`);
+      const prepareBuild = () =>
         prepareIOSReleaseNativeBuild({
-          buildDir: options.buildDir ?? path.join(root, "native-build"),
+          buildDir: options.capabilitySuite
+            ? path.join(root, "capability-build")
+            : (options.buildDir ?? path.join(root, "native-build")),
           identity: {
             sourceSha: clientSha,
             checkoutPath: clientRoot,
@@ -488,7 +469,7 @@ export async function createNativeDependencies(options: {
             platform: process.platform,
             arch: process.arch,
             developerDir,
-            buildArgs,
+            buildArgs: options.capabilitySuite ? [...buildArgs, ...selectors] : buildArgs,
             generatorArgs: ["ios:gen"],
           },
           assertCurrentSource,
@@ -503,17 +484,25 @@ export async function createNativeDependencies(options: {
                 destination,
                 "-destination",
                 "generic/platform=iOS Simulator",
-                ...IOS_RELEASE_TESTS.map((test) => `-only-testing:${test}`),
+                ...selectors,
                 "build-for-testing",
               ],
               { cwd: clientRoot, timeoutMs: 1_800_000 },
             );
           },
-        }),
-      );
+        });
+      const build = options.capabilitySuite
+        ? await prepareBuild().catch((error: unknown) => {
+            throw error instanceof OperationError ? error : operationError("native-build", error);
+          })
+        : await phase("native-build-reuse", prepareBuild);
       derivedDataPath = build.derivedDataPath;
       xctestrunPath = build.xctestrunPath;
-      options.proof.nativeBuildReused = build.reused;
+      if (options.capabilitySuite) {
+        options.proof.nativeBuildKind = "uncached-capabilities";
+      } else {
+        options.proof.nativeBuildReused = build.reused;
+      }
       options.proof.nativeBuildMs = performance.now() - nativeStarted;
     }
     return {
