@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { pruneAgentConfig } from "../commands/agents.config.js";
+import type { AgentModelEntryConfig } from "../config/types.agent-defaults.js";
+import type { AgentEntryConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { diffConfigPaths } from "./config-diff.js";
 import { buildGatewayReloadPlan } from "./config-reload-plan.js";
@@ -53,6 +55,106 @@ it("distinguishes alias creation and removal from other edits under collapsed mo
   ).toBe(false);
   expect(retains({}, { ...named, plugins: { enabled: false } })).toBe(false);
   expect(retains({}, named, ["<root>"])).toBe(false);
+});
+
+function prepareReload(before: OpenClawConfig, after: OpenClawConfig) {
+  return createGatewayModelRuntimeReload().prepare(
+    buildGatewayReloadPlan(diffConfigPaths(before, after)),
+    before,
+    after,
+  );
+}
+
+it("keeps context windows across agent preference edits but not roster or catalog changes", () => {
+  const before = agentConfig("provider/model");
+  const next = (other: AgentEntryConfig) =>
+    prepareReload(before, {
+      agents: { entries: { main: {}, other: { model: "provider/model", ...other } } },
+    });
+  expect(
+    next({ description: "New", fastModeDefault: true, toolProgressDetail: "raw" }),
+  ).toMatchObject({
+    required: false,
+    refreshContextWindows: false,
+  });
+  expect(
+    prepareReload({}, { agents: { defaults: { typingIntervalSeconds: 4 } } }).refreshContextWindows,
+  ).toBe(false);
+  expect(next({ model: "provider/replacement" }).refreshContextWindows).toBe(true);
+  expect(next({ workspace: "/new" }).refreshContextWindows).toBe(true);
+  expect(next({ agentDir: "/new" }).refreshContextWindows).toBe(true);
+  expect(prepareReload(before, { agents: { entries: { main: {} } } }).refreshContextWindows).toBe(
+    true,
+  );
+});
+
+it("keeps worker model presentation edits scoped without rebuilding context or plugins", () => {
+  const worker = (options: AgentModelEntryConfig): OpenClawConfig => ({
+    agents: { entries: { main: {}, worker: { models: { "provider/model.with.dots": options } } } },
+  });
+  const before = worker({ alias: "old" });
+  for (const options of [
+    { alias: "new" },
+    { alias: "old", streaming: false },
+    { alias: "new", streaming: true },
+  ]) {
+    const reload = prepareReload(before, worker(options));
+    expect(reload.required).toBe(true);
+    expect(reload.refreshContextWindows).toBe(false);
+    expect(reload.scope).toEqual({
+      agentIds: new Set(["worker"]),
+      preservePluginGenerations: true,
+    });
+  }
+  const byAlias = (alias: string): OpenClawConfig => ({
+    agents: { entries: { worker: { model: "old", models: { "provider/model": { alias } } } } },
+  });
+  const retargeted = prepareReload(byAlias("old"), byAlias("new"));
+  expect(retargeted.refreshContextWindows).toBe(true);
+  expect(retargeted.scope.preservePluginGenerations).not.toBe(true);
+  const changed = prepareReload(before, worker({ alias: "new", agentRuntime: { id: "custom" } }));
+  expect(changed.refreshContextWindows).toBe(true);
+  expect(changed.scope).toEqual({ agentIds: new Set(["worker"]) });
+});
+
+it("reuses plugins for model presentation edits without overlooking changes to the same model or its owners", () => {
+  const ref = "provider/model.with.dots";
+  const before: OpenClawConfig = {
+    agents: { defaults: { models: { [ref]: { alias: "old" } } }, entries: { main: {} } },
+  };
+  const after: OpenClawConfig = {
+    agents: {
+      defaults: { models: { [ref]: { alias: "new", streaming: true } }, typingIntervalSeconds: 4 },
+      entries: { main: { description: "New", fastModeDefault: true } },
+    },
+    ui: { prefs: { chatShowToolCalls: true } },
+  };
+  const reload = (changed: OpenClawConfig) => prepareReload(before, { ...after, ...changed });
+  expect(reload({})).toMatchObject({ required: true, refreshContextWindows: false });
+  expect(reload({}).scope).toEqual({ preservePluginGenerations: true });
+  const models = (options: Record<string, AgentModelEntryConfig>, model?: string) =>
+    reload({
+      agents: { ...after.agents, defaults: { ...after.agents?.defaults, models: options, model } },
+    });
+  expect(models({ [ref]: { alias: "new" } }).scope).toEqual({ preservePluginGenerations: true });
+  expect(models({ [ref]: { alias: "old", streaming: true } }).scope).toEqual({
+    preservePluginGenerations: true,
+  });
+  for (const changed of [
+    models({ [ref]: { streaming: true, params: { temperature: 1 } } }),
+    models({ [ref]: { alias: "new", pickerRuntimes: ["custom"] } }),
+    models({ [ref]: { alias: "new" } }, "provider/other"),
+    models({ "provider/other": { alias: "new" } }),
+    models({}),
+    reload({ agents: { ...after.agents, entries: { main: { workspace: "/new" } } } }),
+    reload({ agents: { ...after.agents, entries: { main: { tts: { provider: "custom" } } } } }),
+    reload({ models: { mode: "replace" } }),
+    reload({ channels: { slack: { enabled: true } } }),
+    reload({ plugins: { enabled: false } }),
+    reload({ env: { vars: { CUSTOM: "new" } } }),
+  ]) {
+    expect(changed.scope.preservePluginGenerations).not.toBe(true);
+  }
 });
 
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([

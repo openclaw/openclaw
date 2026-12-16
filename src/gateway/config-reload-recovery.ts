@@ -5,19 +5,23 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { diffConfigPaths } from "./config-diff.js";
 import { isPluginInstallTimestampPath, type GatewayReloadPlan } from "./config-reload-plan.js";
 
-export function shouldRefreshContextWindowCache(plan: GatewayReloadPlan): boolean {
+export function shouldRefreshContextWindowCache(
+  plan: GatewayReloadPlan,
+  sameCatalogInputs?: boolean,
+): boolean {
   return (
     plan.reloadPlugins ||
     plan.changedPaths.some(
       (path) =>
         path === "models" ||
         path.startsWith("models.") ||
-        path === "agents" ||
-        path === "agents.defaults" ||
-        path === "agents.entries" ||
-        path.startsWith("agents.entries.") ||
-        path === "agents.defaults.workspace" ||
-        path.startsWith("agents.defaults.workspace."),
+        (sameCatalogInputs !== true &&
+          (path === "agents" ||
+            path === "agents.defaults" ||
+            path === "agents.entries" ||
+            path.startsWith("agents.entries.") ||
+            path === "agents.defaults.workspace" ||
+            path.startsWith("agents.defaults.workspace."))),
     )
   );
 }
