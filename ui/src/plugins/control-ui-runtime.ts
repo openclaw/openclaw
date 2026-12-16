@@ -529,7 +529,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       for (const [surface, selection] of selections) {
         if (selection === null) {
-          this.pluginDefaults.delete(surface);
+          this.clearPluginDefault(surface, complete.abort.signal);
         } else {
           this.pluginDefaults.set(surface, selection);
         }
@@ -656,7 +656,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   ): void {
     if (key === null) {
       if (pluginSignal) {
-        this.pluginDefaults.delete(surface);
+        this.clearPluginDefault(surface, pluginSignal);
       }
       if (
         !pluginSignal ||
@@ -730,6 +730,19 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!loading) {
         this.choices.delete(surface);
       }
+    }
+  }
+
+  private clearPluginDefault(surface: ControlUiSurface, pluginSignal: AbortSignal): void {
+    const fallback = this.pluginDefaults.get(surface);
+    if (
+      fallback &&
+      (!this.choices.has(surface) ||
+        this.registrations("replacements").some(
+          (entry) => entry.signal === fallback.signal && entry.host.signal === pluginSignal,
+        ))
+    ) {
+      this.pluginDefaults.delete(surface);
     }
   }
 

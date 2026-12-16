@@ -782,13 +782,14 @@ it("keeps a personal view over activation defaults only while it remains availab
 
 it("reveals the active plugin default when a confirmed view goes away", async () => {
   const peer = { ...pluginDescriptor(), pluginId: "peer" };
+  const third = { ...pluginDescriptor(), pluginId: "third" };
   let descriptors = [pluginDescriptor()];
   const runtime = runtimeForRequest(async (method) =>
     method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
   );
-  initializeWith((host) => {
+  initializeWith((host, owner) => {
     host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
-    host.ui.selectReplacement("workspace", "custom");
+    host.ui.selectReplacement("workspace", owner.descriptor.pluginId === "third" ? null : "custom");
   });
   runtime.start();
   const selected = () => runtime.selectedReplacement("workspace")?.key;
@@ -797,7 +798,12 @@ it("reveals the active plugin default when a confirmed view goes away", async ()
   descriptors = [pluginDescriptor(), peer];
   await runtime.refresh();
   expect(selected()).toBe("review/custom");
-  descriptors = [peer];
+  descriptors = [pluginDescriptor(), peer, third];
+  await runtime.refresh();
+  const other = runtime.registrations("replacements").find((entry) => entry.pluginId === "third")!;
+  other.host.ui.selectReplacement("workspace", null);
+  expect(selected()).toBe("review/custom");
+  descriptors = [peer, third];
   await runtime.refresh();
   expect(selected()).toBe("peer/custom");
   descriptors = [];
