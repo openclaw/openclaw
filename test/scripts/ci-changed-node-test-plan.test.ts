@@ -1287,11 +1287,14 @@ describe("CI changed Node test plan", () => {
               id,
               createdAt: "2026-09-12T00:00:00Z",
               completeInventory: false,
+              selectedInventory: true,
               logs: [
                 {
                   kind: "compact" as const,
                   labels: ["blacksmith-8vcpu-ubuntu-2404"],
                   text: [
+                    "2026-09-12T00:00:00Z OPENCLAW_VITEST_MAX_WORKERS: 2",
+                    `2026-09-12T00:00:00Z OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${encodeNodeTestGroups([group])}`,
                     `2026-09-12T00:00:00Z [shard:${group.timing_key}] begin`,
                     `2026-09-12T00:00:01Z [shard:${group.timing_key}] end (exit 0)`,
                   ].join("\n"),

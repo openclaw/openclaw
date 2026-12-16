@@ -848,10 +848,11 @@ The collector recognizes ordinary, `changed-compact`, and
 These tests execute the PR merge-ref; `source` records that provenance separately
 from upstream main and release runs. PR plans may select a subset, so their
 measurements never prune unobserved compact, runtime, or tooling weights.
-PR compact samples update only exact selector child keys: a selected subset can
-share the reduced full inventory's parent name, so neither its children nor
-unqualified direct spans can reprice that parent. Main's direct sampling and
-complete-generation folding remain unchanged.
+PR and manually dispatched release compact samples update only exact selector
+child keys: a selected subset can share the reduced full inventory's parent name,
+so neither its children nor unqualified direct spans can reprice that parent.
+Capture replay derives this selection policy from the recorded source. Main's
+direct sampling and complete-generation folding remain unchanged.
 Compact samples retain their emitted inventory keys and runner profile. When a
 historical key has different or ambiguous worker ceilings, the refit retains its
 previous price instead of averaging unlike policies, including folded parent

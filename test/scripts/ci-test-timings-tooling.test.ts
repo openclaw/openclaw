@@ -46,6 +46,7 @@ function run(
     id,
     createdAt: "2026-09-20T01:00:00Z",
     completeInventory: false,
+    selectedInventory: true,
     logs: [{ kind, text, labels: [hosted ? "ubuntu-24.04" : "blacksmith-4vcpu-ubuntu-2404"] }],
   };
 }
