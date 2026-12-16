@@ -351,6 +351,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "BASETEN_GLM_52",
+    "extensions/baseten/model-profiles/glm-5-2.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-glm-5-2",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },

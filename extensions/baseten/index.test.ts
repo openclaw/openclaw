@@ -15,7 +15,7 @@ import {
   makeAgentAssistantMessage,
   withinTest,
 } from "openclaw/plugin-sdk/test-fixtures";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { withConfiguredCatalogLoopback } from "../test-support/configured-catalog-loopback.test-support.js";
 import { createLiveValueTool } from "../test-support/live-value-tool.test-support.js";
 import { applyBasetenConfig, buildStaticBasetenModels } from "./api.js";
@@ -171,23 +171,51 @@ it.each([undefined, "replace"] as const)(
   },
 );
 
-it.each([undefined, "off", "high", "adaptive"] as const)(
-  "preserves per-call thinking and the %s factory default",
-  async (thinkingLevel) => {
-    const send = capture(await registerModel("zai-org/GLM-5.2"), thinkingLevel, true);
-    const payloads = [];
-    for (const reasoning of ["off", "max", undefined] as const) {
-      payloads.push((await send({ ...preserveTemplate, reasoning }, { messages: [] })).body);
+const glmIds = ["zai-org/GLM-5.2", "zai-org/GLM-5.2-Fast"];
+
+it.each(
+  glmIds.flatMap((modelId) =>
+    ([undefined, "off", "high", "adaptive"] as const).map((thinkingLevel) => ({
+      modelId,
+      thinkingLevel,
+    })),
+  ),
+)(
+  "preserves per-call thinking and the $thinkingLevel factory default for $modelId",
+  async ({ modelId, thinkingLevel }) => {
+    const registered = await registerModel(modelId);
+    for (const simple of [false, true]) {
+      const send = capture(registered, thinkingLevel, simple);
+      const payloads = [];
+      for (const reasoning of ["off", "max", undefined] as const) {
+        payloads.push((await send({ ...preserveTemplate, reasoning }, { messages: [] })).body);
+      }
+      const defaultEffort =
+        thinkingLevel === "adaptive" ? "max" : thinkingLevel === "high" ? "high" : "none";
+      expect(payloads.map((p) => [p.chat_template_args, p.reasoning_effort])).toEqual([
+        [{ preserve_me: true, enable_thinking: false }, "none"],
+        [{ preserve_me: true, enable_thinking: true }, "max"],
+        [{ preserve_me: true, enable_thinking: defaultEffort !== "none" }, defaultEffort],
+      ]);
     }
-    const defaultEffort =
-      thinkingLevel === "adaptive" ? "max" : thinkingLevel === "high" ? "high" : "none";
-    expect(payloads.map((p) => [p.chat_template_args, p.reasoning_effort])).toEqual([
-      [{ preserve_me: true, enable_thinking: false }, "none"],
-      [{ preserve_me: true, enable_thinking: true }, "max"],
-      [{ preserve_me: true, enable_thinking: defaultEffort !== "none" }, defaultEffort],
-    ]);
   },
 );
+
+it.each(glmIds)("omits unsupported effort on sparse %s listings", async (modelId) => {
+  const registered = await liveModel(modelId);
+  expect(registered.model.compat?.supportsReasoningEffort).toBe(false);
+  for (const simple of [false, true]) {
+    const send = capture(registered, undefined, simple);
+    for (const reasoning of [undefined, "off", "high"] as const) {
+      const { body } = await send({ ...preserveTemplate, reasoning });
+      expect(body.chat_template_args).toEqual({
+        preserve_me: true,
+        enable_thinking: reasoning === "high",
+      });
+      expect(body).not.toHaveProperty("reasoning_effort");
+    }
+  }
+});
 
 it.each([false, true])(
   "normalizes DeepSeek replay per call (authored legacy=%s)",
@@ -308,6 +336,62 @@ it("selects the Baseten Flash class only for the exact embedded chat route", asy
   }
 });
 
+it.each(glmIds)("requires exact embedded ownership for %s", async (modelId) => {
+  const { resolveThinkingProfile } = await registerSingleProviderPlugin(basetenPlugin);
+  const route = {
+    provider: "baseten",
+    modelId,
+    runtime: "embedded",
+    task: "chat",
+    classes: ["shared"],
+  } as const;
+  const classes = ["shared", "openclaw:baseten-glm-5-2"];
+  expect(resolveModelProfileClasses(route)).toEqual(classes);
+  expect(resolveModelProfileClasses({ ...route, classes, catalogCanonicalModelId: modelId })).toBe(
+    classes,
+  );
+  const request = {
+    provider: route.provider,
+    modelId,
+    api: "openai-completions",
+    agentRuntime: "openclaw",
+    modelProfileDefaultThinkingLevel: "high",
+  } as const;
+  const native = { levels: ["off", "high", "max"].map((id) => ({ id })), defaultLevel: "off" };
+  expect(resolveThinkingProfile?.(request)).toStrictEqual({
+    ...native,
+    requestedDefaultLevel: "high",
+  });
+  expect(
+    resolveThinkingProfile?.({
+      ...request,
+      modelProfileDefaultThinkingLevel: "off",
+      thinkingLevelMap: { off: null },
+    }),
+  ).toStrictEqual(native);
+  const sibling = glmIds.find((id) => id !== modelId);
+  assert(sibling);
+  for (const other of [
+    { provider: "other" },
+    { modelId: modelId.toLowerCase() },
+    { modelId: ` ${modelId} ` },
+    { catalogCanonicalModelId: sibling },
+    { modelId: "alias", catalogCanonicalModelId: modelId },
+    { runtime: "other" },
+  ]) {
+    expect(resolveModelProfileClasses({ ...route, ...other })).toBeUndefined();
+  }
+  for (const other of [
+    { provider: "other" },
+    { modelId: modelId.toLowerCase() },
+    { api: "openai-responses" },
+    { agentRuntime: "other" },
+    { params: { canonicalModelId: sibling } },
+  ]) {
+    expect(resolveThinkingProfile?.({ ...request, ...other })).toStrictEqual(native);
+  }
+});
+
 it("keeps the native Flash ladder separate from the prepared default", async () => {
   const { resolveThinkingProfile } = await registerSingleProviderPlugin(basetenPlugin);
   const route = {
@@ -342,7 +426,7 @@ it("keeps the native Flash ladder separate from the prepared default", async () 
       resolveThinkingProfile?.({ ...route, ...other, modelProfileDefaultThinkingLevel: "low" }),
     ).toStrictEqual(native);
   }
-  for (const modelId of [PRO, "zai-org/GLM-5.2", "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B"]) {
+  for (const modelId of [PRO, "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B"]) {
     const sibling = { ...route, modelId };
     expect(
       resolveThinkingProfile?.({ ...sibling, modelProfileDefaultThinkingLevel: "low" }),
