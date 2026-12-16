@@ -497,74 +497,7 @@ describe("buildAgentSystemPrompt", () => {
         callable.includes("screen"),
       );
     }
-    expect(prompts[0]?.includes("- screen: Drive operator web UI")).toBe(
-      callable.includes("screen"),
-    );
-  });
-
-  it.each([false, true])(
-    "recognizes local documentation access through a deferred reader (Code Mode=%s)",
-    (codeModeActive) => {
-      expectPromptText(
-        renderPrompt({
-          docsPath: "/docs",
-          codeModeActive,
-          toolNames: codeModeActive ? ["exec", "wait"] : ["dispatch_action"],
-          capabilityToolNames: ["read"],
-        }),
-        ["read docs first.", "check the local docs."],
-        ["docs could not be checked", "read docs first (`read`"],
-      );
-    },
-  );
-
-  it("uses qualified dispatch rather than a colliding direct reader for skill files", () => {
-    expectPromptText(
-      renderPrompt({
-        toolNames: ["dispatch_action"],
-        capabilityToolNames: ["read"],
-        deferredToolsDirectlyCallable: true,
-        exactDispatchIds: new Map([["read", "openclaw:core:read"]]),
-        skillsPrompt: SKILLS,
-        docsPath: "/docs",
-      }),
-      ['"id":"openclaw:core:read","args":{"path":"<location>"}', "read docs first."],
-      ["with `read` before acting", "read docs first (`read`"],
-    );
-  });
-
-  it("uses a callable reader instead of a visible but denied skill tool", () => {
-    const params = { toolNames: ["read", "skills_read"], skillsPrompt: SKILLS };
-    expectPromptText(
-      renderPrompt({ ...params, capabilityToolNames: ["read"] }),
-      ["read exact `<location>` with `read`"],
-      ["skills_read"],
-    );
-    expect(renderPrompt(params)).toContain("by using `skills_read` with its exact name");
-  });
-
-  it("keeps safety and manual recovery without recommending unavailable actions", () => {
-    expectPromptText(
-      renderPrompt({
-        toolNames: ["exec", "message", "read"],
-        capabilityToolNames: [],
-        docsPath: "/docs",
-      }),
-      [
-        "Permission blocks:",
-        "save a rollback copy",
-        "Owners can also send `/update`",
-        "Final text normally goes",
-      ],
-      [
-        "Tools allowed by policy",
-        "Use a tool yourself",
-        "Reuse repo checkouts",
-        "check the local docs",
-        "Use OpenClaw messaging tools",
-        "## Exec Approvals",
-      ],
-    );
+    expect(prompts[0]).toContain("- screen: Drive operator web UI");
   });
 
   it("includes bootstrap instructions in system prompt when bootstrap is pending", () => {

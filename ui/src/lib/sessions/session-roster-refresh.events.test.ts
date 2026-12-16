@@ -45,6 +45,27 @@ function fixture(request: Parameters<typeof createTestGatewayClient>[0]) {
 
 describe("session roster event traffic", () => {
   beforeEach(() => vi.useFakeTimers());
+  it("batches uncertain parent links into one filtered read without flashing archived children", async () => {
+    const parent = makeRow("parent", 10, { childSessions: ["agent:main:active"] });
+    const confirmed = [...parent.childSessions!, "agent:main:new"];
+    let reads = 0;
+    const { sessions, emit } = fixture(async () => {
+      reads++;
+      return sessionsResult([
+        reads === 1 ? parent : { ...parent, updatedAt: 40, childSessions: confirmed },
+      ]);
+    });
+    await sessions.refresh({ agentId: "main", force: true });
+    for (const updatedAt of [20, 30]) {
+      emit(
+        snapshot({ ...parent, updatedAt, childSessions: [...confirmed, "agent:main:archived"] }),
+      );
+      expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(parent.childSessions);
+    }
+    await advance(6000);
+    expect(reads).toBe(2);
+    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(confirmed);
+  });
   it("refreshes shared and personal membership only when a row crosses its window", async () => {
     vi.setSystemTime(100_000);
     const viewer = { type: "profile", id: "profile-ada" } as const;

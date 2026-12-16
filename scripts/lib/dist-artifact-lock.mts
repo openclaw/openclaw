@@ -11,12 +11,32 @@ import type { WithDistArtifactOwnership } from "./runtime-artifact-contract.js";
 
 const DIST_ARTIFACT_LOCK_PATH = ".artifacts/dist-artifacts.lock";
 const LOCK_POLL_MS = 500;
-type ArtifactOwner = { directory: string; unjoinedError?: Error };
+type ArtifactOwner = { directory: string; claim?: string; unjoinedError?: Error };
 let inheritedOwner: ArtifactOwner | undefined;
 const activeOwner = new AsyncLocalStorage<ArtifactOwner>();
 
 export function resolveDistArtifactLockPath(rootDir: string) {
   return path.join(findRepoRoot(rootDir) ?? rootDir, DIST_ARTIFACT_LOCK_PATH);
+}
+
+function hasPendingArtifactChildren(directory: string, ownClaim?: string) {
+  return fs
+    .readdirSync(directory)
+    .some((name) => name === "unjoined" || (name.startsWith("child-") && name !== ownClaim));
+}
+
+export function assertDistArtifactWorkJoined(rootDir: string) {
+  const directory = resolveDistArtifactLockPath(fs.realpathSync(rootDir));
+  const owner = activeOwner.getStore() ?? inheritedOwner;
+  if (owner?.directory !== directory) {
+    throw new Error("Artifact work requires the current checkout owner");
+  }
+  if (owner.unjoinedError !== undefined) {
+    throw owner.unjoinedError;
+  }
+  if (hasPendingArtifactChildren(directory, owner.claim)) {
+    throw new Error(`[dist artifacts] child cleanup unverified; retained ${directory}`);
+  }
 }
 
 function retainUnjoinedDistArtifactWork(owner: ArtifactOwner, error: unknown) {
@@ -49,7 +69,7 @@ export async function runOwnedDistArtifactEntry(
   if (!parentClaim) {
     fs.writeFileSync(claim, "Awaiting child completion.\n", { flag: "wx" });
   }
-  const owner: ArtifactOwner = { directory };
+  const owner: ArtifactOwner = { directory, claim: path.basename(claim) };
   inheritedOwner = owner;
   process.argv = [process.execPath, fileURLToPath(script), ...args];
   try {
@@ -197,10 +217,7 @@ export const withDistArtifactOwnership: WithDistArtifactOwnership = async (
   } catch (error) {
     throw retainUnjoinedDistArtifactWork(owner, error);
   } finally {
-    if (
-      owner.unjoinedError !== undefined ||
-      fs.readdirSync(directory).some((name) => name === "unjoined" || name.startsWith("child-"))
-    ) {
+    if (owner.unjoinedError !== undefined || hasPendingArtifactChildren(directory)) {
       console.error(`[dist artifacts] child cleanup unverified; retained ${directory}`);
     } else {
       await lock.release();

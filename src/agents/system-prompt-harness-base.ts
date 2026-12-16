@@ -23,7 +23,6 @@ const HARNESS_IDENTITY = "You are a personal assistant running inside OpenClaw."
 export function buildAgentHarnessBasePrompt(params: {
   config?: OpenClawConfig;
   toolNames: Iterable<string>;
-  nativeShellAvailable?: boolean;
   promptMode?: PromptMode;
   promptContribution?: ProviderSystemPromptContribution;
   nativeCommandGuidanceLines?: readonly string[];
@@ -34,7 +33,6 @@ export function buildAgentHarnessBasePrompt(params: {
   }
   const isMinimal = promptMode === "minimal";
   const availableTools = new Set([...params.toolNames].map((name) => name.trim().toLowerCase()));
-  const hasTools = availableTools.size > 0 || params.nativeShellAvailable === true;
   const overrides = params.promptContribution?.sectionOverrides;
   const toolGuidance = listToolPromptGuidance(availableTools);
   const sections: (readonly (string | undefined | false)[])[] = [
@@ -62,10 +60,12 @@ export function buildAgentHarnessBasePrompt(params: {
     [""],
     normalizeProviderPromptBlock(overrides?.tool_call_style)
       ? [normalizeProviderPromptBlock(overrides?.tool_call_style)]
-      : !isMinimal || hasTools
-        ? buildToolCallStyleSection(hasTools)
+      : !isMinimal || availableTools.size > 0
+        ? buildToolCallStyleSection()
         : [],
-    buildCareSection(availableTools, params.nativeShellAvailable !== false),
+    buildCareSection({
+      controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
+    }),
     buildOpenClawControlSection({
       setupIssue: params.config ? describeSystemAgentConfigConflict(params.config) : undefined,
       hasOpenClaw: availableTools.has("openclaw"),

@@ -1453,6 +1453,17 @@ openclaw-activity-page {
   line-height: 16px;
 }
 
+.activity-feed__recap[data-state="unavailable"] .activity-feed__note {
+  min-width: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.activity-feed__recap[data-state="unavailable"] .activity-feed__note span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .activity-feed .activity-feed__recap > .activity-feed__note:first-child {
   margin-top: 0;
 }

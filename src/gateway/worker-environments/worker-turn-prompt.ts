@@ -143,7 +143,6 @@ export async function prepareWorkerTurnPrompt(params: {
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
     effectiveTools: projection.tools,
-    projectedPromptRoutes: () => projection.promptRoutes,
     toolSchemaDirectoryPrompt: () => projection.toolSchemaDirectoryPrompt,
     runGrantedToolDirectory: () => projection.runGrantedToolDirectory,
     isRawModelRun,
@@ -195,6 +194,7 @@ export async function prepareWorkerTurnPrompt(params: {
       contextTokenBudget: turn.contextTokenBudget,
     });
     const assembled = await prepareHarnessContextEnginePrompt({
+      registerSystemPromptTransform: prompt.registerSystemPromptTransform,
       ...contextEngineTurn,
       ...transcriptPolicy,
       agentId,
@@ -312,7 +312,7 @@ export async function prepareWorkerTurnPrompt(params: {
     attempt,
     messages: params.history,
     prompt: assembly,
-    capabilityToolNames: prompt.promptCapabilities ?? capabilityToolNames,
+    capabilityToolNames,
     executionHost: false,
     sessionVersion: params.manager.getHeader()?.version,
     boundaryTimezone: resolveUserTimezone(turn.config?.agents?.defaults?.userTimezone),

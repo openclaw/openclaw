@@ -589,6 +589,7 @@ const startupEnglish = {
     page: {},
     error: "Couldn’t update OpenClaw. {error}",
     checkError: "Couldn’t check for updates. {error}",
+    runStatusReadError: "Couldn’t check the update status. {error}",
     status: "Update {status}: {reason}. {guidance}",
     outcomeUnknown:
       "Couldn’t confirm the update outcome. Run `openclaw triage` on the computer running OpenClaw and inspect the result before retrying.",
@@ -1301,7 +1302,7 @@ const startupEnglish = {
       },
       reconnecting: {
         title: "Still connecting",
-        description: "No answer from the Gateway yet. We’ll keep trying.",
+        description: "The Gateway hasn’t answered yet. Retrying automatically.",
       },
       pausing: {
         title: "OpenClaw is pausing",

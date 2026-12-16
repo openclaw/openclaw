@@ -670,19 +670,12 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     });
     const watched = "## Watched Sessions\nnone";
     let history = [...messages];
-    const turn = async (catalogRef?: ToolSearchCatalogRef) => {
+    const turn = async (catalogRef: ToolSearchCatalogRef) => {
       const prepared = await prepareContext({
         ...fixture.input,
         messages: history,
         systemPromptRuntimeContextFragments: [
-          ...(catalogRef
-            ? [
-                {
-                  kind: "runtime-instruction" as const,
-                  text: buildRunGrantedToolDirectory(catalogRef),
-                },
-              ]
-            : []),
+          { kind: "runtime-instruction", text: buildRunGrantedToolDirectory(catalogRef) },
           { kind: "conversation-data", text: watched },
         ],
       });
@@ -704,9 +697,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(repeated).not.toContain("Watched Sessions");
     expect(await turn({})).toContain(NO_RUN_GRANTED_TOOLS);
     expect(await turn({})).not.toContain(RUN_GRANTED_TOOLS_HEADING);
-    expect(await turn(granted)).toContain("- skill_library (core)");
-    expect(await turn()).toContain(NO_RUN_GRANTED_TOOLS);
-    expect(await turn()).not.toContain(RUN_GRANTED_TOOLS_HEADING);
   });
 
   it("quotes producer data in the new-session model prompt while retaining transcript bytes", async () => {

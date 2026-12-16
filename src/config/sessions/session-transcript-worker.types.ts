@@ -67,6 +67,7 @@ import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope-he
 import type { CustomMessageReport } from "./session-accessor.sqlite-transcript-reports.types.js";
 import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 import type {
+  SessionEntrySummary,
   SessionTranscriptReadScope,
   SessionTranscriptWriteScope,
 } from "./session-accessor.types.js";
@@ -703,7 +704,10 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       signal?: AbortSignal,
     ) => Promise<SessionExactEntriesWorkerResult>;
     readRowFacts: SessionHistoryReader<"session-row-facts">;
-    readStoreProjection: SessionHistoryReader<"session-store-projection">;
+    readStoreProjection: (
+      input: Omit<SessionStoreProjectionWorkerInput, "kind" | "database">,
+      signal?: AbortSignal,
+    ) => Promise<SessionStoreProjectionWorkerResult & { entries: SessionEntrySummary[] }>;
     readEntryPage: (
       scope: SessionEntryListWorkerInput["scope"],
       continuation?: CanonicalSessionReaderContinuation,
@@ -714,6 +718,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readStoreSummary: SessionHistoryReader<"session-store-summary", "summary">;
     readEntryResult: (
       input: Parameters<SessionHistoryReader<"session-entry-read">>[0],
+      signal?: AbortSignal,
     ) => Promise<
       Result<SessionEntryReadWorkerResult["entry"], unknown> &
         Pick<SessionEntryReadWorkerResult, "source" | "facts">

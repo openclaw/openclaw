@@ -139,7 +139,15 @@ docker_e2e_detect_available_cpus() {
     printf '%s\n' "$available"
     return 0
   fi
-  docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null
+  local started="$SECONDS" status=0
+  if [ "${DOCKER_E2E_TRACE_CPU_PROBE:-0}" = 1 ]; then
+    echo "[docker-e2e] phase=setup probe=cpu container=unstarted timeout=5s" >&2
+  fi
+  docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null || status=$?
+  if [ "$status" != 0 ] || [ "${DOCKER_E2E_TRACE_CPU_PROBE:-0}" = 1 ]; then
+    echo "[docker-e2e] phase=setup probe=cpu container=unstarted exit=$status elapsed=$((SECONDS - started))s" >&2
+  fi
+  return "$status"
 }
 
 docker_e2e_resolve_cpus() {

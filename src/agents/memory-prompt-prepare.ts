@@ -7,6 +7,7 @@ import {
 export async function prepareAgentMemoryPrompt(params: {
   enabled: boolean;
   toolNames: Iterable<string>;
+  capabilityToolNames?: Iterable<string>;
   citationsMode?: MemoryCitationsMode;
   agentId?: string;
   agentSessionKey?: string;
@@ -17,7 +18,9 @@ export async function prepareAgentMemoryPrompt(params: {
     return undefined;
   }
   const availableTools = new Set(
-    [...params.toolNames].map((tool) => tool.trim().toLowerCase()).filter(Boolean),
+    [...params.toolNames, ...(params.capabilityToolNames ?? [])]
+      .map((tool) => tool.trim().toLowerCase())
+      .filter(Boolean),
   );
   return prepareMemoryPromptSection({
     availableTools,

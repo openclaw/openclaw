@@ -200,6 +200,7 @@ describe("exec approvals gateway methods", () => {
           ask: "off",
           askFallback: "deny",
           autoAllowSkills: false,
+          allowAlways: true,
         },
       }),
       undefined,

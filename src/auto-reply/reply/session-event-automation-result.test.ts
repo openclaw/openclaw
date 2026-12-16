@@ -463,10 +463,12 @@ it.for([
   { result: "progress", notification: "conversation", alias: "agent" },
   { result: "progress", notification: "conversation", alias: "global-main" },
   { result: "progress", notification: "other-conversation" },
+  { result: "progress", labelResults: true },
+  { result: "progress", notification: "other-conversation", labelResults: true },
   { result: "progress", messageTool: true },
   { result: "progress", messageTool: "mirror" },
 ] as const)(
-  "settles automation $result ($notification/$messageTool/$alias) through its shared session owner",
+  "settles automation $result ($notification/$messageTool/$alias/$labelResults) through its shared session owner",
   async (scenario, { signal }) => {
     const progress = scenario.result === "progress";
     const failed = scenario.result === "failed" || scenario.result === "thrown";
@@ -477,14 +479,18 @@ it.for([
     const notificationDisabled = notification === "none";
     const unavailable = notification === "unavailable";
     const stale = notification === "stale";
-    const deliveryFails = stale || unavailable || nativeOnly || otherConversation;
+    const deliveryFails = stale || unavailable || nativeOnly;
     const alias = "alias" in scenario ? scenario.alias : undefined;
     const globalScope = alias === "global-main";
+    const labelResults = "labelResults" in scenario && scenario.labelResults;
     const result = progress ? { outcome: "progress", summary } : { outcome: "no_change" };
     await withOpenClawTestState(
       { label: "automation-shared-result", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
         const cfg = completionConfig(state.workspaceDir);
+        if (labelResults) {
+          cfg.cron = { ...cfg.cron, labelResults };
+        }
         if (globalScope) {
           cfg.session = { scope: "global" };
         } else if (alias === "main-key") {
@@ -719,7 +725,7 @@ it.for([
             if (stale) {
               expect(outcome.deliveryError).toContain("started 240m late");
             } else {
-              expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+              expect(Boolean(outcome.deliveryError)).toBe(unavailable);
             }
             expect(
               resolveAdmittedCronCompletionStatus(
@@ -733,14 +739,26 @@ it.for([
                 outcome.deliverySuppressionReason,
               ),
             ).toBe(deliveryFails ? "failed" : "succeeded");
-            if (conversationOnly && !nativeOnly && !otherConversation) {
+            if (conversationOnly && !nativeOnly) {
               expect(outcome.delivery).toMatchObject({ fallbackUsed: true, delivered: true });
               expect(outcome.delivery?.messageToolSentTo).toBeUndefined();
+            }
+            if (otherConversation) {
+              const delivered = (await loadTranscriptEvents(source)).map(
+                readTranscriptEventMessage,
+              );
+              const content = JSON.stringify(delivered.map((message) => message?.content));
+              expect(content).toContain(summary);
+              if (labelResults) {
+                expect(content).toContain(`[${job.name}]`);
+              } else {
+                expect(content).not.toContain(`[${job.name}]`);
+              }
             }
             expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual(
               "notification" in scenario || "messageTool" in scenario
                 ? []
-                : ["Reasoning for the report.", summary],
+                : [`${labelResults ? `[${job.name}]\n` : ""}Reasoning for the report.`, summary],
             );
           } else if (scenario.result === "no_change") {
             expect(outcome).toMatchObject({

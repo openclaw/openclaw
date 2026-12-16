@@ -1,3 +1,4 @@
+import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { decodeSkillXml } from "../skills/loading/skill-contract.js";
 import { parseSkillsPromptCatalog } from "../skills/loading/skill-prompt-catalog.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "./tool-catalog.js";
@@ -20,24 +21,18 @@ export function compactCatalogForSkillRead(skillsPrompt: string, withDescription
 
 export function buildSkillsSection(params: {
   skillsPrompt?: string;
-  exactDispatchIds?: ReadonlyMap<string, string>;
-  readToolName?: string;
+  readToolName: string;
   codeModeActive?: boolean;
+  promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   visibleTools: ReadonlyMap<string, string>;
   deferredToolsDirectlyCallable?: boolean;
 }) {
   const { availableTools, visibleTools } = params;
   const installedSkillRead = availableTools.has("skills_read");
-  const readerId = params.exactDispatchIds?.get("read");
-  const fileReader = readerId
-    ? `\`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(readerId)},"args":{"path":"<location>"}}\``
-    : params.readToolName
-      ? `\`${params.readToolName}\``
-      : undefined;
   const canAccess = params.codeModeActive
     ? visibleTools.has("exec") && installedSkillRead
-    : Boolean(fileReader) || installedSkillRead;
+    : visibleTools.has("read") || installedSkillRead || params.promptSurface === "cli_backend";
   const installedSkillSearch = availableTools.has("skills_search");
   const skillsPrompt =
     canAccess && !(params.codeModeActive && installedSkillSearch)
@@ -51,17 +46,16 @@ export function buildSkillsSection(params: {
     installedSkillRead && hasListedSkills
       ? compactCatalogForSkillRead(skillsPrompt, !installedSkillSearch)
       : skillsPrompt;
-  const dispatchDeferredSkill = (name: "skills_read" | "skills_search") =>
-    visibleTools.has(TOOL_CALL_RAW_TOOL_NAME) &&
-    !visibleTools.has(name) &&
-    (!params.deferredToolsDirectlyCallable || params.exactDispatchIds?.has(name));
-  const readCall = dispatchDeferredSkill("skills_read")
-    ? `calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(params.exactDispatchIds?.get("skills_read") ?? "skills_read")},"args":{"name":"<name>"}}\``
-    : "using `skills_read` with its exact name";
+  const dispatchDeferredSkills =
+    !params.deferredToolsDirectlyCallable && visibleTools.has(TOOL_CALL_RAW_TOOL_NAME);
+  const readCall =
+    dispatchDeferredSkills && !visibleTools.has("skills_read")
+      ? `call \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"skills_read","args":{"name":"<name>"}}\``
+      : "use `skills_read` with its exact name";
   const searchCall = params.codeModeActive
     ? "with `skills.search(query)` inside `exec`"
-    : dispatchDeferredSkill("skills_search")
-      ? `by calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(params.exactDispatchIds?.get("skills_search") ?? "skills_search")},"args":{"query":"<query>"}}\``
+    : dispatchDeferredSkills && !visibleTools.has("skills_search")
+      ? `by calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"skills_search","args":{"query":"<query>"}}\``
       : "with `skills_search`";
   return {
     skillsPrompt: renderedSkillsPrompt,
@@ -75,7 +69,7 @@ export function buildSkillsSection(params: {
                 ? `\`<available_skills>\` lists names only; load an exact name that clearly fits by ${readCall} before acting.`
                 : installedSkillRead
                   ? `Scan \`<available_skills>\` for a matching workflow; load a known name or clear match by ${readCall} before acting.`
-                  : `Scan \`<available_skills>\` for a matching workflow; read exact \`<location>\` with ${fileReader} before acting.`,
+                  : `Scan \`<available_skills>\` for a matching workflow; read exact \`<location>\` with \`${params.readToolName}\` before acting.`,
           ]
         : [
             params.codeModeActive && installedSkillRead

@@ -224,6 +224,26 @@ describe("prepared status", () => {
     },
   );
 
+  it.each([undefined, "low"] as const)(
+    "preserves a counted model's named profile default and explicit thinking (%s)",
+    async (resolvedThinkLevel) => {
+      await expectText(
+        render({
+          cfg: { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } },
+          provider: "zai",
+          model: "glm-5.2",
+          thinkingCatalog: [
+            { provider: "zai", id: "glm-5.2", reasoning: true, parameterCount: 25_000_000_000 },
+          ],
+          resolvedThinkLevel,
+          thinkingExplicit: resolvedThinkLevel !== undefined,
+        }),
+        [`think ${resolvedThinkLevel ?? "max"}`],
+        ["think off"],
+      );
+    },
+  );
+
   it.each([
     { name: "pending Anthropic transport", provider: "anthropic", model: "claude-sonnet-4-6" },
     { name: "pending OpenAI transport", provider: "openai", model: "gpt-4o" },
@@ -287,12 +307,16 @@ describe("prepared status", () => {
 
   it.each([
     { marked: true, expected: "medium (requested high; clamped)" },
+    { marked: true, excluded: true, expected: "off" },
     { marked: false, expected: "medium" },
     { marked: true, explicit: true, expected: "low" },
     { marked: true, configured: true, expected: "low" },
     { marked: true, session: true, expected: "low" },
   ])("renders the selected row's profile default and explicit precedence: %j", async (fixture) => {
     const original = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+    if (fixture.excluded) {
+      original.compat = { ...original.compat, thinkingLevels: ["high"] };
+    }
     const row = fixture.marked ? original : structuredClone(original);
     const preparedModelProfile = prepareThinkingProfileFixture({
       provider: row.provider,
@@ -315,7 +339,7 @@ describe("prepared status", () => {
       ...(fixture.session ? { sessionEntry: entry({ thinkingLevel: "low" }) } : {}),
     });
     expect(result.text).toContain(`think ${fixture.expected}`);
-    if (!fixture.marked) {
+    if (!fixture.marked || fixture.excluded) {
       expect(result.text).not.toContain("requested high");
     }
     expect(prepare).toHaveBeenCalledTimes(

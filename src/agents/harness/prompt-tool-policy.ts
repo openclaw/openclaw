@@ -4,11 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { rememberBoundedKey } from "../../infra/dedupe.js";
 import { logWarn } from "../../logger.js";
 import type { PluginHookToolRoute } from "../../plugins/hook-agent-context.types.js";
-import {
-  buildPluginToolMetadataKey,
-  classifyAgentToolSource,
-  getPluginToolMeta,
-} from "../../plugins/tool-metadata.js";
+import { buildPluginToolMetadataKey, getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   isAgentToolExecutionAvailable,
@@ -27,14 +23,11 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { resolveToolSearchConfig } from "../tool-search-config.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
   TOOL_SEARCH_CONTROL_TOOL_NAMES,
-  type NativePromptRoutes,
   type ToolSearchConfig,
 } from "../tool-search-protocol.js";
-import { exactIdOnlyToolNames } from "../tool-search-target.js";
 import {
   buildToolSchemaDirectoryPrompt,
   restrictToolSearchCatalog,
@@ -165,91 +158,12 @@ function filterTools<T extends NamedTool>(
     : applyEmbeddedAttemptToolsAllow([...tools], toolsAllow, { toolMeta });
 }
 
-function canInvokePromptCatalog(
-  callableTools: readonly NamedTool[],
-  codeMode: boolean,
-  directDirectory: boolean,
-): boolean {
-  if (!codeMode && directDirectory) {
-    return true;
-  }
-  const route = codeMode ? CODE_MODE_EXEC_TOOL_NAME : TOOL_CALL_RAW_TOOL_NAME;
-  return callableTools.some((tool) => normalizeToolPolicyName(tool.name) === route);
-}
-
-export function selectNativePromptRoutes(
-  tools: readonly NamedTool[],
-  catalogEntries: readonly ToolSearchCatalogEntry[] | undefined,
-  params: {
-    capabilityToolNames: Iterable<string>;
-    codeModeActive?: boolean;
-    toolSearchDirectoryEnabled: boolean;
-    deferredToolsDirectlyCallable?: boolean;
-  },
-): NativePromptRoutes {
-  const directNative = new Set(
-    tools
-      .filter((tool) => classifyAgentToolSource(tool).source === "openclaw")
-      .map((tool) => tool.name),
-  );
-  const catalogReachable =
-    (!params.codeModeActive && !params.toolSearchDirectoryEnabled) ||
-    canInvokePromptCatalog(
-      tools,
-      params.codeModeActive === true,
-      params.deferredToolsDirectlyCallable === true,
-    );
-  const capabilities = new Set(params.capabilityToolNames);
-  if (!catalogReachable) {
-    for (const name of capabilities) {
-      if (!directNative.has(name)) {
-        capabilities.delete(name);
-      }
-    }
-  }
-  const exactDispatchIds = new Map<string, string>();
-  if (!params.codeModeActive && catalogEntries && catalogReachable) {
-    for (const name of exactIdOnlyToolNames(catalogEntries)) {
-      if (!capabilities.has(name) || directNative.has(name)) {
-        continue;
-      }
-      if (directNative.has(TOOL_CALL_RAW_TOOL_NAME)) {
-        const native = catalogEntries.filter(
-          (entry) =>
-            entry.name === name &&
-            entry.source === "openclaw" &&
-            isAgentToolExecutionAvailable(entry.tool),
-        );
-        if (native.length === 1 && native[0]) {
-          exactDispatchIds.set(name, native[0].id);
-          continue;
-        }
-      }
-      capabilities.delete(name);
-    }
-  }
-  if (
-    params.codeModeActive &&
-    catalogEntries &&
-    !catalogEntries?.some(
-      (entry) =>
-        entry.source === "openclaw" &&
-        entry.name === "exec" &&
-        isAgentToolExecutionAvailable(entry.tool),
-    )
-  ) {
-    capabilities.delete("exec");
-  }
-  return { capabilities: [...capabilities].toSorted(), catalogReachable, exactDispatchIds };
-}
-
 export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: {
   diagnosticIdentity?: CatalogDiagnosticIdentity;
   tools: readonly T[];
   catalogRef?: ToolSearchCatalogRef;
   catalogEntries?: readonly ToolSearchCatalogEntry[];
   codeModeControlsEnabled: boolean;
-  deferredToolsDirectlyCallable?: boolean;
   catalogPrompt?: {
     config?: OpenClawConfig;
     agentId?: string;
@@ -257,7 +171,6 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
     contextTokenBudget?: number;
     usageRanking?: ToolUsageRankingSnapshot;
     toolSearchConfig?: ToolSearchConfig;
-    canRecommendTool?: (name: string) => boolean;
   };
 }) {
   const baselineTools = [...params.tools];
@@ -317,32 +230,22 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
           .filter((tool) => catalog.directOnlyToolNames?.has(tool.name))
           .map((tool) => tool.name),
       );
-      const callableTools = tools.filter(isAgentToolExecutionAvailable);
-      const controlNames = new Set(
-        callableTools
-          .map((tool) => normalizeToolPolicyName(tool.name))
-          .filter((name) => catalog.controlNames.has(name)),
-      );
-      const directDirectory =
-        params.deferredToolsDirectlyCallable ??
-        (params.catalogPrompt !== undefined &&
-          (
-            params.catalogPrompt.toolSearchConfig ??
-            resolveToolSearchConfig(params.catalogPrompt.config)
-          ).mode === "directory");
       const catalogReachable =
         catalogCount > 0 &&
-        canInvokePromptCatalog(callableTools, params.codeModeControlsEnabled, directDirectory);
-      const unreachableNames =
-        directDirectory && !controlNames.has(TOOL_CALL_RAW_TOOL_NAME)
-          ? exactIdOnlyToolNames(catalog.ref.current?.entries ?? [])
-          : undefined;
+        tools.some((tool) => catalog.controlNames.has(normalizeToolPolicyName(tool.name)));
+      const diagnosticCatalogReachable =
+        catalogReachable &&
+        tools.some(
+          (tool) =>
+            catalog.controlNames.has(normalizeToolPolicyName(tool.name)) &&
+            isAgentToolExecutionAvailable(tool),
+        );
       warnLargeCatalog(
-        catalogReachable
+        diagnosticCatalogReachable
           ? tools.filter((tool) => !catalog.controlNames.has(normalizeToolPolicyName(tool.name)))
           : tools,
         params.diagnosticIdentity,
-        catalogReachable ? allowedEntries : [],
+        diagnosticCatalogReachable ? allowedEntries : [],
       );
       return {
         tools,
@@ -357,21 +260,16 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
               : buildToolSchemaDirectoryPrompt(
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
                   {
-                    controlNames,
-                    canRecommendTool: params.catalogPrompt.canRecommendTool,
                     contextTokenBudget: params.catalogPrompt.contextTokenBudget,
                     usageRanking: params.catalogPrompt.usageRanking,
                   },
                 )
             : undefined,
         callableToolNames: normalizeUniqueStringEntries([
-          ...callableTools.map((tool) => tool.name),
-          ...(catalogReachable
+          ...tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          ...(diagnosticCatalogReachable
             ? allowedEntries
-                .filter(
-                  (entry) =>
-                    !unreachableNames?.has(entry.name) && isAgentToolExecutionAvailable(entry.tool),
-                )
+                .filter((entry) => isAgentToolExecutionAvailable(entry.tool))
                 .map((entry) => entry.name)
             : []),
         ]),

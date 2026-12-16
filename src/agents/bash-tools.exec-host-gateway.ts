@@ -519,10 +519,12 @@ export async function processGatewayAllowlist(
       : allowAlwaysPersistence;
   const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const approvalUnavailableDecisions = resolveExecApprovalUnavailableDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const unavailableDecisionRequestParams =
@@ -908,7 +910,12 @@ export async function processGatewayAllowlist(
           : {}),
       });
 
-    if (unavailableReason === null && params.approvalFollowupMode === undefined) {
+    if (
+      params.approvalFollowupMode === undefined &&
+      (unavailableReason === null ||
+        (unavailableReason === "initiating-platform-unsupported" &&
+          (approvalRoute.hasAlternateDeliveryRoute || typeof preResolvedDecision === "string")))
+    ) {
       const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
         if (params.runId) {
           emitAgentEvent({
@@ -1047,6 +1054,7 @@ export async function processGatewayAllowlist(
               notifyOnExitEmptySuccess: false,
               scopeKey: params.scopeKey,
               sessionKey: params.notifySessionKey ?? params.sessionKey,
+              startedByRunId: params.runId,
               agentId: params.agentId,
               timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,

@@ -17,7 +17,6 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
-import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
 import {
   buildBootstrapPromptWarningNotice,
@@ -25,7 +24,6 @@ import {
 } from "../../bootstrap-budget.js";
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
-import { selectNativePromptRoutes } from "../../harness/prompt-tool-policy.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -94,12 +92,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
   remoteWorkspace?: boolean;
   workerPlacement?: boolean;
-  projectedPromptRoutes?: () => ReturnType<typeof selectNativePromptRoutes> | undefined;
   toolSchemaDirectoryPrompt?: () => string | undefined;
   runGrantedToolDirectory?: () => string | undefined;
   bootstrap: PreparedBootstrap;
   capabilityToolNames: Set<string>;
-  visibleAllowedToolNames?: ReadonlySet<string>;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
   readTurnInstructionReferenceSupport?: () => boolean | undefined | Promise<boolean | undefined>;
@@ -178,7 +174,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     model: attempt.model,
     runtimeHandle: params.setup.getProviderRuntimeHandle(),
   });
-  const resolveToolSchemaDirectoryPrompt = (tools: PromptTools) =>
+  const resolveToolSchemaDirectoryPrompt = () =>
     params.toolSchemaDirectoryPrompt?.() ??
     (params.codeModeActive
       ? buildCodeModeCatalogPrompt(
@@ -204,7 +200,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
               catalogRef: params.toolSearchCatalogRef,
             },
             {
-              controlNames: new Set(tools.map((tool) => tool.name)),
               contextTokenBudget: attempt.contextTokenBudget,
               usageRanking: params.getUsageRanking?.(),
             },
@@ -297,20 +292,16 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
-  const selectPromptTools = (effectiveTools: PromptTools) => {
-    const allowed = params.visibleAllowedToolNames;
-    const tools = effectiveTools.filter(
-      (tool) => (!allowed || allowed.has(tool.name)) && isAgentToolExecutionAvailable(tool),
-    );
-    const catalogEntries = params.toolSearchCatalogRef?.current?.entries;
-    const routes =
-      params.projectedPromptRoutes?.() ?? selectNativePromptRoutes(tools, catalogEntries, params);
-    return { tools, catalogEntries, ...routes };
-  };
-  const initialInputs = selectPromptTools(params.effectiveTools);
-  const { capabilities: initialCapabilities, tools: initialPromptTools } = initialInputs;
-  const prepareToolContextSections = async (toolNames: Iterable<string>, sandboxed: boolean) => {
-    const toolContext = { toolNames, sandboxed };
+  const prepareToolContextSections = async (
+    tools: PromptTools,
+    capabilityToolNames: Iterable<string>,
+    sandboxed: boolean,
+  ) => {
+    const toolContext = {
+      toolNames: tools.map((tool) => tool.name),
+      capabilityToolNames,
+      sandboxed,
+    };
     using _ = observeDiagnosticsTimelinePhases("attempt.system-prompt.tool-context");
     const [preparedMemoryPrompt, preparedWatchedSessions] = await settleCurrentReadPreparations([
       prepareAgentMemoryPrompt({
@@ -340,7 +331,11 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     projectMemoryBootstrap,
     preparedTtsPreferences,
   ] = await settleCurrentReadPreparations([
-    prepareToolContextSections(initialCapabilities, sandboxInfo?.enabled === true),
+    prepareToolContextSections(
+      params.effectiveTools,
+      params.capabilityToolNames,
+      sandboxInfo?.enabled === true,
+    ),
     effectivePromptMode === "full" && activeProjectKeys.length > 0
       ? prepareProjectMemoryBootstrap({
           cfg: attempt.config ?? {},
@@ -369,12 +364,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
   ] as const);
   let currentWatchedSessions = preparedWatchedSessions;
-  let promptCapabilities = new Set(initialCapabilities);
   phases.mark("attempt.system-prompt.transcript-inputs");
   const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
-  const toolSchemaDirectoryPrompt = initialInputs.catalogReachable
-    ? resolveToolSchemaDirectoryPrompt(initialPromptTools)
-    : undefined;
+  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
   let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
   const extraPrompt = splitExtraSystemPrompt(attempt);
@@ -438,9 +430,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       workerPlacement: params.workerPlacement,
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
-      capabilityToolNames: initialCapabilities,
-      exactDispatchIds: initialInputs.exactDispatchIds,
-      tools: initialPromptTools,
+      // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
+      capabilityToolNames: [...params.capabilityToolNames].sort(),
+      tools: params.effectiveTools,
       contextFiles: params.bootstrap.contextFiles,
       bootstrapMode: params.bootstrap.bootstrapMode,
       bootstrapCompleted: params.bootstrap.bootstrapCompleted,
@@ -482,17 +474,18 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const systemPromptReport = buildSystemPromptReport(reportInputs);
   params.setup.prepStages?.mark("system-prompt");
 
-  const readToolPromptInputs = (
-    surface: ReturnType<typeof selectPromptTools>,
-    permissionChanged = false,
-  ) => ({
+  const readToolPromptInputs = (tools: PromptTools, permissionChanged = false) => ({
     mode: attempt.permissionMode,
-    ...surface,
+    tools,
+    // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
+    capabilities: [...params.capabilityToolNames].sort(),
+    catalogEntries: params.toolSearchCatalogRef?.current?.entries,
     permissionChanged,
     usageRanking: params.getUsageRanking?.(),
   });
+  const transforms: Array<(prompt: string) => string> = [];
   let toolPromptPreparation = {
-    ...readToolPromptInputs(initialInputs),
+    ...readToolPromptInputs([...params.effectiveTools]),
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
   };
 
@@ -502,11 +495,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
+    registerSystemPromptTransform: (transform: (prompt: string) => string) => {
+      transforms.push(transform);
+    },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
-          messageToolAvailable: promptCapabilities.has("message"),
+          messageToolAvailable: params.capabilityToolNames.has("message"),
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
@@ -522,7 +518,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       }
       const runGrantedTools = runGrantedToolsListed
         ? (params.runGrantedToolDirectory?.() ??
-          buildRunGrantedToolDirectory(params.toolSearchCatalogRef, promptCapabilities))
+          buildRunGrantedToolDirectory(params.toolSearchCatalogRef))
         : undefined;
       if (runGrantedTools) {
         fragments.push({ kind: "runtime-instruction", text: runGrantedTools });
@@ -537,42 +533,40 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       }
       return fragments;
     },
-    get promptCapabilities(): ReadonlySet<string> {
-      return promptCapabilities;
-    },
     prepareToolPrompt: (
       effectiveTools: PromptTools = params.effectiveTools,
       { permissionChanged = false }: { permissionChanged?: boolean } = {},
     ): Promise<SystemPromptRefresh> => {
-      const inputs = readToolPromptInputs(selectPromptTools(effectiveTools), permissionChanged);
-      const { mode, capabilities, catalogEntries, tools } = inputs;
+      const inputs = readToolPromptInputs(effectiveTools, permissionChanged);
+      const { mode, capabilities, catalogEntries } = inputs;
       if (
         toolPromptPreparation.usageRanking === inputs.usageRanking &&
         toolPromptPreparation.mode === mode &&
         toolPromptPreparation.permissionChanged === permissionChanged &&
         toolPromptPreparation.catalogEntries === catalogEntries &&
-        toolPromptPreparation.tools.length === tools.length &&
-        toolPromptPreparation.tools.every((tool, index) => tool === tools[index]) &&
+        toolPromptPreparation.tools.length === effectiveTools.length &&
+        toolPromptPreparation.tools.every((tool, index) => tool === effectiveTools[index]) &&
         toolPromptPreparation.capabilities.length === capabilities.length &&
         toolPromptPreparation.capabilities.every((name, index) => name === capabilities[index])
       ) {
         return toolPromptPreparation.promise;
       }
-      const reportTools = [...effectiveTools];
-      const refreshedToolSchemaDirectoryPrompt = inputs.catalogReachable
-        ? resolveToolSchemaDirectoryPrompt(tools)
-        : undefined;
+      const tools = [...effectiveTools];
+      const refreshedToolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
       const sandboxInfoPreparation = resolveSandboxInfo();
       const promise = (async () => {
         const refreshedSandboxInfo = await sandboxInfoPreparation;
         const { preparedWatchedSessions: refreshedWatchedSessions, ...refreshedToolContext } =
-          await prepareToolContextSections(capabilities, refreshedSandboxInfo?.enabled === true);
+          await prepareToolContextSections(
+            tools,
+            capabilities,
+            refreshedSandboxInfo?.enabled === true,
+          );
         const embeddedSystemPrompt = {
           ...promptInputs.embeddedSystemPrompt,
           tools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,
-          exactDispatchIds: inputs.exactDispatchIds,
           toolSchemaDirectoryPrompt: refreshedToolSchemaDirectoryPrompt,
           sandboxInfo: refreshedSandboxInfo,
           ...refreshedToolContext,
@@ -584,19 +578,20 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const permissionNotice = permissionChanged
           ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
           : undefined;
-        const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
+        const refresh: SystemPromptRefresh = (currentSystemPrompt, separateNotice) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
           }
           assertPreparationCurrent();
           currentWatchedSessions = refreshedWatchedSessions;
-          promptCapabilities = new Set(capabilities);
           runGrantedToolsListed =
             !params.codeModeActive && refreshedToolSchemaDirectoryPrompt !== undefined;
-          const systemPrompt = nextSystemPrompt.refreshSystemPrompt(
-            currentSystemPrompt,
-            permissionNotice,
+          const composed = transforms.reduce(
+            (prompt, transform) => transform(prompt),
+            nextSystemPrompt.systemPrompt,
           );
+          const systemPrompt =
+            permissionNotice && !separateNotice ? `${composed}\n\n${permissionNotice}` : composed;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({
@@ -604,17 +599,19 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
               generatedAt: Date.now(),
               systemPrompt,
               skillsPrompt: nextSystemPrompt.skillsPrompt,
-              tools: reportTools,
+              tools,
               catalogEntries,
             }),
           );
           return systemPrompt;
         };
         refresh.freshlyRendered = !params.isRawModelRun;
+        refresh.permissionNotice = params.isRawModelRun ? undefined : permissionNotice;
         return refresh;
       })();
       toolPromptPreparation = {
         ...inputs,
+        tools,
         promise,
       };
       return promise;

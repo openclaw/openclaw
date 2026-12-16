@@ -7,6 +7,7 @@ import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
   createCodeModeTools,
+  resolveCodeModeConfig,
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
@@ -31,7 +32,7 @@ const CODE_MODE_CONTROL_ALLOWLIST_NAMES = [CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_W
 type PreparedToolSurface = Pick<
   Parameters<typeof createCodeModeTools>[0],
   "abortSignal" | "executeTool" | "toolExecutionAllow" | "codeModeSkills"
-> & { preserveToolNames: Iterable<string>; canRecommendTool?: (name: string) => boolean };
+> & { preserveToolNames: Iterable<string> };
 
 export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   AgentToolSurfacePlanParams,
@@ -57,6 +58,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
 
 type PreparedPlan = Pick<
   ReturnType<typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan>,
+  | "codeModeConfig"
   | "codeModeControlsEnabled"
   | "toolSearchControlsEnabled"
   | "toolSearchConfig"
@@ -86,6 +88,7 @@ export function prepareAgentHarnessToolSurface(
     },
   };
   const plan: PreparedPlan = {
+    codeModeConfig: Object.freeze(resolveCodeModeConfig(params.config)),
     codeModeControlsEnabled: presentation.codeMode.enabled,
     toolSearchControlsEnabled: presentation.toolSearch.enabled,
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
@@ -182,6 +185,7 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
       ? createControls({
           ...params,
           pluginExecutionAuthority,
+          codeModeConfig: plan.codeModeConfig,
           runtimeConfig: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
           toolSearchConfig,
           modelContextWindowTokens: params.contextTokenBudget ?? params.model?.contextWindow,
@@ -240,7 +244,6 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
                 sessionKey: params.sessionKey,
                 contextTokenBudget: params.contextTokenBudget ?? params.model?.contextWindow,
                 toolSearchConfig,
-                canRecommendTool: prepared?.canRecommendTool,
               }
             : undefined,
       }),

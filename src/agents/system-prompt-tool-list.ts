@@ -76,16 +76,11 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
 
   const extraTools = [...visibleTools.keys()].filter((tool) => !toolOrder.includes(tool));
   const enabledTools = toolOrder.filter((tool) => visibleTools.has(tool));
-  return [...enabledTools, ...extraTools.toSorted()]
-    .filter(
-      (tool) =>
-        availableTools.has(tool) || (params.codeModeActive && (tool === "exec" || tool === "wait")),
-    )
-    .map((tool) => {
-      const summary = summaries[tool];
-      const name = visibleTools.get(tool) ?? tool;
-      return summary ? `- ${name}: ${summary}` : `- ${name}`;
-    });
+  return [...enabledTools, ...extraTools.toSorted()].map((tool) => {
+    const summary = summaries[tool];
+    const name = visibleTools.get(tool) ?? tool;
+    return summary ? `- ${name}: ${summary}` : `- ${name}`;
+  });
 }
 
 export function buildSystemPromptToolingSection(params: {
@@ -109,11 +104,12 @@ export function buildSystemPromptToolingSection(params: {
     ...(includeToolGuidance
       ? [
           "## Tooling",
-          ...(toolLines.length > 0
-            ? ["Tools allowed by policy. Call each by its exact name.", toolLines.join("\n")]
-            : availableTools.size > 0 || promptSurface === "cli_backend"
-              ? [buildOpenClawToolFallbackText({ surface: promptSurface })]
-              : []),
+          "Tools allowed by policy. Call each by its exact name.",
+          toolLines.length > 0
+            ? toolLines.join("\n")
+            : buildOpenClawToolFallbackText({
+                surface: promptSurface,
+              }),
           ...(toolSchemaDirectoryPrompt
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),

@@ -200,6 +200,34 @@ it("paces large files separately and unlinks symlinks without visiting their tar
   expect(fsSync.existsSync(retired)).toBe(false);
 });
 
+it("defers a late write so a later sweep can finish the retired directory", async () => {
+  vi.resetModules();
+  const retired = directories.make("retired-late-write-");
+  const late = path.join(retired, "late");
+  const marker = path.join(retired, ".git");
+  await fs.writeFile(marker, "gitdir: missing\n");
+  const rmdir = fsSync.rmdirSync;
+  vi.spyOn(fsSync, "rmdirSync").mockImplementation((target) => {
+    if (target === retired) {
+      fsSync.writeFileSync(late, "new");
+    }
+    rmdir(target);
+  });
+  syncBuiltinESMExports();
+  const argv = process.argv;
+  const exitCode = process.exitCode;
+  process.argv = [argv[0]!, argv[1]!, retired];
+  try {
+    await import("./retired-worktree-cleanup.worker.js");
+    expect(process.exitCode).toBe(RETIRED_CHECKOUT_IN_USE);
+    expect(await fs.readFile(late, "utf8")).toBe("new");
+    expect(await fs.readFile(marker, "utf8")).toBe("gitdir: missing\n");
+  } finally {
+    process.argv = argv;
+    process.exitCode = exitCode;
+  }
+});
+
 it("removes only the retired checkout and completes when it is already absent", async () => {
   const root = directories.make("retired-worktree-cleanup-");
   const retired = path.join(root, ".openclaw-removing-test");

@@ -1691,12 +1691,17 @@ describe("systemd service install and uninstall", () => {
     await writeUnit(installed, "[Service]\nExecStart=/usr/bin/sleep infinity\n");
     await writeUnit(`${installed}.bak`, "previous definition");
     await writeUnit(unitPath, "stale shell-path definition");
-    execFileMock.mockImplementation(async (_command, args) =>
-      nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : ""),
-    );
+    execFileMock.mockImplementation(async (_command, args) => {
+      if (args.includes("show") && args.includes("clawdbot-gateway.service")) {
+        return failure("Unit clawdbot-gateway.service could not be found.");
+      }
+      return nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : "");
+    });
 
-    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+    const { stdout, write } = captureOutput();
+    await uninstallSystemdService({ env, stdout });
 
+    expect(write).not.toHaveBeenCalledWith(expect.stringContaining("clawdbot-gateway.service"));
     await expectFiles({ [installed]: null, [`${installed}.bak`]: null });
     await expect(fs.readFile(unitPath, "utf8")).resolves.toBe("stale shell-path definition");
   });
@@ -1732,6 +1737,199 @@ describe("systemd service install and uninstall", () => {
     await expect(fs.readFile(template, "utf8")).resolves.toBe("shared template");
     await expect(fs.readFile(`${template}.bak`, "utf8")).resolves.toBe("previous shared template");
   });
+
+  it.each([
+    ["owned", true],
+    ["owned", false],
+    ["historical", false],
+    ["separate", false],
+    ["clawdbot-config", false],
+    ["removed-setting", true],
+    ["shell-home", false],
+    ["manager-home", false],
+    ["custom", false],
+    ["shared", false],
+    ["profile", true],
+    ["profile-xdg", false],
+    ["inherited-state", true],
+    ["also", true],
+    ["lookup-timeout", true],
+    ["on-success", true],
+    ["active-file", true],
+    ["auto-restart", false],
+    ["failed", false],
+    ["reloaded", true],
+    ["stop-hook", true],
+    ["companion", true],
+    ["requisite", true],
+    ["exit", true],
+    ["disable-failed", true],
+    ["foreign", true],
+    ["override", true],
+  ] as const)(
+    "handles a %s legacy service with current unit present: %s",
+    async (kind, current) => {
+      const { env, unitPath } = await fixture("user");
+      const namedProfile = kind === "profile-xdg";
+      const name = namedProfile ? "openclaw-work.service" : "clawdbot-gateway.service";
+      if (namedProfile) {
+        env.OPENCLAW_PROFILE = "work";
+        env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
+      }
+      const account = os.userInfo();
+      vi.spyOn(os, "userInfo").mockReturnValue({
+        ...account,
+        homedir: kind === "shell-home" ? account.homedir : env.HOME!,
+      });
+      const readFile = fs.readFile.bind(fs);
+      vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+        if (args[0] === "/proc/4242/environ") {
+          return kind === "removed-setting" ? "OPENCLAW_STATE_DIR=/work\0" : `HOME=${env.HOME}\0`;
+        }
+        return await readFile(...args);
+      });
+      const dir = path.dirname(unitPath);
+      if (kind === "shared") {
+        await fs.rmdir(dir);
+        await fs.symlink(tempDirs.make("shared-units-"), dir, "junction");
+      }
+      const configHome = namedProfile
+        ? tempDirs.make("xdg config-")
+        : path.join(env.HOME!, "other config");
+      const legacy = path.join(
+        kind === "custom" || namedProfile ? path.join(configHome, "systemd/user") : dir,
+        name,
+      );
+      const stale = path.join(dir, name);
+      if (kind === "custom") {
+        await writeUnit(stale, "unrelated unit");
+      }
+      const stopped = ["foreign", "manager-home", "failed"].includes(kind);
+      const restarting = kind === "auto-restart";
+      const packageRoot = path.join(env.HOME!, "package");
+      const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
+      if (historical) {
+        const state = path.join(env.HOME!, ".openclaw");
+        const legacyState = path.join(env.HOME!, ".clawdbot");
+        await fs.mkdir(state);
+        if (kind === "separate") {
+          await fs.mkdir(legacyState);
+        } else {
+          await fs.symlink(state, legacyState, "junction");
+        }
+      }
+      const entry = path.join(packageRoot, historical ? "dist/entry.js" : "openclaw.mjs");
+      await writeUnit(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ name: historical ? "clawdbot" : "openclaw" }),
+      );
+      await writeUnit(entry, "");
+      const owned = [process.execPath, entry, "gateway"];
+      const foreign = ["/usr/bin/sleep", "3600"];
+      const source = kind === "foreign" ? foreign : owned;
+      const effective = kind === "foreign" || kind === "override" ? foreign : owned;
+      const removed = ["owned", "historical", "custom", "profile-xdg"].includes(kind);
+      const definition =
+        `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
+        (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
+      await writeUnit(legacy, definition);
+      await writeUnit(`${legacy}.bak`, "previous definition");
+      if (current) {
+        await writeUnit(unitPath, "[Service]\n");
+      }
+      mockManager({
+        programArguments: effective,
+        fragmentPath: legacy,
+        environment:
+          kind === "profile" || namedProfile
+            ? ["OPENCLAW_PROFILE=work"]
+            : kind === "clawdbot-config"
+              ? ["CLAWDBOT_CONFIG_PATH=/work/clawdbot.json"]
+              : [],
+      });
+      const manager = expectDefined(execFileMock.getMockImplementation(), "manager fixture");
+      execFileMock.mockImplementation(async (command, args, options) => {
+        if (command !== "systemctl") {
+          return await manager(command, args, options);
+        }
+        if (args.includes("show-environment")) {
+          if (namedProfile) {
+            return nativeExit(`XDG_CONFIG_HOME=$'${configHome}'\n`);
+          }
+          if (kind === "manager-home") {
+            return nativeExit("HOME=/other/home");
+          }
+          return nativeExit(kind === "inherited-state" ? "OPENCLAW_STATE_DIR=/other/state\n" : "");
+        }
+        if (args.includes("show") && args.includes(name)) {
+          if (args.includes("--property=ExecMainStartTimestamp")) {
+            const changedAt = (await fs.stat(legacy)).ctimeMs;
+            const startedAt = changedAt + (kind === "reloaded" ? -1000 : 1000);
+            return nativeExit(new Date(startedAt).toUTCString());
+          }
+          if (kind === "lookup-timeout") {
+            return failure("", { termination: "timeout" });
+          }
+          return nativeExit(
+            [
+              `FragmentPath=${legacy}`,
+              `ConsistsOf=${kind === "companion" ? "other.service" : ""}`,
+              "BoundBy=",
+              "RequiredBy=",
+              `OnSuccess=${kind === "on-success" ? "other.service" : ""}`,
+              `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
+              `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
+              "FailureAction=none",
+              `MainPID=${stopped || restarting ? 0 : 4242}`,
+              `ActiveState=${kind === "failed" ? "failed" : stopped ? "inactive" : kind === "active-file" || restarting ? "activating" : "active"}`,
+              `SubState=${stopped ? "dead" : restarting ? "auto-restart" : kind === "active-file" ? "start-post" : "running"}`,
+              `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
+              `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
+              `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
+            ].join("\n"),
+          );
+        }
+        if (kind === "disable-failed" && args.includes("disable") && args.includes(name)) {
+          return failure("Access denied");
+        }
+        return !current && args[1] === "disable" && args.includes(GATEWAY_SERVICE)
+          ? failure(`Failed to disable unit: Unit ${GATEWAY_SERVICE} does not exist.`)
+          : nativeExit();
+      });
+
+      const { stdout, write } = captureOutput();
+      const uninstall = uninstallSystemdService({ env, stdout });
+      if (kind === "disable-failed") {
+        await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
+      } else if (kind === "lookup-timeout") {
+        await expect(uninstall).rejects.toThrow(name);
+      } else if (kind === "active-file" || restarting) {
+        await expect(uninstall).resolves.toBe("legacy-running");
+      } else if (kind === "failed") {
+        await expect(uninstall).resolves.toBeUndefined();
+      } else {
+        await uninstall;
+      }
+
+      await expectFiles({
+        [unitPath]: null,
+        ...(kind === "custom" ? { [stale]: "unrelated unit" } : {}),
+        [legacy]: removed ? null : definition,
+        [`${legacy}.bak`]: removed ? null : "previous definition",
+      });
+      if (kind === "profile" || kind === "foreign") {
+        const outcome = kind === "profile" ? "is still running" : "was left unchanged";
+        expect(write).toHaveBeenCalledWith(
+          expect.stringContaining(`${outcome}. To check it, run systemctl --user status ${name}`),
+        );
+      }
+      const disables = execFileMock.mock.calls.filter(
+        ([command, args]) =>
+          command === "systemctl" && args.includes("disable") && args.includes(name),
+      );
+      expect(disables.length > 0).toBe(removed || kind === "disable-failed");
+    },
+  );
 
   it("refuses to remove the unit when systemctl disable fails", async () => {
     const detail =

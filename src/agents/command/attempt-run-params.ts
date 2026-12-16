@@ -48,7 +48,10 @@ export function buildCommonCommandRunParams(
     runTimeoutOverrideMs: params.runTimeoutOverrideMs,
     runId: params.runId,
     lifecycleGeneration: params.lifecycleGeneration,
-    onExecutionPhase: (info) => emitAgentAttemptRuntimeStart(info, params.onAgentEvent),
+    onExecutionPhase: (info) => {
+      params.observeMeteredPhase?.(info.phase);
+      emitAgentAttemptRuntimeStart(info, params.onAgentEvent);
+    },
     lane: params.opts.lane,
     swarmExecutionLane: params.opts.swarmExecutionLane,
     extraSystemPrompt: params.opts.extraSystemPrompt,

@@ -18,6 +18,7 @@ internal enum class TalkModeRoute {
 
 internal data class TalkModeGatewayConfigState(
   val mainSessionKey: String,
+  val speechProvider: String?,
   val speechLocale: String?,
   val interruptOnSpeech: Boolean?,
   val silenceTimeoutMs: Long,
@@ -56,6 +57,17 @@ internal object TalkModeGatewayConfigParser {
     val sessionCfg = config?.get("session").asObjectOrNull()
     return TalkModeGatewayConfigState(
       mainSessionKey = normalizeMainKey(sessionCfg?.get("mainKey").asStringOrNull()),
+      speechProvider =
+        (
+          talk
+            ?.get("resolved")
+            .asObjectOrNull()
+            ?.get("provider")
+            .asStringOrNull()
+            ?: talk?.get("provider").asStringOrNull()
+        )?.trim()
+          ?.lowercase(Locale.ROOT)
+          ?.takeIf(String::isNotEmpty),
       speechLocale = normalizeSpeechLocaleTag(talk?.get("speechLocale").asStringOrNull()),
       interruptOnSpeech = talk?.get("interruptOnSpeech").asBooleanOrNull(),
       silenceTimeoutMs = resolvedSilenceTimeoutMs(talk),

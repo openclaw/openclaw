@@ -76,21 +76,6 @@ function apply(
 }
 
 describe("MCP directory in the system prompt", () => {
-  it("keeps signed MCP calls discoverable without recommending refused controls", () => {
-    const { catalogRef, config, directory } = apply([
-      nativeTool("fixture"),
-      mcpTool("world", "lookup", "Look up an item."),
-    ]);
-    const restricted = buildToolSchemaDirectoryPrompt(
-      { config, catalogRef },
-      { controlNames: new Set(["dispatch_action"]) },
-    );
-    expect(restricted).toContain("mcp:world:world__lookup");
-    expect(restricted).toContain("dispatch_action");
-    expect(restricted).not.toMatch(/tool_search|tool_describe/);
-    expect(mcpDirectory(config, catalogRef)).toBe(directory);
-  });
-
   it("keeps listed MCP identifiers resolvable after same-named client tools join", async () => {
     const { directory, catalogRef, config } = apply([
       nativeTool("native_helper"),
@@ -424,29 +409,6 @@ describe("MCP directory in the system prompt", () => {
       expect(directory.split("\n")[0]).toContain(
         "For a name listed without input, call tool_describe first.",
       );
-    });
-
-    it("budgets the signed heading when tool_describe is unavailable", () => {
-      const { config, catalogRef } = apply(
-        Array.from({ length: 150 }, (_, i) => mcpTool("demo", `op_${i}`, "Read a demo item.")),
-      );
-      const prompt = buildToolSchemaDirectoryPrompt(
-        { config, catalogRef },
-        { controlNames: new Set(["dispatch_action", "tool_search"]) },
-      );
-      const directory = prompt.slice(prompt.indexOf(MCP_HEADING));
-      expect(directory).toContain("demo__op_0 {}");
-      expect(directory).toMatch(/demo__op_\d+$/mu);
-      expect(directory).toContain("For missing inputs, use tool_search.");
-      const dispatchOnly = buildToolSchemaDirectoryPrompt(
-        { config, catalogRef },
-        { controlNames: new Set(["dispatch_action"]) },
-      );
-      expect(dispatchOnly).toContain("only with an exact ID and complete input signature");
-      expect(dispatchOnly).not.toContain("Only call tools with a listed input");
-      expect(directory).toContain("honor required server instructions");
-      expect(directory).not.toContain("tool_describe");
-      expect(Buffer.byteLength(directory)).toBeLessThanOrEqual(4_096);
     });
 
     it("stays within the byte budget with an instruction row when names barely fit", () => {

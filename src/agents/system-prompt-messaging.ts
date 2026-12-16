@@ -70,16 +70,8 @@ export function buildMessagingSection(params: {
       : "- Current source visible reply unavailable; final text remains private."
     : `- Final text normally goes to the source conversation.${messageToolAvailable ? " If the turn says the final is private, send visible output with `message(action=send)`." : ""}`;
   const messageToolTargetInstruction = `- ${buildMessageToolTargetGuidance(params.requireExplicitMessageTarget === true)}`;
-  const routingGuidance = [
-    messageToolAvailable || params.availableTools.has("sessions_send")
-      ? "Use OpenClaw messaging tools for channel messages to keep sender attribution."
-      : "",
-    params.availableTools.has("exec")
-      ? "External services (e.g. email) may use authorized CLI/API under normal approvals."
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const routingGuidance =
+    "- Use OpenClaw messaging tools for channel messages to keep sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
   if (params.isMinimal) {
     if (
       !messageToolOnly &&
@@ -94,7 +86,7 @@ export function buildMessagingSection(params: {
       ...(messageToolOnly
         ? [visibleReplyInstruction, ...(messageToolAvailable ? [messageToolTargetInstruction] : [])]
         : []),
-      routingGuidance && `- ${routingGuidance}`,
+      routingGuidance,
       "",
     ];
   }
@@ -112,7 +104,7 @@ export function buildMessagingSection(params: {
       ? ["- Message another session with `sessions_send(sessionKey, message)`."]
       : []),
     completionEventGuidance,
-    routingGuidance && `- ${routingGuidance}`,
+    routingGuidance,
     messageToolAvailable
       ? [
           "",

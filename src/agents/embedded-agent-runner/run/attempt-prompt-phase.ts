@@ -157,6 +157,7 @@ export async function runEmbeddedAttemptPromptPhase(
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
         return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
       },
+      registerSystemPromptTransform: prepared.systemPrompt.registerSystemPromptTransform,
       prepareSystemPrompt: async (currentSystemPrompt) => {
         const refresh = await prepared.systemPrompt.prepareToolPrompt?.(
           promptToolPolicy.current.effectiveTools,
@@ -186,9 +187,7 @@ export async function runEmbeddedAttemptPromptPhase(
           : { ...attempt, currentInboundContext },
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
-      capabilityToolNames:
-        prepared.systemPrompt.promptCapabilities ??
-        prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
+      capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
       messages: activeSession.messages,
       ...(preparedStreamRuntime.history.projectedHistory ? { projectedHistory: true } : {}),
       prompt: promptAssembly,

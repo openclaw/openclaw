@@ -36,6 +36,7 @@ type PluginToolMeta = {
   replaySafe?: boolean;
   sideEffecting?: boolean;
   alwaysLoadedRank?: number;
+  alwaysLoadedPluginId?: string;
   trustedLocalMedia?: boolean;
   ownerUnverified?: true;
   mcp?: PluginToolMcpMeta;
@@ -68,7 +69,7 @@ export function classifyAgentToolSource(tool: object): {
   return { source: "openclaw", sourceName: pluginId || "core" };
 }
 
-export function copyPluginToolMeta(source: AnyAgentTool, target: Pick<AnyAgentTool, "name">): void {
+export function copyPluginToolMeta(source: AnyAgentTool, target: AnyAgentTool): void {
   const meta = pluginToolMeta.get(source);
   if (meta) {
     pluginToolMeta.set(target, meta);

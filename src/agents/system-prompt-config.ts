@@ -7,12 +7,10 @@ import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
-import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 
 type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPrompt>[0] & {
   config?: OpenClawConfig;
@@ -44,35 +42,11 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   } = params;
   const agentId = explicitAgentId ?? (tools ? params.runtimeInfo?.agentId : undefined);
   if (tools) {
-    renderParams.toolNames = [];
-    renderParams.additionalDirectToolNames = [];
+    renderParams.toolNames = tools.map((tool) => tool.name);
     renderParams.messageTool = tools.find((tool) => tool.name.trim().toLowerCase() === "message");
     const byServer = new Map<string, string>();
     for (const tool of tools) {
-      const { source, mcp } = classifyAgentToolSource(tool);
-      if (
-        (renderParams.capabilityToolNames || source === "mcp") &&
-        !isAgentToolExecutionAvailable(tool)
-      ) {
-        continue;
-      }
-      if (source !== "mcp") {
-        renderParams.toolNames.push(tool.name);
-        if (
-          (renderParams.deferredToolsDirectlyCallable || renderParams.workerPlacement) &&
-          renderParams.capabilityToolNames &&
-          TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name) &&
-          !renderParams.capabilityToolNames.includes(tool.name)
-        ) {
-          renderParams.additionalDirectToolNames.push(tool.name);
-        }
-        continue;
-      }
-      if (renderParams.capabilityToolNames) {
-        renderParams.additionalDirectToolNames.push(tool.name);
-      } else {
-        renderParams.toolNames.push(tool.name);
-      }
+      const mcp = classifyAgentToolSource(tool).mcp;
       const server = mcp?.serverName?.trim();
       const instructions = mcp?.instructions?.trim();
       if (!server || !instructions || byServer.has(server)) {
@@ -91,7 +65,10 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =
     renderParams.promptMode !== "minimal" && renderParams.promptMode !== "none";
-  if ((renderParams.capabilityToolNames ?? renderParams.toolNames)?.includes("session_project")) {
+  if (
+    renderParams.toolNames?.includes("session_project") ||
+    renderParams.capabilityToolNames?.includes("session_project")
+  ) {
     renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.();
   }
   return buildAgentSystemPrompt({

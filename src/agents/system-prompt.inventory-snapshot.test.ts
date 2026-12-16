@@ -79,7 +79,7 @@ const runtimeInfo = {
 const freshParams: AgentSystemPromptParams = {
   workspaceDir: "/workspace",
   toolNames: visibleTools,
-  capabilityToolNames: [...visibleTools, ...deferredTools],
+  capabilityToolNames: deferredTools,
   toolSchemaDirectoryPrompt: directory,
   skillsPrompt,
   webSearchUnconfigured: true,
@@ -97,7 +97,7 @@ const configuredParams: AgentSystemPromptParams = {
   workspaceDir: "/workspace",
   runtimeCwd: "/workspace/project",
   toolNames: visibleTools,
-  capabilityToolNames: [...visibleTools, ...deferredTools],
+  capabilityToolNames: deferredTools,
   toolSchemaDirectoryPrompt: directory,
   skillsPrompt,
   contextFiles: [
