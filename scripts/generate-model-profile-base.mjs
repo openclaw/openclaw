@@ -31,6 +31,16 @@ const profileSources = /** @type {const} */ ([
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   [
+    "GOOGLE_BATCH_TRANSCRIPTION",
+    "extensions/google/model-profiles/batch-transcription.yml",
+    {
+      provider: "google",
+      task: "transcription",
+      classId: "openclaw:google-batch-transcription",
+      mode: "batch",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
