@@ -1,6 +1,11 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import {
+  answerBrowserChannel as answerChannel,
   bytesToBase64url,
+  sha256,
+  utf8,
+  type Bytes,
+  type BrowserChannel,
   canonicalize,
   nativeMlDsa87,
   prepareClawBinding,
@@ -24,6 +29,24 @@ import {
   validateOwnerTrust,
 } from "./live-authority-inventory.js";
 import { loadV2GatewaySigner } from "./live-authority-key.js";
+export type BrowserChannelStart = Pick<
+  BrowserChannel,
+  "clientKey" | "serverKey" | "channelBinding"
+> & { hello: Bytes };
+export type BrowserChannelAdmission = {
+  receipt: Bytes;
+  grant: Readonly<{
+    v: 2;
+    clawId: string;
+    generation: string;
+    bindingDigest: string;
+    accountId: string;
+    role: "owner";
+    grantId: string;
+    scopeDigest: string;
+  }>;
+  isCurrent(): boolean;
+};
 export type LocalSetup = {
   clawId: string;
   generation: string;
@@ -211,6 +234,154 @@ export async function createLiveAuthority(
     void notices();
   }
   const api = {
+    async answerBrowserChannel({
+      clientKey,
+      serverKey,
+      channelBinding,
+      hello,
+    }: BrowserChannelStart) {
+      const stored = trust();
+      const binding = stored?.publicBinding;
+      const accepted = stored?.delivery?.accepted;
+      const key = signer;
+      if (
+        !active() ||
+        !stored ||
+        !binding ||
+        !accepted ||
+        !key ||
+        stored.pendingReset ||
+        stored.delivery?.pending ||
+        accepted.checkpoint.membershipRevision !== stored.revision ||
+        accepted.serverKey !== serverKey ||
+        accepted.checkpoint.bindingDigest !== stored.binding.bindingDigest ||
+        accepted.route.bindingDigest !== stored.binding.bindingDigest ||
+        !(hello instanceof Uint8Array) ||
+        hello.length !== 32 ||
+        !(channelBinding instanceof Uint8Array) ||
+        channelBinding.length !== 32
+      ) {
+        return null;
+      }
+      const registered = registrationFor(stored.binding);
+      if (!registered) {
+        return null;
+      }
+      const listing = source.publication?.inputs(stored.binding);
+      if (!listing || listing.serverKey !== serverKey) {
+        return null;
+      }
+      const peers = listing.owners.flatMap((owner) => owner.peers).toSorted();
+      if (!peers.includes(clientKey) || new Set(peers).size !== peers.length) {
+        return null;
+      }
+      const match = listing.owners.find((owner) => owner.peers.includes(clientKey));
+      const subject = stored.subjects[0];
+      const device = subject?.devices.find((d) => d.keys.ed25519 === match?.deviceKey);
+      const { accountId, clawId, generation } = binding;
+      const { bindingDigest } = stored.binding;
+      const grant = source.liveGrant(stored.binding, accountId);
+      if (
+        !device ||
+        !subject ||
+        grant?.role !== "owner" ||
+        grant.grantId !== subject.registration.grantId ||
+        device.scopeDigest !== grant.scopeDigest
+      ) {
+        return null;
+      }
+      const first = new Uint8Array(hello);
+      const connection = new Uint8Array(channelBinding);
+      const mapping = listing.owners.map((owner) => owner.peers.slice());
+      const rows = { members: [], ownerPeerKeys: peers, memberPeerKeys: [], nodePeerKeys: [] };
+      if (
+        bytesToBase64url(
+          await sha256(utf8("openclaw/discovery-rows/v2\0" + canonicalize(rows))),
+        ) !== accepted.checkpoint.projectionDigest
+      ) {
+        return null;
+      }
+      let valid = true;
+      const isCurrent = (): boolean => {
+        if (!valid) {
+          return false;
+        }
+        try {
+          const now = trust();
+          valid = Boolean(
+            active() &&
+            signer === key &&
+            now &&
+            now.delivery === stored.delivery &&
+            !now.pendingReset &&
+            now.digest === stored.digest &&
+            now.publicBinding === binding &&
+            registered() &&
+            inputs.serverKey() === serverKey &&
+            equal(source.liveGrant(now.binding, accountId), grant) &&
+            subject.devices.every(({ keys }, i) =>
+              equal(inputs.ownerPeers({ ...keys }), mapping[i]),
+            ),
+          );
+        } catch {
+          valid = false;
+        }
+        return valid;
+      };
+      if (!isCurrent()) {
+        return null;
+      }
+      const answer = await answerChannel(
+        {
+          binding,
+          bindingDigest,
+          route: { serverKey, checkpoint: accepted.route },
+          clientKey,
+          serverKey,
+          channelBinding: connection,
+          keys: device.keys,
+          role: "owner",
+          grantId: grant.grantId,
+          scopeDigest: grant.scopeDigest,
+        },
+        first,
+        async (message) => {
+          if (!isCurrent()) {
+            throw new Error("OpenClaw ID channel authority changed");
+          }
+          return key.sign(message);
+        },
+        nativeMlDsa87,
+      );
+      if (!isCurrent()) {
+        return null;
+      }
+      const admitted = Object.freeze({
+        v: 2 as const,
+        clawId,
+        generation,
+        bindingDigest,
+        accountId,
+        role: "owner" as const,
+        grantId: grant.grantId,
+        scopeDigest: grant.scopeDigest,
+      });
+      return {
+        challenge: answer.challenge,
+        async finish(frame: Bytes): Promise<BrowserChannelAdmission> {
+          const receipt = await answer.finish(
+            frame instanceof Uint8Array && frame.length === 4691
+              ? new Uint8Array(frame)
+              : new Uint8Array(),
+            isCurrent,
+          );
+          if (!isCurrent()) {
+            throw new Error("OpenClaw ID channel authority changed");
+          }
+          return { receipt, grant: admitted, isCurrent };
+        },
+      };
+    },
     async setupKey(connection: object) {
       const context = structuredClone(inputs.localSetup(connection));
       if (

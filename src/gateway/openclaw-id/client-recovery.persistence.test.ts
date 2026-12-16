@@ -3,6 +3,8 @@ import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { expect, vi } from "vitest";
 import {
+  beginBrowserChannel,
+  randomBytes,
   bytesToBase64url,
   base64urlToBytes,
   verifyDiscoveryProjection,
@@ -1663,7 +1665,9 @@ function liveFixture(stateDir: string) {
   };
   let approved: BindingApproval | undefined;
   const run = Symbol("run");
-  const instance = Symbol("instance");
+  let instance: symbol | null = Symbol("instance");
+  let mapped = peer(19);
+  let server = peer(18);
   let remote: Awaited<ReturnType<LiveAuthorityInputs["publication"]["read"]>> = null;
   let authorized = false;
   let accepted = 0;
@@ -1675,12 +1679,12 @@ function liveFixture(stateDir: string) {
     exclusiveRegistration: {
       run,
       current: ({ clawId, bindingDigest }) =>
-        remote?.checkpoint.bindingDigest === bindingDigest
+        instance && remote?.checkpoint.bindingDigest === bindingDigest
           ? { run, instance, clawId, bindingDigest }
           : null,
     },
-    serverKey: () => `iroh:${"12".repeat(32)}`,
-    ownerPeers: () => [],
+    serverKey: () => server,
+    ownerPeers: () => [mapped],
     notifyOwners: async () => false,
     publication: {
       read: async () => remote,
@@ -1688,6 +1692,24 @@ function liveFixture(stateDir: string) {
         sends++;
         if (!authorized) {
           throw new Error("fresh authorization required");
+        }
+        if (remote && approved && evidence.publication && !receipt && !request) {
+          const plan = await prepareClawBinding(approved.request);
+          const next = await verifyDiscoveryProjection(
+            {
+              binding: plan.binding,
+              bindingDigest: plan.bindingDigest,
+              previous: remote.checkpoint,
+            },
+            evidence.publication,
+            evidence.projection,
+            nativeMlDsa87,
+          );
+          if (!next) {
+            throw new Error("invalid update");
+          }
+          remote = { ...remote, checkpoint: next.checkpoint };
+          throw new Error("lost update reply");
         }
         if (
           !approved ||
@@ -1734,6 +1756,18 @@ function liveFixture(stateDir: string) {
     });
   return {
     open,
+    rotate: () => {
+      instance = Symbol("reacquired");
+    },
+    release: () => {
+      instance = null;
+    },
+    map: (value: IrohEndpointKey) => {
+      mapped = value;
+    },
+    route: (value: IrohEndpointKey) => {
+      server = value;
+    },
     connection,
     identity,
     approve: (a: BindingApproval) => {
@@ -1811,7 +1845,82 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     const held = (await restart())!;
     expect(await held.commitDevice(connection, request.operationId, response)).toBe(true);
     expect(await held.commitDevice(connection, request.operationId, response)).toBe(false);
-    expect((await restart())?.status()?.revision).toBe(2);
+    const live = (await restart())!;
+    expect(live.status()?.revision).toBe(2);
+    const transport = { clientKey: peer(19), serverKey: peer(18), channelBinding: randomBytes(32) };
+    const probe = { ...transport, hello: randomBytes(32) };
+    expect(await live.answerBrowserChannel(probe)).toBeNull();
+    expect(await service.publish()).toMatchObject({ state: "failed" });
+    expect(await live.answerBrowserChannel(probe)).toBeNull();
+    expect(await service.publish()).toMatchObject({ state: "published" });
+    const published = (await readStoredClaw())!.client_trust!;
+    const route = {
+      serverKey: transport.serverKey,
+      checkpoint: published.delivery!.accepted!.route,
+    };
+    const browser = () =>
+      beginBrowserChannel(
+        {
+          ...transport,
+          route,
+          binding: plan.binding,
+          bindingDigest: plan.bindingDigest,
+          keys: signer.keys,
+          role: "owner",
+          grantId: request.grantId,
+          scopeDigest: request.scopeDigest,
+        },
+        nativeMlDsa87,
+        signer.sign,
+      );
+    expect(await live.answerBrowserChannel({ ...probe, serverKey: peer(22) })).toBeNull();
+    expect(await live.answerBrowserChannel({ ...probe, clientKey: peer(20) })).toBeNull();
+    f.map(peer(20));
+    expect(await live.answerBrowserChannel({ ...probe, clientKey: peer(20) })).toBeNull();
+    f.map(peer(19));
+    const start = async () => {
+      const client = await browser();
+      const gateway = (await live.answerBrowserChannel({ ...transport, hello: client.hello }))!;
+      const frame = await client.respond(gateway.challenge);
+      return { client, gateway, frame };
+    };
+    const stale = await start();
+    f.rotate();
+    await expect(stale.gateway.finish(stale.frame)).rejects.toThrow();
+    const bad = await start();
+    await expect(bad.gateway.finish(new Uint8Array(4691))).rejects.toThrow();
+    await expect(bad.gateway.finish(bad.frame)).rejects.toThrow();
+    const { client, gateway, frame } = await start();
+    const admitted = await gateway.finish(frame);
+    expect(await client.accept(admitted.receipt)).toBe(true);
+    expect(admitted.grant).toEqual({
+      v: 2,
+      ...f.identity,
+      bindingDigest: plan.bindingDigest,
+      grantId: request.grantId,
+      scopeDigest: request.scopeDigest,
+      role: "owner",
+    });
+    await expect(gateway.finish(frame)).rejects.toThrow();
+    expect(admitted.isCurrent()).toBe(true);
+    f.route(peer(20));
+    expect(admitted.isCurrent()).toBe(false);
+    f.route(peer(18));
+    expect(admitted.isCurrent()).toBe(false);
+    const moved = await start();
+    const mapped = await moved.gateway.finish(moved.frame);
+    f.map(peer(20));
+    expect(mapped.isCurrent()).toBe(false);
+    f.map(peer(19));
+    expect(mapped.isCurrent()).toBe(false);
+    const renewed = await start();
+    const session = await renewed.gateway.finish(renewed.frame);
+    f.release();
+    expect(session.isCurrent()).toBe(false);
+    expect(await live.answerBrowserChannel(probe)).toBeNull();
+    f.rotate();
+    expect(session.isCurrent()).toBe(false);
+
     const stored = (await readStoredClaw())!;
     expect(stored.client_trust?.subjects[0]?.devices[0]?.keys).toEqual(signer.keys);
     await fs.rename(keyPath, keyPath + ".saved");
