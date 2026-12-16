@@ -56,13 +56,14 @@ def atomic_write(path, value):
             temporary.unlink(missing_ok=True)
 
 
-def command(args, deadline, limit=2_097_152):
+def command(args, deadline, limit=2_097_152, max_seconds=5, input_data=None):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None, {"status": "budget-exhausted"}
     try:
         result = subprocess.run(
-            args, capture_output=True, timeout=min(5, remaining), check=False
+            args, capture_output=True, timeout=min(max_seconds, remaining),
+            input=input_data, check=False
         )
     except subprocess.TimeoutExpired:
         return None, {"status": "timeout"}
@@ -72,6 +73,27 @@ def command(args, deadline, limit=2_097_152):
         return None, {"status": "oversized", "exitCode": result.returncode}
     return result, {"status": "ok" if result.returncode == 0 else "command-failed",
                     "exitCode": result.returncode}
+
+
+def registration_value(data, deadline):
+    try:
+        return plistlib.loads(data), "plist"
+    except (ValueError, plistlib.InvalidFileException):
+        pass
+    try:
+        return json.loads(data), "json"
+    except (ValueError, UnicodeError):
+        pass
+    converted, _ = command(
+        ["plutil", "-convert", "xml1", "-o", "-", "--", "-"],
+        deadline, input_data=data
+    )
+    if converted is not None and converted.returncode == 0:
+        try:
+            return plistlib.loads(converted.stdout), "plutil-xml"
+        except (ValueError, plistlib.InvalidFileException):
+            pass
+    return None, "unrecognized"
 
 
 def plist_identity(value):
@@ -208,7 +230,7 @@ def classified_logs(value, started_ms, ended_ms):
 
 
 def collect(proof_path, built_app, sim):
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 45
     proof = json.loads(proof_path.read_text())
     diagnostic = {"built": app_identity(built_app, deadline)}
     installed, status = command(["xcrun", "simctl", "get_app_container", sim, BUNDLE, "app"], deadline)
@@ -223,9 +245,13 @@ def collect(proof_path, built_app, sim):
     diagnostic["registration"] = status
     if registered is not None and registered.returncode == 0:
         try:
-            apps = plistlib.loads(registered.stdout)
+            apps, encoding = registration_value(registered.stdout, deadline)
             entry = apps.get(BUNDLE) if isinstance(apps, dict) else None
-            diagnostic["registration"] = plist_identity(entry)
+            diagnostic["registration"] = (
+                plist_identity(entry) if encoding != "unrecognized"
+                else {"status": "unrecognized"}
+            )
+            diagnostic["registration"]["format"] = encoding
         except (ValueError, plistlib.InvalidFileException):
             diagnostic["registration"] = {"status": "unrecognized"}
     predicate = (
@@ -234,7 +260,8 @@ def collect(proof_path, built_app, sim):
     )
     logs, status = command(
         ["xcrun", "simctl", "spawn", sim, "log", "show", "--style", "json",
-         "--last", "5m", "--info", "--debug", "--predicate", predicate], deadline
+         "--last", "5m", "--info", "--debug", "--predicate", predicate],
+        deadline, max_seconds=15
     )
     diagnostic["serviceLog"] = status
     if logs is not None and logs.returncode == 0:
