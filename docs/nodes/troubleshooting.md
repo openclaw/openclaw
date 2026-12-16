@@ -74,7 +74,7 @@ for `node host system.run.prepare failed`. That warning retains the exception st
 available to the node preparation handler; the Gateway response remains message-only.
 It does not establish the cause of state contention or recover stacks already omitted
 by an underlying worker. Review and redact local logs before sharing; see
-[logging](/gateway/logging#file-based-logger).
+[logging](/gateway/logging#where-logs-live).
 
 If startup preparation disables container session hosting that you enabled, check the node host's
 local stderr for `node host worker hosting disabled: ...` and follow the reported

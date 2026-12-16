@@ -351,8 +351,8 @@ separate fixed budgets of 60 records per minute per runtime isolate with
 `omittedObservations` counts. They retain fixed scalar fields and existing traces,
 without adding private paths or new identities. Their elapsed intervals can nest
 inside `worktreeCleanup` and include asynchronous waits; they are not CPU or
-individual child-command timings. See [Slow worktree cleanup](/logging#slow-worktree-cleanup)
-for fields and missing-record limits.
+individual child-command timings. See [Diagnostic log messages](/gateway/logging#diagnostic-log-messages)
+for the record list and missing-record limits.
 
 SQLite session-write warnings also separate `queueWaitMs`, `writerExecutionMs`,
 and `completionDelayMs`. These measure time until the writer starts, work and
@@ -1329,7 +1329,7 @@ new configuration; disabled or uninterested diagnostics skip heap sampling.
 - [Health checks](/gateway/health)
 - [Gateway CLI](/cli/gateway#gateway-diagnostics-export)
 - [Gateway protocol](/gateway/protocol/rpc-methods#rpc-method-families)
-- [Logging](/logging)
+- [Logging](/gateway/logging)
 - [OpenTelemetry export](/gateway/opentelemetry) - separate flow for streaming diagnostics to a collector
 - [Codex harness runtime](/plugins/codex-harness-runtime) - runtime boundaries, permissions, and diagnostics for the Codex harness
 - [Diagnostics flags](/diagnostics/flags) - the named flags that turn on extra logging for one subsystem without raising `logging.level` globally

@@ -401,7 +401,7 @@
         },
         {
           "group": "运维专题",
-          "pages": ["zh-CN/network", "zh-CN/logging"]
+          "pages": ["zh-CN/network"]
         },
         {
           "group": "安全",

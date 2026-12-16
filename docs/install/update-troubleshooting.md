@@ -324,7 +324,7 @@ For this update, set `logging.consoleLevel` to `"info"` and remove any
 `OPENCLAW_LOG_LEVEL=debug` override from the Gateway and update command's
 environment. File logging can stay at `logging.level: "debug"`. Run
 `openclaw update`, then restore your logging settings. See
-[logging configuration](/logging#configuring-logging).
+[logging configuration](/gateway/logging#configuration).
 
 Version **2026.9.5** and versions containing
 [#177563](https://github.com/openclaw/openclaw/pull/177563) are not affected.

@@ -171,7 +171,7 @@ openclaw health
   - Model auth profiles: SQLite auth stores (shared: `~/.openclaw/state/openclaw.sqlite`; agent-local: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`)
   - Sessions and transcripts: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
   - Legacy/archive session artifacts: `~/.openclaw/agents/<agentId>/sessions/`
-  - Logs: `logs/` under the selected state directory (see [log locations](/logging#where-logs-live))
+  - Logs: `logs/` under the selected state directory (see [log locations](/gateway/logging#where-logs-live))
 
 ## Credential storage map
 

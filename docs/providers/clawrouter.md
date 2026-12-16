@@ -382,7 +382,7 @@ model transport diagnostics emit lines shaped like:
 
 Without targeted debug flags, start and fast successful response records use
 `debug`; non-2xx responses and responses taking at least one second stay at
-`info`. See [model transport diagnostics](/logging#targeted-model-transport-diagnostics).
+`info`. See [model transport diagnostics](/gateway/logging#model-transport-diagnostics).
 
 The plugin sends bounded `X-ClawRouter-Client`, `X-ClawRouter-Agent-Id`, and
 `X-ClawRouter-Session-Id` headers when those identifiers are available. It also
