@@ -579,7 +579,7 @@ struct OnboardingAISetupView: View {
             ForEach(picker.localCandidates) { candidate in
                 self.candidateRow(candidate)
             }
-            ForEach(self.model.prepareOptions) { option in
+            ForEach(picker.localPrepareOptions) { option in
                 self.providerChoiceRow(
                     icon: option.icon,
                     brandCandidates: [option.brandId, option.id],

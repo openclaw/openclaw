@@ -108,8 +108,8 @@ the normal dashboard without replacing the configured route.
 
 Automatic setup preserves an existing configured model. Otherwise it tries saved
 OpenClaw auth profiles, a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, then eligible loaded models in Ollama, LM Studio, or
-llama.cpp. It activates the first connection that passes a live completion. If
+`ANTHROPIC_API_KEY`, then eligible local models in Llama, Ollama, LM Studio,
+or llama.cpp. It activates the first connection that passes a live completion. If
 none works, it installs or enables the official Codex plugin and uses its login
 or asks you to sign in with ChatGPT. Apple Foundation Models is never selected
 as the primary model, and native Claude/Codex conversation discovery stays off.

@@ -69,6 +69,38 @@ struct OnboardingAIPickerTests {
         ])
     }
 
+    @Test func `Llama stays in the local picker and loses its download when detected`() throws {
+        let candidates: [Model.Candidate] = try Self.decode("""
+        [
+          {"kind":"ollama-auto","label":"Ollama","detail":"local","modelRef":"ollama/model"},
+          {"kind":"provider-auto:llama-app","label":"Llama","detail":"local",
+           "modelRef":"llama-app/ggml-org/gemma-4-E4B-it-GGUF:Q8_0"}
+        ]
+        """)
+        let options: [Model.AuthOption] = try Self.decode("""
+        [
+          {"id":"llama-cpp-existing-server","brandId":"llama-cpp","label":"Existing llama-server","kind":"custom","featured":false},
+          {"id":"llama-app","label":"Llama","kind":"install","featured":false}
+        ]
+        """)
+        let installs: [Model.RecommendedInstall] = try Self.decode("""
+        [
+          {"id":"lmstudio","label":"LM Studio","hint":"","website":"https://lmstudio.ai/download","icon":""},
+          {"id":"llama","brandId":"llama-app","label":"Llama","hint":"","website":"https://llama.app/","icon":""}
+        ]
+        """)
+        let picker = OnboardingAIPicker(
+            candidates: candidates, authOptions: options, manualProviders: [], prepareOptions: [],
+            recommendedInstalls: installs)
+
+        #expect(picker.rows.map(\.id) == [.localModel])
+        #expect(picker.localCandidates.map(\.kind) == ["provider-auto:llama-app", "ollama-auto"])
+        #expect(picker.localAuthOptions.map(\.id) == ["llama-app", "llama-cpp-existing-server"])
+        #expect(picker.moreAuthOptions.isEmpty)
+        #expect(picker.localInstalls.map(\.id) == ["lmstudio"])
+        #expect(picker.otherInstalls.isEmpty)
+    }
+
     @Test func `local downloads sit on the local model card until the app has a model`() throws {
         let installs: [Model.RecommendedInstall] = try Self.decode("""
         [
@@ -102,7 +134,11 @@ struct OnboardingAIPickerTests {
 
     @Test func `a running app without a model keeps its download link`() throws {
         let prepareOptions: [Model.PrepareOption] = try Self.decode("""
-        [{"id":"ollama","brandId":"ollama","label":"Ollama","website":"https://ollama.com/download"}]
+        [
+          {"id":"ollama","brandId":"ollama","label":"Ollama","website":"https://ollama.com/download"},
+          {"id":"llama-cpp","label":"Managed local server"},
+          {"id":"llama-app","label":"Llama","website":"https://llama.app/"}
+        ]
         """)
         let picker = OnboardingAIPicker(
             candidates: [],
@@ -111,7 +147,13 @@ struct OnboardingAIPickerTests {
             prepareOptions: prepareOptions,
             recommendedInstalls: [])
 
-        #expect(picker.localInstalls.map(\.website) == ["https://ollama.com/download"])
+        #expect(picker.localPrepareOptions.map(\.id) == ["llama-app", "ollama", "llama-cpp"])
+        #expect(picker.localInstalls.map(\.website) == ["https://llama.app/", "https://ollama.com/download"])
+
+        let combined = OnboardingAIPicker(
+            candidates: [], authOptions: [], manualProviders: [], prepareOptions: prepareOptions,
+            recommendedInstalls: picker.localInstalls + picker.localInstalls)
+        #expect(combined.localInstalls.map(\.id) == ["llama-app", "ollama"])
     }
 
     @Test func `late discovery keeps the selected Gemini key form available`() throws {

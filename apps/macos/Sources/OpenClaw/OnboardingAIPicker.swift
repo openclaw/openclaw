@@ -33,6 +33,7 @@ struct OnboardingAIPicker {
 
     let rows: [Row]
     let localCandidates: [Model.Candidate]
+    let localPrepareOptions: [Model.PrepareOption]
     let localAuthOptions: [Model.AuthOption]
     /// Sign-in options no row owns, behind More providers.
     let moreAuthOptions: [Model.AuthOption]
@@ -85,18 +86,17 @@ struct OnboardingAIPicker {
         if !manualProviders.isEmpty {
             rows.append(Row(id: .apiKey, action: .apiKey(nil), detected: false))
         }
-        let detectedProviders = Set(local.map { Self.modelProvider($0.modelRef) })
+        var coveredProviders = Set(local.map { Self.modelProvider($0.modelRef) })
         var localInstalls = recommendedInstalls.filter {
             let id = ($0.brandId ?? $0.id).lowercased()
-            return Self.isLocalProvider(id) && !detectedProviders.contains(id)
+            return Self.isLocalProvider(id) && coveredProviders.insert(id).inserted
         }
         // The Gateway can omit a running app from its recommendations before it finds a model.
         for option in prepareOptions {
             let provider = (option.brandId ?? option.id).lowercased()
-            guard provider == "ollama" || provider == "lmstudio",
-                  !detectedProviders.contains(provider),
-                  !localInstalls.contains(where: { ($0.brandId ?? $0.id).lowercased() == provider }),
-                  let website = option.website
+            guard ["llama-app", "lmstudio", "ollama"].contains(provider),
+                  let website = option.website,
+                  coveredProviders.insert(provider).inserted
             else { continue }
             localInstalls.append(Model.RecommendedInstall(
                 id: option.id,
@@ -113,10 +113,11 @@ struct OnboardingAIPicker {
             Row(id: .found($0.kind), action: .candidate($0.kind), detected: true, candidate: $0)
         }
         self.rows = found + rows
-        self.localCandidates = local
-        self.localAuthOptions = localOptions
+        self.localCandidates = Self.llamaFirst(local) { Self.modelProvider($0.modelRef) }
+        self.localPrepareOptions = Self.llamaFirst(prepareOptions) { $0.brandId ?? $0.id }
+        self.localAuthOptions = Self.llamaFirst(localOptions) { $0.brandId ?? $0.id }
         self.moreAuthOptions = authOptions.filter { !usedOptions.contains($0.id) }
-        self.localInstalls = localInstalls
+        self.localInstalls = Self.llamaFirst(localInstalls) { $0.brandId ?? $0.id }
         self.otherInstalls = recommendedInstalls.filter { !Self.isLocalProvider($0.brandId ?? $0.id) }
     }
 
@@ -130,6 +131,10 @@ struct OnboardingAIPicker {
         return self.rows.first { $0.id == selection.id }
     }
 
+    private static func llamaFirst<T>(_ choices: [T], provider: (T) -> String) -> [T] {
+        choices.sorted { provider($0).lowercased() == "llama-app" && provider($1).lowercased() != "llama-app" }
+    }
+
     static func isLocalModelRef(_ modelRef: String) -> Bool {
         self.isLocalProvider(self.modelProvider(modelRef))
     }
@@ -140,6 +145,6 @@ struct OnboardingAIPicker {
 
     /// Model services that run where the user chooses. Their endpoints may still be remote.
     static func isLocalProvider(_ provider: String) -> Bool {
-        ["ollama", "lmstudio", "llama-cpp"].contains(provider.lowercased())
+        ["llama-app", "llama-cpp", "lmstudio", "ollama"].contains(provider.lowercased())
     }
 }
