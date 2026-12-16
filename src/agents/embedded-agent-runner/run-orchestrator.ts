@@ -458,7 +458,6 @@ async function runEmbeddedAgentForSession(
                 modelProviderId: provider,
                 modelId,
                 trigger: params.trigger,
-                inputProvenance: params.inputProvenance,
                 ...buildAgentHookContextChannelFields(params),
                 ...buildAgentHookContextIdentityFields(params),
               };
@@ -468,7 +467,7 @@ async function runEmbeddedAgentForSession(
                 runId: params.runId,
                 trigger: params.trigger,
                 event: { cleanedBody: params.prompt },
-                context: hookCtx,
+                context: { ...hookCtx, inputProvenance: params.inputProvenance },
                 onDispatch: () =>
                   notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
                 onDeclined: () =>

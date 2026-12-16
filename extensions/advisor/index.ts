@@ -284,11 +284,11 @@ export default definePluginEntry({
         const terminal = event.stream === "lifecycle" && (phase === "end" || phase === "error");
         const run = ctx.getRunContext<RunContext>(RUN_CONTEXT_NAMESPACE);
         if (!run) {
-          // Exec and subagent completions wake the session without a user message; they continue
-          // its task. Only lifecycle events carry the session key, so bind the run here and resume
-          // on its next event: CLI runtimes emit a user or heartbeat turn's start before its hook
-          // marks the run. Accepted: any such wake continues the task, even hours later, and a wake
-          // that only replies without tools is not reviewed; its review would be cancelled at run end.
+          // Exec completions wake the session without a user message; they continue its task. Only
+          // lifecycle events carry the session key, so bind the run here; it resumes on its next
+          // event. CLI runtimes emit a user or heartbeat turn's start before its hook marks the run.
+          // Accepted: any such wake continues the task, even hours later, and a wake that only
+          // replies without tools is not reviewed; its review would be cancelled at run end.
           if (!terminal && event.sessionKey && sessions.has(event.sessionKey)) {
             ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { sessionKey: event.sessionKey });
           }
@@ -313,6 +313,11 @@ export default definePluginEntry({
         }
         const session = sessions.get(sessionKey);
         if (!session) {
+          return;
+        }
+        // A run continuing an overdue task would fork the session at its start, before the run's
+        // turn is persisted, which breaks the run. Resume it on its next event instead.
+        if (event.stream === "lifecycle" && phase === "start" && run.startedAt === undefined) {
           return;
         }
         if (terminal) {

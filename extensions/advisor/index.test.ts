@@ -436,7 +436,12 @@ it("continues the task when a subagent completion arrives as a user turn", async
   await run.send("lifecycle", "end");
   await run.clock.advanceBy(21 * 60_000);
   await run.admit("announce", "user", "agent:main:main", { kind: "inter_session" });
+  // The review waits for the run's first event after start, once its turn is persisted.
   await run.send("lifecycle", "start", {}, undefined, "announce");
+  await run.flush();
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.tool(undefined, "announce");
   await run.flush();
   await run.flush();
   expect(run.forkSession).toHaveBeenCalledOnce();
