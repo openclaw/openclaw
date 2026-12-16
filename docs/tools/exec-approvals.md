@@ -302,7 +302,8 @@ Gateway/headless hosts and the macOS companion use this setting; Windows
 companion host-native rules are a separate policy surface. Update both the
 Gateway and the execution host before enabling this setting. Changing the
 effective value invalidates pending execution approvals, including one-time
-approvals.
+approvals. A pending automation approval cannot mint a new standing grant
+after the host disables permanent grants.
 
 ### `exec.ask`
 
@@ -1253,7 +1254,9 @@ Native-client-specific routing:
   Matrix clients can read structured approval state while stock clients keep the plain-text
   `/approve` fallback.
 - Native Discord and Telegram approval buttons resolve only the approval kind (exec or plugin)
-  they were created for.
+  they were created for. Older `/approve` controls without a kind try only the kinds the actor
+  may approve, continue only after an approval-not-found result, and never infer the kind from
+  the approval ID.
 - The requester does not need to be an approver.
 - If no operator UI or configured approval client can accept the request, the prompt falls back to
   `askFallback`.
