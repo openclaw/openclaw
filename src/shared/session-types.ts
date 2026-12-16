@@ -52,6 +52,14 @@ export type SessionActivityPulse = {
   people?: number;
 };
 
+export type SessionAgentActivity = {
+  agentId: string;
+  recent: { key: string; updatedAt: number; lastMessagePreview?: string };
+  main?: { key: string; lastMessagePreview?: string };
+  reply?: { key: string; text: string; timestamp: number };
+  activeKeys?: string[];
+};
+
 export type SessionsListResultBase<TDefaults, TRow> = {
   ts: number;
   path: string;
@@ -64,6 +72,7 @@ export type SessionsListResultBase<TDefaults, TRow> = {
   owners?: SessionOwnerFacetIdentity[];
   ownerSessionCounts?: SessionOwnerSessionCount[];
   unreadAgentIds?: string[];
+  agentActivity?: SessionAgentActivity[];
   people?: SessionPerson[];
   peopleIncomplete?: boolean;
   peopleSessionCount?: number;

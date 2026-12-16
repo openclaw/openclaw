@@ -2,7 +2,12 @@ import {
   isSubagentSessionRow,
   isSystemCreatedSessionRow,
 } from "../../../../src/shared/session-list-visibility.ts";
-import type { AgentIdentityResult, AgentsListResult, GatewaySessionRow } from "../../api/types.ts";
+import type {
+  AgentIdentityResult,
+  AgentsListResult,
+  GatewaySessionRow,
+  SessionsListResult,
+} from "../../api/types.ts";
 import { resolveAgentAvatarUrl } from "../avatar.ts";
 import { isSessionWorking } from "../session-run-state.ts";
 import {
@@ -15,6 +20,7 @@ export function agentRosterCards(
   roster: AgentsListResult | undefined,
   rows: readonly GatewaySessionRow[],
   identityFor: (id: string) => AgentIdentityResult | null = () => null,
+  activity?: SessionsListResult["agentActivity"],
 ) {
   if (!roster) {
     return [];
@@ -24,13 +30,27 @@ export function agentRosterCards(
     return [];
   }
   const sessionsByAgent = new Map<string, GatewaySessionRow[]>();
+  const summaries = new Map(activity?.map((item) => [item.agentId, item]));
+  const loaded = new Set<string>();
   rows.forEach((row) => {
+    if (activity) {
+      loaded.add(row.key);
+    }
+    if (row.archived) {
+      return;
+    }
     const agentId = resolveUiSessionRowAgentId(row, roster.defaultId);
     const sessions = sessionsByAgent.get(agentId) ?? [];
     sessions.push(row);
     sessionsByAgent.set(agentId, sessions);
   });
+  const offPage = <T extends { key: string }>(item?: T) =>
+    item && !loaded.has(item.key) ? item : undefined;
   return agents.map((agent) => {
+    const summary = summaries.get(agent.id);
+    const offPageRecent = offPage(summary?.recent);
+    const reply = offPage(summary?.reply);
+    const home = offPage(summary?.main);
     const identity = identityFor(agent.id);
     const name = normalizeAgentLabel(agent, identity);
     const mainKey = resolveUiConversationIdentity(
@@ -54,6 +74,8 @@ export function agentRosterCards(
       undefined,
     );
     const main = sessions.find((row) => row.key === mainKey) ?? sessions.find((row) => row.isMain);
+    const newest =
+      offPageRecent && offPageRecent.updatedAt > (recent?.updatedAt ?? -1) ? offPageRecent : recent;
     return {
       id: agent.id,
       name,
@@ -62,10 +84,15 @@ export function agentRosterCards(
       avatar: resolveAgentAvatarUrl(agent, identity),
       textAvatar: resolveAgentTextAvatar(agent, identity),
       mainKey,
-      activeNow: sessions.some(isSessionWorking),
-      lastActiveAt: recent?.updatedAt ?? 0,
-      preview: (main ?? recent)?.lastMessagePreview,
-      assistantPreview: lastAssistantMessage?.text,
+      activeNow:
+        sessions.some(isSessionWorking) ||
+        Boolean(summary?.activeKeys?.some((key) => !loaded.has(key))),
+      lastActiveAt: newest?.updatedAt ?? 0,
+      preview: (main ?? home ?? newest)?.lastMessagePreview,
+      assistantPreview:
+        reply && (!lastAssistantMessage || reply.timestamp > lastAssistantMessage.timestamp)
+          ? reply.text
+          : lastAssistantMessage?.text,
     };
   });
 }

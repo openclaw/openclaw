@@ -23,9 +23,14 @@ import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchTitleFromLiteral,
 } from "../shared/session-search-text.js";
-import type { SessionActivityPulse, SessionOwnerFacetIdentity } from "../shared/session-types.js";
+import type {
+  SessionActivityPulse,
+  SessionAgentActivity,
+  SessionOwnerFacetIdentity,
+} from "../shared/session-types.js";
 import { deriveSessionUnread } from "../shared/session-unread.js";
 import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
+import { mergeAgentActivity } from "./session-agent-activity.js";
 import {
   projectSessionOwner,
   addSessionOwnerFacetIdentity,
@@ -71,6 +76,7 @@ export type SessionListFilteredEntries = {
   ownerFacet: SessionOwnerFacetIdentity[];
   ownerSessionCounts?: SessionOwnerSessionCount[];
   unreadAgentIds?: string[];
+  agentActivity?: SessionsListResult["agentActivity"];
   ownerSessionProfiles?: ReadonlyMap<string, string>;
   people?: SessionsListResult["people"];
   peopleCandidates?: ReadonlyMap<string, NonNullable<SessionsListResult["people"]>[number]>;
@@ -99,6 +105,7 @@ export type SessionListFilterParams = {
   personalPinRank?: SessionPinRank;
   personalPins?: ReadonlyMap<string, number>;
   getTarget: SessionListTargetLookup;
+  agentActivityFor?: (key: string) => SessionAgentActivity;
   getModelFacts?: SessionListModelFactsLookup;
   modelSearchMayMatch?: (search: string) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
@@ -246,6 +253,9 @@ export function filterSessionEntries(
   let totalCount = 0;
   const ownerEntries: SessionEntryPair[] = [];
   const ownerFacet = new Map<string, SessionOwnerFacetIdentity>();
+  const agentActivity = opts.includeAgentActivity
+    ? new Map<string, SessionAgentActivity>()
+    : undefined;
   const unread = opts.unreadAgentsOnly ? new Set<string>() : undefined;
   const ownerSessionCounts = opts.includeOwnerSessionCounts
     ? new Map<string, SessionOwnerSessionCount>()
@@ -723,6 +733,9 @@ export function filterSessionEntries(
       ownerSessionProfiles!.set(key, profileId);
       ownerSessionCounts.set(profileId, counts);
     }
+    if (agentActivity && params.agentActivityFor && entry.archivedAt === undefined) {
+      mergeAgentActivity(agentActivity, params.agentActivityFor(key));
+    }
     if (activityPulse) {
       const agentId = target.agentId;
       activityPulse.sessions += 1;
@@ -784,6 +797,7 @@ export function filterSessionEntries(
     ownerEntries,
     totalCount,
     ownerFacet: sortSessionOwnerFacet(ownerFacet),
+    ...(agentActivity ? { agentActivity: [...agentActivity.values()] } : {}),
     ...(unread ? { unreadAgentIds: [...unread].toSorted() } : {}),
     ...(ownerSessionCounts
       ? {

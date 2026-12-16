@@ -246,13 +246,16 @@ export class SidebarSessionProjection {
         this.#rosterPresentation.readRevision(
           () => [rosterSnapshot.cards],
           () =>
-            rosterSnapshot.cards.map(({ id, name, avatar, textAvatar, assistantPreview }) => [
-              id,
-              name,
-              avatar,
-              textAvatar,
-              assistantPreview,
-            ]),
+            rosterSnapshot.cards.map(
+              ({ id, name, avatar, textAvatar, activeNow, assistantPreview }) => [
+                id,
+                name,
+                avatar,
+                textAvatar,
+                activeNow,
+                assistantPreview,
+              ],
+            ),
           sameSidebarPresentation,
         ),
         rosterSnapshot.loading,

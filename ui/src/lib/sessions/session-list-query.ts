@@ -245,7 +245,12 @@ export function canApplySessionListSnapshot(
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;
-    if (excluded && result.hasMore === true && sortBy === "updatedAt") {
+    if (
+      !options.includeAgentActivity &&
+      excluded &&
+      result.hasMore === true &&
+      sortBy === "updatedAt"
+    ) {
       const newerRows = result.sessions.filter(
         (row) =>
           sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active") &&

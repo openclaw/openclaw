@@ -172,7 +172,20 @@ describe("roster activity lifecycle", () => {
       kind: "direct",
       updatedAt: 300 - index,
     }));
+    const key = "agent:ember:old";
+    let running = true;
     const page = (offset: number) => ({
+      agentActivity:
+        offset === 200
+          ? [
+              {
+                agentId: "ember",
+                recent: { key, updatedAt: 1, lastMessagePreview: "Question" },
+                reply: { key, timestamp: 4, text: "Ready" },
+                activeKeys: running ? [key] : undefined,
+              },
+            ]
+          : undefined,
       ...result("", true, rows.slice(offset, offset + 100)),
       totalCount: 400,
       nextOffset: offset + 100,
@@ -182,9 +195,12 @@ describe("roster activity lifecycle", () => {
     const load = vi.fn(async (params: unknown) => {
       const offset = Number(Reflect.get(params as object, "offset") ?? 0);
       expect(Reflect.get(params as object, "limit")).toBe(100);
+      expect(Reflect.get(params as object, "includeAgentActivity")).toBe(
+        offset === 200 ? true : undefined,
+      );
       return offset === 100 ? second.promise : page(offset);
     });
-    const { store } = createStore(load);
+    const { store, emit } = createStore(load);
     observe(store);
     await vi.advanceTimersByTimeAsync(0);
     expect(store.snapshot.membershipReady).toBe(false);
@@ -193,6 +209,16 @@ describe("roster activity lifecycle", () => {
     expect(store.snapshot.membershipReady).toBe(true);
     expect(store.snapshot.result?.sessions).toEqual(rows);
     expect(load).toHaveBeenCalledTimes(3);
+    expect(store.snapshot.cards[1]).toMatchObject({
+      activeNow: true,
+      lastActiveAt: 1,
+      preview: "Question",
+      assistantPreview: "Ready",
+    });
+    running = false;
+    emit({ session: { key, updatedAt: 1, hasActiveRun: false } });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store.snapshot.cards[1]?.activeNow).toBe(false);
   });
 
   it.each(["groups", "stores", "catalogChanged"])(

@@ -921,10 +921,12 @@ this window instead of also loading a separate sidebar list; **Involving me**
 still selects membership on the Gateway. Unchanged rows reuse the sidebar's
 revision-based responses. Each refresh reads at most 300 sessions
 across agents, loading pinned sessions first and then the most recent sessions.
-Pinned sessions count toward that limit; sessions outside the window do not appear
-in the grouped sidebar or contribute to activity summaries, except that the open
-conversation remains visible so direct links keep a selected row. When a main session
-is absent from the window, its agent's most recent session supplies the preview.
+Pinned sessions count toward that limit. The open conversation stays visible when
+it falls outside the window. Other older chats stay out of the grouped sidebar,
+but visible, non-archived chats still count toward each agent's running indicator
+and last activity. The roster shows the latest available assistant reply across
+those chats, excluding system and subagent replies. Home previews use the main
+chat when present and otherwise the most recently updated chat.
 
 ## What each page covers
 
