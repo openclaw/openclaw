@@ -470,8 +470,11 @@ export async function executeSessionsSend(
       // A restricted sender's request runs as its own turn in a broader target, never folded
       // into a running turn. Own children are unchanged.
       const senderMode = opts?.sessionPermissionPolicy?.mode;
+      // A child's report to its completion owner keeps its own delivery and carries no ceiling.
       const senderCeiling =
-        targetSessionEntry?.spawnedBy === requesterSession.canonicalKey || mode === "resume"
+        targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
+        requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
+        mode === "resume"
           ? undefined
           : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
       const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];

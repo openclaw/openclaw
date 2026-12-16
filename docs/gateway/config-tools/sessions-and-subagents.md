@@ -136,8 +136,8 @@ the sender's mode:
   tools.
 - A run interrupted by a Gateway restart resumes under the same mode.
 - The user's own messages to the target, sends from Full access sessions or
-  sessions with no mode, and sends to the sender's own child sessions are
-  unchanged.
+  sessions with no mode, sends to the sender's own child sessions, and a child's
+  reports to the session that receives its completion are unchanged.
 
 ## `tools.sessions`
 
