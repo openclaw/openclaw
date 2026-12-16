@@ -1409,7 +1409,17 @@ plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket
 The `/pair pending` and `/pair approve` commands use these same manual-pairing
 rules and lifecycle. A verified channel command owner can still approve a node;
 that channel authority grants only the `operator.pairing` ceiling for operator
-scopes.
+scopes. The CLI's `devices list` and `devices approve` first read the inventory
+with `operator.pairing`. When the Gateway admitted the CLI by its own device
+token and this device's stored grant holds `operator.admin`, the CLI reads it
+once more with `operator.admin`, so an administrator's CLI sees every device and
+pending request. Every other session keeps the pairing-only request. A Gateway
+older than 2026.9.4 does not report how it admitted the connection, so the CLI
+keeps the first, self-only list there. If the CLI cannot load the full device
+list, `devices list` shows the partial list with a warning, and includes
+`"incomplete": true` in JSON output. `devices approve --latest` stops because it
+cannot reliably identify the newest pending request. Use a session that holds
+`operator.admin` to see and approve the request.
 
 ## Node pairing approvals
 

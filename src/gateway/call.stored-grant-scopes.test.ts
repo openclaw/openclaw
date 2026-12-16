@@ -111,6 +111,53 @@ it.each([
   expect(state.clientOptions?.scopes).toEqual(expected);
 });
 
+it("an admin read after a device-token admission follows the stored grant", async () => {
+  const request = {
+    method: "device.pair.list",
+    scopes: ["operator.pairing", "operator.admin"] as const,
+    deviceTokenSession: true,
+  };
+  const grant = (token: string, scopes: string[]): DeviceAuthEntry => ({
+    token,
+    role: "operator",
+    scopes,
+    updatedAtMs: 1,
+  });
+  state.grant = grant("device-token", ["operator.admin"]);
+
+  await callGatewayCli({ ...request, scopes: [...request.scopes] });
+
+  expect(state.clientOptions?.scopes).toEqual(["operator.pairing", "operator.admin"]);
+  expect(state.clientOptions?.token).toBe("device-token");
+  await callGatewayCli({ ...request, scopes: [...request.scopes], token: "device-token" });
+  expect(state.requestedScopes).toHaveLength(2);
+  expect(state.clientOptions?.scopes).toEqual(["operator.pairing", "operator.admin"]);
+  expect(state.clientOptions?.token).toBe("device-token");
+  state.clientOptions = null;
+  await expect(
+    callGatewayCli({ ...request, scopes: [...request.scopes], token: "another-token" }),
+  ).rejects.toThrow("stored device grant does not cover the requested scopes");
+  expect(state.clientOptions).toBeNull();
+  state.grant = grant("device-token", ["operator.pairing", "operator.read"]);
+
+  await expect(callGatewayCli({ ...request, scopes: [...request.scopes] })).rejects.toThrow(
+    "stored device grant does not cover the requested scopes",
+  );
+  expect(state.clientOptions).toBeNull();
+  state.grant = null;
+
+  await expect(
+    callGatewayCli({ ...request, scopes: [...request.scopes], token: "explicit" }),
+  ).rejects.toThrow("stored device grant does not cover the requested scopes");
+  expect(state.clientOptions).toBeNull();
+  state.grant = grant("", ["operator.admin"]);
+
+  await expect(callGatewayCli({ ...request, scopes: [...request.scopes] })).rejects.toMatchObject({
+    name: "GatewayCredentialsRequiredError",
+  });
+  expect(state.clientOptions).toBeNull();
+});
+
 function scopeUpgradeRefusal(approvedScopes: string[]) {
   return Object.assign(new Error("scope upgrade pending approval"), {
     name: "GatewayClientRequestError",

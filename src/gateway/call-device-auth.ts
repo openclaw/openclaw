@@ -61,6 +61,13 @@ export class GatewayStoredDeviceAuthUnavailableError extends Error {
   }
 }
 
+export class GatewayStoredDeviceGrantInsufficientError extends Error {
+  constructor() {
+    super("stored device grant does not cover the requested scopes");
+    this.name = "GatewayStoredDeviceGrantInsufficientError";
+  }
+}
+
 export class GatewayLocalBackendSharedAuthUnavailableError extends Error {
   constructor(message: string) {
     super(message);

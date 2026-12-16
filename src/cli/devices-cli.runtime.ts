@@ -85,6 +85,13 @@ type ApprovePairingGatewayContext = {
   scopes?: OperatorScope[];
 };
 
+const LIST_REQUEST = {
+  scopes: [PAIRING_SCOPE, ADMIN_SCOPE],
+  deviceTokenSession: true,
+};
+const INCOMPLETE_LIST_NOTICE =
+  "Could not load the full device list; showing this device's entries only. Rerun from a session that holds operator.admin to see every device.";
+type PairingListRead = { list: DevicePairingList; incomplete: boolean };
 const OPERATOR_ROLE = "operator";
 const OPERATOR_SCOPE_PREFIX = "operator.";
 
@@ -108,14 +115,60 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
   };
 }
 
+async function readGatewayPairingList(
+  opts: DevicesRpcOpts,
+  signal?: AbortSignal,
+): Promise<PairingListRead> {
+  const admitted: { method?: string; scopes?: readonly string[] } = {};
+  const list = parseDevicePairingList(
+    await callGatewayCli(
+      "device.pair.list",
+      opts,
+      {},
+      {
+        scopes: [PAIRING_SCOPE],
+        signal,
+        onHelloOk: (hello) => {
+          admitted.method = hello.auth?.method;
+          admitted.scopes = hello.auth?.scopes;
+        },
+      },
+    ),
+  );
+  if (admitted.method !== "device-token" || admitted.scopes?.includes(ADMIN_SCOPE)) {
+    return { list, incomplete: false };
+  }
+  try {
+    const granted: { scopes?: readonly string[] } = {};
+    const full = parseDevicePairingList(
+      await callGatewayCli(
+        "device.pair.list",
+        opts,
+        {},
+        {
+          ...LIST_REQUEST,
+          signal,
+          onHelloOk: (hello) => {
+            granted.scopes = hello.auth?.scopes;
+          },
+        },
+      ),
+    );
+    return { list: full, incomplete: !granted.scopes?.includes(ADMIN_SCOPE) };
+  } catch (error) {
+    signal?.throwIfAborted();
+    const grantLacksAdmin =
+      error instanceof Error && error.name === "GatewayStoredDeviceGrantInsufficientError";
+    return { list, incomplete: !grantLacksAdmin };
+  }
+}
+
 async function listPairingWithFallback(
   opts: DevicesRpcOpts,
   signal?: AbortSignal,
-): Promise<DevicePairingList> {
+): Promise<PairingListRead> {
   try {
-    return parseDevicePairingList(
-      await callGatewayCli("device.pair.list", opts, {}, { scopes: [PAIRING_SCOPE], signal }),
-    );
+    return await readGatewayPairingList(opts, signal);
   } catch (error) {
     signal?.throwIfAborted();
     const fallback = await resolveLocalPairingFallback(opts, error, signal);
@@ -133,7 +186,7 @@ async function listPairingWithFallback(
     if (opts.json !== true) {
       defaultRuntime.log(theme.warn(fallback.notice));
     }
-    return list;
+    return { list, incomplete: false };
   }
 }
 
@@ -423,14 +476,10 @@ async function resolveTokenManagementScopes(
 }
 
 function selectLatestPendingRequest(pending: PendingDevice[] | undefined) {
-  if (!pending?.length) {
-    return null;
-  }
-  return pending.reduce((latest, current) => {
-    const latestTs = typeof latest.ts === "number" ? latest.ts : 0;
-    const currentTs = typeof current.ts === "number" ? current.ts : 0;
-    return currentTs > latestTs ? current : latest;
-  });
+  const ts = (request: PendingDevice) => (typeof request.ts === "number" ? request.ts : 0);
+  return pending?.length
+    ? pending.reduce((latest, current) => (ts(current) > ts(latest) ? current : latest))
+    : null;
 }
 
 function formatTokenSummary(tokens: DeviceTokenSummary[] | undefined) {
@@ -520,9 +569,9 @@ function failDevicesCommand(json: boolean | undefined, ...lines: string[]): void
 }
 
 export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void> {
-  let list: DevicePairingList | null;
+  let read: PairingListRead | null;
   try {
-    list = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
+    read = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
   } catch (error) {
     if (opts.json) {
       const payload = formatGatewayTransportErrorJson(error);
@@ -534,13 +583,17 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
     }
     throw error;
   }
-  if (!list) {
+  if (!read) {
     return;
   }
+  const list = read.list;
   const pairedByDeviceId = indexPairedDevices(list.paired);
   if (opts.json) {
-    defaultRuntime.writeJson(list);
+    defaultRuntime.writeJson(read.incomplete ? { ...list, incomplete: true } : list);
     return;
+  }
+  if (read.incomplete) {
+    defaultRuntime.error(theme.warn(INCOMPLETE_LIST_NOTICE));
   }
   if (list.pending.length) {
     const tableWidth = getTerminalTableWidth();
@@ -719,10 +772,18 @@ export async function runDevicesApproveCommand(
   const usingImplicitSelection = !resolvedRequestId || Boolean(opts.latest);
   let selectedRequest: PendingDevice | null = null;
   if (usingImplicitSelection) {
-    pairingList = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
-    if (!pairingList) {
+    const read = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
+    if (!read) {
       return;
     }
+    if (read.incomplete) {
+      failDevicesCommand(
+        opts.json,
+        "Could not load the full device list, so the latest pending request is unknown. Use a session that holds operator.admin to review and approve it.",
+      );
+      return;
+    }
+    pairingList = read.list;
     selectedRequest = selectLatestPendingRequest(pairingList.pending);
     resolvedRequestId = selectedRequest?.requestId?.trim();
   }
@@ -787,7 +848,7 @@ export async function runDevicesApproveCommand(
   let result: Record<string, unknown> | null;
   let approvalContext: ApprovePairingGatewayContext;
   try {
-    const list = await listPairingWithFallback(opts);
+    const { list } = await listPairingWithFallback(opts);
     const request = findPendingRequestById(list.pending, resolvedRequestId);
     approvalContext = {
       originalRequest: request,
