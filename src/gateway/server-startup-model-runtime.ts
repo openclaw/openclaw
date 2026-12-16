@@ -6,11 +6,12 @@ export async function hydrateConfiguredExternalCliAuth(params: {
   getConfig: () => OpenClawConfig;
   log: { warn: (msg: string) => void };
 }): Promise<OpenClawConfig> {
-  const [scope, configured, store, external] = await Promise.all([
+  const [scope, configured, store, external, admission] = await Promise.all([
     import("../agents/agent-scope.js"),
     import("../agents/prepared-model-runtime.configured.js"),
     import("../agents/auth-profiles/store-runtime.js"),
     import("../agents/auth-profiles/external-cli-discovery.js"),
+    import("../state/agent-database-admission.js"),
   ]);
   const cfg = params.getConfig();
   const hydratedDirs = new Set<string>();
@@ -22,7 +23,16 @@ export async function hydrateConfiguredExternalCliAuth(params: {
         return separator > 0 ? [value.slice(0, separator)] : [];
       });
     const agentDir = scope.resolveAgentDir(cfg, agentId);
-    if (providers.length === 0 || hydratedDirs.has(agentDir)) {
+    if (
+      providers.length === 0 ||
+      hydratedDirs.has(agentDir) ||
+      admission
+        .listAgentDatabaseAdmissionRefusals()
+        .some(
+          (refusal) =>
+            refusal.agentId === agentId && admission.isAgentDatabaseCorruptionRefusal(refusal),
+        )
+    ) {
       continue;
     }
     hydratedDirs.add(agentDir);

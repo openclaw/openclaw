@@ -368,7 +368,11 @@ export async function hasLegacyStateSources(
           continue;
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
-        if (source.status === "present" && source.size > 0) {
+        if (
+          source.status === "present" &&
+          source.size > 0 &&
+          !readAgentDatabaseCorruption(sourcePath, { env })
+        ) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
             artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
           });

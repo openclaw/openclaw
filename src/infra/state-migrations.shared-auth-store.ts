@@ -31,6 +31,7 @@ import {
 import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import {
@@ -594,9 +595,16 @@ export async function detectSharedAuthStoreMigration(params: {
       },
       { env, signal: resolveSqliteInspectionSignal() },
     );
-  return params.artifactPreservingReadOnly
-    ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
-    : inspect();
+  return (
+    params.artifactPreservingReadOnly
+      ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
+      : inspect()
+  ).catch((error: unknown) => {
+    if (error instanceof AgentDatabaseAdmissionError) {
+      return { ...main, hasLegacy: false };
+    }
+    throw error;
+  });
 }
 
 export async function migrateSharedAuthStore(params: {

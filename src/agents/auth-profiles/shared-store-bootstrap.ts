@@ -17,6 +17,7 @@ import {
   prepareSqliteReadOnlyLocationSync,
 } from "../../infra/sqlite-snapshot-source.js";
 import { registerListener } from "../../shared/listeners.js";
+import { readAgentDatabaseCorruption } from "../../state/agent-database-admission.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { agentEngineInput, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
@@ -231,6 +232,10 @@ function inspectSharedAuthLegacyRowsAtLocation(
 ): SharedAuthLegacyRows {
   if (postgres) {
     assertEngineStoreExecutionAllowed();
+  }
+  const corrupt = readAgentDatabaseCorruption(sourcePath);
+  if (corrupt) {
+    throw corrupt;
   }
   let anchor: DatabaseSync;
   try {
