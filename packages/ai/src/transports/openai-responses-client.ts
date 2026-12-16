@@ -36,7 +36,7 @@ import {
 } from "./openai-responses-debug.js";
 import {
   supportsNativeOpenAIResponsesEndpoint,
-  supportsPersistentOpenAIResponsesEndpoint,
+  hasPersistentReasoningRoute,
 } from "./openai-responses-endpoint.js";
 import {
   isTimingItem,
@@ -204,7 +204,7 @@ function createResponsesTransportExecutor(config: {
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
-        const persistentEndpoint = supportsPersistentOpenAIResponsesEndpoint(model);
+        const persistentEndpoint = nativeEndpoint || hasPersistentReasoningRoute(model);
         const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
         const asyncToolExecutionEligible =
           nativeAstra &&

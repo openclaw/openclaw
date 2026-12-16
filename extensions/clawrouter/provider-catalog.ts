@@ -569,6 +569,7 @@ function buildRoutedModel(
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
+      ...(thinkingLevels ? { persistentReasoning: { api, baseUrl, deadline: "24h" } } : {}),
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,

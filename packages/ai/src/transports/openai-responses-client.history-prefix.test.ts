@@ -179,6 +179,13 @@ it("replays an unstored ClawRouter Persistent tool turn and drops timing on fixe
   const astra = createModel({
     provider: "clawrouter",
     baseUrl: "https://clawrouter.example/v1",
+    params: {
+      persistentReasoning: {
+        api: "openai-responses",
+        baseUrl: "https://clawrouter.example/v1",
+        deadline: "24h",
+      },
+    },
     id: "openai/gpt-6.3-astra",
     reasoning: true,
   });

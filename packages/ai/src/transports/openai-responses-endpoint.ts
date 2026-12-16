@@ -1,3 +1,5 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+
 export function isOfficialOpenAIResponsesBaseUrl(baseUrl: string | undefined): boolean {
   if (!baseUrl) {
     return false;
@@ -31,9 +33,16 @@ export function supportsNativeOpenAIResponsesEndpoint(params: ResponsesEndpoint)
   return resolveOfficialOpenAIResponsesApi(params) === "openai-responses";
 }
 
-export function supportsPersistentOpenAIResponsesEndpoint(params: ResponsesEndpoint): boolean {
+export function hasPersistentReasoningRoute(model: {
+  api?: string;
+  baseUrl?: string;
+  params?: Record<string, unknown>;
+}): boolean {
+  const route = model.params?.persistentReasoning;
   return (
-    supportsNativeOpenAIResponsesEndpoint(params) ||
-    (params.api === "openai-responses" && params.provider.trim().toLowerCase() === "clawrouter")
+    isRecord(route) &&
+    route.deadline === "24h" &&
+    route.api === model.api &&
+    route.baseUrl === model.baseUrl
   );
 }
