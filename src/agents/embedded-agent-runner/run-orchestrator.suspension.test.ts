@@ -486,8 +486,11 @@ describe("embedded run detached session metadata", () => {
       engines.configured.engine.compact = compact;
       vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
       runAttempt
-        .mockImplementationOnce(async () => {
+        .mockImplementationOnce(async (attempt) => {
           resolveTarget.mockClear();
+          if (owner === "active") {
+            attempt.onCompactionRequestBudget?.(undefined, () => "Foreground replacement only");
+          }
           return makeEmbeddedRunnerAttempt({
             sessionIdUsed: params.sessionId,
             terminal: { kind: "failed", source: "prompt", error: new Error("context overflow") },
@@ -524,6 +527,16 @@ describe("embedded run detached session metadata", () => {
       }
       expect(compact).toHaveBeenCalledOnce();
       expect(summaryStream).toHaveBeenCalledOnce();
+      const summary: Context = summaryStream.mock.calls[0][1];
+      if (owner === "active") {
+        expect(summary.systemPrompt).toBe("Foreground replacement only");
+      } else {
+        expect(summary.systemPrompt).not.toBe("Foreground replacement only");
+      }
+      expect(JSON.stringify(compact.mock.calls[0]?.[0].runtimeContext)).not.toContain(
+        "Foreground replacement only",
+      );
+      expect(JSON.stringify(manager.getEntries())).not.toContain("Foreground replacement only");
       expect(runAttempt).toHaveBeenCalledTimes(owner === "replaced" ? 1 : 2);
       expect(open).not.toHaveBeenCalled();
       expect(resolveTarget).not.toHaveBeenCalled();
