@@ -11,6 +11,7 @@ export function registerCandidateAdmissionTests(f: CandidateAdmissionFixture) {
     invokeUpdateCli,
     lastWriteJsonCall,
     expectNoSideEffects,
+    ExitError,
     serviceStop,
     candidateCheck,
     nodeOnlyInstallation,
@@ -53,7 +54,7 @@ export function registerCandidateAdmissionTests(f: CandidateAdmissionFixture) {
     nodeServiceRuntime.mockResolvedValueOnce({ status: "running", pid: 5151 });
 
     try {
-      await update();
+      await expect(update()).rejects.toEqual(new ExitError(1));
     } finally {
       nodeOnlyInstallation.mockResolvedValue(false);
     }
