@@ -331,21 +331,63 @@ function parseSafeEnvExports(
   }
   const captured = captureShellSnapshotEnvironment(parsed);
   if (captured.PATH !== undefined && shellPathBaseline !== undefined) {
-    const knownPaths = new Set([
-      ...(capturePath ?? "").split(path.delimiter),
-      ...captured.PATH.split(path.delimiter),
-    ]);
-    for (const directory of shellPathBaseline.split(path.delimiter)) {
-      if (!knownPaths.has(directory)) {
-        captured.PATH += path.delimiter + directory;
-        knownPaths.add(directory);
-      }
-    }
+    captured.PATH = reconcileSnapshotPath(capturePath, captured.PATH, shellPathBaseline);
   }
   return Object.entries(captured)
     .toSorted(([a], [b]) => a.localeCompare(b))
     .map(([key, value]) => `export ${key}=${shQuote(value)}`)
     .join("\n");
+}
+
+function reconcileSnapshotPath(
+  capturePath: string | undefined,
+  capturedPath: string,
+  shellPathBaseline: string,
+): string {
+  if (capturedPath === capturePath) {
+    return shellPathBaseline;
+  }
+  const inherited = capturePath?.split(path.delimiter) ?? [];
+  const captured = capturedPath.split(path.delimiter);
+  const baseline = shellPathBaseline.split(path.delimiter);
+  const inheritedPaths = new Set(inherited);
+  const capturedPaths = new Set(captured);
+  const first = captured.findIndex((directory) => inheritedPaths.has(directory));
+  const last = captured.findLastIndex((directory) => inheritedPaths.has(directory));
+  const retained = inherited.filter((directory) => capturedPaths.has(directory));
+  if (
+    first >= 0 &&
+    inheritedPaths.size === inherited.length &&
+    last - first + 1 === retained.length &&
+    retained.every((directory, index) => captured[first + index] === directory)
+  ) {
+    const prefix = captured.slice(0, first);
+    const suffix = captured.slice(last + 1);
+    const overlaps = new Map<string, number>();
+    for (const directory of [...prefix, ...suffix]) {
+      overlaps.set(directory, (overlaps.get(directory) ?? 0) + 1);
+    }
+    const core = baseline.filter((directory) => {
+      if (inheritedPaths.has(directory) && !capturedPaths.has(directory)) {
+        return false;
+      }
+      const remaining = overlaps.get(directory) ?? 0;
+      if (remaining > 0) {
+        overlaps.set(directory, remaining - 1);
+        return false;
+      }
+      return true;
+    });
+    return [...prefix, ...core, ...suffix].join(path.delimiter);
+  }
+  const knownPaths = new Set([...inherited, ...captured]);
+  for (const directory of baseline) {
+    if (!knownPaths.has(directory)) {
+      captured.push(directory);
+      knownPaths.add(directory);
+    }
+  }
+  return captured.join(path.delimiter);
 }
 
 function buildRuntimeEnvRestoreScript(

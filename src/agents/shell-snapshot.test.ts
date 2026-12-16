@@ -108,6 +108,7 @@ describe("exec shell snapshots", () => {
       "USERPROFILE",
       "OPENCLAW_STATE_DIR",
       "OPENCLAW_EXEC_SHELL_SNAPSHOT",
+      "PATH",
       "PNPM_HOME",
       "CONDA_EXE",
       "CONDA_PREFIX",
@@ -259,6 +260,104 @@ describe("exec shell snapshots", () => {
     expect(snapshot).toContain("oc_snap_alias");
     expect(snapshot).not.toMatch(/snapshot-secret|inherited-secret|OPENAI_API_KEY|opaque-state/);
   });
+
+  it.skipIf(isWin).each([
+    [
+      "unchanged startup",
+      "daemon:other:system",
+      "daemon:other:system",
+      "login:daemon:other:system",
+      "login:daemon:other:system",
+    ],
+    [
+      "login reordering",
+      "daemon:other:system",
+      "daemon:other:system",
+      "other:login:daemon:system",
+      "other:login:daemon:system",
+    ],
+    [
+      "startup boundaries and removal",
+      "daemon:removed:other:system",
+      "activated:daemon:other:system:suffix",
+      "login:daemon:removed:other:system",
+      "activated:login:daemon:other:system:suffix",
+    ],
+    [
+      "conflicting startup reordering",
+      "daemon:other:system",
+      "activated:other:daemon:system",
+      "login:daemon:other:system",
+      "activated:other:daemon:system:login",
+    ],
+    [
+      "activation already in login PATH",
+      "daemon:other:system",
+      "activated:daemon:other:system",
+      "activated:login:daemon:other:system",
+      "activated:login:daemon:other:system",
+    ],
+    [
+      "repeated activation additions",
+      "daemon:other:system",
+      "activated:activated:daemon:other:system",
+      "activated:login:daemon:other:system",
+      "activated:activated:login:daemon:other:system",
+    ],
+    [
+      "repeated inherited entry",
+      "daemon:other:system",
+      "daemon:other:system:daemon",
+      "login:daemon:other:system",
+      "daemon:other:system:daemon:login",
+    ],
+    [
+      "interior startup insertion",
+      "daemon:other:system",
+      "daemon:activated:other:system",
+      "login:daemon:other:system",
+      "daemon:activated:other:system:login",
+    ],
+  ])(
+    "selects executables in composed PATH order: %s",
+    async (_name, inherited, startup, login, expected) => {
+      const bash = resolveBashForTest();
+      if (!bash) {
+        return;
+      }
+      const { home, run } = setup(bash);
+      for (const name of ["daemon", "other", "removed", "activated", "suffix", "login"]) {
+        const directory = path.join(home, name);
+        fs.mkdirSync(directory);
+        fs.writeFileSync(
+          path.join(directory, "snapshot-selected"),
+          `#!/bin/sh\nprintf '%s' '${name}'\n`,
+          { mode: 0o700 },
+        );
+      }
+      const expand = (entries: string) =>
+        entries
+          .split(":")
+          .flatMap((entry) =>
+            entry === "system" ? ["/usr/bin", "/bin"] : [path.join(home, entry)],
+          )
+          .join(path.delimiter);
+      process.env.PATH = expand(inherited);
+      writeRc(home, [
+        "export PATH=" + JSON.stringify(expand(startup)),
+        "snapshot_captured() { printf 'captured|'; }",
+      ]);
+      const baseline = expand(login);
+      const order = expected.split(":");
+      await expect(
+        run(
+          'snapshot_captured; snapshot-selected; printf "|"; PATH=${PATH#*:}; snapshot-selected; printf "|%s" "$PATH"',
+          { PATH: baseline },
+          baseline,
+        ),
+      ).resolves.toBe(`captured|${order[0]}|${order[1]}|${expand(order.slice(1).join(":"))}`);
+    },
+  );
 
   it("keeps startup activation over login PATH while honoring runtime overrides", async () => {
     const bash = resolveBashForTest();
