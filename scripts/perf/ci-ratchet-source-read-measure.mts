@@ -5,7 +5,11 @@ import { parseArgs } from "node:util";
 import { loadInventorySources } from "../database-worker-inventory.mjs";
 
 const { values } = parseArgs({
-  options: { base: { type: "string" }, full: { type: "boolean", default: false } },
+  options: {
+    base: { type: "string" },
+    full: { type: "boolean", default: false },
+    "all-changed": { type: "boolean", default: false },
+  },
 });
 let commit: string | undefined;
 if (values.base && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(values.base)) {
@@ -22,6 +26,11 @@ if (!commit || commit !== values.base) {
 }
 const root = process.cwd();
 const captured = loadInventorySources(root);
+if (values["all-changed"]) {
+  for (const [file, text] of captured) {
+    captured.set(file, Buffer.from(text + "\n").toString("utf8"));
+  }
+}
 const started = performance.now();
 const sources = loadInventorySources(root, commit, false, {
   captured: values.full ? undefined : captured,
@@ -44,6 +53,7 @@ for (const [file, text] of sources) {
 console.log(
   JSON.stringify({
     mode: values.full ? "full" : "reuse",
+    allChanged: values["all-changed"],
     files: sources.size,
     bytes,
     identical,

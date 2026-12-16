@@ -100,6 +100,10 @@ describe("shrink-ratchet", () => {
     git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base");
     const captured = new Map(texts).set("changed.ts", "modified\n");
+    const changedOid = execFileSync("git", ["rev-parse", "HEAD:changed.ts"], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
     vi.mocked(execFileSync).mockClear();
     expect([...ratchet.loadRatchetSources(root, [...texts.keys()], "HEAD", captured)]).toEqual([
       ...texts,
@@ -108,7 +112,7 @@ describe("shrink-ratchet", () => {
       .mocked(execFileSync)
       .mock.calls.filter(([, args]) => args?.includes("--batch"));
     expect(reads).toHaveLength(1);
-    expect(reads[0]![2]).toMatchObject({ input: "HEAD:changed.ts\0" });
+    expect(reads[0]![2]).toMatchObject({ input: `${changedOid}\0` });
     vi.mocked(execFileSync).mockClear();
     expect([...ratchet.loadRatchetSources(root, [...texts.keys()], "HEAD", texts)]).toEqual([
       ...texts,
@@ -116,6 +120,36 @@ describe("shrink-ratchet", () => {
     expect(
       vi.mocked(execFileSync).mock.calls.filter(([, args]) => args?.includes("--batch")),
     ).toEqual([]);
+    vi.mocked(execFileSync).mockClear();
+    const changed = new Map([...texts].map(([file, text]) => [file, text + "\n"]));
+    expect([...ratchet.loadRatchetSources(root, [...texts.keys()], "HEAD", changed)]).toEqual([
+      ...texts,
+    ]);
+    const changedReads = vi
+      .mocked(execFileSync)
+      .mock.calls.filter(([, args]) => args?.includes("--batch"));
+    expect(changedReads).toHaveLength(1);
+    expect(changedReads[0]![2]).toMatchObject({ input: expect.not.stringContaining("HEAD:") });
+  });
+
+  it("does not reuse blobs through lossy filename decoding", () => {
+    const { root } = gitRepo("openclaw-ratchet-filename-");
+    const text = "export const value = 1;\n";
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: root,
+      input: text,
+      encoding: "utf8",
+    }).trim();
+    const tree = execFileSync("git", ["mktree", "-z"], {
+      cwd: root,
+      input: Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), Buffer.from([0xff, 0])]),
+      encoding: "utf8",
+    }).trim();
+    const file = "\ufffd";
+    expect(() => ratchet.loadRatchetSources(root, [file], tree)).toThrow(/Could not read/u);
+    expect(() => ratchet.loadRatchetSources(root, [file], tree, new Map([[file, text]]))).toThrow(
+      /Could not read/u,
+    );
   });
 
   it("requires an explicit base when the caller supplies prepared ancestry", () => {

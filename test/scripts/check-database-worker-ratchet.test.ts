@@ -195,7 +195,6 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   vi.mocked(childProcess.execFileSync).mockClear();
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
   const reads = vi.mocked(childProcess.execFileSync).mock.calls;
-  expect(reads.filter(([, args]) => args?.includes("--batch-check"))).toHaveLength(1);
   expect(reads.filter(([, args]) => args?.includes("--batch"))).toHaveLength(0);
   write("src/runtime.ts", source.repeat(2));
   expect(await main(root, ["--base", "HEAD"])).toBe(1);
