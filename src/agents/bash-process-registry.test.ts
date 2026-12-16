@@ -135,7 +135,7 @@ it("observes a durable process while unrelated background commands keep finishin
   };
   setDurableProcessObserver(observe);
   for (let i = 0; i < 5; i++) {
-    vi.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(50);
     markExited(makeSession({ id: `ordinary-${i}` }), 0, null, "completed");
   }
   expect(observe).toHaveBeenCalledOnce();

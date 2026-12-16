@@ -68,6 +68,7 @@ export interface ProcessSession {
   agentId?: string;
   durable?: {
     restoredResult?: boolean;
+    needsObserve?: () => boolean;
     observe: (resumeTaskCleanup?: () => Promise<void>) => Promise<void>;
     setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
@@ -916,7 +917,7 @@ function scheduleSweeper() {
     observeDurableProcesses &&
     [...activeExecSessions.values()].some(({ session }) => session.durable)
   ) {
-    nextExpiration = Math.min(nextExpiration, now + 5_000);
+    nextExpiration = Math.min(nextExpiration, now + 250);
   }
   if (!Number.isFinite(nextExpiration)) {
     stopSweeper();
