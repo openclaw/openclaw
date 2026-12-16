@@ -89,6 +89,17 @@ describe("LLM watchdog policy", () => {
     expectBudgets({ ...params, runTimeoutMs: 20_000 }, 20_000);
   });
 
+  it("bounds only the first event with firstEventTimeoutSeconds", () => {
+    const params = configured({ relay: "synthetic-remote" }, "relay", {
+      remote: true,
+      firstEventTimeoutSeconds: 60,
+    });
+    expectBudgets(params, 120_000, 60_000);
+    expectBudgets({ ...params, modelRequestTimeoutMs: 900_000 }, 900_000, 60_000);
+    expectBudgets({ ...params, modelRequestTimeoutMs: 30_000 }, 30_000);
+    expectBudgets({ ...params, modelRequestTimeoutMs: 900_000, runTimeoutMs: 20_000 }, 20_000);
+  });
+
   it.each([
     ["kimi-k2.5:cloud", "http://127.0.0.1:11434", 0],
     ["kimi-k2.5:cloud", "http://[::ffff:127.0.0.2]:11434", 0],

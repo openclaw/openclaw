@@ -144,7 +144,8 @@ export function createModelProviderRouteOverrideResolver(params: {
     hasNonEmptyRecord(providerConfig.request) ||
     hasNonEmptyRecord(providerConfig.params) ||
     typeof providerConfig.authHeader === "boolean" ||
-    typeof providerConfig.timeoutSeconds === "number"
+    typeof providerConfig.timeoutSeconds === "number" ||
+    typeof providerConfig.firstEventTimeoutSeconds === "number"
   ) {
     return () => "present";
   }

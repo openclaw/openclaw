@@ -16,6 +16,7 @@ import { reserveTestPortListener } from "../../../test-utils/port-claims.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
+  hasConfiguredFirstEventTimeout,
   resolveLlmFirstEventTimeoutMs,
   resolveLlmIdleTimeoutMs,
   streamWithIdleTimeout,
@@ -55,7 +56,11 @@ afterAll(async () => {
   await server.claim.release();
 });
 
-type WatchdogPolicy = { trigger?: "cron"; remote?: boolean };
+type WatchdogPolicy = {
+  trigger?: "cron";
+  remote?: boolean;
+  firstEventTimeoutSeconds?: number;
+};
 
 async function openRequest(
   api: Api,
@@ -79,7 +84,13 @@ async function openRequest(
   const accepted = createDeferred();
   const firstText = createDeferred();
   const onTimeout = vi.fn<(error: Error) => void>();
-  const provider = { baseUrl: model.baseUrl, api, models: [], remote: policy.remote };
+  const provider = {
+    baseUrl: model.baseUrl,
+    api,
+    models: [],
+    remote: policy.remote,
+    firstEventTimeoutSeconds: policy.firstEventTimeoutSeconds,
+  };
   const cfg = { models: { providers: { [model.provider]: provider } } };
   const params = { cfg, trigger: policy.trigger, model, modelRequestTimeoutMs, runTimeoutMs };
   const idleMs = resolveLlmIdleTimeoutMs(params);
@@ -94,6 +105,7 @@ async function openRequest(
   };
   const stream = await streamWithIdleTimeout(providers[api], idleMs || firstMs, onTimeout, {
     scope: idleMs ? "creation-and-gaps" : "creation-only",
+    guardFirstEvent: hasConfiguredFirstEventTimeout(params),
   })(model, { messages: [{ role: "user", content: "Hello", timestamp: 1 }] }, options);
   const completion = (async () => {
     try {
@@ -146,8 +158,13 @@ function received(stream: Request, signal: AbortSignal) {
   );
 }
 
-async function expectWatchdogTimeout(stream: Request, signal: AbortSignal, timeoutMs: number) {
-  await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+async function expectWatchdogTimeout(
+  stream: Request,
+  signal: AbortSignal,
+  timeoutMs: number,
+  remainingMs = timeoutMs,
+) {
+  await vi.advanceTimersByTimeAsync(remainingMs - 1);
   expect(stream.onTimeout).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(stream.onTimeout).toHaveBeenCalledExactlyOnceWith(
@@ -230,6 +247,41 @@ describe("provider watchdog deadlines", () => {
       expect(stream.onTimeout).not.toHaveBeenCalled();
     },
   );
+
+  it.for([
+    ["openai-completions", 900_000],
+    ["openai-responses", 900_000],
+    ["anthropic-messages", 900_000],
+    ["anthropic-messages", undefined],
+    ["ollama", 900_000],
+  ] as const)(
+    "bounds %s silence after headers by firstEventTimeoutSeconds (provider %s)",
+    async ([api, providerMs], { signal, open }) => {
+      const stream = await open(api, providerMs, undefined, { firstEventTimeoutSeconds: 60 });
+      const response = await received(stream, signal);
+      await vi.advanceTimersByTimeAsync(59_000);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.flushHeaders();
+      await withinTest(stream.accepted.promise, signal);
+      await expectWatchdogTimeout(stream, signal, 60_000, 1_000);
+    },
+  );
+
+  it("keeps the timeoutSeconds gap budget after a firstEventTimeoutSeconds stream starts", async ({
+    signal,
+    open,
+  }) => {
+    const stream = await open("openai-completions", 900_000, undefined, {
+      firstEventTimeoutSeconds: 60,
+    });
+    const response = await received(stream, signal);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(
+      'data: {"choices":[{"index":0,"delta":{"content":"O"},"finish_reason":null}]}\n\n',
+    );
+    await withinTest(stream.firstText.promise, signal);
+    await expectWatchdogTimeout(stream, signal, 900_000);
+  });
 
   it("preserves the OpenAI first-SSE deadline after headers", async ({ signal, open }) => {
     const stream = await open("openai-responses");

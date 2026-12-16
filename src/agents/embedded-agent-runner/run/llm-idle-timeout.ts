@@ -113,6 +113,22 @@ function resolveLlmTimeoutMs(
   const { boundedRunTimeoutMs, agentTimeoutMs, timeoutBounds } = resolveLlmTimeoutBounds(params);
   const { isLocalRuntimeModel, isSelfHostedRuntimeModel } = resolveRuntimeModelLocality(params);
   const modelRequestTimeoutMs = asPositiveFiniteNumber(params?.modelRequestTimeoutMs);
+  const configuredFirstEventTimeoutMs =
+    phase === "first-event"
+      ? finiteSecondsToTimerSafeMilliseconds(
+          findConfiguredProviderConfig(params?.cfg, params?.model?.provider)
+            ?.firstEventTimeoutSeconds,
+        )
+      : undefined;
+  if (configuredFirstEventTimeoutMs !== undefined) {
+    return clampTimeoutMs(
+      Math.min(
+        configuredFirstEventTimeoutMs,
+        modelRequestTimeoutMs ?? MAX_TIMER_TIMEOUT_MS,
+        ...timeoutBounds,
+      ),
+    );
+  }
   if (modelRequestTimeoutMs !== undefined) {
     return clampTimeoutMs(Math.min(modelRequestTimeoutMs, ...timeoutBounds));
   }
@@ -150,6 +166,13 @@ export function resolveLlmFirstEventTimeoutMs(params?: LlmTimeoutParams): number
   return resolveLlmTimeoutMs("first-event", params);
 }
 
+export function hasConfiguredFirstEventTimeout(params?: LlmTimeoutParams): boolean {
+  return (
+    findConfiguredProviderConfig(params?.cfg, params?.model?.provider)?.firstEventTimeoutSeconds !==
+    undefined
+  );
+}
+
 export function streamWithIdleTimeout(
   baseFn: StreamFn,
   timeoutMs: number,
@@ -157,6 +180,7 @@ export function streamWithIdleTimeout(
   opts?: {
     runId?: string;
     scope?: "creation-and-gaps" | "creation-only";
+    guardFirstEvent?: boolean;
     watchdogAttempt?: Pick<SessionControllerWatchdogAttempt, "beginRequest">;
   },
 ): StreamFn {
@@ -221,8 +245,9 @@ export function streamWithIdleTimeout(
       }
       unsubscribeCreationActivity();
     };
+    let awaitingFirstEvent = opts?.guardFirstEvent === true;
     const finishCreation = () => {
-      if (!requestDeadline || requestDeadline.accepted) {
+      if (awaitingFirstEvent || !requestDeadline || requestDeadline.accepted) {
         return;
       }
       requestDeadline.accepted = true;
@@ -250,6 +275,7 @@ export function streamWithIdleTimeout(
       streamAbortController.signal,
       (_progress, reportedProgressTimeoutMs) => {
         recordActivity(reportedProgressTimeoutMs);
+        awaitingFirstEvent = false;
         finishCreation();
       },
     );
@@ -458,6 +484,9 @@ export function streamWithIdleTimeout(
                 },
               );
               const result = await withRequestTimeout(waiting);
+              if (result.done || result.value.type !== "start") {
+                awaitingFirstEvent = false;
+              }
               finishCreation();
 
               if (result.done) {

@@ -54,6 +54,7 @@ import {
   wrapStreamFnRepairMalformedToolCallArguments,
 } from "./attempt.tool-call-argument-repair.js";
 import {
+  hasConfiguredFirstEventTimeout,
   resolveLlmFirstEventTimeoutMs,
   resolveLlmIdleTimeoutMs,
   streamWithIdleTimeout,
@@ -325,6 +326,7 @@ export function installEmbeddedAttemptStreamGuards(
         runId: attempt.runId,
         watchdogAttempt: callbacks.diagnosticOwner.watchdogAttempt,
         scope: idleTimeoutMs > 0 ? "creation-and-gaps" : "creation-only",
+        guardFirstEvent: hasConfiguredFirstEventTimeout(timeoutOptions),
       },
     );
   }

@@ -330,6 +330,24 @@ describe("legacy Codex provider config migrate", () => {
     expect(res.config?.models?.providers).not.toHaveProperty("openai-codex");
   });
 
+  it.each(["openai", "openai-codex"])(
+    "keeps both providers when %s has a provider-wide firstEventTimeoutSeconds",
+    (providerId) => {
+      const raw = configAt({
+        "models.providers.openai.api": "openai-chatgpt-responses",
+        "models.providers.openai.baseUrl": "https://api.openai.com/v1",
+        "models.providers.openai.models": [{ id: "text-embedding-3-small" }],
+        "models.providers.openai-codex.api": "openai-chatgpt-responses",
+        "models.providers.openai-codex.baseUrl": "https://chatgpt.com/backend-api",
+        "models.providers.openai-codex.models": [
+          { id: "gpt-5.5", api: "openai-chatgpt-responses" },
+        ],
+        [`models.providers.${providerId}.firstEventTimeoutSeconds`]: 60,
+      });
+      expect(migrate(raw).config?.models ?? raw.models).toEqual(raw.models);
+    },
+  );
+
   it("does not report a fixable legacy issue after blocked codex merge normalization already ran", () => {
     const raw = configAt({
       "models.providers.openai.api": "openai-chatgpt-responses",

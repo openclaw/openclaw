@@ -134,6 +134,7 @@ migration is needed.
     - `models.providers.*.auth`: auth strategy (`api-key`, `token`, `oauth`, `aws-sdk`).
     - `models.providers.*.maxTokens`: default output-token cap for models under this provider when the model entry does not set `maxTokens`.
     - `models.providers.*.timeoutSeconds`: optional per-provider model HTTP request timeout in seconds, including connect, headers, body, and total request abort handling.
+    - `models.providers.*.firstEventTimeoutSeconds`: optional wait in seconds for a response to start before the attempt times out. Set it below `timeoutSeconds` to leave a silent provider sooner without shortening pauses inside a running response. Same-model retries still run before a fallback. Use 30 seconds or more: much shorter values can reach the [idle-timeout breaker](/concepts/model-failover), which stops the run before a fallback is tried. The wait ends with the first stream event, not with the response headers. Chat Completions and Responses streams that send only SSE comment keepalives still time out.
     - `models.providers.*.injectNumCtxForOpenAICompat`: for Ollama + `openai-completions`, inject `options.num_ctx` into requests (default: `true`).
     - `models.providers.*.authHeader`: force credential transport in the `Authorization` header when required.
     - `models.providers.*.name`: optional display name (1–100 characters), independent of the provider ID.

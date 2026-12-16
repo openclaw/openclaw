@@ -3,6 +3,7 @@ import type {
   ProviderRuntimeModel,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { findNormalizedProviderValue } from "openclaw/plugin-sdk/provider-auth";
 import { resolveProviderRequestHeaders } from "openclaw/plugin-sdk/provider-http";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -85,13 +86,21 @@ export function createOpencodeGoWrapper(
   if (!wrapped) {
     return undefined;
   }
+  const firstEventTimeoutSeconds = findNormalizedProviderValue(
+    ctx.config?.models?.providers,
+    "opencode-go",
+  )?.firstEventTimeoutSeconds;
   return (model, context, options) => {
     const runtimeModel: ProviderRuntimeModel = model;
+    const requestTimeoutMs = asPositiveFiniteNumber(runtimeModel.requestTimeoutMs) ?? 300_000;
     const requestOptions =
       model.provider === "opencode-go"
         ? {
             ...options,
-            firstEventTimeoutMs: asPositiveFiniteNumber(runtimeModel.requestTimeoutMs) ?? 300_000,
+            firstEventTimeoutMs:
+              firstEventTimeoutSeconds === undefined
+                ? requestTimeoutMs
+                : Math.min(firstEventTimeoutSeconds * 1000, requestTimeoutMs),
           }
         : options;
     return wrapped(model, context, requestOptions);

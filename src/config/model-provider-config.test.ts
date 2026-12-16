@@ -212,7 +212,8 @@ describe("reused configured model lookups", () => {
 
 it.each([
   [{}, "none"],
-  [{}, "present", 90],
+  [{}, "present", { timeoutSeconds: 90 }],
+  [{}, "present", { firstEventTimeoutSeconds: 60 }],
   [{ supportsReasoningEffort: true }, "none"],
   [{ supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"] }, "none"],
   [{ supportsReasoningEffort: false }, "present"],
@@ -227,8 +228,8 @@ it.each([
   [{ supportsTemperature: "false" }, "present"],
   [{ codeMode: "exact" }, "present"],
   [{ supportsStore: false }, "present"],
-])("classifies %j as %s (timeout %s)", (compat, expected, timeoutSeconds?: number) => {
-  const openai = { models: [{ id: "gpt-5.6-sol", compat }], timeoutSeconds };
+])("classifies %j as %s (timeouts %j)", (compat, expected, timeouts?: object) => {
+  const openai = { models: [{ id: "gpt-5.6-sol", compat }], ...timeouts };
   const config = { models: { providers: { openai } } } as never;
 
   const resolve = createModelProviderRouteOverrideResolver({

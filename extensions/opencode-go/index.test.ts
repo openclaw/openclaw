@@ -425,6 +425,30 @@ describe("opencode-go provider plugin", () => {
     expect(provider.wrapStreamFn?.({ streamFn: undefined } as never)).toBeUndefined();
   });
 
+  it.each([
+    [undefined, 900_000],
+    [60, 60_000],
+    [1_200, 900_000],
+  ])("with firstEventTimeoutSeconds %s waits %i ms for the first event", async (seconds, ms) => {
+    const model = { ...makeRuntimeModel("glm-5"), requestTimeoutMs: 900_000 };
+    const baseStreamFn = vi.fn<StreamFn>((runtimeModel) => completedStream(runtimeModel));
+    const streamFn = provider.wrapStreamFn?.({
+      streamFn: baseStreamFn,
+      provider: "opencode-go",
+      modelId: model.id,
+      model,
+      config: {
+        models: {
+          providers: {
+            "OpenCode-Go": { baseUrl: LEGACY_URL, models: [], firstEventTimeoutSeconds: seconds },
+          },
+        },
+      },
+    });
+    await streamFn?.(model, { messages: [] }, {});
+    expect(baseStreamFn.mock.calls[0]?.[2]).toMatchObject({ firstEventTimeoutMs: ms });
+  });
+
   it("attaches a stable conversation id only to native OpenCode Go requests", async () => {
     for (const turnId of ["turn-1", "turn-2"]) {
       expect(resolveTurnState(makeRuntimeModel("glm-5"), { turnId })).toEqual({
