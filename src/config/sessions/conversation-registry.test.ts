@@ -189,9 +189,9 @@ describe("conversation registry", () => {
     const added = await read(other.conversationRef);
     expect(added).toMatchObject({ firstSeenAt: 200, lastSeenAt: 200 });
     expectUnbound(added);
-    expect(await list({ conversationRefs: [other.conversationRef, other.conversationRef] })).toEqual([
-      added,
-    ]);
+    expect(
+      await list({ conversationRefs: [other.conversationRef, other.conversationRef] }),
+    ).toEqual([added]);
     expect(await list({ conversationRefs: [] })).toEqual([]);
   });
 

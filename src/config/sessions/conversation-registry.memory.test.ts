@@ -147,9 +147,9 @@ describe("memory conversation registry", () => {
       preserveExisting: true,
     });
     const ref = imported.conversationRef;
-    expect(await registry.listConversations(scope, { conversationRefs: [ref, ref] })).toMatchObject([
-      { target: "reef:archive", importedThread: true, firstSeenAt: 2 },
-    ]);
+    expect(await registry.listConversations(scope, { conversationRefs: [ref, ref] })).toMatchObject(
+      [{ target: "reef:archive", importedThread: true, firstSeenAt: 2 }],
+    );
     expect(await registry.listConversations(scope, { conversationRefs: [] })).toEqual([]);
     expect(await read(current.conversationRef)).not.toHaveProperty("importedThread");
   });
