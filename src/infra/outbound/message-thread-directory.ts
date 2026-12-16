@@ -15,7 +15,7 @@ export async function listKnownThreads(
   ctx: ResolvedActionContext & { gateway: NonNullable<ResolvedActionContext["gateway"]> },
 ): Promise<MessageActionResult> {
   const { gateway, params, agentId, channel, cfg } = ctx;
-  const batch=ctx.input.threadImport;
+  const batch = ctx.input.threadImport;
   if (!agentId) {
     throw new Error("Select an agent before listing known threads.");
   }
