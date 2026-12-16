@@ -5,6 +5,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createSessionEntryWithTranscript } from "./session-accessor.entry-mutation.js";
 import { loadSessionEntry, replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { forkSessionEntryFromParentTargetWithPatch } from "./session-accessor.sqlite-parent-session.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
@@ -77,4 +78,44 @@ it("forks 512 MiB historical bodies within the production worker heap and confir
     });
   }
   expect(loadSessionEntry(parentScope)).toEqual(parent);
+});
+
+it("publishes a prepared fork with 512 MiB of history exactly once", async () => {
+  const storePath = path.join(sessionDirs.make(), "prepared.sqlite");
+  const sessionId = "prepared-child";
+  const scope = { agentId: "main", sessionKey: "agent:main:prepared-child", storePath };
+  const count = 8192;
+  const body = "x".repeat(64 * 1024);
+  const entry = { sessionId, updatedAt: 1 };
+  const header = { type: "session", version: 3, id: sessionId, parentSession: "parent" };
+  const event = (index: number) => ({
+    type: "message",
+    id: `event-${index}`,
+    parentId: index === 0 ? null : `event-${index - 1}`,
+    message: { role: "assistant", content: `${index}:${body}`, usage: { input: 10, output: 10 } },
+  });
+  let committed = 0;
+  const result = await createSessionEntryWithTranscript(
+    scope,
+    () => ({
+      ok: true,
+      entry,
+      transcriptEvents: [header, ...Array.from({ length: count }, (_, index) => event(index))],
+    }),
+    { onLifecycleCommitted: () => committed++ },
+  );
+  expect(result.ok).toBe(true);
+  expect(committed).toBe(1);
+  expect(loadSessionEntry(scope)?.sessionId).toBe(sessionId);
+  const database = openOpenClawAgentDatabase({ agentId: "main", path: storePath });
+  expect(
+    database.db
+      .prepare("SELECT COUNT(*) AS count FROM transcript_events WHERE session_id = ?")
+      .get(sessionId)?.count,
+  ).toBe(count + 1);
+  for (const seq of [0, 1, count]) {
+    expect(readTranscriptEventAtSeqInTransaction(database, sessionId, seq)?.event).toEqual(
+      seq === 0 ? header : event(seq - 1),
+    );
+  }
 });
