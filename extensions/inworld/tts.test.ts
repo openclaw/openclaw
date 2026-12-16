@@ -208,15 +208,19 @@ it("sends Sarah through registered playback, voice notes and telephony by defaul
   }
 });
 
-it("uses the generated voice for direct requests and Talk unless overridden", async () => {
+function mockSpeechDefaults(overrides: { voice?: string; outputFormat?: "opus" }) {
   vi.resetModules();
   vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
     const current = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
     return {
       ...current,
-      INWORLD_SPEECH_DEFAULTS: { ...current.INWORLD_SPEECH_DEFAULTS, voice: "fixture-voice" },
+      INWORLD_SPEECH_DEFAULTS: { ...current.INWORLD_SPEECH_DEFAULTS, ...overrides },
     };
   });
+}
+
+it("uses the generated voice for direct requests and Talk unless overridden", async () => {
+  mockSpeechDefaults({ voice: "fixture-voice" });
   try {
     const transport = await import("./tts.js");
     expect(transport.DEFAULT_INWORLD_VOICE_ID).toBe("fixture-voice");
@@ -269,10 +273,7 @@ it("uses the generated voice for direct requests and Talk unless overridden", as
 });
 
 it("uses an alternate playback format without changing explicit audio, notes or calls", async () => {
-  vi.resetModules();
-  vi.doMock("./model-profiles/speech.generated.js", () => ({
-    INWORLD_SPEECH_DEFAULTS: { voice: "Sarah", outputFormat: "opus" },
-  }));
+  mockSpeechDefaults({ outputFormat: "opus" });
   try {
     const transport = await import("./tts.js");
     for (const audioEncoding of [undefined, "MP3"] as const) {
