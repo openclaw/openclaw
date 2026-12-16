@@ -1413,6 +1413,10 @@
     {
       "source": "/reference/scripts/remote-gates",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/remote-gates.md"
+    },
+    {
+      "source": "/reference/scripts/pr-orphan-refs",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-orphan-refs.md"
     }
   ],
   "navigation": {
@@ -3337,9 +3341,7 @@
                   "reference/pull-request-review-flow",
                   {
                     "group": "Maintainer scripts",
-                    "pages": [
-                      "reference/scripts/pr-orphan-refs"
-                    ]
+                    "pages": []
                   }
                 ]
               }
