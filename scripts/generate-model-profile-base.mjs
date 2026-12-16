@@ -93,6 +93,7 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  ["ANTHROPIC_OPUS_SONNET_5", "extensions/anthropic/model-profiles/opus-sonnet-5.yml"],
   [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
@@ -126,6 +127,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/deepseek/model-profiles/v4-flash.yml",
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
+  [
+    "DEEPSEEK_V4_PRO",
+    "extensions/deepseek/model-profiles/v4-pro.yml",
+    { provider: "deepseek", model: "deepseek-v4-pro" },
+  ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -140,6 +146,7 @@ const profileSources = /** @type {const} */ ([
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
   [
     "INWORLD_SPEECH",
