@@ -1,8 +1,11 @@
 import { assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { controllerSource, controllerTarget } from "../../sessions/controller-core.test-support.js";
 import {
+  bindSessionControllerSource,
   releaseSessionControllerClaim,
   retireSessionControllerInput,
   tryClaimSessionControllerTask,
@@ -33,16 +36,26 @@ it("leaves the active run intact when replacement session settings are stale", a
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 
-it("cancels an earlier admission before it owns a reply operation", async () => {
+it("interrupts startup without cancelling an older queued follow-up", async () => {
   await using fixture = await createFixture({ active: false });
   const cancelled = vi.fn();
   const { storePath, sessionKey, sessionId } = fixture.scope;
-  const pending = controllerSource(controllerTarget(storePath, sessionKey, sessionId), {
+  const target = controllerTarget(storePath, sessionKey, sessionId);
+  const queued = controllerSource(target);
+  const followup = createQueueTestRun({ prompt: "Keep this follow-up" }, { sessionKey, sessionId });
+  bindSessionControllerSource(queued, followup);
+  const pending = controllerSource(target, {
     adapter: { cancel: cancelled },
   });
   fixture.params.queueMode = "interrupt";
+  fixture.params.deliver = false;
   try {
+    expect(
+      enqueueFollowupRun(sessionKey, followup, { mode: "followup" }, "none", undefined, false),
+    ).toBe(true);
     const respond = await fixture.send();
+    expect(queued.abortSignal.aborted).toBe(false);
+    expect(queued.phase).toBe("waiting");
     expect(cancelled).toHaveBeenCalledOnce();
     expect(pending.abortSignal.aborted).toBe(true);
     expect(respond.mock.calls[0]).toMatchObject({
@@ -50,6 +63,7 @@ it("cancels an earlier admission before it owns a reply operation", async () => 
       1: { status: "started", interruptedActiveRun: true },
     });
   } finally {
+    retireSessionControllerInput(queued);
     retireSessionControllerInput(pending);
   }
 });
