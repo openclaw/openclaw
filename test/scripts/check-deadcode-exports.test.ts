@@ -979,7 +979,6 @@ function other(lineageCompletion: typeof lineageWriter) {
         "src/infra/update-managed-service-handoff.ts",
         "isCurrentManagedServiceUpdateHandoffProcess",
       ],
-      ["src/infra/update-runner-git-target.ts", "readGitTargetSchemaVersions"],
     ]) {
       expect(
         compiled
@@ -991,6 +990,7 @@ function other(lineageCompletion: typeof lineageWriter) {
       ).toBe(false);
       expect(compiled).toContain(`from "./${module}";`);
     }
+    expect(compiled).not.toContain('from "./src/infra/update-runner-git-target.ts";');
     expect(compiled).toMatch(
       /import \{ runWithOpenClawStateLeaseWorker as __updateCompatibilityConsumer\d+ \} from "\.\/src\/state\/openclaw-state-lease-worker-operation\.ts";/u,
     );
