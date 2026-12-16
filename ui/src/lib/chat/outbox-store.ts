@@ -72,6 +72,7 @@ export function clearStoredComposerDraftInput(session: {
   draft?: unknown;
   draftMentions?: unknown;
   draftAttachmentVersion?: unknown;
+  draftAttachmentManifest?: unknown;
   goalMode?: unknown;
   previousInput?: unknown;
   replyTarget?: unknown;
@@ -80,6 +81,7 @@ export function clearStoredComposerDraftInput(session: {
     !session.draft &&
     !session.draftMentions &&
     session.draftAttachmentVersion === undefined &&
+    session.draftAttachmentManifest === undefined &&
     !session.goalMode &&
     !session.replyTarget
   ) {
@@ -88,6 +90,7 @@ export function clearStoredComposerDraftInput(session: {
   delete session.draft;
   delete session.draftMentions;
   delete session.draftAttachmentVersion;
+  delete session.draftAttachmentManifest;
   delete session.goalMode;
   delete session.previousInput;
   delete session.replyTarget;

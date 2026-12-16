@@ -1,9 +1,11 @@
+import type { ComposerAttachmentManifest } from "../../lib/chat/chat-types.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   resolveUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
+import { chatAttachmentDraftId } from "./attachment-payload-store.ts";
 import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
@@ -25,6 +27,7 @@ export function captureChatComposerDraftSnapshot(
   expectedDraftRevision: number,
   previous?: ChatComposerDraftSnapshot | null,
   restoredAttachmentVersion?: string,
+  unresolved?: { manifest?: ComposerAttachmentManifest; version?: string },
 ): ChatComposerDraftSnapshot {
   const replaced =
     previous?.owner.recoveryScope &&
@@ -46,16 +49,25 @@ export function captureChatComposerDraftSnapshot(
     durableScope && state.chatGoalDraftMode?.action === "edit"
       ? state.chatGoalDraftMode.previousDraft.chatAttachments
       : undefined;
-  const retained = original?.length ? [...attachments] : attachments;
-  const originalIndexes = original?.map((attachment) => {
-    const index = retained.findIndex(({ id }) => id === attachment.id);
-    return index === -1 ? retained.push(attachment) - 1 : index;
-  });
-  let stored = durableScope ? captureDurableChatAttachments(attachments) : null;
-  if (stored && retained.length > attachments.length) {
-    const suspended = captureDurableChatAttachments(retained.slice(attachments.length), false);
-    stored = suspended ? [...stored, ...suspended] : null;
-  }
+  const visible = attachments.map(chatAttachmentDraftId);
+  const originalIds = original?.map(chatAttachmentDraftId);
+  const manifest =
+    unresolved && !unresolved.manifest
+      ? undefined
+      : {
+          visible: [...new Set([...(unresolved?.manifest?.visible ?? []), ...visible])],
+          ...(input.goalMode?.action === "edit"
+            ? {
+                original: [
+                  ...new Set([...(unresolved?.manifest?.original ?? []), ...(originalIds ?? [])]),
+                ],
+              }
+            : {}),
+        };
+  const retained = new Map(
+    [...(original ?? []), ...attachments].map((item) => [chatAttachmentDraftId(item), item]),
+  );
+  const stored = durableScope ? captureDurableChatAttachments([...retained.values()], true) : null;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {
@@ -64,6 +76,7 @@ export function captureChatComposerDraftSnapshot(
         revision: draftRevision,
         attachmentVersion:
           restoredAttachmentVersion ??
+          unresolved?.version ??
           (previous?.durable &&
           durableComposerScopeIdentity(previous.durable.scope) ===
             durableComposerScopeIdentity(durableScope) &&
@@ -74,9 +87,7 @@ export function captureChatComposerDraftSnapshot(
         text,
         ...input,
         storedAttachments: stored,
-        ...(originalIndexes?.length
-          ? { goalAttachmentCheckpoint: { visible: attachments.length, original: originalIndexes } }
-          : {}),
+        ...(manifest ? { attachmentManifest: manifest } : {}),
         writeId,
       }
     : undefined;

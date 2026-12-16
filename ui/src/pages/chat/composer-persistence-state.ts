@@ -5,6 +5,7 @@ import type {
   ChatComposerDraftRetry,
   ChatGoalDraftMode,
   ChatReplyTarget,
+  ComposerAttachmentManifest,
   ChatQueueItem,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
@@ -32,6 +33,7 @@ export type ChatComposerDraftRevisionState = ReturnType<typeof readDraftRevision
 export type StoredChatComposerSnapshot = {
   draft: string;
   attachmentVersion?: string;
+  attachmentManifest?: ComposerAttachmentManifest;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
@@ -52,6 +54,7 @@ export type ChatComposerPersistOptions = {
   draftRevision?: number;
   expectedDraftRevision?: number;
   attachmentVersion?: string;
+  attachmentManifest?: ComposerAttachmentManifest;
 };
 
 export type ChatComposerPersistenceState = ChatComposerScope &

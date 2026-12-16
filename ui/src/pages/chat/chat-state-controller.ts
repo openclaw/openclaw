@@ -8,7 +8,7 @@ import { showToast } from "../../lib/toast.ts";
 import {
   releaseDisplacedChatAttachmentPayloads,
   restoreChatAttachmentCheckpoint,
-  snapshotChatAttachments,
+  checkpointChatAttachments,
 } from "./attachment-payload-store.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -132,6 +132,7 @@ export function createChatState<TState extends ChatPageHost>(
         if (current?.action === "edit") {
           return;
         }
+        composerPersistence.setUnresolvedGoalAttachmentVisibility(true);
         const recall = activeChatInputRecall(state);
         const reads = attachmentReadsValue.project(state.chatAttachments);
         const order = reads.map(({ attachment }) => attachment.id);
@@ -139,8 +140,7 @@ export function createChatState<TState extends ChatPageHost>(
           ...mode,
           previousDraft: {
             ...(recall?.draft ?? mode.previousDraft),
-            chatAttachments: snapshotChatAttachments(state.chatAttachments),
-            chatAttachmentIds: order,
+            chatAttachments: checkpointChatAttachments(state.chatAttachments),
           },
         };
         goalEditAttachmentReads.set(edit, {
@@ -159,6 +159,7 @@ export function createChatState<TState extends ChatPageHost>(
       } else {
         state.chatGoalDraftMode = mode;
         if (current?.action === "edit") {
+          composerPersistence.setUnresolvedGoalAttachmentVisibility(false);
           const recall = goalEditRecalls.get(current);
           const draft = recall ?? current.previousDraft;
           state.chatMessage = draft.chatMessage;
@@ -439,7 +440,7 @@ export function createChatState<TState extends ChatPageHost>(
             if (completed.length) {
               mode.previousDraft.chatAttachments = [
                 ...original,
-                ...snapshotChatAttachments(completed),
+                ...checkpointChatAttachments(completed),
               ].toSorted((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
             }
           }

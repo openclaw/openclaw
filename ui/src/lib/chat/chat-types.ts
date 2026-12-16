@@ -62,6 +62,7 @@ export type DurableComposerDraftAttachment = Omit<
   "id" | "dataUrl" | "previewUrl"
 > & {
   blob: Blob;
+  draftId?: string;
 };
 
 export type DurableComposerDraftScope = {
@@ -99,9 +100,14 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
-  goalAttachmentCheckpoint?: { visible: number; original: number[] };
+  attachmentManifest?: ComposerAttachmentManifest;
   questionDrafts?: DurableQuestionDraft[];
   selectionAnnotations?: ChatSelectionAnnotation[];
+};
+
+export type ComposerAttachmentManifest = {
+  visible: string[];
+  original?: string[];
 };
 
 export type ChatComposerDraftRetry = {
@@ -121,9 +127,9 @@ export type ChatInputDraft = {
   chatMentions?: readonly HumanMention[];
 };
 
-export type ChatGoalDraftMode<
-  Draft = ChatInputDraft & { chatAttachments?: ChatAttachment[]; chatAttachmentIds?: string[] },
-> = { sessionId?: string } & (
+export type ChatGoalDraftMode<Draft = ChatInputDraft & { chatAttachments?: ChatAttachment[] }> = {
+  sessionId?: string;
+} & (
   | { action: "start"; fromCommand?: true }
   | { action: "edit"; goalId: string; previousDraft: Draft }
 );

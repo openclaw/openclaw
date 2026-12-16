@@ -4,8 +4,13 @@ import type {
   ChatReplyTarget,
   DurableChatDraftPresence,
   DurableComposerDraft,
+  DurableComposerDraftAttachment,
   DurableComposerDraftScope,
 } from "./chat-types.ts";
+import {
+  composerAttachmentIds,
+  durableComposerAttachmentId,
+} from "./composer-attachment-manifest.ts";
 import { notifyDurableComposerDraftChanges } from "./composer-draft-changes.ts";
 import { parseStoredDraft, type StoredDurableComposerDraft } from "./composer-draft-store-codec.ts";
 import {
@@ -33,7 +38,8 @@ const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
 const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
+type ReadDurableComposerDraft = DurableComposerDraft &
+  Pick<StoredDurableComposerDraft, "writeId" | "goalAttachmentCheckpoint">;
 
 type DurableComposerDraftReadResult =
   | { status: "found"; draft: ReadDurableComposerDraft; pendingDictationIds?: readonly string[] }
@@ -125,6 +131,7 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     modelSelection: undefined,
     permissionMode: undefined,
     attachments: [],
+    attachmentManifest: undefined,
     goalAttachmentCheckpoint: undefined,
     questionDrafts: undefined,
     updatedAt: now,
@@ -481,6 +488,7 @@ export async function readDurableComposerDraft(
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
         attachments: current.attachments,
+        ...(current.attachmentManifest ? { attachmentManifest: current.attachmentManifest } : {}),
         ...(current.goalAttachmentCheckpoint
           ? { goalAttachmentCheckpoint: current.goalAttachmentCheckpoint }
           : {}),
@@ -550,23 +558,6 @@ export async function writeDurableComposerDraft(
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
-  const payloadBytes = draft.attachments.reduce((total, attachment) => {
-    return total + attachment.blob.size;
-  }, 0);
-  if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
-    const fallbackResult = await writeDurableComposerDraft(
-      scope,
-      { ...draft, attachments: [], goalAttachmentCheckpoint: undefined },
-      options,
-    );
-    return fallbackResult.status === "persisted"
-      ? {
-          status: "payload-too-large",
-          revision: fallbackResult.revision,
-          writeId: fallbackResult.writeId,
-        }
-      : fallbackResult;
-  }
   return withDraftStore(async (store) => {
     const key = recordKey(scope);
     const current = parseStoredDraft(await requestResult(store.get(key)));
@@ -599,6 +590,25 @@ export async function writeDurableComposerDraft(
     const remaining = consumption
       ? pending.filter((id) => id !== consumption.recordingId)
       : pending;
+    const manifest = draft.attachmentManifest;
+    const previous = new Map(
+      current?.attachments.map((attachment, index) => {
+        const draftId = durableComposerAttachmentId(attachment, index, current.writeId);
+        return [draftId, { ...attachment, draftId }] as const;
+      }),
+    );
+    const incoming = new Map(
+      draft.attachments.map((attachment) => [attachment.draftId, attachment]),
+    );
+    const desired = manifest ? composerAttachmentIds(manifest) : [];
+    const matching = (lookup: (id: string) => DurableComposerDraftAttachment | undefined) =>
+      desired.flatMap((id) => lookup(id) ?? []);
+    const attachments = manifest
+      ? matching((id) => incoming.get(id) ?? previous.get(id))
+      : draft.attachments;
+    const oversized =
+      attachments.reduce((total, { blob }) => total + blob.size, 0) >
+      MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
     const record: StoredDurableComposerDraft = {
       key,
       ownerKey: ownerKey(scope),
@@ -615,10 +625,8 @@ export async function writeDurableComposerDraft(
       ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-      attachments: draft.attachments,
-      ...(draft.goalAttachmentCheckpoint
-        ? { goalAttachmentCheckpoint: draft.goalAttachmentCheckpoint }
-        : {}),
+      attachments: oversized ? matching((id) => previous.get(id)) : attachments,
+      ...(manifest ? { attachmentManifest: manifest } : {}),
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length
@@ -631,7 +639,11 @@ export async function writeDurableComposerDraft(
     await pruneOwnerRecords(store, record.ownerKey, now);
     await transactionComplete(store.transaction);
     notifyDurableComposerDraftChanges();
-    return { status: "persisted", revision: draft.revision, writeId: options.writeId };
+    return {
+      status: oversized ? "payload-too-large" : "persisted",
+      revision: draft.revision,
+      writeId: options.writeId,
+    };
   });
 }
 

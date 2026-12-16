@@ -14,6 +14,26 @@ export {
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-lifecycle.ts";
 
+const draftPayloads = new WeakMap<ChatAttachment, { id: string; blob?: Blob }>();
+
+export function chatAttachmentDraftId(attachment: ChatAttachment): string {
+  let payload = draftPayloads.get(attachment);
+  if (!payload) {
+    payload = { id: generateAttachmentId() };
+    draftPayloads.set(attachment, payload);
+  }
+  return payload.id;
+}
+
+export function rememberChatAttachmentDraftPayload(
+  attachment: ChatAttachment,
+  id: string,
+  blob: Blob,
+) {
+  draftPayloads.set(attachment, { id, blob });
+  return attachment;
+}
+
 function createObjectUrl(blob: Blob): string | undefined {
   if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
     return undefined;
@@ -103,6 +123,10 @@ export function getChatAttachmentBlob(attachment: ChatAttachment, cache = true):
   if (stored?.blob) {
     return stored.blob;
   }
+  const checkpoint = draftPayloads.get(attachment)?.blob;
+  if (checkpoint) {
+    return checkpoint;
+  }
   const dataUrl = getChatAttachmentDataUrl(attachment);
   if (!dataUrl) {
     return null;
@@ -137,10 +161,24 @@ export function cloneChatAttachmentsForIndependentOwner(
   });
 }
 
+function snapshotChatAttachment(attachment: ChatAttachment): ChatAttachment {
+  const dataUrl = getChatAttachmentDataUrl(attachment);
+  return { ...attachment, ...(dataUrl ? { dataUrl } : {}) };
+}
+
 export function snapshotChatAttachments(attachments: readonly ChatAttachment[]): ChatAttachment[] {
+  return attachments.map(snapshotChatAttachment);
+}
+
+export function checkpointChatAttachments(
+  attachments: readonly ChatAttachment[],
+): ChatAttachment[] {
   return attachments.map((attachment) => {
-    const dataUrl = getChatAttachmentDataUrl(attachment);
-    return { ...attachment, ...(dataUrl ? { dataUrl } : {}) };
+    const snapshot = snapshotChatAttachment(attachment);
+    const blob = getChatAttachmentBlob(attachment);
+    const id = chatAttachmentDraftId(attachment);
+    draftPayloads.set(snapshot, { id, ...(blob ? { blob } : {}) });
+    return snapshot;
   });
 }
 
@@ -152,8 +190,15 @@ export function restoreChatAttachmentCheckpoint(
   const restored = original.map((attachment) => {
     const live = remaining.get(attachment.id);
     remaining.delete(attachment.id);
+    if (live) {
+      return live;
+    }
     const { previewUrl: _previewUrl, ...snapshot } = attachment;
-    return live ?? snapshot;
+    const payload = draftPayloads.get(attachment);
+    if (payload) {
+      draftPayloads.set(snapshot, payload);
+    }
+    return snapshot;
   });
   return [...restored, ...remaining.values()];
 }

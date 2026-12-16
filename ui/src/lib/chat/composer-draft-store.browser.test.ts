@@ -178,42 +178,31 @@ it.each(["oversized", "missing payload"])(
   },
 );
 
-it.each(["objective", "remove", "entry"])(
-  "keeps original goal attachments after an interrupted %s write",
+it.each(["entry", "remove", "exit", "early cancel"])(
+  "recovers committed payloads after an interrupted goal %s",
   async (phase) => {
     type State = NonNullable<
       ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
     >;
-    const gatewayUrl = `${namespace}:goal-checkpoint-reload:${phase}`;
+    const gatewayUrl = namespace + ":goal-checkpoint-reload:" + phase;
     const scope = {
       gatewayOwner: gatewayUrl,
       recoveryScope: "goal-checkpoint-owner",
       scopeKey: "chat:v3:agent:main:goal-checkpoint\u0000agent:main",
     };
+    const file = (name: string) => ({
+      blob: new Blob([name + " bytes"]),
+      mimeType: "text/plain",
+      fileName: name + ".txt",
+    });
     await draftApi.writeDurableComposerDraft(
       scope,
       {
         revision: 1,
-        attachmentVersion: "original-attachments",
-        text: phase === "entry" ? "Chat draft" : "Earlier objective",
-        ...(phase === "entry"
-          ? {}
-          : {
-              goalMode: {
-                action: "edit" as const,
-                goalId: "goal",
-                previousDraft: {
-                  chatMessage: "Chat draft",
-                  chatAttachmentIds: ["checkpoint-original"],
-                },
-              },
-              goalAttachmentCheckpoint: { visible: phase === "remove" ? 1 : 0, original: [0] },
-            }),
-        attachments: [
-          { blob: new Blob(["original bytes"]), mimeType: "text/plain", fileName: "original.txt" },
-        ],
+        text: "Chat draft",
+        attachments: [file("original")],
       },
-      { expectedRevision: 0, writeId: "saved" },
+      { expectedRevision: 0, writeId: "legacy-attachments" },
     );
     const open = () => {
       const state: State = {
@@ -226,34 +215,80 @@ it.each(["objective", "remove", "entry"])(
         connected: true,
         selectedChatSessionIncognito: false,
       };
-      let owner: State | undefined = state;
-      const persistence = new composer.ChatComposerPersistence(() => owner);
+      let mounted = true;
+      const persistence = new composer.ChatComposerPersistence(() => (mounted ? state : undefined));
       const close = () => {
-        owner = undefined;
+        mounted = false;
         persistence.stop();
-        releaseChatAttachmentPayloads(state.chatAttachments);
       };
       onTestFinished(close);
       persistence.restore();
       persistence.start();
       return { state, persistence, close };
     };
-    const original = (state: State) =>
-      state.chatGoalDraftMode?.action === "edit"
-        ? state.chatGoalDraftMode.previousDraft.chatAttachments
-        : undefined;
     const first = open();
-    await expect
-      .poll(() =>
-        phase === "entry" ? first.state.chatAttachments?.length : original(first.state)?.length,
-      )
-      .toBe(1);
+    await first.persistence.restoring;
+    expect(first.state.chatAttachments?.map(({ fileName }) => fileName)).toEqual(["original.txt"]);
+    const original = first.state.chatAttachments ?? [];
+    first.state.chatGoalDraftMode = {
+      action: "edit",
+      goalId: "goal",
+      previousDraft: {
+        chatMessage: first.state.chatMessage,
+        chatAttachments: original,
+      },
+    };
+    first.state.chatMessage = "Goal objective";
+    const persist = (opened: ReturnType<typeof open>) => {
+      opened.persistence.schedule();
+      opened.persistence.persistNow();
+    };
+    if (phase !== "entry") {
+      const [added] = await chatPersistence.hydrateDurableComposerAttachments([file("added")]);
+      first.state.chatAttachments = [...original, added];
+      persist(first);
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: {
+            text: "Goal objective",
+            attachments: [{ fileName: "original.txt" }, { fileName: "added.txt" }],
+          },
+        });
+    }
+    if (phase === "exit" || phase === "early cancel") {
+      first.state.chatAttachments = first.state.chatAttachments?.slice(1);
+      persist(first);
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({ status: "found", draft: { revision: first.persistence.draftRevision } });
+    }
+    if (phase === "early cancel") {
+      first.close();
+      const reloaded = open();
+      const mode = reloaded.state.chatGoalDraftMode;
+      expect(mode?.action).toBe("edit");
+      expect(reloaded.state.chatAttachments).toEqual([]);
+      reloaded.persistence.setUnresolvedGoalAttachmentVisibility?.(false);
+      reloaded.state.chatGoalDraftMode = null;
+      reloaded.state.chatMessage = "Chat draft";
+      persist(reloaded);
+      await reloaded.persistence.restoring;
+      expect(reloaded.state.chatGoalDraftMode).toBeNull();
+      expect(reloaded.state.chatMessage).toBe("Chat draft");
+      expect(reloaded.state.chatAttachments?.map(({ fileName }) => fileName)).toEqual([
+        "original.txt",
+        "added.txt",
+      ]);
+      return;
+    }
     const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
       ?.value as IDBObjectStore["put"];
-    let interrupted = 0;
+    let interrupted = false;
     IDBObjectStore.prototype.put = function (value, key) {
       if (this.name === "composerDrafts" && value.scopeKey === scope.scopeKey) {
-        interrupted += 1;
+        interrupted = true;
         this.transaction.abort();
         throw new DOMException("Interrupted draft write", "AbortError");
       }
@@ -262,41 +297,35 @@ it.each(["objective", "remove", "entry"])(
     onTestFinished(() => {
       IDBObjectStore.prototype.put = put;
     });
-    if (phase === "entry") {
-      first.state.chatGoalDraftMode = {
-        action: "edit",
-        goalId: "goal",
-        previousDraft: {
-          chatMessage: first.state.chatMessage,
-          chatAttachments: first.state.chatAttachments,
-          chatAttachmentIds: first.state.chatAttachments?.map(({ id }) => id) ?? [],
-        },
-      };
-    } else if (phase === "remove") {
-      releaseChatAttachmentPayloads(first.state.chatAttachments);
-      first.state.chatAttachments = [];
+    if (phase === "exit") {
+      first.state.chatAttachments = [...original, ...(first.state.chatAttachments ?? [])];
+      first.state.chatGoalDraftMode = null;
+      first.state.chatMessage = "Chat draft";
+    } else {
+      first.state.chatAttachments = first.state.chatAttachments?.slice(1);
     }
-    first.state.chatMessage = "Newer objective";
-    first.persistence.schedule();
-    first.persistence.persistNow();
-    await expect.poll(() => interrupted).toBe(1);
+    persist(first);
+    await expect.poll(() => interrupted).toBe(true);
     first.close();
     IDBObjectStore.prototype.put = put;
     const reloaded = open();
-    await expect
-      .poll(() => original(reloaded.state)?.[0]?.dataUrl)
-      .toBe("data:text/plain;base64," + btoa("original bytes"));
-    expect(reloaded.state.chatMessage).toBe("Newer objective");
-    expect(reloaded.state.chatAttachments).toHaveLength(phase === "entry" ? 1 : 0);
-    await expect
-      .poll(() => draftApi.readDurableComposerDraft(scope))
-      .toMatchObject({
-        status: "found",
-        draft: {
-          text: "Newer objective",
-          goalAttachmentCheckpoint: { visible: phase === "entry" ? 1 : 0, original: [0] },
-        },
-      });
+    await reloaded.persistence.restoring;
+    expect(reloaded.state.chatMessage).toBe(phase === "exit" ? "Chat draft" : "Goal objective");
+    const names = reloaded.state.chatAttachments?.map(({ fileName }) => fileName);
+    expect(names).toEqual(
+      phase === "exit" ? ["original.txt", "added.txt"] : phase === "remove" ? ["added.txt"] : [],
+    );
+    const mode = reloaded.state.chatGoalDraftMode;
+    if (phase === "exit") {
+      expect(mode).toBeNull();
+      expect(reloaded.state.chatAttachments?.[0]?.dataUrl).toBe(
+        "data:text/plain;base64," + btoa("original bytes"),
+      );
+    } else {
+      expect(mode?.action === "edit" && mode.previousDraft.chatAttachments?.[0]?.dataUrl).toBe(
+        "data:text/plain;base64," + btoa("original bytes"),
+      );
+    }
   },
 );
 
@@ -400,6 +429,47 @@ it("recovers saved attachments with a newer caption after an interrupted write, 
     .toMatchObject({ status: "found", draft: { text: "Review this!", attachments: [] } });
   expect(removed.state.chatAttachments).toEqual([]);
   expect(removed.state.chatMessage).toBe("Review this!");
+});
+
+it("keeps a committed original when the combined goal draft exceeds the attachment cap", async () => {
+  const scope = {
+    gatewayOwner: namespace,
+    recoveryScope: "attachment-cap",
+    scopeKey: "chat:v3:agent:main:cap",
+  };
+  const attachment = (draftId: string) => ({
+    draftId,
+    mimeType: "application/octet-stream",
+    fileName: draftId,
+    blob: new Blob([new Uint8Array(13 * 1024 * 1024), draftId]),
+  });
+  const original = attachment("original");
+  const added = attachment("added");
+  const save = (
+    revision: number,
+    expectedRevision: number,
+    attachments: (typeof original)[],
+    attachmentManifest: { visible: string[]; original?: string[] },
+  ) =>
+    draftApi.writeDurableComposerDraft(
+      scope,
+      { revision, attachments, attachmentManifest, text: "Keep the caption" },
+      { expectedRevision, writeId: String(revision) },
+    );
+  await expect(save(1, 0, [original], { visible: ["original"] })).resolves.toMatchObject({
+    status: "persisted",
+  });
+  await expect(
+    save(2, 1, [added, original], { visible: ["added"], original: ["original"] }),
+  ).resolves.toMatchObject({ status: "payload-too-large" });
+  const recovered = await draftApi.readDurableComposerDraft(scope);
+  expect(recovered).toMatchObject({
+    status: "found",
+    draft: { text: "Keep the caption", attachments: [{ fileName: "original" }] },
+  });
+  if (recovered.status === "found") {
+    expect(await recovered.draft.attachments[0].blob.slice(-8).text()).toBe("original");
+  }
 });
 
 const store = {
