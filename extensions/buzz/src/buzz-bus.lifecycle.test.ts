@@ -26,11 +26,11 @@ const {
   expectError,
   roomMetadata,
 } = useBuzzBusLifecycleFixture();
-const THREAD = { channelId: CHANNEL_ID, threadId: "root-id", replyToId: "parent-id" };
+const THREAD = { channelId: CHANNEL_ID, threadId: "a".repeat(64), replyToId: "b".repeat(64) };
 const THREAD_TAGS = [
   ["h", CHANNEL_ID],
-  ["e", "root-id", "", "root"],
-  ["e", "parent-id", "", "reply"],
+  ["e", THREAD.threadId, "", "root"],
+  ["e", THREAD.replyToId, "", "reply"],
 ];
 
 function abortReasonAsError(signal: AbortSignal | undefined): Error {

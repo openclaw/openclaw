@@ -3,6 +3,18 @@ import { buzzSetupPlugin } from "../setup-plugin-api.js";
 import { buzzPlugin } from "./channel.js";
 
 describe("Buzz channel guidance", () => {
+  it("keeps the room, thread root and immediate parent separate",()=>{
+    const reply=buzzPlugin.threading!.operations!.reply!;
+    const target="Builds";
+    const threadId="a".repeat(64);
+    const replyTo="b".repeat(64);
+    expect(reply.action).toBe("send");
+    expect(reply.resolveTarget({target, threadId, replyTo})).toEqual({target,threadId});
+    expect(()=>reply.resolveTarget({target,replyTo})).toThrow(/--thread-id/);
+    expect(()=>reply.resolveTarget({target,threadId:"64f4debf-e7af-438c-8dcd-d6fbbe77405d"})).toThrow(/Buzz event ID/);
+    expect(()=>reply.resolveTarget({target,threadId,replyTo:"not-an-id"})).toThrow(/Buzz event ID/);
+  });
+
   it.each([
     ["runtime", buzzPlugin],
     ["setup", buzzSetupPlugin],
