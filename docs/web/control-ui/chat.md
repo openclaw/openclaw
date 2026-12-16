@@ -1880,4 +1880,5 @@ Message width**. The preference stays in that browser's local storage. Supported
 forms include plain lengths and percentages such as `960px` or `82%`, plus
 constrained `min(...)`, `max(...)`, `clamp(...)`, `calc(...)`, and
 `fit-content(...)` width expressions supported by your browser. Invalid input
-shows an error and keeps the last saved width. Clear the field to restore the default.
+shows an error and keeps the last saved width. Select **Reset** or clear the field
+to restore the default width.
