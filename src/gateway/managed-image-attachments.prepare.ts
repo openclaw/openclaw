@@ -17,7 +17,7 @@ export type PreparedOutgoingMedia = {
   filename?: string;
   mimeType?: string;
   trustedLocal: boolean;
-  imageOrigin?: "explicit" | "inspection";
+  imageOrigin?: "explicit" | "generated" | "inspection";
   durationMs?: number;
   width?: number;
   height?: number;
@@ -54,7 +54,19 @@ export function prepareOutgoingMediaFromReplyPayload(
   }
   const comparison = getReplyPayloadMetadata(metadataSource)?.imageComparison;
   const seen = new Set<string>();
-  return collectReplyMediaEntries(payload).flatMap((entry) => {
+  const entries = collectReplyMediaEntries(payload);
+  const scalar = metadataSource.mediaUrl;
+  if (
+    scalar &&
+    comparison?.explicit.size === 1 &&
+    comparison.explicit.has(scalar) &&
+    !metadataSource.mediaUrls?.includes(scalar)
+  ) {
+    const isAuthored = (entry: (typeof entries)[number]) =>
+      entry.url === scalar || entry.sourceUrls?.includes(scalar) === true;
+    entries.sort((a, b) => Number(isAuthored(b)) - Number(isAuthored(a)));
+  }
+  return entries.flatMap<PreparedOutgoingMedia>((entry) => {
     const key = entry.url.trim();
     if (!key || seen.has(key)) {
       return [];
@@ -66,9 +78,11 @@ export function prepareOutgoingMediaFromReplyPayload(
       const sources = [key, ...(entry.sourceUrls ?? [])];
       imageOrigin = sources.some((url) => comparison.explicit.has(url))
         ? "explicit"
-        : sources.some((url) => comparison.inspected.has(url))
-          ? "inspection"
-          : undefined;
+        : sources.some((url) => comparison.generated.has(url))
+          ? "generated"
+          : sources.some((url) => comparison.inspected.has(url))
+            ? "inspection"
+            : undefined;
     }
     return [
       {

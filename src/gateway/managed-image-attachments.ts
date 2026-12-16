@@ -991,16 +991,25 @@ export async function createManagedOutgoingMediaBlocks(params: {
     const stateDir = params.stateDir ?? resolveStateDir();
     const context = captureManagedImageContext(stateDir);
     const limits = resolveManagedImageAttachmentLimits(params.limits);
-    const blocks: ManagedMediaBlock[] = [];
+    const groups = items.map((item, index) => {
+      const blocks: ManagedMediaBlock[] = [];
+      const priority =
+        item.imageOrigin === "explicit" ? 0 : item.imageOrigin === "inspection" ? 2 : 1;
+      return { item, index, priority, blocks };
+    });
+    const orderedBlocks = () => groups.flatMap((group) => group.blocks);
     const discardBlocks = () =>
       removeManagedOutgoingMediaBlocks(
-        { blocks, messageId: params.messageId ?? null, stateDir },
+        { blocks: orderedBlocks(), messageId: params.messageId ?? null, stateDir },
         context,
       );
     const saveSource = createManagedMediaSourceLoader(params);
     let explicitImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
-    for (const [index, item] of items.entries()) {
-      const groupStart = blocks.length;
+    let generatedImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
+    const preparationOrder = items.some((item) => item.imageOrigin)
+      ? groups.toSorted((a, b) => a.priority - b.priority)
+      : groups;
+    for (const { index, item, blocks } of preparationOrder) {
       const mediaUrl = item.url;
       const trimmedMediaUrl = mediaUrl.trim();
       const dataUrlKind = /^data:(image|audio|video)\//iu.exec(trimmedMediaUrl)?.[1];
@@ -1020,7 +1029,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
 
       let savedOriginalPath: string | null = null;
       let insertedRecord: ManagedImageRecord | undefined;
-      let explicitDigest: string | undefined;
+      let imageDigest: string | undefined;
       let failureCode: ReplyMediaFailureCode = "delivery-failed";
       try {
         params.assertCurrent?.();
@@ -1085,10 +1094,15 @@ export async function createManagedOutgoingMediaBlocks(params: {
             ? parsedDataUrl.buffer
             : (await readLocalFileSafely({ filePath: savedOriginal.path })).buffer;
           assertManagedMediaByteLimit(originalBuffer.byteLength, "image", label, limits.maxBytes);
-          if (item.imageOrigin === "explicit") {
-            explicitDigest = sha256Hex(originalBuffer);
-          } else if (item.imageOrigin === "inspection" && explicitImages?.size) {
-            const original = explicitImages.get(sha256Hex(originalBuffer));
+          if (item.imageOrigin) {
+            imageDigest = sha256Hex(originalBuffer);
+            const original =
+              item.imageOrigin === "explicit"
+                ? undefined
+                : (explicitImages?.get(imageDigest) ??
+                  (item.imageOrigin === "inspection"
+                    ? generatedImages?.get(imageDigest)
+                    : undefined));
             if (original) {
               await unlinkIfExists(savedOriginal.path);
               params.onPrepared?.(item, original);
@@ -1238,18 +1252,21 @@ export async function createManagedOutgoingMediaBlocks(params: {
             }),
           );
           params.onPrepareError?.(sanitizedError);
-          params.onPrepared?.(item, blocks.slice(groupStart));
+          params.onPrepared?.(item, blocks.slice());
           continue;
         }
         await discardBlocks();
         throw sanitizedError;
       }
-      if (explicitDigest) {
-        (explicitImages ??= new Map()).set(explicitDigest, blocks.slice(groupStart));
+      const prepared = blocks.slice();
+      if (imageDigest && item.imageOrigin === "explicit") {
+        (explicitImages ??= new Map()).set(imageDigest, prepared);
+      } else if (imageDigest && item.imageOrigin === "generated") {
+        (generatedImages ??= new Map()).set(imageDigest, prepared);
       }
-      params.onPrepared?.(item, blocks.slice(groupStart));
+      params.onPrepared?.(item, prepared);
     }
-    return blocks;
+    return orderedBlocks();
   });
 }
 

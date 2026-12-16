@@ -256,7 +256,11 @@ export type ReplyPayloadMetadata = {
   ttsExplicit?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
-  imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
+  imageComparison?: {
+    explicit: ReadonlySet<string>;
+    generated: ReadonlySet<string>;
+    inspected: ReadonlySet<string>;
+  };
   replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];
   assistantMediaFailureSources?: ReadonlyMap<ReplyMediaFailure, string>;

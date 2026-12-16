@@ -18,6 +18,7 @@ type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number
 
 type ToolMediaBatch = {
   toolMediaUrls?: readonly string[];
+  generatedImageUrls?: readonly string[];
   inspectedImageUrls?: readonly string[];
   hostOwnedToolMediaUrls?: readonly string[];
   toolAutoDeliveryMediaUrls?: readonly string[];
@@ -29,6 +30,12 @@ type ToolMediaMergeParams = ToolMediaBatch & {
   payloads?: EmbeddedRunPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
+
+function codexGeneratedImages(urls: readonly string[] | undefined) {
+  return urls && Reflect.get(urls, Symbol.for("openclaw.internal.codex.generatedImages")) === true
+    ? urls
+    : undefined;
+}
 
 function selectToolMedia(params: ToolMediaMergeParams) {
   let mediaUrls = normalizeUniqueTrimmedStringList(params.toolMediaUrls);
@@ -124,6 +131,28 @@ function mergeSelectedToolMedia(
     return appendOwnedMedia(payloads);
   }
 
+  const generatedUrls =
+    params.generatedImageUrls ?? codexGeneratedImages(params.hostOwnedToolMediaUrls);
+  const withImageComparison = (reply: EmbeddedRunPayload, original?: EmbeddedRunPayload) => {
+    if (!generatedUrls?.length && !params.inspectedImageUrls?.length) {
+      return reply;
+    }
+    const explicit = new Set([
+      ...(original?.mediaUrls ?? []),
+      ...(original?.mediaUrl ? [original.mediaUrl] : []),
+    ]);
+    const selectedImages = (urls?: readonly string[]) =>
+      new Set(mergeableMediaUrls.filter((url) => urls?.includes(url) && !explicit.has(url)));
+    const generated = selectedImages(generatedUrls);
+    const inspected = selectedImages(params.inspectedImageUrls);
+    if (
+      (explicit.size && generated.size) ||
+      ((explicit.size || generated.size) && inspected.size)
+    ) {
+      setReplyPayloadMetadata(reply, { imageComparison: { explicit, generated, inspected } });
+    }
+    return reply;
+  };
   const payload = payloads[payloadIndex];
   if (payload && !payload.isCommentary) {
     if (
@@ -142,27 +171,16 @@ function mergeSelectedToolMedia(
       audioAsVoice: payload.audioAsVoice || params.toolAudioAsVoice || undefined,
       trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
     });
-    if (params.inspectedImageUrls?.length) {
-      const explicit = new Set([
-        ...(payload.mediaUrls ?? []),
-        ...(payload.mediaUrl ? [payload.mediaUrl] : []),
-      ]);
-      const inspected = mergeableMediaUrls.filter(
-        (url) => params.inspectedImageUrls?.includes(url) && !explicit.has(url),
-      );
-      if (explicit.size && inspected.length) {
-        setReplyPayloadMetadata(payloads[payloadIndex], {
-          imageComparison: { explicit, inspected: new Set(inspected) },
-        });
-      }
-    }
+    withImageComparison(payloads[payloadIndex], payload);
     return appendOwnedMedia(payloads);
   }
 
   const needsMediaPayload =
     mergeableMediaUrls.length > 0 || (!shouldSplitHostOwnedMedia && !shouldSplitAutoDeliveryMedia);
   return appendOwnedMedia(
-    needsMediaPayload ? [...payloads, buildMediaPayload(mergeableMediaUrls, true)] : payloads,
+    needsMediaPayload
+      ? [...payloads, withImageComparison(buildMediaPayload(mergeableMediaUrls, true))]
+      : payloads,
   );
 }
 
@@ -271,6 +289,7 @@ export function createPendingToolMediaCarry() {
           {
             ...batch,
             toolAutoDeliveryMediaUrls,
+            generatedImageUrls: owned(codexGeneratedImages(batch.hostOwnedToolMediaUrls)),
             hostOwnedToolMediaUrls: owned(batch.hostOwnedToolMediaUrls),
             payloads: first ? selected.payloads : undefined,
             sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
