@@ -114,10 +114,11 @@ export function holdsFailureNotificationForRetry(
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;
   }
+  if (result.failureNotificationDetail?.kind === "scheduler-setup-timeout") {
+    return result.failureNotificationDetail.settled && !job.trigger;
+  }
   return (
     category !== "timeout" ||
-    (result.failureNotificationDetail?.kind === "scheduler-setup-timeout" &&
-      result.failureNotificationDetail.settled) ||
     (job.payload.kind !== "command" && !isCronTimeoutErrorText(result.error))
   );
 }

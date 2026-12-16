@@ -301,7 +301,7 @@ Configured intervals and stagger windows retain millisecond precision in human-r
 
 Recurring jobs use exponential retry backoff after consecutive errors: 30s, 1m, 5m, 15m, 60m. The schedule returns to normal after the next successful run.
 
-For agent setup timeouts that stop cleanly before the runner starts, provider network failures, request timeouts, overloads, rate limits, and server errors (not the job's own execution timeout), the scheduler holds failure alerts and owner repair requests while it retries. The three retries have minimum delays of 30 seconds, 1 minute, and 5 minutes after the preceding failure. If the scheduler already requested owner repair, the next failure alerts immediately.
+For agent setup timeouts that stop cleanly before the runner starts on jobs without a trigger, provider network failures, request timeouts, overloads, rate limits, and server errors (not the job's own execution timeout), the scheduler holds failure alerts and owner repair requests while it retries. The three retries have minimum delays of 30 seconds, 1 minute, and 5 minutes after the preceding failure. If the scheduler already requested owner repair, the next failure alerts immediately.
 
 Skipped runs are tracked separately from execution errors. They do not affect retry backoff, but `openclaw automations edit <job-id> --failure-alert-include-skipped` can opt failure alerts into repeated skipped-run notifications.
 
