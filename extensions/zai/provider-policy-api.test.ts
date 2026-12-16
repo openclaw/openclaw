@@ -36,7 +36,7 @@ describe("zai provider thinking policy", () => {
       requested: "max",
     },
     { name: "preview sibling", context: { ...selected, modelId: "glm-5.3-preview" } },
-    { name: "Flash sibling", context: { ...selected, modelId: "glm-5.3-flash" } },
+    { name: "unlisted Flash sibling", context: { ...selected, modelId: "glm-5.3-flash-preview" } },
     { name: "provider alias", context: { ...selected, provider: "z.ai" }, requested: "max" },
   ];
 
@@ -56,6 +56,20 @@ describe("zai provider thinking policy", () => {
       expect(profile.requestedDefaultLevel).toBe(requested);
     }
   });
+
+  it.each(["glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"])(
+    "admits %s without overriding the native filtered ladder",
+    (modelId) => {
+      const context = { ...selected, modelId };
+      expect(resolveThinkingProfile(context).requestedDefaultLevel).toBe("max");
+      const restricted = { ...context, thinkingLevelMap: { max: null } };
+      expect(resolveThinkingProfile(restricted)).not.toHaveProperty("requestedDefaultLevel");
+      expect(
+        resolveThinkingProfile({ ...restricted, modelProfileDefaultThinkingLevel: "low" })
+          .requestedDefaultLevel,
+      ).toBe("low");
+    },
+  );
 
   it("exposes GLM 5.3 effort levels for preview models", () => {
     expect(resolveThinkingProfile({ provider: "zai", modelId: "glm-5.3-preview" })).toEqual({

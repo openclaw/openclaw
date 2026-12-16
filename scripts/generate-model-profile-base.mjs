@@ -401,7 +401,11 @@ const profileSources = /** @type {const} */ ([
   [
     "ZAI_GLM_53",
     "extensions/zai/model-profiles/glm-5-3.yml",
-    { selector: { canonicalModelId: "glm-5.3" } },
+    {
+      selector: {
+        canonicalModelId: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+      },
+    },
   ],
   [
     "ZAI_GLM_54",
