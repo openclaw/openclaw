@@ -11,7 +11,7 @@ title: "Transcript event bytes"
 **Design; broadcast and shared-response slices implemented.** Preserve the transcript owner's
 canonical JSON and carry encoded payloads through readers and transports. Decode
 only for consumers that need message fields. This complements
-[conversation transcript ownership](/refactor/conversation-transcript-ownership):
+[conversation transcript ownership](conversation-transcript-ownership.md):
 one writer remains authoritative, independent of how its events are transported.
 
 ## Current allocations

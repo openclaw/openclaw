@@ -71,6 +71,6 @@ Legacy `auth-profiles.json` files are no longer read at runtime;
 
 ## Related
 
-- [OpenClaw agent runtime architecture](/agent-runtime-architecture)
-- [Testing](/help/testing)
-- [Getting Started](/start/getting-started)
+- [OpenClaw agent runtime architecture](agent-runtime-architecture.md)
+- [Testing](https://docs.openclaw.ai/help/testing)
+- [Getting Started](https://docs.openclaw.ai/start/getting-started)

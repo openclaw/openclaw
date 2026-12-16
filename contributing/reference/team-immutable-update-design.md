@@ -144,9 +144,9 @@ measurements; this design does not claim one.
 
 The CLI entry is `src/cli/update-cli.ts` and `src/cli/update-cli/*`, rather than a
 `src/commands/update*` implementation. The maintained user references are
-[Update](/cli/update), [How updates run](/cli/update/how-updates-run),
-[Status and history](/cli/update/status-and-history), and
-[Update and plugin testing](/help/testing-updates-plugins). There is no matching
+[Update](https://docs.openclaw.ai/cli/update), [How updates run](https://docs.openclaw.ai/cli/update/how-updates-run),
+[Status and history](https://docs.openclaw.ai/cli/update/status-and-history), and
+[Update and plugin testing](https://docs.openclaw.ai/help/testing-updates-plugins). There is no matching
 `docs/help/update*` family at this revision.
 
 ### Installation, preparation, and activation
@@ -319,7 +319,7 @@ families. Generalizing the independent activation owner must explicitly cover
 that interruption boundary before claiming immutable migration recovery. Existing
 package journal readers remain versioned: do not silently reinterpret an old
 pending operation with a new descriptor. The new type/schema and recovery/retention
-semantics need the [storage design checkpoint](/reference/database-schemas/storage-changes#review-checkpoint-for-material-changes)
+semantics need the [storage design checkpoint](https://docs.openclaw.ai/reference/database-schemas/storage-changes#review-checkpoint-for-material-changes)
 before implementation; this draft records the proposed decision, not acceptance.
 
 On restart of the updater, reconcile the durable intent against the actual
@@ -495,7 +495,7 @@ automatic rollback of every migrated store.
 Existing published-driver coverage is in
 `scripts/e2e/published-driver-update-docker.sh` and
 `scripts/e2e/lib/upgrade-survivor/published-driver.mjs`, with release requirements
-in [Releasing](/reference/RELEASING). It invokes the installed published updater
+in [Releasing](https://docs.openclaw.ai/reference/RELEASING). It invokes the installed published updater
 against a pinned candidate and verifies durable outcome, candidate identity,
 service replacement, and readiness. That fixture uses a systemctl shim; it does
 not prove native systemd or btrfs. Its 1,125-second total cell budget is not a

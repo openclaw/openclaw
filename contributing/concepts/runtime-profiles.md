@@ -37,7 +37,7 @@ results, including retained continuations. OpenClaw emits one performance notice
 for Node Code Mode per process, rather than warning for every cell. Use a JIT
 build for full speed. The QuickJS executor remains a separate guest runtime;
 OpenClaw does not silently select it instead. See
-[Code Mode executors](/tools/code-mode/executors).
+[Code Mode executors](https://docs.openclaw.ai/tools/code-mode/executors).
 
 QA scenario expressions and lambdas also run interpreted in AOT hosts, with one
 performance notice for the feature. Declarative values and actions keep their
@@ -70,7 +70,7 @@ Plugin authors can call `noteRuntimeDynamicExecution` and
 same diagnostics. Keep fixed programs as normal source functions or build-time
 generated modules. Runtime schemas should use codegen-free validators and
 syntax checks should use parsers. See
-[Plugin runtime utilities](/plugins/sdk-runtime/config-and-utilities#runtime-execution-profile).
+[Plugin runtime utilities](https://docs.openclaw.ai/plugins/sdk-runtime/config-and-utilities#runtime-execution-profile).
 
 ## String-codegen hardening
 

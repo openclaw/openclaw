@@ -16,7 +16,7 @@ Choosing an executor in Labs preserves activation. When writing an object in
 config, include `enabled: "auto"` to retain automatic activation.
 
 An AOT standalone selects the `embedded-aot`
-[runtime execution profile](/concepts/runtime-profiles). Its Node executor
+[runtime execution profile](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md). Its Node executor
 runs VM code interpreted and returns its normal results. A one-time performance
 notice recommends a JIT build for full speed. Builds that disable runtime code
 generation, including `--disallow-code-generation-from-strings=strict`, still

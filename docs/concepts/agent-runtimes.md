@@ -327,4 +327,4 @@ reject the turn. The completed result records the runtime that actually ran.
 - [Models](/concepts/models)
 - [Status](/cli/status)
 - [Code Mode](/tools/code-mode) — an experimental agent-runtime feature with automatic per-model activation
-- [Agent runtime architecture](/agent-runtime-architecture) — code layout, module boundaries, and how the built-in runtime is selected
+- [Agent runtime architecture](https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md) — code layout, module boundaries, and how the built-in runtime is selected

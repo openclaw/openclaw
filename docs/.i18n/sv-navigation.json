@@ -926,7 +926,6 @@
         {
           "group": "Teknisk referens",
           "pages": [
-            "sv/agent-runtime-architecture",
             {
               "group": "Fördjupning i sessionshantering",
               "pages": [

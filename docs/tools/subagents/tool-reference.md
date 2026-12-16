@@ -531,7 +531,7 @@ settle, including an orchestrator spawned by cron. That internal settlement
 wake preserves the original requester and delivers the orchestrator's completion
 there. Other follow-ups through routes not tracked as sub-agent runs neither
 continue the paused run nor announce its requester. See
-[Subagent yield handoff](/concepts/subagent-yield-handoff) for lifecycle ownership
+[Subagent yield handoff](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md) for lifecycle ownership
 and progress delivery after yield.
 
 Among plugin runtime follow-ups, continuation applies to those that use default

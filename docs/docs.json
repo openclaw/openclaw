@@ -164,27 +164,27 @@
     },
     {
       "source": "/help/gpt54-codex-agentic-parity",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/help/gpt54-codex-agentic-parity-maintainers",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/help/gpt55-codex-agentic-parity",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/help/gpt55-codex-agentic-parity-maintainers",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/pi",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/pi-dev",
-      "destination": "/openclaw-agent-runtime"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/openclaw-agent-runtime.md"
     },
     {
       "source": "/providers/modelstudio",
@@ -220,7 +220,7 @@
     },
     {
       "source": "/specs/claw-supervisor",
-      "destination": "/specs/codex-supervision"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/specs/codex-supervision.md"
     },
     {
       "source": "/gateway/admin-http-rpc",
@@ -1341,6 +1341,78 @@
     {
       "source": "/providers/liquid-inference",
       "destination": "/providers/architect-inference"
+    },
+    {
+      "source": "/agent-runtime-architecture",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
+    },
+    {
+      "source": "/architecture/writer-admission-authority",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/architecture/writer-admission-authority.md"
+    },
+    {
+      "source": "/concepts/runtime-profiles",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md"
+    },
+    {
+      "source": "/concepts/subagent-yield-handoff",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md"
+    },
+    {
+      "source": "/install/standalone-aot-actions",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/install/standalone-aot-actions.md"
+    },
+    {
+      "source": "/install/updating/implementation-background",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md"
+    },
+    {
+      "source": "/openclaw-agent-runtime",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/openclaw-agent-runtime.md"
+    },
+    {
+      "source": "/plugins/research-adapters",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/plugins/research-adapters.md"
+    },
+    {
+      "source": "/refactor/conversation-transcript-ownership",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/refactor/conversation-transcript-ownership.md"
+    },
+    {
+      "source": "/refactor/cron-worker-owned",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/refactor/cron-worker-owned.md"
+    },
+    {
+      "source": "/refactor/transcript-event-bytes",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/refactor/transcript-event-bytes.md"
+    },
+    {
+      "source": "/reference/control-ui-warm-transcript-design",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/control-ui-warm-transcript-design.md"
+    },
+    {
+      "source": "/reference/session-start-measurement",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/session-start-measurement.md"
+    },
+    {
+      "source": "/reference/team-immutable-update-design",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md"
+    },
+    {
+      "source": "/specs/codex-supervision",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/specs/codex-supervision.md"
+    },
+    {
+      "source": "/specs/native-local-personal-identity",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/specs/native-local-personal-identity.md"
+    },
+    {
+      "source": "/web/control-ui/asset-delivery",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/web/control-ui/asset-delivery.md"
+    },
+    {
+      "source": "/web/dashboard-architecture",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md"
     }
   ],
   "navigation": {
@@ -1816,8 +1888,7 @@
                         ]
                       },
                       "plugins/codex-native-plugins",
-                      "plugins/codex-supervision",
-                      "specs/codex-supervision"
+                      "plugins/codex-supervision"
                     ]
                   },
                   "plugins/copilot",
@@ -2316,7 +2387,13 @@
                   },
                   {
                     "group": "Decision models",
-                    "pages": ["providers/celeris", "providers/fastino", "providers/liquid-ai", "providers/nace", "providers/rerank"]
+                    "pages": [
+                      "providers/celeris",
+                      "providers/fastino",
+                      "providers/liquid-ai",
+                      "providers/nace",
+                      "providers/rerank"
+                    ]
                   },
                   {
                     "group": "Speech and audio",
@@ -2801,7 +2878,6 @@
                   "web/notifications",
                   "web/dashboard",
                   "web/dashboards",
-                  "web/dashboard-architecture",
                   "web/urls",
                   "web/webchat",
                   "web/tui",
@@ -3204,8 +3280,6 @@
               {
                 "group": "Technical reference",
                 "pages": [
-                  "agent-runtime-architecture",
-                  "openclaw-agent-runtime",
                   "reference/openclaw-ai",
                   "reference/token-use",
                   "reference/api-usage-costs",
@@ -3297,8 +3371,8 @@
                   "releases/2026.11.12",
                   "releases/2026.11.11",
                   "releases/2026.11.10",
-              "releases/2026.11.9",
-              "releases/2026.11.8",
+                  "releases/2026.11.9",
+                  "releases/2026.11.8",
                   "releases/2026.11.7",
                   "releases/2026.11.6",
                   "releases/2026.11.5",

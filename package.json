@@ -453,7 +453,6 @@
     "docs/plugins/reference/talk-voice.md",
     "docs/plugins/reference/tokenjuice.md",
     "docs/plugins/reference/visitor-access.md",
-    "!docs/refactor/**",
     "!docs/releases/**",
     "!docs/**/*.jpg",
     "!docs/**/*.png",

@@ -15,7 +15,7 @@ JavaScript. A second DOM cache would duplicate persistence and invalidation.
 
 ## Existing behavior and proposed change
 
-The [warm reload contract](/web/control-ui/offline-and-reconnect#warm-reload)
+The [warm reload contract](https://docs.openclaw.ai/web/control-ui/offline-and-reconnect#warm-reload)
 already restores conversations before reconnection. Under `ui/src/`,
 `app/boot-record.ts` and `app/bootstrap-warm-boot.ts` admit the account;
 `pages/chat/session-snapshot-*` own storage and prewarming;
@@ -57,7 +57,7 @@ authentication avoids displaying that copy, but loses network-independent reload
 asynchronous deletion and notify other tabs. Do not claim secure disk erasure.
 Keep Incognito excluded, pairing/provider-replay redaction, and no added tokens,
 tickets, or HTML snapshots. The original earlier-display change added no
-attachment retention. The current [warm reload contract](/web/control-ui/offline-and-reconnect#warm-reload)
+attachment retention. The current [warm reload contract](https://docs.openclaw.ai/web/control-ui/offline-and-reconnect#warm-reload)
 also permits bounded, previously displayed inline thumbnail bytes under the same
 transcript scope and invalidation owner; full-size and animated originals remain
 excluded. Cached pixels authorize no network read or action.

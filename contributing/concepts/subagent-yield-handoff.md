@@ -135,7 +135,7 @@ Session rows show a continuable paused run as `subagentRunState: "paused"`
 while its recorded `status` stays unchanged, so the parent's lists can tell it
 from a finished child. `isSubagentRunPausedForContinuation` owns that test for
 both the session row and the `/subagents` waiting label. See
-[sessions.list rows](/gateway/protocol/rpc-bootstrap-and-events) for the client
+[sessions.list rows](https://docs.openclaw.ai/gateway/protocol/rpc-bootstrap-and-events) for the client
 contract.
 
 Private child results wait for their spawning turn to settle before individual
@@ -397,7 +397,7 @@ While a top-level parent waits after yielding, Telegram and Discord keep showing
 typing in the parent's chat until its last running child that owes a visible
 completion settles, so the chat does not look idle during a long wait. This also
 covers a worker the parent steered with `sessions_send`. See
-[Typing indicators](/concepts/typing-indicators) for the stop conditions.
+[Typing indicators](https://docs.openclaw.ai/concepts/typing-indicators) for the stop conditions.
 
 When settlement resumes a top-level parent with automatic channel delivery,
 OpenClaw keeps the channel's typing indicator active while that continuation
@@ -423,9 +423,9 @@ Gateway restart does not revive it. Other channels keep the waiting
 acknowledgment. A yielded turn still does not start a separate task or flow
 projection.
 
-[Progress cards](/tools/progress-card) remain durable session state. The parent
+[Progress cards](https://docs.openclaw.ai/tools/progress-card) remain durable session state. The parent
 updates its own card as work advances and when child results return. Inspect
-native child status or retained messages through [sub-agent commands](/tools/subagents/slash-command)
+native child status or retained messages through [sub-agent commands](https://docs.openclaw.ai/tools/subagents/slash-command)
 and session history. Neither a saved card nor a stored message ID authorizes a
 new execution or delivery.
 
@@ -438,5 +438,5 @@ and stop on cron cancellation. Suspended or permanently failed child delivery
 retains the registry's terminal semantics, allowing cron's existing fallback
 policy to resolve the scheduled result without retrying that delivery.
 
-See [Subagents](/tools/subagents#tool-sessions_yield) for tool behavior and
-[Progress drafts](/concepts/progress-drafts) for channel presentation.
+See [Subagents](https://docs.openclaw.ai/tools/subagents#tool-sessions_yield) for tool behavior and
+[Progress drafts](https://docs.openclaw.ai/concepts/progress-drafts) for channel presentation.
