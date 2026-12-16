@@ -217,7 +217,7 @@ function unexpectedAuthFlow(): never {
 }
 
 function authContext(
-  options: Partial<Pick<ProviderAuthContext, "env" | "opts" | "secretInputMode">>,
+  options: Partial<Pick<ProviderAuthContext, "config" | "env" | "opts" | "secretInputMode">>,
 ): ProviderAuthContext {
   return {
     config: {},
@@ -263,6 +263,39 @@ describe("Ollama Cloud API key setup", () => {
     await expect(cloudAuth.runNonInteractive?.(ctx)).rejects.toThrow(keyError);
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { route: "a loopback endpoint", provider: { baseUrl: "http://127.0.0.1:19111" } },
+    { route: "a proxy", provider: { baseUrl: "https://ollama-proxy.example/v1" } },
+    { route: "a look-alike host", provider: { baseUrl: "https://ollama.com.proxy.example" } },
+    { route: "the baseURL spelling", provider: { baseURL: "https://ollama-proxy.example" } },
+  ])("keeps the key for $route away from ollama.com", async ({ provider }) => {
+    const result = await cloudAuth.run(
+      authContext({
+        config: {
+          models: { providers: { "ollama-cloud": { ...provider, models: [] } as never } },
+        },
+        opts: { ollamaCloudApiKey: "custom-endpoint-key" },
+      }),
+    );
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m3" });
+    expect(recommendedStarter).not.toHaveBeenCalled();
+  });
+
+  it.each(["https://ollama.com", "HTTPS://OLLAMA.COM/", "https://ollama.com/v1"])(
+    "still looks up recommendations when the configured endpoint is %s",
+    async (baseUrl) => {
+      recommendedStarter.mockResolvedValue("ollama-cloud/kimi-k3");
+      const result = await cloudAuth.run(
+        authContext({
+          config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
+          opts: { ollamaCloudApiKey: "hosted-test-key" },
+        }),
+      );
+      expect(result).toMatchObject({ defaultModel: "ollama-cloud/kimi-k3" });
+      expect(recommendedStarter).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves a hosted key and defaults to the first recommended model the key serves", async () => {
     recommendedStarter.mockResolvedValue("ollama-cloud/kimi-k3");
