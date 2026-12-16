@@ -4,13 +4,16 @@ import { expect, it, vi } from "vitest";
 import { setupCronRegressionFixtures } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createCronServiceWithStateForTest, createNoopLogger } from "../service.test-harness.js";
+import { readActiveCronRunReceiptsInDatabase } from "../store/run-receipt-read.js";
 import * as runQueue from "./run-queue.js";
+import * as serviceStore from "./store.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-recovery-settlement-" });
 
-it.for(["replacement-loss", "stop-during-launch"] as const)(
+it.for(["replacement-loss", "stop-during-launch", "stop-before-launch"] as const)(
   "keeps accepted replacement work under custody: %s",
   async (outcome, { signal }) => {
     vi.useRealTimers();
@@ -58,6 +61,27 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
       runSessionEvent,
       runIsolatedAgentJob: vi.fn(),
     });
+    const published = createDeferred();
+    const notify = serviceStore.runPostPersistCronNotifications;
+    const publication =
+      outcome === "stop-before-launch"
+        ? vi
+            .spyOn(serviceStore, "runPostPersistCronNotifications")
+            .mockImplementation(async (...args) => {
+              await notify(...args);
+              const receiptId = state.store?.jobs.find((job) => job.state.runningReceiptId)?.state
+                .runningReceiptId;
+              if (
+                !stoppedDrain &&
+                receiptId &&
+                runQueue.listLiveCronRunReceiptIds(state).includes(receiptId)
+              ) {
+                cron.stop();
+                stoppedDrain = state.schedulerDrain;
+                published.resolve();
+              }
+            })
+        : undefined;
     const launchResult = runQueue.launchCronRunQueueResult;
     const launchBoundary =
       outcome === "stop-during-launch"
@@ -99,6 +123,19 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
       expect(workers).toHaveLength(1);
       await workers[0]!.terminate();
       cron.resumeScheduling();
+      if (outcome === "stop-before-launch") {
+        await withinTest(published.promise, signal);
+        await withinTest(stoppedDrain!, signal);
+        await runQueue.waitForCronRunQueue(state);
+        expect(runSessionEvent).not.toHaveBeenCalled();
+        expect(
+          readActiveCronRunReceiptsInDatabase(openOpenClawStateDatabase().db, state.deps.storeKey, [
+            job.id,
+          ]),
+          "the stopped scheduler kept its adopted receipt active",
+        ).toEqual([]);
+        return;
+      }
       await withinTest(executing.promise, signal);
       expect(workers).toHaveLength(2);
       if (outcome === "stop-during-launch") {
@@ -128,6 +165,7 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
     } finally {
       finishRun.resolve();
       finishStartup.resolve();
+      publication?.mockRestore();
       launchBoundary?.mockRestore();
       capture.mockRestore();
       cron.stop();
