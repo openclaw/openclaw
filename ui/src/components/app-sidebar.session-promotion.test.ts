@@ -26,6 +26,7 @@ import "./app-sidebar.tsx";
 async function mountFamily(
   options: {
     activeParent?: boolean;
+    parentOnly?: boolean;
     beforePatch?: Promise<void>;
     destinations?: boolean;
     promoted?: boolean;
@@ -53,7 +54,7 @@ async function mountFamily(
       ...(options.chosenParent ? { sidebarParentKey: "agent:main:planning" } : {}),
       ...(options.promoted ? { sidebarRoot: true } : {}),
       parentSessionKey: "agent:main:parent",
-      spawnedBy: "agent:main:parent",
+      spawnedBy: options.parentOnly ? undefined : "agent:main:parent",
     }),
   };
   const destinations = options.destinations
@@ -307,6 +308,46 @@ it.each(["promoted", "archived parent", "hidden parent"])(
   },
 );
 
+function sessionDrag(sidebar: Awaited<ReturnType<typeof mountFamily>>["sidebar"]) {
+  const transfer = createDataTransferStub();
+  return (key: string, type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    sidebar
+      .querySelector(`[data-session-key="${key}"].sidebar-recent-session`)!
+      .dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+}
+
+it.each([false, true])(
+  "only accepts a drop back onto the creation parent after promotion (promoted=%s)",
+  async (promoted) => {
+    const { sidebar, family, patches } = await mountFamily({
+      activeParent: true,
+      parentOnly: true,
+      promoted,
+    });
+    const drag = sessionDrag(sidebar);
+    drag(family.child.key, "dragstart");
+    expect(drag(family.parent.key, "dragover")).toBe(promoted);
+    expect(drag(family.parent.key, "drop")).toBe(promoted);
+    await sidebar.updateComplete;
+    if (promoted) {
+      await expect
+        .poll(() => patches)
+        .toEqual([
+          expect.objectContaining({
+            sidebarParentKey: family.parent.key,
+            expectedSidebarRoot: true,
+          }),
+        ]);
+    } else {
+      expect(patches).toHaveLength(0);
+    }
+  },
+);
+
 it.each([false, true])(
   "previews eligible parents independently of whether they can be moved (categorized=%s)",
   async (categorizedDestination) => {
@@ -317,15 +358,7 @@ it.each([false, true])(
     });
     sidebar.sessionsGrouping = "category";
     await sidebar.updateComplete;
-    const transfer = createDataTransferStub();
-    const drag = (key: string, type: string) => {
-      const event = new Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "dataTransfer", { value: transfer });
-      sidebar
-        .querySelector(`[data-session-key="${key}"].sidebar-recent-session`)!
-        .dispatchEvent(event);
-      return event.defaultPrevented;
-    };
+    const drag = sessionDrag(sidebar);
     if (categorizedDestination) {
       drag("agent:main:planning", "dragstart");
       expect(drag(family.child.key, "dragover")).toBe(false);

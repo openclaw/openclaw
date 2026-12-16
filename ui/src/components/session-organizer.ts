@@ -15,7 +15,11 @@ import {
 } from "../lib/sessions/drag.ts";
 import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
-import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  canToggleSessionPin,
+  resolveUiSessionPlacementParentKey,
+} from "../lib/sessions/session-key.ts";
 import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import {
   loadStoredCollapsedSessionSections,
@@ -226,7 +230,7 @@ export class SessionOrganizer {
       !this.sessionDragActions?.nest ||
       !eligible ||
       !possibleSessionParent(source, target) ||
-      source.sidebarParentKey === target.key ||
+      areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(source), target.key) ||
       findSidebarSessionInTree(source.children, (row) => row.key === target.key)
     ) {
       data.dropEffect = "none";
