@@ -23,15 +23,15 @@ import {
   fullSuiteVitestShards,
 } from "../../test/vitest/vitest.test-shards.mjs";
 import { toolingIsolatedTestFiles } from "../../test/vitest/vitest.tooling-isolated-paths.mjs";
-import { uiIsolatedTestFiles } from "../../test/vitest/vitest.ui-isolated-paths.mjs";
+import { getUiIsolatedTestFiles } from "../../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
   controlUiE2eTestGlobs,
   isPluginControlUiPath,
   isUiBrowserTestFile,
   resolveUiTypeScriptPath,
   uiTypeScriptPathGlob,
-  uiTimingTestFiles,
-  uiE2eRealGatewayTestFiles,
+  getUiTimingTestFiles,
+  isUiE2eRealGatewayTestFile,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import {
   getUnitFastIsolatedTestFiles,
@@ -1416,7 +1416,7 @@ export function resolveUiE2ePrTestSelection(
     .filter(
       (file) =>
         controlUiE2eTestGlobs.some((glob) => matchesGlob(file, glob)) &&
-        !uiE2eRealGatewayTestFiles.includes(file),
+        !isUiE2eRealGatewayTestFile(file, cwd),
     );
   const full = (reason: string) => ({
     mode: "full" as const,
@@ -2026,7 +2026,7 @@ function createCoreUnitSrcSecuritySplitShards(): NodeTestSplitShard[] {
 
 function createCoreRuntimeMediaUiSplitShards(): NodeTestSplitShard[] {
   const unitFastFiles = new Set(getUnitFastTestFiles());
-  const separateUiFiles = new Set([...uiIsolatedTestFiles, ...uiTimingTestFiles]);
+  const separateUiFiles = new Set([...getUiIsolatedTestFiles(), ...getUiTimingTestFiles()]);
   const files = [
     ...listTrackedTestFiles("ui/src"),
     ...listTrackedTestFiles("extensions").filter(isPluginControlUiPath),
@@ -3417,12 +3417,12 @@ function selectHostedToolingTailDonation(
   return best;
 }
 
-function hasStorageModuleWork(group: NodeTestShardGroup): boolean {
+function hasStorageModuleWork(group: Pick<NodeTestShardGroup, "configs">): boolean {
   return group.configs.length === 1 && group.configs[0] === "test/vitest/vitest.infra.config.ts";
 }
 
-function storageModuleWorkFloor(
-  group: NodeTestShardGroup,
+export function storageModuleWorkFloor(
+  group: Pick<NodeTestShardGroup, "configs" | "includePatterns">,
   runnerBackend: string | undefined,
 ): number {
   if (runnerBackend === "github" || !hasStorageModuleWork(group)) {
@@ -4282,12 +4282,6 @@ export function createSelectedNodeTestShardBundles(
           : `changed-${timingParent}`,
         stripes: [includePatterns],
       });
-      const selectedSeconds = Math.max(
-        fallbackSeconds,
-        ...includePatterns.map(stripeFileWeight),
-        selectedTimings[timingKeys[0]!] ?? 0,
-      );
-      retainedSeconds += selectedSeconds;
       const projectedGroup = {
         ...group,
         configs: selectedConfigs,
@@ -4295,6 +4289,13 @@ export function createSelectedNodeTestShardBundles(
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
         timing_key: timingKeys[0]!,
       };
+      const selectedSeconds = Math.max(
+        fallbackSeconds,
+        ...includePatterns.map(stripeFileWeight),
+        selectedTimings[timingKeys[0]!] ?? 0,
+        storageModuleWorkFloor(projectedGroup, options.runnerBackend),
+      );
+      retainedSeconds += selectedSeconds;
       groupSeconds.set(projectedGroup, selectedSeconds);
       canonicalFamilies.set(projectedGroup, compactStripeFamily(group));
       return [projectedGroup];

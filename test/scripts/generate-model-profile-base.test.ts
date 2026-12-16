@@ -1,8 +1,11 @@
 import { globSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { ModelCatalogModel } from "@openclaw/model-catalog-core/model-catalog-types";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { generateModelProfileModules } from "../../scripts/generate-model-profile-base.mjs";
+import { loadPluginManifest } from "../../src/plugins/manifest.js";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../../src/plugins/provider-manifest-defaults.generated.js";
+import type { ProfileDefaultSource } from "../../src/plugins/provider-manifest-defaults.types.js";
 
 const root = path.resolve(import.meta.dirname, "../..");
 
@@ -22,6 +25,26 @@ it("reproduces every checked-in profile and defaults module byte for byte", asyn
   expect(outputs.has("extensions/deepseek/openclaw.plugin.json")).toBe(true);
   for (const [file, content] of outputs) {
     expect(content, file).toBe(readFileSync(path.join(root, file), "utf8"));
+  }
+  const manifests = [...outputs.keys()]
+    .filter((file) => file.endsWith("/openclaw.plugin.json"))
+    .map((file) => {
+      const loaded = loadPluginManifest(path.dirname(path.join(root, file)));
+      assert(loaded.ok, file);
+      return loaded.manifest;
+    });
+  const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  for (const source of defaults) {
+    const owners = manifests.filter((manifest) => manifest.id === source.pluginId);
+    expect(owners, source.pluginId).toHaveLength(1);
+    const [owner] = owners;
+    expect(owner?.providerCatalogEntry).toBe(source.providerCatalogEntry);
+    const matches = owner?.modelCatalog?.providers?.[source.provider]?.models.filter(
+      (row) => row.id === source.model,
+    );
+    expect(matches, source.profileId).toMatchObject([
+      { compat: { defaultThinkingLevel: source.defaultThinkingLevel } },
+    ]);
   }
 });
 

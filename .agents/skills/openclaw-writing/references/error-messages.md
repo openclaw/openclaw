@@ -40,7 +40,9 @@ A plain-text channel gets the useful sentence and available action. It need not 
 
 ## Calm, direct words
 
-Make the failed thing or OpenClaw the subject. State known facts directly. Keep apologies, “oops”, jokes, blame, alarm words, and hedging out of the sentence. Replace labels such as “invalid”, “illegal”, “forbidden”, “fatal”, “aborted”, and “you forgot” with the concrete problem or required access. Keep punctuation level and follow [sentence rules](sentences.md).
+Name what failed or say what OpenClaw couldn’t do. Never use “I” or its contractions in errors OpenClaw writes. Write “This chat changed before your request could start.” instead of “I couldn’t start your request because the conversation changed.” Keep quoted text intact.
+
+State known facts directly. Keep apologies, “oops”, jokes, blame, alarm words, and hedging out of the sentence. Replace labels such as “invalid”, “illegal”, “forbidden”, “fatal”, “aborted”, and “you forgot” with the concrete problem or required access. Keep punctuation level and follow [sentence rules](sentences.md).
 
 ## Verify
 

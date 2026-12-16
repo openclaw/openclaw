@@ -21,6 +21,7 @@ import {
 import { createCompactHooksResolvedModel } from "./compact.hooks.metadata.test-support.js";
 
 const sessionKey = "agent:main:small-window";
+const pendingRequest = "What was the code word?";
 const fixture = useCompactHooksSessionFixture(sessionKey);
 let compact: Awaited<
   ReturnType<typeof loadCompactHooksHarness>
@@ -37,7 +38,7 @@ beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
 
-it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
+async function compactWithSentTools(trigger: "manual" | "overflow", disableAutomatic = false) {
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");
@@ -49,12 +50,19 @@ it("compacts with the model window beside the sent tools, not the deferred regis
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
   createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
   for (let turn = 0; turn < 8; turn++) {
-    manager.appendMessage({
+    await manager.appendMessageAsync({
       role: "user",
       content: `Remember code word copper. Document ${turn}. ${"older context ".repeat(200)}`,
       timestamp: turn * 2 + 1,
     });
-    manager.appendMessage(createAssistant(model, [{ type: "text", text: "ACK" }]));
+    await manager.appendMessageAsync(createAssistant(model, [{ type: "text", text: "ACK" }]));
+  }
+  if (trigger === "overflow") {
+    await manager.appendMessageAsync({
+      role: "user",
+      content: pendingRequest,
+      timestamp: Date.now(),
+    });
   }
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false, keepRecentTokens: 300, reserveTokens: 1_024 },
@@ -90,17 +98,37 @@ it("compacts with the model window beside the sent tools, not the deferred regis
     sessionFile: sessionKey,
     sessionTarget: { agentId: "main", sessionId: prepared.sessionId, sessionKey, storePath },
     workspaceDir: prepared.workspaceDir,
-    config: {},
+    config: disableAutomatic ? { agents: { defaults: { compaction: { enabled: false } } } } : {},
     provider: model.provider,
     model: model.id,
-    trigger: "manual",
-    force: true,
+    trigger,
+    force: trigger === "manual",
     tokenBudget: 512,
   });
 
   expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
-  expect(manager.buildSessionContext().messages[0]).toMatchObject({
+  expect(summaryStream).toHaveBeenCalledOnce();
+  expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+  const { messages } = manager.buildSessionContext();
+  expect(messages[0]).toMatchObject({
     role: "compactionSummary",
     summary: expect.stringContaining(summary),
   });
+  return { details: result.result?.details, messages };
+}
+
+it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
+  await compactWithSentTools("manual");
+});
+
+it("allows a manual checkpoint with automatic compaction off", async () => {
+  await compactWithSentTools("manual", true);
+});
+
+it("keeps the pending request once on overflow with automatic compaction off", async () => {
+  const { details, messages } = await compactWithSentTools("overflow", true);
+  expect(details).toMatchObject({ latestUnresolvedUserRequest: pendingRequest });
+  expect(
+    messages.filter((message) => message.role === "user" && message.content === pendingRequest),
+  ).toHaveLength(1);
 });

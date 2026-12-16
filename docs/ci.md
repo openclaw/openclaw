@@ -14,6 +14,10 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](/ci/routing-costs#blacksmith-physical-allocation).
 
+Windows whole-file packing isolates the measured worker-deployment bottleneck
+within the existing five-row cap. Its current estimate and the passing source
+runs are recorded in [CI capacity](/ci/capacity).
+
 The five core lint stripes assign UI to stripe 4 so the Gateway and UI checks do
 not share the same row. All other targets keep their existing stripe assignment.
 The planner and executor use the same selector; three-stripe and seven-stripe

@@ -133,6 +133,35 @@ export function selectPendingRestartShellCalls(
     : undefined;
 }
 
+export function completeRestartResumeMarkerFromOriginalRun(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+  {
+    runId,
+    taskRunId = runId,
+    requesterOperatorSource,
+  }: {
+    runId: string;
+    taskRunId?: string;
+    requesterOperatorSource?: RestartResumeMarker["operatorSource"];
+  },
+): RestartResumeMarker {
+  if (
+    marker.admittedSource ||
+    marker.operatorSource ||
+    !requesterOperatorSource ||
+    requesterOperatorSource.kind === "unavailable" ||
+    taskRunId !== runId ||
+    marker.sourceRunId !== runId ||
+    (entry.lifecycleRunId ?? entry.lastRunId) !== runId ||
+    (entry.activeWriterRunId && entry.activeWriterRunId !== runId) ||
+    selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource
+  ) {
+    return marker;
+  }
+  return { ...marker, operatorSource: requesterOperatorSource };
+}
+
 export function selectRestartResumeOperatorSource(
   entry: InternalSessionEntry,
   marker: RestartResumeMarker,
