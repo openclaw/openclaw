@@ -58,7 +58,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   topic ??= await getTopicMetadata(chatId, threadId, scope);
   return {
     topicName: topic?.name,
-    nameSource: topic?.nameSource ?? (historicalImplicit ? ("quoted" as const) : undefined),
+    nameSource: topic?.name ? topic.nameSource : historicalImplicit ? ("quoted" as const) : undefined,
     creatorUserId: topic?.creatorUserId,
   };
 }

@@ -145,6 +145,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     { source: "legacy manual title", retry: false, quote: true },
     { source: "legacy placeholder", retry: true, quote: false },
     { source: "legacy placeholder", retry: true, quote: true },
+    { source: "cache only", retry: true, quote: true },
     { source: "surviving session", retry: true, quote: false },
     { source: "surviving session", retry: true, quote: true },
     { source: "explicit", retry: false, quote: false },
@@ -157,7 +158,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       const store = createContext().turn.storePath;
       const scope = resolveTelegramDirectTopicNameCacheScope(store, "default");
       const delayedCreation = source === "legacy manual title" || source === "legacy placeholder";
-      const persisted = source === "v2026.12.13" || delayedCreation;
+      const persisted = source === "v2026.12.13" || source === "cache only" || delayedCreation;
       const name = source === "legacy manual title" ? "Family" : "New Thread";
       if (persisted) {
         const hash = createHash("sha256")
@@ -222,9 +223,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
       expect(topic.topicName).toBe(source === "explicit" || persisted ? name : undefined);
       mockDefaultSessionEntry({
         sessionId: "s1",
-        systemSent: source !== "quoted creation only",
+        systemSent: source !== "quoted creation only" && source !== "cache only",
         topicName:
-          source === "quoted creation only"
+          source === "quoted creation only" || source === "cache only"
             ? undefined
             : source === "renamed session"
               ? "Family"
@@ -252,8 +253,8 @@ describeTelegramDispatch("DM topic label recovery", () => {
       } else {
         expect(generateTopicLabel).not.toHaveBeenCalled();
       }
-      if (delayedCreation) {
-        expect(topic.nameSource).toBe(quote ? "quoted" : undefined);
+      if (delayedCreation || source === "cache only") {
+        expect(topic.nameSource).toBeUndefined();
       }
     },
   );
