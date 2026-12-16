@@ -36,7 +36,7 @@ The wrapper document adds host bridges for the widget:
 
 - **Size:** reports content height; the chat fits the iframe between 48 and 8000 pixels.
 - **Host APIs:** the global `sendPrompt(text)` helper plus `openclaw.prompt`, `openclaw.state`, `openclaw.data`, and `openclaw.cron`. See [Interactive widgets](#interactive-widgets) and [Dashboard capabilities](#dashboard-capabilities).
-- **Errors:** uncaught exceptions and unhandled rejections (at most three per document load) show a notice in the Control UI. For widgets rendered within ten minutes of their message, one report per document is sent to the agent as a session wake event, so it can reply with corrected code. Forwarding requires `operator.write`. The wake turn cannot render inline widgets, so inline `show_widget` calls there are refused with guidance to retry from the open Control UI. Native apps do not report runtime errors.
+- **Errors:** uncaught exceptions and unhandled rejections (at most three per document load, messages capped at 500 UTF-16 units) show a notice in the Control UI. For widgets rendered within ten minutes of their message, one report per document is sent to the agent as a session wake event (shared limit: 10 reports per key per 60 seconds), so it can reply with corrected code. If a run is active, the event waits for the next available turn. Forwarding requires `operator.write`; session write scopes alone are not enough. The wake turn cannot render inline widgets, so inline `show_widget` calls there are refused with guidance to retry from the open Control UI. Native apps do not report runtime errors.
 - **Theme:** applies the Control UI design tokens as CSS variables on load and on every theme change.
 - **Snapshot:** renders the widget as a PNG for export.
 - **Scrollbars:** hides embedded scrollbar chrome inline while keeping scrolling.
@@ -358,6 +358,9 @@ case-insensitive. All parameters are required; `null` means all workflows or
 branches, or no status/date filter. Approval covers the complete stored query,
 including returned fields, so changing any part of it requires renewed approval.
 Session readers send only the query name and cannot override parameters.
+Existing `github.actions.runs:owner/repo` tool grants do not approve named
+queries, and network-origin grants authorize neither form. Pinning does not
+query Actions or verify repository permission; those checks happen on read.
 
 Direct browser fetches to `api.github.com` do not use the agent's login and share
 GitHub's anonymous IP quota; use a named query instead. Check the effective
@@ -395,9 +398,12 @@ shape. Each run contains only `id`, `name`, `display_title`, `head_branch`,
 `event`, `workflow_id`, and `run_attempt`. Named queries return only their
 approved `fields` from this list (`total_count` is also selectable).
 
-Results are capped at 30 runs. Successful reads are cached for about 30 seconds;
+The upstream response is capped at 1 MiB and results at 30 runs. Successful reads are cached for about 30 seconds;
 after that, a read returns the last result with `stale: true` while a refresh
 runs in the background, so show a refreshing indicator when the flag is present.
+A failed background refresh drops the cached result, so the next read retries
+GitHub. Every delivery, including a cached result, rechecks session visibility,
+the view ticket, widget revision, approved query, and grant revocation.
 Rate limits, access denial, and upstream failures return guidance. Redirects are
 refused; for a renamed repository, update both the read and the grant.
 

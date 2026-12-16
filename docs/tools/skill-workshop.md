@@ -388,7 +388,7 @@ In `auto` and `propose` modes, `openclaw doctor` runs the `skill-workshop/tool-p
 check for each agent and warns if a tool profile or allowlist blocks the review.
 A sandbox default alone is informational (run
 `openclaw doctor --lint --severity-min info` to see it). An explicit deny opts
-the agent out.
+the agent out. Allowing the tool does not make it available inside the sandbox.
 
 ## Related
 

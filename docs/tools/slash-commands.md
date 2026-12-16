@@ -188,7 +188,8 @@ acknowledgment does not mean nothing was created.
   entries apply across accounts. To grant ownership through one channel account,
   use `account:<channelId>:<accountId>:<senderId>`, for example
   `account:nextcloud-talk:personal:users/alice`. Doctor warns about global grants
-  on multi-account server-local channels.
+  on multi-account server-local channels. A matching listed owner keeps owner
+  authority even when linked to a narrower user profile.
   CLI pairing approval records an owner only with `--owner` and only when no
   owner is configured; Control UI pairing has an owner checkbox. A refusal from
   an owner-only command such as `/restart` or `/update` shows the exact
@@ -213,7 +214,8 @@ channel allowlists are resolved automatically. There is no command-level
 access-group toggle.
 
 For Gateway users with verified login identity, both command allowlists can
-match the user's profile ID. Non-UI Gateway clients can also match an
+match the user's profile ID. A shared owner profile used only for attribution
+never matches. Non-UI Gateway clients can also match an
 application ID such as `cli`. Control UI and WebChat turns admitted with
 `operator.admin` pass `commands.allowFrom` without a matching entry.
 
@@ -228,7 +230,8 @@ refusal, and a denied text command from a channel sender gets no reply.
 `/new` and `/reset` (including `/reset soft`) are available to
 channel-authorized senders on channels that do not enforce owner-only commands,
 even when they are not in `commands.ownerAllowFrom`. A configured
-`commands.allowFrom` still decides. Internal Gateway callers with explicit scopes
+`commands.allowFrom` still decides; a denied sender or an explicitly empty list
+does not fall back to channel admission. Internal Gateway callers with explicit scopes
 need `operator.admin` to reset. A denied reset does nothing and does not run its
 follow-up text; in WebChat it shows a permission denial. Ask your Gateway
 administrator to reset the session, or send your message without the command.
@@ -256,6 +259,9 @@ and installed skills.
     | `/session max-age <duration\|off>` | Manage thread-binding max-age expiry |
     | `/export-session [path]` | Owner-only. Export the current session to HTML inside the workspace. Alias: `/export` |
     | `/export-trajectory [path]` | Export a JSONL trajectory bundle for the current session. Alias: `/trajectory` |
+
+    `/session idle` and `/session max-age` confirm success only after the
+    channel's binding update succeeds.
 
     Explicit `/export-session` paths replace existing files inside the
     workspace. Omit the path to generate a collision-safe filename. Exports
@@ -450,7 +456,7 @@ Without a flag or that optional setting, `/model <model>` changes only the curre
 
 Prefer choosing the model when creating a session; changing it mid-session can change context limits, tool behavior, and prompt caching. See [Choose a model for a session](/concepts/models#choose-a-model-for-a-session). If a run is active, the switch applies at the next clean retry point.
 
-Configured `/<alias>` shorthands come from `agents.defaults.models` and the current agent's `agents.entries.<id>.models`, and accept the same scope and `--runtime` options as `/model <alias>`. `/default` is a built-in shorthand for `/model default`.
+Configured `/<alias>` shorthands come from `agents.defaults.models` and the current agent's `agents.entries.<id>.models`, and accept the same scope and `--runtime` options as `/model <alias>`; another agent's aliases do not apply. `/default` is a built-in shorthand for `/model default` and works without configured aliases.
 
 In text commands, select a model by `provider/model` or a configured alias.
 Numeric selections such as `/model 3` are not supported.
@@ -485,7 +491,9 @@ aliases do not restrict selection.
 `-a` updates only the current agent's configured primary, even when it previously
 inherited the global default. `-g` updates the shared fallback, not every agent's
 explicit primary. Unpinned sessions and cron jobs that inherit the changed
-default use it on their next run. `/model default -s` clears the session pin
+default use it on their next run. Selecting the effective configured default
+clears the session pin, but `-a` or `-g` still writes that default.
+`/model default -s` clears the session pin
 without writing defaults; compatible auth pins remain. Without owner/admin
 authority, explicit `-a` or `-g` requests are rejected. Default updates finish
 after the command reply; a failed write does not revert the session selection.
@@ -611,8 +619,10 @@ Questions can span multiple lines or start on the line after `/btw` or `/side`. 
 /side what changed while the main run continued?
 ```
 
-It runs with read-only tools, does not change future session context, and is
-not written to transcript history. In the Control UI, `/btw` and `/side` open
+It runs as a fork of the current session (same model and history) with
+read-only tools; in Codex harness sessions it runs as an ephemeral Codex side
+thread with the parent thread's native tools. It does not change future session
+context and is not written to transcript history. In the Control UI, `/btw` and `/side` open
 Side chat. See [BTW side questions](/tools/btw) for the full behavior.
 
 ## Surface notes
