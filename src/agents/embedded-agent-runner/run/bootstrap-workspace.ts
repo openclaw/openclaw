@@ -36,7 +36,7 @@ export async function resolveEmbeddedBootstrapWorkspace(
   };
 }
 
-export function remapInjectedContextFilesToWorkspace(params: {
+function remapInjectedContextFilesToWorkspace(params: {
   files: EmbeddedContextFile[];
   sourceWorkspaceDir: string;
   targetWorkspaceDir: string;

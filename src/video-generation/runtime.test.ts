@@ -93,6 +93,52 @@ function useCapturingProvider(
   return requests;
 }
 
+it.each([undefined, 7])(
+  "resolves %s seconds and duration hints independently on fallback",
+  async (durationSeconds) => {
+    const hint = Symbol.for("openclaw.videoGeneration.supportedDurations");
+    const requests: VideoGenerationRequest[] = [];
+    providers = [
+      {
+        id: "video-plugin",
+        capabilities: {
+          generate: {
+            supportedDurationSecondsByModel: { first: [4, 8] },
+          },
+        },
+        async generateVideo(req) {
+          requests.push(req);
+          if (req.model === "first") {
+            throw new Error("primary unavailable");
+          }
+          return videoResult(req.model);
+        },
+      },
+    ];
+
+    const result = await runGenerateVideo({
+      cfg: videoConfig({
+        primary: "video-plugin/first",
+        fallbacks: ["video-plugin/second"],
+      }),
+      durationSeconds,
+      autoProviderFallback: false,
+    });
+
+    expectSkipped(result, "video-plugin", /primary unavailable/);
+    expect(result.model).toBe("second");
+    expect(requests.map((req) => req.model)).toEqual(["first", "second"]);
+    expect(requests[0]).not.toBe(requests[1]);
+    expect(requests.map((req) => req.durationSeconds)).toEqual([
+      durationSeconds === undefined ? undefined : 8,
+      durationSeconds,
+    ]);
+    expect(Reflect.get(requests[0]!, hint)).toEqual([4, 8]);
+    expect(Object.hasOwn(requests[1]!, hint)).toBe(false);
+    expect(result.normalization).toBeUndefined();
+  },
+);
+
 it("falls through when a video provider returns an empty buffer", async () => {
   providers = [
     assetProvider(
