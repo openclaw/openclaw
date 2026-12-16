@@ -657,9 +657,14 @@ it.each([false, true])(
     }),
 );
 
-it.each([false, true])(
-  "rechecks the completed run during rollover and a pending successor write (revoke sharing: %s)",
-  (revokeSharing) =>
+it.each([
+  { initialize: false, revokeSharing: false },
+  { initialize: false, revokeSharing: true },
+  { initialize: true, revokeSharing: false },
+  { initialize: true, revokeSharing: true },
+])(
+  "rechecks the completed run during rollover and a pending successor write (initialize: $initialize, revoke sharing: $revokeSharing)",
+  ({ initialize, revokeSharing }) =>
     withCronTranscript(async ({ latest, query, withDetail }) => {
       persistHistory([
         withDetail({
@@ -688,16 +693,44 @@ it.each([false, true])(
             {
               sessionId: "queued-successor",
               updatedAt: 4,
-              visibility: revokeSharing ? "draft" : "shared",
+              ...(initialize ? { modelOverride: "successor-model" } : {}),
+              visibility: !initialize && revokeSharing ? "draft" : "shared",
             },
             { assertCommitAllowed: granted.resolve },
           );
           await awaitGateBeforeSettlement(granted.promise, write, "successor skipped commit grant");
           return selected;
+        })
+        .mockImplementationOnce(async (...args) => {
+          const selected = await readBinding(...args);
+          if (!initialize) {
+            return selected;
+          }
+          const granted = createDeferred();
+          await write;
+          write = upsertSessionEntryCore(
+            latest,
+            {
+              sessionId: "queued-successor",
+              updatedAt: 5,
+              sessionStartedAt: 5,
+              visibility: revokeSharing ? "draft" : "shared",
+            },
+            { assertCommitAllowed: granted.resolve },
+          );
+          await awaitGateBeforeSettlement(
+            granted.promise,
+            write,
+            "initialization skipped commit grant",
+          );
+          return selected;
         });
       try {
         const result = await query({ runId: "public-old-run" });
-        expect(await write).toMatchObject({ sessionId: "queued-successor" });
+        expect(await write).toMatchObject({
+          sessionId: "queued-successor",
+          ...(initialize ? { sessionStartedAt: 5 } : {}),
+        });
         expect(result.calls).toHaveLength(1);
         expect(result.ok, JSON.stringify(result.calls)).toBe(!revokeSharing);
         if (revokeSharing) {
@@ -712,3 +745,49 @@ it.each([false, true])(
       }
     }),
 );
+
+it("keeps completed history stable as a successor replaces the root and finishes its run", () =>
+  withCronTranscript(async ({ latest, baseKey, cron, storePath, query, withDetail }) => {
+    persistHistory([
+      withDetail({
+        sessionId: latest.sessionId,
+        sessionKey: `${baseKey}:run:${latest.sessionId}`,
+      }),
+    ]);
+    await patchSessionEntryCore(latest, () => ({ status: "done", lastRunId: "completed-hook" }));
+    let reads = 0;
+    const context = await createHistoryReadContext({
+      cron,
+      cronStorePath: storePath,
+      readChatStartupProjection: async () => {
+        if (++reads === 1) {
+          const cronSession = await prepareCronSession({
+            cfg: { agents: { entries: { main: {} } } },
+            agentId: "main",
+            sessionKey: baseKey,
+            nowMs: Date.now(),
+            forceNew: true,
+          });
+          await createPersistCronSessionEntry({
+            cronSession,
+            agentSessionKey: baseKey,
+            workspaceDir: process.cwd(),
+            persistSessionEntry: createCronSessionRowWriter({
+              agentId: "main",
+              agentSessionKey: baseKey,
+            }),
+          })();
+        } else {
+          await patchSessionEntryCore({ agentId: "main", sessionKey: baseKey }, () => ({
+            status: "done",
+            lastRunId: "queued-successor",
+          }));
+        }
+        return undefined;
+      },
+    });
+    const result = await query({ runId: "public-old-run" }, {}, context);
+    expect(reads).toBe(2);
+    expect(result.ok, JSON.stringify(result.calls)).toBe(true);
+    expectMessages(result, "Latest run only");
+  }));

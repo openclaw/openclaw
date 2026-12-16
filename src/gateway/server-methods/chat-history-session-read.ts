@@ -439,6 +439,9 @@ export async function prepareChatHistorySessionRead({
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
+              // As at selection, writer admission and initialization do not grant access.
+              // Keep identity, membership and sharing changes as publication barriers.
+              sessionAccessOnly: true,
             });
             if (!(await publication.verify())) {
               unavailable("retained chat history changed while reading");
