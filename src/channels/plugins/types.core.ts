@@ -285,6 +285,8 @@ export type ChannelThreadingAdapter = {
     context: ChannelThreadingContext;
     hasRepliedRef?: { value: boolean };
   }) => ChannelThreadingToolContext | undefined;
+  /** Read explicit delivery aliases with the same precedence as the transport. Never infer a thread here. */
+  readDeliveryThreadId?: (args: Readonly<Record<string, unknown>>) => string | number | undefined;
   resolveAutoThreadId?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;

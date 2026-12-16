@@ -6,6 +6,7 @@ import { isMessageToolSendActionName } from "../../agents/embedded-agent-messagi
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import type {
   ChannelMessageActionName,
+  ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
@@ -49,6 +50,7 @@ export function normalizeMessageActionInput(params: {
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
+  readDeliveryThreadId?: ChannelThreadingAdapter["readDeliveryThreadId"];
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
@@ -85,6 +87,14 @@ export function normalizeMessageActionInput(params: {
       normalizedArgs[key] = normalizedArgs[alias];
     }
     delete normalizedArgs[alias];
+  }
+  // A native field may take priority over threadId. Select it before checking
+  // the destination so routing and transport both use the same thread.
+  if (facts?.threadTarget === "delivery") {
+    const id = params.readDeliveryThreadId?.(normalizedArgs);
+    if (id !== undefined) {
+      normalizedArgs.threadId = id;
+    }
   }
   const threadId = normalizedArgs.threadId;
   if ((explicitThread || facts?.threadTarget === "delivery") && typeof threadId === "number") {

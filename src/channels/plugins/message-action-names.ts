@@ -88,7 +88,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "thread-hide", ...THREAD_CONTROL },
   { name: "thread-unhide", ...THREAD_CONTROL },
   { name: "search", ...RETRIEVAL },
-  { name: "sticker", ...MARKED_CONTENT },
+  { name: "sticker", ...MARKED_CONTENT, threadTarget: "delivery" },
   {
     name: "sticker-search",
     ...RETRIEVAL,
