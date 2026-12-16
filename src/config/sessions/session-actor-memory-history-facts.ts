@@ -433,7 +433,10 @@ export function readSessionActorMemoryHistoryFacts(
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const projected = projectSessionDisplayMessage(message);
+        const projected = projectSessionDisplayMessage(
+          message,
+          query.input.skillCommands ? { view: "title-source" } : undefined,
+        );
         if (
           projected?.role === "user" &&
           (query.input.includeInterSession === true || !hasInterSessionUserProvenance(message))

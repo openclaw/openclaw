@@ -73,7 +73,10 @@ function findFirstTitleUserText(
 ): string | null {
   for (const entry of entries) {
     const message = sqliteMessageEventWithSeq(entry);
-    const projected = projectSessionDisplayMessage(message);
+    const projected = projectSessionDisplayMessage(
+      message,
+      skillCommands ? { view: "title-source" } : undefined,
+    );
     if (
       projected?.role === "user" &&
       (includeInterSession || !hasInterSessionUserProvenance(asOptionalRecord(message)))

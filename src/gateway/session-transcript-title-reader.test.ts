@@ -57,6 +57,24 @@ async function writeSqliteMessages(
 }
 
 describe("session transcript title hydration", () => {
+  test("keeps a complete opening link beyond the display preview without changing cached previews", async () => {
+    const link = "https://github.com/example/project/issues/12345";
+    const userText = `${"context ".repeat(50)}${link}`;
+    const scope = await writeSqliteMessages("title-complete-link", [
+      user(userText),
+      user("later message"),
+    ]);
+    const preview = (await readTitlesAsync(scope)).firstUserMessage;
+    expect(preview).not.toContain(link);
+    expect((await readTitlesAsync(scope, { skillCommands: [] })).firstUserMessage).toBe(userText);
+    expect((await readTitlesAsync(scope)).firstUserMessage).toBe(preview);
+    const clipped = await writeSqliteMessages("title-clipped-link", [
+      user("x".repeat(1001 - link.length) + " " + link),
+    ]);
+    expect((await readTitlesAsync(clipped, { skillCommands: [] })).firstUserMessage).not.toContain(
+      "github.com",
+    );
+  });
   test("selects usable tasks without contaminating the list cache with command metadata", async () => {
     const scope = await writeSqliteMessages("reader-title-command-source", [
       user("/status"),

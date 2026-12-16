@@ -131,6 +131,12 @@ it("discards the suggestion if a writer loses access during generation", () =>
 
 it("keeps the first visible user request when the tail contains only assistant replies", () =>
   withTitleTest(async (rpc) => {
+    await appendTranscriptMessages(scope, {
+      messages: Array.from({ length: 80 }, (_, index) => ({
+        eventId: `early-${index}`,
+        message: { role: "assistant", content: `First pass ${index}` },
+      })),
+    });
     await appendTranscriptMessage(scope, {
       message: { role: "user", content: "Preserve leading zeros in CSV account IDs" },
     });

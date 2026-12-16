@@ -8,6 +8,7 @@ import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
+import { truncateSessionTitleInput } from "../shared/session-title-input.js";
 import {
   isHiddenChatMessage,
   stripAssistantMediaDirectivesForDisplay,
@@ -20,7 +21,7 @@ const SESSION_DISPLAY_PROJECTION_MAX_CHARS = 800;
 
 type SessionDisplayProjectionOptions = {
   flattenMarkdown?: boolean;
-  view?: "display" | "model-context";
+  view?: "display" | "model-context" | "title-source";
   maxChars?: number;
 };
 
@@ -87,6 +88,9 @@ export function projectSessionDisplayMessage(
   }
   if (!text) {
     return null;
+  }
+  if (role === "user" && options.view === "title-source") {
+    return { role, text: truncateSessionTitleInput(text) };
   }
   const requestedMaxChars = options.maxChars ?? SESSION_LAST_MESSAGE_PREVIEW_DEFAULT_CHARS;
   const limit = Math.min(

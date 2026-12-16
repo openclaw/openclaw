@@ -22,7 +22,7 @@ import { ModelAccountConnectAuthorityError } from "../model-account-connect-erro
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
-import { readChatHistoryMessageId, readChatHistoryMessageSeq } from "../session-history-tail.js";
+import { readChatHistoryPaginationKey } from "../session-history-tail.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import type { TitleMessage } from "../session-title-context.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
@@ -136,17 +136,46 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
             page.totalMessages > page.rawPageMessages ||
             history.messages.length === maxMessages)
         ) {
-          const count = Math.min(32, page.totalMessages);
-          const opening = await readPage(count, page.totalMessages - count);
-          assertCurrent();
-          const identity = (message: unknown) =>
-            readChatHistoryMessageId(message) ?? readChatHistoryMessageSeq(message);
-          const recent = new Set(history.messages.map(identity));
-          const earlier = opening.messages.filter((message) => {
-            const id = identity(message);
-            return id === undefined || !recent.has(id);
-          });
-          messages.unshift(...titleMessages(earlier).filter((message) => message.role === "user"));
+          const recent = new Set(history.messages.map(readChatHistoryPaginationKey));
+          const opening: TitleMessage[] = [];
+          const firstRecent = readChatHistoryPaginationKey(history.messages[0]);
+          const scanLimit = Math.min(maxMessages, page.totalMessages);
+          let scanned = 0;
+          while (scanned < scanLimit && opening.length < 2) {
+            const count = Math.min(64, scanLimit - scanned);
+            scanned += count;
+            const chunk = await readPage(count, page.totalMessages - scanned);
+            assertCurrent();
+            if (chunk.windowReset || chunk.pagination?.totalMessages !== page.totalMessages) {
+              respondError(
+                respond,
+                ErrorCodes.UNAVAILABLE,
+                "The conversation changed. Try regenerating the title again.",
+              );
+              return;
+            }
+            const earlier = chunk.messages.filter((message) => {
+              const messageKey = readChatHistoryPaginationKey(message);
+              if (!messageKey) {
+                return true;
+              }
+              if (recent.has(messageKey)) {
+                return false;
+              }
+              recent.add(messageKey);
+              return true;
+            });
+            opening.push(...titleMessages(earlier).filter((message) => message.role === "user"));
+            if (
+              firstRecent &&
+              chunk.messages.some(
+                (message) => readChatHistoryPaginationKey(message) === firstRecent,
+              )
+            ) {
+              break;
+            }
+          }
+          messages.unshift(...opening);
         }
         if (!messages.some((message) => message.role === "user")) {
           respondError(

@@ -297,7 +297,7 @@ background using only the selected agent's utility model. Preparation sends unse
 draft text to that provider before submission. It starts after at least 12 characters
 and sends at most the first 1,000 characters; it does not send attachments.
 
-Incognito chats, slash commands and GitHub issue or pull request links skip draft naming. Edits replace stale
+Incognito chats and slash commands skip draft naming. GitHub issue and pull request links wait until submission unless automatic favicon fetching is off, in which case ordinary draft naming applies. Edits replace stale
 prepared names, and only one request runs at a time. A missing or failed utility model
 does not fall back to the primary model or prevent you from starting the session.
 
