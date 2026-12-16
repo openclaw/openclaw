@@ -171,6 +171,8 @@ Updating OpenClaw updates the pinned driver with it. To roll back, install the p
 
 Provider descriptors declare `contractVersion: 2`. Invalid capability descriptors or `computer.act` result envelopes are rejected with `COMPUTER_CONTRACT_MISMATCH`.
 
+Result envelopes may include optional numeric `cursorX` and `cursorY` fields, so independently updated paired macOS nodes stay compatible. Unknown fields and invalid field types are still rejected.
+
 Direct `node.invoke` calls to `computer.act` must include an `executionId` UUID in the action parameters; the built-in `computer` tool supplies it. For CUA, use the same `executionId` for the preceding `screen.snapshot` call, copy its `displayFrameId` into the action and its returned `width` into `refWidth`. A CUA snapshot without an `executionId` cannot authorize later input.
 
 Reads reuse `screen.snapshot`. See [Camera and screen nodes](/nodes/camera) for the shared capture command.

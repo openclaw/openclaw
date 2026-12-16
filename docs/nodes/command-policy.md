@@ -20,8 +20,8 @@ can be invoked:
 Use `openclaw nodes pending` and `openclaw nodes approve <nodeRequestId>` to
 approve a pending surface (this ID differs from the device request ID). An
 unapproved surface has no effective commands; during a pending expansion, only
-previously approved commands stay effective. Local exec approvals and OS
-permissions still apply.
+previously approved commands that remain declared and allowed stay effective.
+Local exec approvals and OS permissions still apply.
 
 Default allowlists by platform (before plugin defaults and `commands.allow`/`commands.deny` overrides):
 
