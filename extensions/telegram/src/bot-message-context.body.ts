@@ -1,3 +1,4 @@
+import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   buildMentionRegexes,
   projectChannelCommandText,
@@ -266,7 +267,7 @@ export async function resolveTelegramInboundBody(params: {
       preflightTranscript = await transcribeFirstAudio({
         ctx: tempCtx,
         cfg,
-        agentDir: undefined,
+        agentDir: routeAgentId ? resolveAgentDir(cfg, routeAgentId) : undefined,
       });
     } catch (err) {
       logVerbose(`telegram: audio preflight transcription failed: ${String(err)}`);
