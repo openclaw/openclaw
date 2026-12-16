@@ -24,7 +24,6 @@ import {
   type CommunicationApproval,
 } from "../../sessions/communication-admission.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
@@ -41,7 +40,10 @@ import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
-import { captureOrchestratorGrant } from "./session-orchestrator-grant.js";
+import {
+  captureOrchestratorGrant,
+  resolveWorkerContinuation,
+} from "./session-orchestrator-grant.js";
 import {
   createAgentToAgentPolicy,
   formatSessionToolAccessDenial,
@@ -92,21 +94,12 @@ export async function prepareSessionsSendCommunication(params: {
   const run = caller?.operationalRunInstance;
   const continuation =
     context && run && inputProvenance?.sourceTool === "sessions_send"
-      ? getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter.workerContinuation
+      ? resolveWorkerContinuation(context, run.runId, params.target)
       : undefined;
-  if (continuation) {
-    const { worker } = continuation;
-    if (
-      worker.agentId !== params.target.agentId ||
-      worker.sessionKey !== params.target.sessionKey ||
-      worker.sessionId !== params.target.entry?.sessionId ||
-      worker.lifecycleRevision !== params.target.entry.lifecycleRevision
-    ) {
-      throw new SessionCommunicationDeniedError(
-        "This worker result can only continue its original conversation.",
-      );
-    }
-    continuation.assertCurrent();
+  if (continuation === false) {
+    throw new SessionCommunicationDeniedError(
+      "This worker result can only continue its original conversation.",
+    );
   }
   const config = params.config;
   const readConfig = createRuntimeConfigReader(config);
@@ -517,12 +510,7 @@ export async function prepareSessionsSendCommunication(params: {
               expectedParentSessionId: params.source.entry?.sessionId,
             },
             context,
-            {
-              agentId: currentTarget.agentId,
-              sessionKey: currentTarget.sessionKey,
-              sessionId: worker.sessionId,
-              lifecycleRevision: worker.lifecycleRevision,
-            },
+            continuation,
           )
         : undefined;
     const ownerRequest =

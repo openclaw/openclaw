@@ -1,8 +1,10 @@
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
 import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import type { RpcSourceAdapter } from "../../sessions/session-controller.rpc-sources.types.js";
 import { ToolAuthorizationError } from "./common.js";
 import type { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
@@ -12,10 +14,33 @@ export const asUserRefusal = operatorRefusalText(
   "start a session as you",
 );
 
+export function resolveWorkerContinuation(
+  gateway: GatewayRequestContext,
+  runId: string,
+  target: CommunicationEndpoint,
+) {
+  const continuation = getRpcSourceForGateway(runId, gateway.resolveGatewayContext)?.adapter
+    .workerContinuation;
+  if (!continuation) {
+    return undefined;
+  }
+  const { worker } = continuation;
+  if (
+    worker.agentId !== target.agentId ||
+    worker.sessionKey !== target.sessionKey ||
+    worker.sessionId !== target.entry?.sessionId ||
+    worker.lifecycleRevision !== target.entry.lifecycleRevision
+  ) {
+    return false;
+  }
+  continuation.assertCurrent();
+  return continuation;
+}
+
 export function captureOrchestratorGrant(
   opts: SessionsSpawnToolOptions,
   gateway: GatewayRequestContext,
-  worker?: import("../../gateway/server-methods/client-types.js").OrchestratorWorker,
+  continuation?: RpcSourceAdapter["workerContinuation"],
 ) {
   const agentId = opts.requesterAgentIdOverride;
   const sessionKey = opts.agentSessionKey;
@@ -31,17 +56,11 @@ export function captureOrchestratorGrant(
   }
   const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
   const target = source?.input.target;
-  const continuation = source?.adapter.workerContinuation;
-  const grant =
-    source?.adapter.createSessionsAsUser ??
-    (worker &&
-    continuation &&
-    worker.agentId === continuation.worker.agentId &&
-    worker.sessionKey === continuation.worker.sessionKey &&
-    worker.sessionId === continuation.worker.sessionId &&
-    worker.lifecycleRevision === continuation.worker.lifecycleRevision
+  const grant = continuation
+    ? source?.adapter.workerContinuation === continuation
       ? continuation
-      : undefined);
+      : undefined
+    : source?.adapter.createSessionsAsUser;
   const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
   if (
     !source ||
