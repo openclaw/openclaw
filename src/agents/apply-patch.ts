@@ -4,7 +4,7 @@ import path from "node:path";
 import { PATH_ALIAS_POLICIES, type PathAliasPolicy } from "@openclaw/fs-safe/advanced";
 import { Type } from "typebox";
 import { createAbortError } from "../infra/abort-signal.js";
-import { pathEntryExists } from "../infra/path-existence.js";
+import { lstatIfExists } from "../infra/path-existence.js";
 import {
   type ApplyPatchContainmentSource,
   withApplyPatchContainmentHint,
@@ -475,7 +475,9 @@ async function preflightPatchHunks(
       return;
     }
     const exists =
-      planned === undefined ? await pathEntryExists(target.resolved) : planned !== REMOVED;
+      planned === undefined
+        ? (await lstatIfExists(target.resolved)) !== undefined
+        : planned !== REMOVED;
     if (exists === (operation === "delete") || hasCaseVariant(staged, stage)) {
       return;
     }

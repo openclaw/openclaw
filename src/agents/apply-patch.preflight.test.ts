@@ -325,6 +325,15 @@ describe("applyPatch preflight", () => {
     await expectFiles(dir, { "a.md": "two\n" });
   });
 
+  it.runIf(process.platform !== "win32" && caseInsensitiveTemp)(
+    "can replace a file with a directory spelled with different casing",
+    async () => {
+      await fs.writeFile(path.join(dir, "x"), "original\n");
+      await execute(dir, patch("*** Delete File: x", "*** Add File: X/y.txt\n+new"), false);
+      expect(await fs.readFile(path.join(dir, "X", "y.txt"), "utf8")).toBe("new\n");
+    },
+  );
+
   it("replaces a file with a directory that the same patch deletes first", async () => {
     await fs.writeFile(path.join(dir, "x"), "file\n", "utf8");
 
