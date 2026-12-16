@@ -10,6 +10,7 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewaySessionRouting
@@ -2361,6 +2362,24 @@ class TalkModeManagerTest {
       val synthesizer =
         TalkSpeakClient { _, params, _ ->
           requests += Json.parseToJsonElement(params).jsonObject
+          if (requests.last()["voiceId"] == JsonPrimitive("rejected")) {
+            return@TalkSpeakClient RpcResult(
+              ok = false,
+              payloadJson = null,
+              error =
+                ErrorShape(
+                  code = "UNAVAILABLE",
+                  message = "Voice unavailable",
+                  details =
+                    GatewayErrorDetails(
+                      code = null,
+                      canRetryWithDeviceToken = false,
+                      recommendedNextStep = null,
+                      reason = "synthesis_failed",
+                    ),
+                ),
+            )
+          }
           RpcResult(
             ok = true,
             payloadJson = """{"provider":"elevenlabs","outputFormat":"mp3_44100_128","audioBase64":"AQIDBA=="}""",
@@ -2377,6 +2396,8 @@ class TalkModeManagerTest {
           "Keep using the selected voice.",
           "{\"voice\":\"temporary\",\"once\":true}\nOne reply only again.",
           "Return to the selected voice.",
+          "{\"voice\":\"rejected\"}\nTry an unavailable voice.",
+          "Keep the last accepted voice.",
         )
       withMain(cleanup = { manager.stopAllCapture() }) {
         for (reply in replies) {
@@ -2386,7 +2407,7 @@ class TalkModeManagerTest {
         manager.speakAssistantReply("Use the new Gateway configured voice.")
       }
       assertEquals(
-        listOf("temporary", null, "retained", "retained", "temporary", "retained", null),
+        listOf("temporary", null, "retained", "retained", "temporary", "retained", "rejected", "retained", null),
         requests.map { it["voiceId"]?.jsonPrimitive?.content },
       )
     }

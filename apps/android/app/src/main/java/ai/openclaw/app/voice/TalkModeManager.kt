@@ -3034,9 +3034,6 @@ class TalkModeManager internal constructor(
       val directive =
         synchronized(playbackLock) {
           ensurePlaybackActive(playbackToken)
-          if (requestedDirective?.voiceId != null && requestedDirective.once != true) {
-            currentVoiceId = requestedDirective.voiceId
-          }
           lastSpokenText = cleaned
           setStatus(nativeText("Generating voice…"), awaitingAgent = true)
           (requestedDirective ?: TalkDirective()).copy(voiceId = requestedDirective?.voiceId ?: currentVoiceId)
@@ -3044,6 +3041,12 @@ class TalkModeManager internal constructor(
       try {
         when (val result = talkSpeakClient.synthesize(text = cleaned, directive = directive)) {
           is TalkSpeakResult.Success -> {
+            synchronized(playbackLock) {
+              ensurePlaybackActive(playbackToken)
+              if (requestedDirective?.voiceId != null && requestedDirective.once != true) {
+                currentVoiceId = requestedDirective.voiceId
+              }
+            }
             markAudioPlaybackStarting(playbackToken)
             talkAudioPlayer.play(result.audio)
             ensurePlaybackActive(playbackToken)
