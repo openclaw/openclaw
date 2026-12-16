@@ -226,69 +226,86 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["first", "followup", "later start", "later completion"])(
-    "recovers a rotated assignment after history becomes available (%s)",
-    async (scenario) => {
-      const followup = scenario === "followup";
-      const { f, client: firstClient, parent: first } = await startAssignment(followup);
-      if (followup) {
-        await completeInForeground(firstClient);
-        await submitFollowup(firstClient);
+  it.each([
+    "first",
+    "followup",
+    "later start",
+    "later completion",
+    "empty history",
+    "missing successor",
+  ])("recovers a rotated assignment after history becomes available (%s)", async (scenario) => {
+    const followup = scenario === "followup" || scenario === "missing successor";
+    const { f, client: firstClient, parent: first } = await startAssignment(followup);
+    if (followup) {
+      await completeInForeground(firstClient);
+      await submitFollowup(firstClient);
+    }
+    await first.unregister();
+    first.closeCaller();
+    firstClient.close();
+    const owner = f.historyOwner("rotated-parent");
+    await f.rotate(owner.parentThreadId);
+    expect(await f.submissions(owner)).toEqual([]);
+    const saved = await f.assignments(owner);
+    const client = createClient();
+    const turnId = followup ? "followup-turn" : "child-turn";
+    const history = finalHistory(turnId, "Original result");
+    if (followup) {
+      prependHistory(history, threadRead({ turnId: "child-turn", result: "Native result" }));
+    }
+    const later = finalHistory("later-turn", "Unrelated result");
+    const available = prependHistory(later, history);
+    let complete = false;
+    let partial = false;
+    client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+      if (partial && !complete) {
+        return {
+          thread: { ...history.thread, turns: followup ? history.thread.turns?.slice(0, 1) : [] },
+        };
       }
-      await first.unregister();
-      first.closeCaller();
-      firstClient.close();
-      const owner = f.historyOwner("rotated-parent");
-      await f.rotate(owner.parentThreadId);
-      expect(await f.submissions(owner)).toEqual([]);
-      const saved = await f.assignments(owner);
-      const client = createClient();
-      const turnId = followup ? "followup-turn" : "child-turn";
-      const history = finalHistory(turnId, "Original result");
-      if (followup) {
-        prependHistory(history, threadRead({ turnId: "child-turn", result: "Native result" }));
+      if (!includeTurns) {
+        return { thread: { ...history.thread, turns: [] } };
       }
-      const later = finalHistory("later-turn", "Unrelated result");
-      const available = prependHistory(later, history);
-      let complete = false;
-      client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
-        if (!includeTurns) {
-          return { thread: { ...history.thread, turns: [] } };
-        }
-        if (!complete) {
-          throw new Error("history not ready");
-        }
-        return available;
-      });
-      const recovered = await f.register(client, owner);
-      try {
-        await recovered.ready;
-        if (scenario === "later start") {
-          await client.startTurn("later-turn");
-        }
-        if (scenario === "later completion") {
+      if (!complete) {
+        throw new Error("history not ready");
+      }
+      return available;
+    });
+    const recovered = await f.register(client, owner);
+    try {
+      await recovered.ready;
+      if (scenario === "empty history" || scenario === "missing successor") {
+        partial = true;
+        await vi.advanceTimersByTimeAsync(2_000);
+        if (!followup) {
           await completeChild(client, "Unrelated result", "later-turn");
         }
-        expect(await f.assignments(owner)).toEqual(saved);
-        expect(f.deliver).not.toHaveBeenCalled();
-        complete = true;
-        await vi.advanceTimersByTimeAsync(2_000);
-        await recovered.unregister();
-        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            childSessionKey: followup
-              ? "codex-thread:child-thread:turn:followup-turn"
-              : "codex-thread:child-thread",
-            result: "Original result",
-          }),
-        );
-        expect(await f.assignments(owner)).toEqual([]);
-        expect(await f.submissions(owner)).toEqual([]);
-      } finally {
-        await closeAssignment(recovered, client);
       }
-    },
-  );
+      if (scenario === "later start") {
+        await client.startTurn("later-turn");
+      }
+      if (scenario === "later completion") {
+        await completeChild(client, "Unrelated result", "later-turn");
+      }
+      expect(await f.assignments(owner)).toEqual(saved);
+      expect(f.deliver).not.toHaveBeenCalled();
+      complete = true;
+      await vi.advanceTimersByTimeAsync(partial ? 5_000 : 2_000);
+      await recovered.unregister();
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          childSessionKey: followup
+            ? "codex-thread:child-thread:turn:followup-turn"
+            : "codex-thread:child-thread",
+          result: "Original result",
+        }),
+      );
+      expect(await f.assignments(owner)).toEqual([]);
+      expect(await f.submissions(owner)).toEqual([]);
+    } finally {
+      await closeAssignment(recovered, client);
+    }
+  });
 
   it("retries just the unresolved assignment while restoring siblings immediately", async () => {
     const f = await fixture();
@@ -848,6 +865,50 @@ describe("native pending assignment inventory through registered monitor admissi
       );
     },
   );
+
+  it("restores an earlier run before a newer active run on the same worker", async () => {
+    const f = await fixture();
+    for (const turnId of ["first-turn", "second-turn"]) {
+      await f.record({
+        runId: `codex-thread:child-thread:turn:${turnId}`,
+        childThreadId: "child-thread",
+        nativeTurnId: turnId,
+        nativeParentThreadId: "parent-thread",
+        owner: f.historyOwner(),
+      });
+    }
+    const client = createClient();
+    const latest = prependHistory(
+      threadRead({ turnId: "second-turn", status: "inProgress", threadStatus: "active" }),
+      finalHistory("first-turn", "First result"),
+    );
+    let unavailable = true;
+    client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+      if (unavailable) {
+        if (includeTurns === false) {
+          unavailable = false;
+        }
+        throw new Error("one failed lookup");
+      }
+      return latest;
+    });
+    const recovered = await f.register(client);
+    try {
+      await recovered.ready;
+      const pending = recovered.listPendingChildren().length;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await completeChild(client, "Second result", "second-turn");
+      await recovered.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual([
+        "First result",
+        "Second result",
+      ]);
+      expect(pending).toBe(0);
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      await closeAssignment(recovered, client);
+    }
+  });
 
   it("restores aliases once across clients while delivering distinct child turns", async () => {
     const f = await fixture();

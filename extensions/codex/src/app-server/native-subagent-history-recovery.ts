@@ -88,7 +88,17 @@ export class CodexNativeSubagentHistoryRecovery {
           assignment.nativeTurnId,
         )
       ) {
-        return { resumable: false, threadState: "unavailable", observedPendingTurns: [] };
+        // The receipt can precede the submitted turn in a successful history read.
+        // Only an absent successor is pending. Never admit a conflicting sequence.
+        const missing = !turns.some((turn) => readString(turn, "id") === assignment.nativeTurnId);
+        return {
+          ...(missing
+            ? { parentThreadId: readThreadParentThreadId(thread), awaitingTurn: true }
+            : {}),
+          resumable: false,
+          threadState: "unavailable",
+          observedPendingTurns: [],
+        };
       }
     }
     let initialTurnId: string | undefined;
@@ -102,7 +112,9 @@ export class CodexNativeSubagentHistoryRecovery {
           );
       if (!initialTurnId) {
         return {
-          parentThreadId: readThreadParentThreadId(thread),
+          ...(!forkedFromId
+            ? { parentThreadId: readThreadParentThreadId(thread), awaitingTurn: true }
+            : {}),
           resumable: false,
           threadState: "unavailable",
           observedPendingTurns: [],

@@ -273,6 +273,7 @@ export type RecoveredCompletion = CodexNativeSubagentCompletion & {
 
 export type ThreadRecovery = {
   parentThreadId?: string;
+  awaitingTurn?: boolean;
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;

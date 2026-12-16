@@ -19,7 +19,7 @@ import type { CodexNativeSubagentSubmission } from "./native-subagent-submission
 type Restoration = {
   custody: AgentHarnessCompletionCustody;
   attempt: number;
-  failed?: Map<string, string>;
+  failed?: Map<string, Set<string>>;
   timer?: NodeJS.Timeout;
 };
 
@@ -260,7 +260,7 @@ export class CodexNativeSubagentAssignmentInventory {
 
   private canRetry(state: ParentState, batch: Restoration): boolean {
     return Boolean(
-      batch.failed?.size && [...batch.failed.values()].some((id) => this.canObserve(state, id)),
+      batch.failed?.size && [...batch.failed.keys()].some((id) => this.canObserve(state, id)),
     );
   }
 
@@ -282,7 +282,7 @@ export class CodexNativeSubagentAssignmentInventory {
         return;
       }
       const assignments = await store.read();
-      const failed = new Map<string, string>();
+      const failed = new Map<string, Set<string>>();
       for (const assignment of assignments) {
         if (!active()) {
           return;
@@ -291,16 +291,23 @@ export class CodexNativeSubagentAssignmentInventory {
         if (
           !matchesNativeAssignmentLifecycle(assignment.owner, current) ||
           (batch.failed &&
-            (batch.failed.get(runId) !== childThreadId || !this.canObserve(state, childThreadId)))
+            (!batch.failed.get(childThreadId)?.has(runId) ||
+              !this.canObserve(state, childThreadId)))
         ) {
+          continue;
+        }
+        // A worker has one current turn. Installing an older run after a later one
+        // redirects live notifications, so preserve order within that worker only.
+        const earlier = failed.get(childThreadId);
+        if (earlier) {
+          earlier.add(runId);
           continue;
         }
         let recovery: ThreadRecovery | undefined;
         try {
           recovery = await this.dependencies.readHistory(assignment);
         } catch (error) {
-          // A failed history request must not prevent an independent sibling from restoring.
-          failed.set(runId, childThreadId);
+          failed.set(childThreadId, new Set([runId]));
           embeddedAgentLog.warn("Native assignment history unavailable", {
             error: formatErrorMessage(error),
           });
@@ -317,6 +324,10 @@ export class CodexNativeSubagentAssignmentInventory {
           continue;
         }
         if (!recovery || recovery.parentThreadId !== assignment.nativeParentThreadId) {
+          continue;
+        }
+        if (recovery.awaitingTurn) {
+          failed.set(childThreadId, new Set([runId]));
           continue;
         }
         const surviving = pending.find(
