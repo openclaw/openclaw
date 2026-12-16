@@ -29,7 +29,10 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
-import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
+import {
+  extractErrorHttpStatus,
+  resolveSettledProviderRefusalNotice,
+} from "../../shared/assistant-error-format.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
@@ -95,7 +98,12 @@ export function resolveDeferredLifecycleTerminal(
         error: recoveryError,
         metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
       }
-    : { error: deferredError, metadata };
+    : {
+        error:
+          resolveSettledProviderRefusalNotice(result.meta.error?.message, deferredError) ??
+          deferredError,
+        metadata,
+      };
 }
 
 export function createAgentLifecycleTerminalBackstop(params: {
