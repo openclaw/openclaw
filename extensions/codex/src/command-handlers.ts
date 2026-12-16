@@ -242,7 +242,8 @@ export async function handleCodexSubcommand(
       return { text: await buildCodexCliSessions(deps, rest) };
     }
     if (normalized === "resume") {
-      return { text: await resumeThread(deps, ctx, pluginConfig, rest) };
+      const result = await resumeThread(deps, ctx, pluginConfig, rest);
+      return typeof result === "string" ? { text: result } : result;
     }
     if (normalized === "bind") {
       return await bindConversation(deps, ctx, pluginConfig, rest);
