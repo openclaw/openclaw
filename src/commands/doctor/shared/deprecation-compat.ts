@@ -449,8 +449,10 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "untyped toolsBySender keys",
     migration: "src/commands/doctor/shared/legacy-tools-by-sender.ts",
-    replacement: "typed id:, e164:, username:, or name: sender keys",
-    docsPath: "/tools/exec-approvals",
+    replacement: "Convert untyped sender IDs to id: keys. Preserve typed keys and the * wildcard.",
+    docsPath: "/gateway/doctor/config-migrations#sender-tool-policies",
+    notes:
+      "OpenClaw 2026.9.35 accepted unprefixed keys as sender IDs. Keep the repair for upgrades from that format. Strip a leading @ and preserve the first policy when IDs match without regard to case.",
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 
