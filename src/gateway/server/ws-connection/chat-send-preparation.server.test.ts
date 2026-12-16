@@ -128,7 +128,7 @@ it.for(["projection", "input recovery", "projection resolution race", "admitted 
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       await upsertSessionEntryCore(
-        { agentId: "main", sessionKey, sessionId: "preparation" },
+        { agentId: "main", sessionKey },
         { sessionId: "preparation", updatedAt: 1 },
       );
       const gate = createRequestGate(signal);
@@ -219,7 +219,7 @@ it("preserves a nested chat send from an admitted handler after disconnect", asy
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     await upsertSessionEntryCore(
-      { agentId: "main", sessionKey, sessionId: "preparation" },
+      { agentId: "main", sessionKey },
       { sessionId: "preparation", updatedAt: 1 },
     );
     const gate = createRequestGate(signal);
