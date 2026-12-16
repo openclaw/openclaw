@@ -377,6 +377,8 @@ export function startGateway(params) {
         ...process.env,
         ...params.env,
         OPENCLAW_NO_ONBOARD: "1",
+        // Keep the explicit update.status probe, but do not race a scheduled package-manager scan.
+        OPENCLAW_NO_AUTO_UPDATE: "1",
         OPENCLAW_SKIP_CHANNELS: params.skipChannels ? "1" : "0",
         OPENCLAW_SKIP_PROVIDERS: "0",
       },
