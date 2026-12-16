@@ -14,6 +14,7 @@ import * as sessionReaders from "../config/sessions/session-transcript-worker-re
 import { resolveStateDir } from "../config/state-dir.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { hasSqliteDatabaseSchemaAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import type { SqliteWorkerOperations } from "../infra/sqlite-worker-store.js";
 import { openOpenClawAgentSqliteWorkerStoreV2 } from "../state/openclaw-agent-worker-store.js";
 import { agentWorkerStoreFixtureEntrypoint } from "../state/openclaw-agent-worker-store.runtime.test-support.js";
 import type { AgentWorkerFixtureOperations } from "../state/openclaw-agent-worker-store.test-support.js";
@@ -23,6 +24,7 @@ import { onceMessage, type rpcReq, testState } from "./test-helpers.js";
 
 const worker = vi.hoisted(() => ({
   gate: undefined as ReturnType<typeof createWorkerSqliteSchemaBirthGate> | undefined,
+  databasePath: undefined as string | undefined,
 }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
@@ -32,6 +34,23 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   return {
     ...actual,
     Worker: observeWorkerSqliteSchemaBirth(actual.Worker, () => worker.gate),
+  };
+});
+
+vi.mock("../infra/sqlite-worker-store.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/sqlite-worker-store.js")>();
+  return {
+    ...actual,
+    openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
+      ...[options, custody]: Parameters<typeof actual.openAgentDatabaseSqliteWorkerStore>
+    ) {
+      return actual.openAgentDatabaseSqliteWorkerStore<Operations>(
+        options.databasePath === worker.databasePath
+          ? { ...options, isolation: "external" }
+          : options,
+        custody,
+      );
+    },
   };
 });
 
@@ -66,6 +85,7 @@ test.for(["new database", "interrupted empty database"])(
 
     const gate = worker.gate!;
     gate.arm(databasePath);
+    worker.databasePath = databasePath;
     const nativeWorker = await openOpenClawAgentSqliteWorkerStoreV2<AgentWorkerFixtureOperations>(
       { agentId, path: databasePath },
       { version: 2, assertCurrent() {} },
@@ -158,6 +178,7 @@ test.for(["new database", "interrupted empty database"])(
       expect(entry?.sessionId).toBe(result.payload?.sessionId);
     } finally {
       gate.release();
+      worker.databasePath = undefined;
       await Promise.allSettled([opening, creating]);
       await nativeWorker.close();
       readCandidates.mockRestore();

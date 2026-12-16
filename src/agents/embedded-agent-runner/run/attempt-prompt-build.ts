@@ -9,6 +9,7 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
@@ -156,6 +157,17 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,
   };
+  const refreshContinuation = attempt.pluginRuntimeRefreshUserPrompt !== undefined;
+  const beforePrompt = scheduledNoticePrompt(attempt.runId);
+  const beforePromptHooks =
+    !preserveExactPrompt &&
+    (input.hookRunner?.hasBeforePromptBuildHooks(hookCtx) ||
+      (!refreshContinuation && input.hookRunner?.hasHooks("agent_turn_prepare", hookCtx)))
+      ? beforePrompt
+      : undefined;
+  if (refreshContinuation) {
+    await beforePromptHooks?.();
+  }
   const hookResult = preserveExactPrompt
     ? undefined
     : await resolvePromptBuildHookResult({
@@ -165,7 +177,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         hookCtx,
         hookRunner: input.hookRunner,
         projectMemoryBudget,
-        refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
+        refreshContinuation,
+        beforePromptHooks,
       });
 
   const assertHostActive = resolveAdmittedRunActiveAssertion(
@@ -232,6 +245,14 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     }
   }
   const hookRunner = input.hookRunner;
+  if (
+    !preserveExactPrompt &&
+    hasAuthorizedHooks &&
+    attempt.toolAuthorityFingerprint &&
+    assertHostActive
+  ) {
+    await beforePrompt?.();
+  }
   const authorizedHookResult =
     preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
       ? undefined
