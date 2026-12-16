@@ -22,6 +22,30 @@ type ParticipationCodeModeAttempt = {
   toolBindings?: Readonly<Record<string, unknown>>;
 };
 
+type ParticipantCodeModeBlocker =
+  | { reason: "node_executor" }
+  | { reason: "quickjs_unavailable"; detail: string };
+
+export function participantCodeModeBlocker(
+  config: OpenClawConfig | undefined,
+  agentId: string,
+  model?: { provider: string; modelId: string },
+): ParticipantCodeModeBlocker | undefined {
+  const { executor } = resolveCodeModeConfig(config, agentId, model);
+  if (executor !== "quickjs") {
+    return { reason: "node_executor" };
+  }
+  try {
+    resolvePluginCodeModeExecutor(executor, config);
+    return undefined;
+  } catch (error) {
+    return {
+      reason: "quickjs_unavailable",
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 export function participationDisablesCodeMode(
   attempt: ParticipationCodeModeAttempt & { participationCeiling?: ParticipationCeiling },
   agentId: string,
@@ -29,19 +53,12 @@ export function participationDisablesCodeMode(
   if (!attempt.participationCeiling) {
     return false;
   }
-  const { executor } = resolveCodeModeConfig(attempt.config, agentId, {
-    provider: attempt.provider,
-    modelId: attempt.modelId,
-  });
-  if (executor !== "quickjs") {
-    return true;
-  }
-  try {
-    resolvePluginCodeModeExecutor(executor, attempt.config);
-    return false;
-  } catch {
-    return true;
-  }
+  return (
+    participantCodeModeBlocker(attempt.config, agentId, {
+      provider: attempt.provider,
+      modelId: attempt.modelId,
+    }) !== undefined
+  );
 }
 
 export function selectSessionToolPolicyDigest(

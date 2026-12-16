@@ -8,6 +8,8 @@ import {
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
+import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
+import { quickjsExecutorPatch } from "./code-mode-switch.ts";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
@@ -28,11 +30,20 @@ import { memberName, removalNote, roleName } from "./people-format.ts";
 import { createPeopleMotion } from "./people-motion.ts";
 import { OperationError } from "./people-operation-error.tsx";
 import { observePeople } from "./people-refresh.ts";
+import { guestCodeModeAgents, switchableQuickjsAgents } from "./people-roles.ts";
 import { Members, PendingRequests, type RemovedMemberNotice } from "./people-sections.tsx";
 import { RecoveryUses } from "./recovery-uses.tsx";
 import type { SandboxSetup } from "./sandbox-role-notice.tsx";
 import { askAgentToSetUpSandbox } from "./sandbox-setup.ts";
-import type { Invite, Link, Member, MemberDevice, RemovalSummary, StatusResult } from "./types.ts";
+import type {
+  Invite,
+  Link,
+  Member,
+  MemberDevice,
+  RemovalSummary,
+  Role,
+  StatusResult,
+} from "./types.ts";
 
 async function pendingFingerprints(invites: Invite[]): Promise<ReadonlyMap<string, string>> {
   const keys = invites.flatMap((invite) => (invite.pending ? [invite.pending.devicePub] : []));
@@ -243,6 +254,36 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     },
   };
 
+  const switchToQuickjs: QuickjsSwitch = async (agentIds) => {
+    let roles: Role[];
+    try {
+      roles = (await host.request<{ link: Link }>("openclawId.people", {})).link.roles ?? [];
+    } catch {
+      return { saved: false, error: roleText("codeModeSwitchCheckFailed") };
+    }
+    const switchable = new Set(switchableQuickjsAgents(roles));
+    if (disposed || !agentIds.every((agentId) => switchable.has(agentId))) {
+      void observer?.refresh();
+      const quickjsUnavailable = guestCodeModeAgents(roles).some(
+        (agent) => agent.reason === "node_executor" && agent.quickjsUnavailable !== undefined,
+      );
+      return {
+        saved: false,
+        error: roleText(
+          quickjsUnavailable ? "codeModeSwitchQuickjsUnavailable" : "codeModeSwitchAgentsChanged",
+        ),
+      };
+    }
+    const result = await host.config.patch((base) => {
+      const raw = quickjsExecutorPatch(base, agentIds);
+      return raw ? { raw } : { error: roleText("codeModeSwitchAgentsChanged") };
+    }, "Use QuickJS so invited guests get Code Mode");
+    if (result.saved && !disposed) {
+      await observer?.refresh();
+    }
+    return result;
+  };
+
   const canManage = () =>
     Boolean(latest(ownDevicePub)) && host.connection.canAdmin && !latest(busy);
 
@@ -324,6 +365,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                   <Show when={latest(ownDevicePub) && !props.params?.member && !request()}>
                     <InviteForm
                       sandboxSetup={canManage() ? sandboxSetup : undefined}
+                      switchToQuickjs={host.config.canPatch ? switchToQuickjs : undefined}
                       motion={motion}
                       roles={current().link.roles ?? []}
                       disabled={!canManage() || latest(creatingInvite)}
