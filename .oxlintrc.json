@@ -427,9 +427,10 @@
     {
       "files": ["src/gateway/worker-environments/node-worker-tunnel.ts"],
       "rules": {
-        // S-483: bounded node worker environment stop (terminal after N retryable attempts)
-        // keeps the drain close step from re-emitting forever inside this owner lifecycle.
-        "max-lines": ["error", { "max": 720, "skipBlankLines": true, "skipComments": true }]
+        // S-483 / S-596 / S-737: bounded node worker environment stop (terminal after N
+        // retryable attempts) keeps the drain close step from re-emitting forever inside this
+        // owner lifecycle, including recreated entries (startup / disk probes).
+        "max-lines": ["error", { "max": 790, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

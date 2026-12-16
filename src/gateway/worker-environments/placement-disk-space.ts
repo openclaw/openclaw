@@ -15,6 +15,7 @@ import type {
 } from "./placement-store.js";
 import { isExactAttachedEnvironment } from "./placement-target.js";
 import type { WorkerEnvironmentService } from "./service.js";
+import { WorkerTunnelOwnerStopTerminalError } from "./tunnel-contract.js";
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -262,7 +263,13 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
           return;
         }
         const placement = active[index];
-        if (placement && error instanceof StaleWorkerBuildError) {
+        // A terminal per-owner stop cannot recover without a new placement binding; park it
+        // like a stale worker build instead of warning on every 60 s retry.
+        if (
+          placement &&
+          (error instanceof StaleWorkerBuildError ||
+            error instanceof WorkerTunnelOwnerStopTerminalError)
+        ) {
           staleBindings.set(placement.sessionId, { ...placement });
         }
         params.warn(
