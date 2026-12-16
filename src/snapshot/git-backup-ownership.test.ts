@@ -78,7 +78,7 @@ async function fixture(all = true) {
   return { ...repository, global, agent, repoFile, backup, updateAgent, restore };
 }
 
-it("preserves optional LFS passthrough and refuses converted files before refresh", async () => {
+it("preserves LFS passthrough and refuses failed or converted files before refresh", async () => {
   await withBackupStateEnv(
     { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" },
     async () => {
@@ -102,22 +102,27 @@ it("preserves optional LFS passthrough and refuses converted files before refres
 
       await git("config", "filter.lfs.required", "true");
       await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
-      expect(await git("rev-parse", "HEAD")).toBe(head);
-      await expectContents(repoFile(table), previous);
-
-      await git("config", "filter.lfs.required", "false");
+      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      await expect(backup()).rejects.toThrow();
       await git("config", "filter.lfs.clean", "git hash-object --stdin");
-      await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      for (const required of ["false", "true"]) {
+        await git("config", "filter.lfs.required", required);
+        await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      }
       expect(await git("rev-parse", "HEAD")).toBe(head);
       expect(await git("diff", "--cached", "--name-only")).toBe(rules);
       await expectContents(repoFile(table), previous);
 
-      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      await git("config", "filter.lfs.clean", "cat");
       const result = await backup();
       expect(result.commit).toBeTruthy();
       const stored = await git("show", `HEAD:${table}`);
       expect(stored).toContain("$Id: abc $");
       expect(stored).toBe((await fs.readFile(repoFile(table), "utf8")).trim());
+
+      await git("config", "filter.lfs.required", "false");
+      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      await expect(backup()).resolves.toMatchObject({ noChanges: true });
       expect(await git("diff", "--cached", "--name-only")).toBe(rules);
     },
   );
