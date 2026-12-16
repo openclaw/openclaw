@@ -311,8 +311,13 @@ export async function sendSessionControllerSteer(
         getAttachedBackend(active)?.messageInjectionV2?.steerNow === control
       ) {
         assertCurrent();
-        const result = control.send(input.instance.id);
-        if (result.status !== "interrupted" && result.status !== "settled") {
+        const result = await control.send(input.instance.id);
+        if (
+          result.status !== "interrupted" &&
+          result.status !== "settled" &&
+          input.mailbox.owner.active === active &&
+          getAttachedBackend(active)?.messageInjectionV2?.steerNow === control
+        ) {
           interruptForSteer(input, active, assertCurrent);
         }
       }
@@ -415,7 +420,9 @@ export async function sendSessionControllerSteerNow(
   if (pending.result) {
     return pending.result;
   }
-  const interrupt = (queuedTools?: string[]): ReplySteerNowResult => {
+  const interrupt = (
+    queuedTools?: string[],
+  ): ReplySteerNowResult | Promise<ReplySteerNowResult> => {
     assertCurrent();
     input.sourceAdapter?.authority?.assertCurrent?.();
     const current = resolvePendingSteerControl(input);
@@ -424,6 +431,12 @@ export async function sendSessionControllerSteerNow(
       return { status: "settled", tools: [] };
     }
     const result = queuedTools ? undefined : current.control?.send(pending.queueIdentity);
+    if (result instanceof Promise) {
+      pending.result = result.then((outcome) =>
+        outcome.status === "blocked" ? interrupt(outcome.tools) : outcome,
+      );
+      return pending.result;
+    }
     if (result?.status === "settled") {
       return result;
     }

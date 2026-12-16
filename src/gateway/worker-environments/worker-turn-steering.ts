@@ -26,6 +26,7 @@ import type {
   ReplyBackendMessageInjectionV2,
   ReplyBackendQueueMessageOptions,
   ReplyBackendQueueMessageResult,
+  ReplySteerNowResult,
 } from "../../sessions/session-controller.backend-contracts.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { mergePreparedUserTurnMessageForRuntime } from "../../sessions/user-turn-transcript.message.js";
@@ -50,7 +51,7 @@ type PendingSteer = {
   /** The worker reports this input's queue state and answers withdrawal. */
   receipts?: true;
   acceptance?: boolean;
-  withdrawRequested?: "source_cancelled" | "transcript_commit_timeout";
+  withdrawRequested?: "source_cancelled" | "transcript_commit_timeout" | "steer_now";
   releaseAbort?: () => void;
   /** Its row entered a commit whose outcome this owner may not observe. */
   committing?: true;
@@ -277,10 +278,44 @@ export function createWorkerTurnSteering(params: {
     }
   };
 
+  const pendingQueue = (identity: string) => {
+    const entry = pending.get(identity);
+    return entry?.receipts &&
+      entry.acceptance &&
+      entry.options?.steeringTiming === "after-tool" &&
+      !entry.committing &&
+      !entry.withdrawRequested &&
+      canSteer()
+      ? entry
+      : undefined;
+  };
+
   return {
     messageInjection: {
       version: 2,
       isAvailable: canSteer,
+      steerNow: {
+        read: (identity, queued) =>
+          queued
+            ? { status: "blocked", tools: [] }
+            : pendingQueue(identity)
+              ? { status: "available", tools: [] }
+              : undefined,
+        async send(identity): Promise<ReplySteerNowResult> {
+          const entry = pendingQueue(identity);
+          if (entry) {
+            withdraw(identity, entry, "steer_now");
+            try {
+              await entry.result.promise;
+            } catch (error) {
+              if (error instanceof MessageInjectionWithdrawnError) {
+                return { status: "blocked", tools: [] };
+              }
+            }
+          }
+          return { status: "settled", tools: [] };
+        },
+      },
       queueMessage: (text, options, assertCurrent) => steer(text, options, assertCurrent),
       queueMessageAsync: (text, options, preparation) =>
         steer(text, options, preparation.assertCurrent, preparation.prepareCurrent),
@@ -465,6 +500,12 @@ export function createWorkerTurnSteering(params: {
 }
 
 function withdrawnError(requested: PendingSteer["withdrawRequested"]) {
+  if (requested === "steer_now") {
+    return new MessageInjectionWithdrawnError(
+      "Worker returned the pending input",
+      "steering_closed",
+    );
+  }
   if (requested === "source_cancelled") {
     return new MessageInjectionWithdrawnError(
       "queued steering message was cancelled before delivery",

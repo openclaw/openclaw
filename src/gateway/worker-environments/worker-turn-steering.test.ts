@@ -175,19 +175,38 @@ describe("worker turn steering", () => {
     expect(options.onQueueSettled).toHaveBeenCalledOnce();
   });
 
-  it("sends Queue timing to a worker that supports it", async () => {
-    const { steering, frames, options } = setup();
-    steering.attach((frame) => frames.push(frame) > 0, true, true);
-    const result = steering.messageInjection.queueMessage(
-      "correction",
-      { ...options, steeringTiming: "after-tool" },
-      () => {},
-    );
-    await vi.waitFor(() => expect(frames).toHaveLength(1));
-    await steering.settleCommitted("input-1", row, async () => anchor);
-    await result;
-    expect(frames[0]?.payload).toHaveProperty("steeringTiming", "after-tool");
-  });
+  it.each(["withdrawn", "not_withdrawn"] as const)(
+    "interrupts for Send now only when the worker returned the queued input (%s)",
+    async (receipt) => {
+      const { steering, frames, options, receive } = setup();
+      steering.attach((frame) => frames.push(frame) > 0, true, true);
+      const result = steering.messageInjection.queueMessage(
+        "correction",
+        { ...options, steeringTiming: "after-tool" },
+        () => {},
+      );
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      expect(frames[0]?.payload).toHaveProperty("steeringTiming", "after-tool");
+      receive("queued");
+      const control = steering.messageInjection.steerNow;
+      expect(control.read("input-1", false)?.status).toBe("available");
+      const sending = control.send("input-1");
+      expect(frames.map((frame) => frame.event)).toEqual([
+        "worker.turn.steer",
+        "worker.turn.steer.withdraw",
+      ]);
+      receive(receipt);
+      if (receipt === "withdrawn") {
+        await expect(result).rejects.toBeInstanceOf(MessageInjectionWithdrawnError);
+        await expect(sending).resolves.toMatchObject({ status: "blocked" });
+      } else {
+        await steering.settleCommitted("input-1", row, async () => anchor);
+        await result;
+        await expect(sending).resolves.toMatchObject({ status: "settled" });
+      }
+      expect(control.read("input-1", false)).toBeUndefined();
+    },
+  );
 
   it("delivers a double click once and settles both from one receipt", async () => {
     const { steering, frames, options, send, sent } = setup();
