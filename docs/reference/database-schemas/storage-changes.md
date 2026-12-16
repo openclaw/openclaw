@@ -3573,8 +3573,9 @@ in `session_nodes.entry_json`. It is room identity only, never a sender, account
 or resolved permission. Scheduled runs owned by the fork read it to apply the
 room's tool policy, the same way the room's own session applies it from its key.
 
-- **Writer:** only the Gateway fork writer, once, when it creates the fork's
-  `forkSource`. The value comes from the room the parent's key names, otherwise
+- **Writer:** only the shared fork-source builder, used by every fork writer
+  (Gateway forks, "Fork from here", parent/thread forks and actor-memory forks),
+  once, when it creates the fork's `forkSource`. The value comes from the room the parent's key names, otherwise
   from the parent's own recorded room. Forks of direct or main sessions record
   none. An existing fork keeps its recorded source.
 - **Not settable elsewhere:** `sessions.create` and `sessions.patch` params do
