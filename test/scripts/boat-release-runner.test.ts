@@ -39,7 +39,10 @@ if (path.basename(process.argv[1]) === "gh") {
     if (process.env.GH_TOKEN !== (organization ? "app-token" : "workflow-token")) process.exit(91);
     if (endpoint.endsWith("/zip")) process.stdout.write(fs.readFileSync(path.join(root, "artifact-" + endpoint.match(/artifacts\\/(\\d+)\\/zip/)[1] + ".zip")));
     else if (endpoint.includes("/artifacts")) console.log(JSON.stringify([{artifacts: []}, ...history.artifacts.map(artifact => ({artifacts: [artifact]}))]));
-    else if (endpoint.endsWith("/logs")) process.stdout.write(history.logs?.[endpoint.match(/jobs\\/(\\d+)\\/logs/)[1]] || "");
+    else if (endpoint.endsWith("/logs")) {
+      if (process.env.FIXTURE_MODE === "logs-unavailable") { console.error("fixture-secret"); process.exit(7); }
+      process.stdout.write(history.logs?.[endpoint.match(/jobs\\/(\\d+)\\/logs/)[1]] || "");
+    }
     else if (endpoint.includes("/jobs")) console.log(JSON.stringify([{jobs: []}, {jobs: history.jobs[endpoint.match(/attempts\\/(\\d+)\\//)[1]] || []}]));
     else if (organization) console.log(JSON.stringify([{runners: []}, {runners: history.runners || []}]));
     else process.exit(92);
@@ -300,6 +303,40 @@ linuxRunnerTest.each(["forged", "duplicate", "oversized"])(
     );
   },
 );
+
+linuxRunnerTest.each([false, true])(
+  "checks runner absence when its log is unavailable: registered=%s",
+  (registered) => {
+    const f = recoveryFixture();
+    const name = JSON.parse(f.value("runner")).name;
+    f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
+    f.history.runners = registered ? [{ name }] : [];
+    const result = f.recover("2", { FIXTURE_MODE: "logs-unavailable" });
+    expect(result.status === 0, result.stderr).toBe(!registered);
+    expect(f.calls().some((args) => args.includes("delete"))).toBe(!registered);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("fixture-secret");
+  },
+);
+
+linuxRunnerTest("does not accept missing VM proof when its log is unavailable", () => {
+  const f = recoveryFixture();
+  f.history.artifacts = [];
+  const result = f.recover("2", { FIXTURE_MODE: "logs-unavailable" });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Original Boat VM receipt is missing");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
+});
+
+linuxRunnerTest("does not ignore an invalid runner log when its VM artifact exists", () => {
+  const f = recoveryFixture();
+  f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
+  f.history.logs[String(f.job.id)] =
+    `OPENCLAW_BOAT_RECEIPT_V1 runner ${Buffer.from(JSON.stringify({ receipt: {}, signature: "0".repeat(64) })).toString("base64")}`;
+  const result = f.recover();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("not authenticated");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
+});
 
 linuxRunnerTest("refuses unsigned workflow artifacts before resource cleanup", () => {
   const f = recoveryFixture();

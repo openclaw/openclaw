@@ -262,7 +262,7 @@ function readLoggedReceipts(job, previous) {
     },
   );
   if (result.error || result.status !== 0) {
-    throw new Error(`Original Boat job log is unavailable for attempt ${previous}.`);
+    return null;
   }
   const receipts = new Map();
   for (const line of result.stdout.split("\n")) {
@@ -353,8 +353,10 @@ function recover() {
         if (artifact) {
           return downloadReceipt(artifact, kind, previous);
         }
-        logged ??= readLoggedReceipts(job, previous);
-        return logged.get(kind);
+        if (logged === undefined) {
+          logged = readLoggedReceipts(job, previous);
+        }
+        return logged?.get(kind);
       };
       const expected = allocationIdentity(String(previous));
       const vm = readReceipt("vm", vmArtifact);
