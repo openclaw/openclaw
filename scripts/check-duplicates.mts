@@ -44,6 +44,7 @@ const targets = [
   "openclaw.mjs",
   "release-launcher-forward.mjs",
   "standalone-runtime-profile.mjs",
+  "systemd-unit-path.mjs",
   "tsdown.ai.config.ts",
   "tsdown.config.ts",
   "vitest.config.ts",
