@@ -275,7 +275,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       if (disclose) {
         parentLimit = admittedParents.size + SIDEBAR_SESSION_PAGE_SIZE;
       }
-      if (deferred.size) {
+      if (disclose && deferred.size) {
         lineageRevision += 1;
         entry.publish();
         return false;
@@ -291,7 +291,10 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       ) {
         return undefined;
       }
-      return !deferred.size && (snapshot.pagination ?? snapshot.result)?.hasMore === true;
+      return (
+        (snapshot.pagination ?? snapshot.result)?.hasMore === true &&
+        [...deferred].every((key) => placed.has(key))
+      );
     },
     dispose() {
       if (owner.sidebarContinuation === entry) {
@@ -416,9 +419,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         const known = baseRows.get(key);
         if (!known) {
           if (!admittedParents.has(key) && admittedParents.size >= parentLimit) {
-            if (!shown) {
-              deferred.add(row.key);
-            }
+            deferred.add(row.key);
             break;
           }
           admittedParents.add(key);
@@ -441,7 +442,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     previousWorker = (key) =>
       connection && sessions.isConnectionScopeCurrent(connection) ? baseRows.get(key) : undefined;
     placed = stillShown;
-    const visible = held.filter((row) => !deferred.has(row.key));
+    const visible = held.filter((row) => !deferred.has(row.key) || placed.has(row.key));
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {
         lookup.controller.abort();

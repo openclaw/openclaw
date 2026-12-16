@@ -566,15 +566,16 @@ describe("sidebar session feedback", () => {
 
   it("bounds worker reads per click and restores a paged child on Undo", async () => {
     const { sidebar, first, list, harness, children, describeWorker } = await mountPagedSidebar();
-    const rows = Array.from({ length: 200 }, (_, i) => ({
+    const rows = Array.from({ length: 199 }, (_, i) => ({
       ...child,
       key: child.key + i,
       spawnedBy: worker.key + i,
     }));
-    const initial = page([...first.sessions, ...rows.slice(0, 30)], 31);
+    const initial = page([...first.sessions, ...rows], 200);
     harness.publishList({ result: initial });
     const direct = { key: "agent:main:direct", kind: "direct" as const };
-    list.mockResolvedValueOnce(initial).mockResolvedValue(page([...rows.slice(30), direct]));
+    const paged = { ...child, spawnedBy: rows[0]!.spawnedBy };
+    list.mockResolvedValueOnce(initial).mockResolvedValue(page([direct, paged]));
     vi.useFakeTimers();
     const step = SIDEBAR_SESSION_PAGE_SIZE;
     for (let i = 0; i < rows.length; i += step) {
@@ -583,8 +584,10 @@ describe("sidebar session feedback", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(describeWorker).toHaveBeenCalledTimes(Math.min(step, rows.length - i));
       expect(sidebar.findSidebarMenuSessionByKey(direct.key)).toBeDefined();
+      expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(i + step < rows.length);
       if (i === 2 * step) {
-        const key = rows[i]!.key;
+        const key = paged.key;
+        expect(children()).toContain(key);
         const undo = harness.sessions.beginArchive(key, undefined);
         await vi.advanceTimersByTimeAsync(0);
         expect(children()).not.toContain(key);
@@ -595,7 +598,6 @@ describe("sidebar session feedback", () => {
     }
     expect(children()).toContain(rows.at(-1)!.key);
     expect(list).toHaveBeenCalledTimes(2);
-    expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false);
   });
 
   it("keeps an older chat visible through pages of scheduled jobs", async () => {
