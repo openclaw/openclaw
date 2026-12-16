@@ -248,7 +248,14 @@ describe("chat pane header state", () => {
     await runPaneHeaderAction(pane, { kind: "move-to-group", category: "Projects" }, session);
     expect(patch).toHaveBeenCalledWith(
       session.key,
-      { category: "Projects", sidebarRoot: true },
+      {
+        category: "Projects",
+        sidebarRoot: true,
+        expectedArchived: false,
+        expectedCategory: null,
+        expectedSidebarRoot: false,
+        expectedSidebarParentKey: session.sidebarParentKey,
+      },
       expect.objectContaining({ expectedSessionId: session.sessionId }),
     );
   });
