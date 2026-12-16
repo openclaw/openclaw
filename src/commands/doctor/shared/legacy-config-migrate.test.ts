@@ -540,6 +540,22 @@ describe("legacy migrate audio transcription", () => {
     expect(res.config).toEqual({});
   });
 
+  it("keeps an existing audio model and preferences over a legacy command", () => {
+    const media = {
+      models: [{ type: "cli", command: "current-cli", capabilities: ["audio"] }],
+      audio: { enabled: false, preferredModel: "cli:current-cli" },
+    };
+    const result = migrate({
+      audio: { transcription: { command: ["whisper-cli", "{input}"], timeoutSeconds: 30 } },
+      tools: { media },
+    });
+    expect(result.config).toEqual({ tools: { media } });
+    expect(result.changes).toContain(
+      "Removed audio.transcription (tools.media.models already set).",
+    );
+    expect(migrate(result.config)).toEqual({ config: null, changes: [] });
+  });
+
   it("rewrites legacy audio {input} placeholders to media templates", () => {
     const raw = configAt({
       "tools.media.models": [{ provider: "openai", model: "vision", capabilities: ["image"] }],

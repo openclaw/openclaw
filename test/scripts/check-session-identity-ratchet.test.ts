@@ -75,6 +75,14 @@ it.each([
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
 });
 
+it("distinguishes the updater rollback trial from chat session identity", () => {
+  const path = "src/update/cli.ts";
+  const rollback = 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {';
+  expect(countSessionIdentityPins(rollback, path)).toBe(0);
+  expect(countSessionIdentityPins(rollback, "src/agents/cli.ts")).toBe(2);
+  expect(countSessionIdentityPins("session.runId === runId", path)).toBe(2);
+});
+
 it("exempts only the Claude SDK task receipt comparisons in their parser", () => {
   const root = tempDirs.make("openclaw-sdk-task-identity-");
   const { write } = fixtureFiles(root);
