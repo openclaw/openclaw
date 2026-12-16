@@ -298,9 +298,14 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function canAwaitWorkerCommand(session: ProcessSession, assignment?: AbortSignal) {
+export function canAwaitWorkerCommand(
+  session: ProcessSession,
+  scope?: { signal: AbortSignal; workerRunId?: string },
+) {
   const owner = yieldOwners.get(session);
-  return !owner || owner === assignment;
+  return owner
+    ? owner === scope?.signal
+    : !scope?.workerRunId || session.startedByRunId === scope.workerRunId;
 }
 
 export function waitForExecYieldWake(
@@ -374,7 +379,7 @@ export function waitForExecYieldWake(
     }
     let attached = false;
     for (const session of sessions.keys()) {
-      if (canAwaitWorkerCommand(session, signal)) {
+      if (canAwaitWorkerCommand(session, { signal })) {
         observe(session);
         attached = true;
       }

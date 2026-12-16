@@ -16,6 +16,7 @@ import {
 import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
 import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
+import { hasPendingWorkerReply } from "../../agents/subagents/completion/session-followup-completion.js";
 import type {
   FollowupCompletionOwner,
   FollowupReply,
@@ -445,7 +446,8 @@ export function dispatchAgentRunFromGateway(params: {
         responseStatus === "ok" &&
         !result?.meta?.yielded &&
         replyText &&
-        !sourceDelivered
+        !sourceDelivered &&
+        !hasPendingWorkerReply(registeredRunInstance)
       ) {
         const { appendAssistantMessageToSessionTranscript } =
           await import("../../config/sessions/transcript.js");

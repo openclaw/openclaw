@@ -297,6 +297,7 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   expect(visible.filter((text) => text.includes("The revised draft passed review."))).toHaveLength(
     1,
   );
+  expect(visible.filter((text) => text.includes("Continuing"))).toHaveLength(0);
   expect(
     visible.some(
       (text) =>

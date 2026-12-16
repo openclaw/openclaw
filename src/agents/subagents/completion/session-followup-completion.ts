@@ -29,20 +29,21 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompl
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
   executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
 }));
-export function workerAssignmentSignal(runId: string | undefined) {
+export function commandWaitScope(runId: string | undefined) {
   if (!runId) {
     return undefined;
   }
-  const direct = state.executions.get(runId);
-  if (direct) {
-    return direct.signal;
+  const owner =
+    state.executions.get(runId) ??
+    Array.from(state.executions.values()).find((candidate) => candidate.ownsCommandWake(runId));
+  if (!owner) {
+    return undefined;
   }
-  for (const owner of state.executions.values()) {
-    if (owner.ownsCommandWake(runId)) {
-      return owner.signal;
-    }
-  }
-  return undefined;
+  return {
+    signal: owner.signal,
+    workerRunId:
+      "workerRequester" in owner.request && owner.request.workerRequester ? runId : undefined,
+  };
 }
 export function hasPendingWorkerReply(instance: FollowupRequest["workerRequester"]): boolean {
   if (!instance) {

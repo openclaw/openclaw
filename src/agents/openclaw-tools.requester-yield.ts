@@ -16,7 +16,7 @@ import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
 import {
-  workerAssignmentSignal,
+  commandWaitScope,
   hasPendingWorkerReply,
 } from "./subagents/completion/session-followup-completion.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -169,7 +169,7 @@ export function createRequesterYieldCallback(params: {
     }
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
-      const assignment = workerAssignmentSignal(runId);
+      const assignment = commandWaitScope(runId);
       const awaitable = execs.filter((session) => canAwaitWorkerCommand(session, assignment));
       if (awaitable.length > 0) {
         await awaitExecsForYield(awaitable, runId);

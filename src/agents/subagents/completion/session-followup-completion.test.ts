@@ -23,7 +23,7 @@ import { transferFollowupCohort } from "./session-followup-cohort.js";
 import {
   SessionFollowupCompletion,
   getFollowupForCohort,
-  workerAssignmentSignal,
+  commandWaitScope,
   promoteFollowupYield,
 } from "./session-followup-completion.js";
 
@@ -644,13 +644,13 @@ it.each([false, true])(
         owner.finishExecution("first");
       }
       a.execWakeRunId = "self-wake";
-      expect(canAwaitWorkerCommand(b, workerAssignmentSignal("other"))).toBe(false);
-      expect(canAwaitWorkerCommand(b, workerAssignmentSignal("self-wake"))).toBe(true);
+      expect(canAwaitWorkerCommand(b, commandWaitScope("other"))).toBe(false);
+      expect(canAwaitWorkerCommand(b, commandWaitScope("self-wake"))).toBe(true);
       if (entry) {
         const next = successor(entry);
         await owner.prepareSuccessor(next);
         adopt(next);
-        expect(canAwaitWorkerCommand(b, workerAssignmentSignal(next.runId))).toBe(true);
+        expect(canAwaitWorkerCommand(b, commandWaitScope(next.runId))).toBe(true);
         await owner.settle(next.runId, final);
         owner.finishExecution(next.runId);
         await expect(owner.take(50)).resolves.toEqual(final);
@@ -738,4 +738,15 @@ it("retains a failed wake through another live child and an outstanding command"
     settleNotifyOnExit(first);
     settleNotifyOnExit(slow);
   }
+});
+
+it("selects only current work when another turn left a command without a wait", () => {
+  const command = createProcessSessionFixture({ id: "earlier-command" });
+  command.startedByRunId = "earlier";
+  expect(canAwaitWorkerCommand(command)).toBe(true);
+  owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
+  const scope = commandWaitScope(owner.runId);
+  expect(canAwaitWorkerCommand(command, scope)).toBe(false);
+  command.startedByRunId = owner.runId;
+  expect(canAwaitWorkerCommand(command, scope)).toBe(true);
 });
