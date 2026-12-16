@@ -129,7 +129,12 @@ async function startConnectProxy(options: { tls?: boolean } = {}): Promise<{
 
 async function startEchoWebSocketServer(options: { tls?: boolean } = {}): Promise<string> {
   const server = options.tls
-    ? https.createServer({ key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE })
+    ? https.createServer({
+        key: PROXY_FIXTURE_KEY,
+        cert: PROXY_FIXTURE_CERTIFICATE,
+        // Offer h2 like a mixed-protocol edge, but only serve HTTP/1.1 upgrades.
+        ALPNProtocols: ["h2", "http/1.1"],
+      })
     : undefined;
   const wss = server
     ? new WebSocketServer({ server })
@@ -167,7 +172,7 @@ async function startEchoWebSocketServer(options: { tls?: boolean } = {}): Promis
 }
 
 async function echoThroughTrustedChildProcess(options: {
-  proxyUrl: string;
+  proxyUrl?: string;
   targetCaFile: string;
   targetUrl: string;
 }): Promise<{ ok: true; echoed: string }> {
@@ -182,6 +187,7 @@ async function echoThroughTrustedChildProcess(options: {
     const { WebSocket } = requireFromSocketMode("undici/index.js");
     const dispatchers = resolveSlackMonitorDispatchers("socket");
     const dispatcher = dispatchers.socketMode;
+    if (!dispatcher) throw new Error("Socket Mode would use its default connector");
     const result = await new Promise((resolve, reject) => {
       const ws = new WebSocket(process.env.TEST_WEBSOCKET_URL, { dispatcher });
       const timer = setTimeout(() => reject(new Error("WebSocket echo timed out")), 5_000);
@@ -249,17 +255,22 @@ describe("slack socket mode dispatcher", () => {
     restoreProxyEnv();
   });
 
-  it.each([undefined, "://invalid-proxy"])(
-    "preserves direct connections for proxy %s",
-    async (proxy) => {
-      if (proxy !== undefined) {
-        process.env.HTTPS_PROXY = proxy;
-      }
-      const dispatchers = resolveSlackMonitorDispatchers("socket");
-      expect(dispatchers.socketMode).toBeUndefined();
-      await dispatchers.close();
-    },
-  );
+  it("keeps the SDK fallback for a malformed proxy", async () => {
+    process.env.HTTPS_PROXY = "://invalid-proxy";
+    const dispatchers = resolveSlackMonitorDispatchers("socket");
+    expect(dispatchers.socketMode).toBeUndefined();
+    await dispatchers.close();
+  });
+
+  it("opens a direct WebSocket when the edge offers h2 without extended CONNECT", async () => {
+    const target = await startEchoWebSocketServer({ tls: true });
+    const dir = tempDirs.make("openclaw-slack-direct-ca-");
+    const targetCaFile = path.join(dir, "ca.pem");
+    writeFileSync(targetCaFile, PROXY_FIXTURE_CERTIFICATE);
+    await expect(
+      echoThroughTrustedChildProcess({ targetCaFile, targetUrl: target }),
+    ).resolves.toEqual({ ok: true, echoed: "hello" });
+  });
 
   it("opens a trusted wss target through HTTPS_PROXY", async () => {
     const proxy = await startConnectProxy();
