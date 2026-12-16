@@ -35,6 +35,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.runSlotWaitReceiptId;
   delete state.runSlotWaitProvider;
   delete state.extraRunSlotReceiptId;
+  delete state.proactiveOptInApplied;
   delete state.startupCatchupAtMs;
   delete state.restartRetryConsumed;
   clearNoticeRefusal(state);

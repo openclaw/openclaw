@@ -240,6 +240,7 @@ export function createJob(
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
+  delete initialState.proactiveOptInApplied;
   delete initialState.proactiveOptInPending;
   delete initialState.scriptOffer;
   delete initialState.sourceIdentity;
@@ -493,6 +494,7 @@ export function applyJobPatch(
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
+    delete statePatch.proactiveOptInApplied;
     delete statePatch.proactiveOptInPending;
     delete statePatch.scriptOffer;
     delete statePatch.sourceIdentity;

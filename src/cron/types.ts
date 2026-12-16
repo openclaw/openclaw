@@ -295,6 +295,7 @@ export type CronJobState = Omit<
   admissionDeferred?: NonNullable<CronJobWire["state"]["admissionDeferred"]> & {
     activeHoursEligibleAtMs?: number;
   };
+  proactiveOptInApplied?: true;
   startupCatchupAtMs?: number;
   restartRetryConsumed?: true;
   pacedNextRunAtMs?: number;
@@ -420,6 +421,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
+    | "proactiveOptInApplied"
     | "proactiveOptInPending"
     | "scriptOffer"
     | "autoDisabled"

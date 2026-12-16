@@ -1,12 +1,10 @@
 import { getSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { assertAgentDeletionRecoveryHoldPredicate } from "../state/agent-deletion-journal-recovery.kernel.js";
-import { writeConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import {
-  proactiveOptInKey,
   readDefaultProactiveJobReceiptInDatabase,
   recordDefaultProactiveJobInDatabase,
 } from "./proactive-job-receipt.kernel.js";
@@ -49,9 +47,13 @@ export function provisionDefaultProactiveJobInWorker(
           );
         }
         const nextOrder = rows.reduce((maximum, row) => Math.max(maximum, row.sort_order), -1) + 1;
-        const job = upsertCronJobRow(db, storeKey, input.planned, nextOrder);
+        const job = upsertCronJobRow(
+          db,
+          storeKey,
+          { ...input.planned, state: { ...input.planned.state, proactiveOptInApplied: true } },
+          nextOrder,
+        );
         recordDefaultProactiveJobInDatabase(db, storeKey, input.agentId, job.id, job.createdAtMs);
-        writeConfigMachineStateInDatabase(db, proactiveOptInKey(storeKey, job.id), "complete");
         outcome = { storeKey, created: true, job };
       }
       return { outcome };
