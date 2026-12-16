@@ -177,9 +177,12 @@ describe("retained browser observation sources", () => {
     frame("page", "second", `${allowed}/next`);
     context(7, "page", allowed);
     expect(event("Runtime.consoleAPICalled", { executionContextId: 7 })?.source).toEqual(chain);
-    expect(
-      event("Page.javascriptDialogOpening", { frameId: "page", url: `${allowed}/next` })?.source,
-    ).toEqual(chain);
+    const pageDialog = event("Page.javascriptDialogOpening", {
+      frameId: "page",
+      url: `${allowed}/next`,
+    });
+    expect(pageDialog?.source).toEqual(chain);
+    expect(pageDialog?.frameOrigins).toEqual([allowed]);
     expect(request("subresource", "second")?.source).toEqual(chain);
     expect(
       event("Page.javascriptDialogOpening", { url: `${allowed}/next` })?.source,
@@ -194,6 +197,19 @@ describe("retained browser observation sources", () => {
     frame("page", "fresh", `${allowed}/fresh`);
     context(8, "page", allowed);
     expect(event("Runtime.consoleAPICalled", { executionContextId: 8 })?.source).toEqual([allowed]);
+  });
+
+  it("names the emitting frame and its ancestors on dialogs", () => {
+    const { event, frame } = fixture();
+    frame("page", "top", `${allowed}/page`);
+    frame("child", "child-doc", `${denied}/ad`, "page");
+    frame("blank", "blank-doc", "about:blank", "page");
+    const dialog = (frameId: string) =>
+      event("Page.javascriptDialogOpening", { frameId, url: "about:blank" })?.frameOrigins;
+    expect(dialog("page")).toEqual([allowed]);
+    expect(dialog("child")).toEqual([denied, allowed]);
+    expect(dialog("blank")).toBeUndefined();
+    expect(dialog("unknown")).toBeUndefined();
   });
 
   it("inherits an opaque popup from its actual opener frame", () => {

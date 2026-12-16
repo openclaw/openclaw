@@ -4,7 +4,10 @@ import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ConsoleMessage, Dialog, Frame, Page } from "playwright-core";
-import { currentBrowserObservationSource } from "./cdp-observation-source.js";
+import {
+  currentBrowserDialogFrameOrigins,
+  currentBrowserObservationSource,
+} from "./cdp-observation-source.js";
 import { saveBrowserDownload } from "./pw-download-capture.js";
 import {
   MAX_CONSOLE_MESSAGES,
@@ -37,11 +40,18 @@ function webOrigin(url: string): string | undefined {
   return parsed?.protocol === "http:" || parsed?.protocol === "https:" ? parsed.origin : undefined;
 }
 
-function armedResponseCoversSource(
+function armedResponseCoversDialog(
   armed: ArmedDialogResponse,
   source: PendingObservedDialog["observationSource"],
+  frameOrigins: readonly string[] | undefined,
 ): boolean {
-  return !armed.origin || !source || source.every((origin) => origin === armed.origin);
+  if (!armed.origin) {
+    return true;
+  }
+  // Prefer the opening frame and its ancestors: redirect provenance in `source` may name
+  // sites the page passed through, which says nothing about who opened the dialog.
+  const origins = frameOrigins ?? source;
+  return !origins || origins.every((origin) => origin === armed.origin);
 }
 
 export function normalizeCdpUrl(raw: string) {
@@ -204,7 +214,13 @@ export function ensurePageState(page: Page): PageState {
 
     const armed = state.armedDialogResponse;
     if (armed && performance.now() < armed.expiresAtMonotonicMs) {
-      if (armedResponseCoversSource(armed, pending.observationSource)) {
+      if (
+        armedResponseCoversDialog(
+          armed,
+          pending.observationSource,
+          currentBrowserDialogFrameOrigins(),
+        )
+      ) {
         clearArmedDialogResponse(state);
         void settleObservedDialog({
           state,

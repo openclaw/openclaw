@@ -590,8 +590,14 @@ describe("observed browser dialogs", () => {
   it("answers an armed dialog only from the site that was open when it was armed", async () => {
     const { arm, observe, emitAll: emit, dialogs } = observedPage();
     const observed = observe();
-    const fromDialog = (source: string[], dialog: ReturnType<typeof createDialog>) =>
-      runWithBrowserObservationSource({ kind: "dialog", source }, () => emit("dialog", dialog));
+    const fromDialog = (
+      source: string[],
+      dialog: ReturnType<typeof createDialog>,
+      frameOrigins?: string[],
+    ) =>
+      runWithBrowserObservationSource({ kind: "dialog", source, frameOrigins }, () =>
+        emit("dialog", dialog),
+      );
     arm({ accept: true, promptText: "s3cret", timeoutMs: 1000 });
 
     const framed = createDialog({ type: "prompt", message: "Framed" });
@@ -604,6 +610,40 @@ describe("observed browser dialogs", () => {
     fromDialog(["https://test.example.com"], own);
     await Promise.resolve();
     expect(own.accept).toHaveBeenCalledWith("s3cret");
+    expect(dialogs().recent).toMatchObject([{ id: "d2", closedBy: "armed" }]);
+    observed.cleanup();
+  });
+
+  it("judges an armed dialog by the frame that opened it, not by redirects it took", async () => {
+    const { arm, observe, emitAll: emit, dialogs } = observedPage();
+    const observed = observe();
+    const fromDialog = (
+      source: string[],
+      frameOrigins: string[],
+      dialog: ReturnType<typeof createDialog>,
+    ) =>
+      runWithBrowserObservationSource({ kind: "dialog", source, frameOrigins }, () =>
+        emit("dialog", dialog),
+      );
+    arm({ accept: true, promptText: "s3cret", timeoutMs: 1000 });
+
+    const framed = createDialog({ type: "prompt", message: "Framed" });
+    fromDialog(
+      ["https://test.example.com"],
+      ["https://ads.example.net", "https://test.example.com"],
+      framed,
+    );
+    expect(framed.accept).not.toHaveBeenCalled();
+    expect(dialogs().pending).toMatchObject([{ id: "d1", message: "Framed" }]);
+
+    const redirected = createDialog({ type: "prompt", message: "After redirect" });
+    fromDialog(
+      ["http://test.example.com", "https://test.example.com"],
+      ["https://test.example.com"],
+      redirected,
+    );
+    await Promise.resolve();
+    expect(redirected.accept).toHaveBeenCalledWith("s3cret");
     expect(dialogs().recent).toMatchObject([{ id: "d2", closedBy: "armed" }]);
     observed.cleanup();
   });
