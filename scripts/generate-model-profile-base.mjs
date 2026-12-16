@@ -8,6 +8,10 @@ import {
 } from "agentprofiles";
 import JSON5 from "json5";
 import { format } from "oxfmt";
+import {
+  resolvePluginRuntimeFormat,
+  toPackageRuntimeEntry,
+} from "./lib/bundled-plugin-build-entries.mjs";
 
 const root = new URL("../", import.meta.url);
 const profileDir = "src/agents/model-profiles";
@@ -67,6 +71,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "GOOGLE_REALTIME_CONVERSATION",
+    "extensions/google/model-profiles/realtime-conversation.yml",
+    {
+      provider: "google",
+      task: "realtime",
+      classId: "openclaw:google-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
@@ -78,6 +92,26 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_GPT_LIVE_API",
+    "extensions/openai/model-profiles/gpt-live-api.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-api",
+      mode: "delegation",
+    },
+  ],
+  [
+    "OPENAI_GPT_LIVE_SUBSCRIPTION",
+    "extensions/openai/model-profiles/gpt-live-subscription.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-subscription",
+      mode: "delegation",
+    },
+  ],
+  [
     "OPENAI_REALTIME_CONVERSATION",
     "extensions/openai/model-profiles/realtime-conversation.yml",
     {
@@ -86,6 +120,7 @@ const profileSources = /** @type {const} */ ([
       classId: "openclaw:openai-realtime-conversation",
       mode: "conversation",
       inputTranscriptionModel: true,
+      createResponse: true,
       interruptResponse: true,
     },
   ],
@@ -112,7 +147,7 @@ const profileSources = /** @type {const} */ ([
   [
     "OPENAI_SPEECH",
     "extensions/openai/model-profiles/speech.yml",
-    { provider: "openai", task: "speech-synthesis" },
+    { provider: "openai", task: "speech-synthesis", outputFormats: ["mp3", "opus", "wav"] },
   ],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   [
@@ -134,7 +169,12 @@ const profileSources = /** @type {const} */ ([
   [
     "XAI_SPEECH",
     "extensions/xai/model-profiles/speech.yml",
-    { provider: "xai", task: "speech-synthesis" },
+    {
+      provider: "xai",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav", "pcm", "mulaw", "alaw"],
+    },
   ],
   [
     "XAI_REALTIME_TRANSCRIPTION",
@@ -144,6 +184,7 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:xai-realtime-transcription",
       segmentation: "endpointing",
+      inputAudio: true,
     },
   ],
   [
@@ -201,6 +242,15 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
+    "BASETEN_DEEPSEEK_V41_FLASH",
+    "extensions/baseten/model-profiles/deepseek-v4-1-flash.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-deepseek-v4-1-flash",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
@@ -214,6 +264,16 @@ const profileSources = /** @type {const} */ ([
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
+  ],
+  [
+    "DEEPGRAM_REALTIME_TRANSCRIPTION",
+    "extensions/deepgram/model-profiles/realtime-transcription.yml",
+    {
+      provider: "deepgram",
+      task: "transcription",
+      classId: "openclaw:deepgram-realtime-transcription",
+      segmentation: "endpointing",
+    },
   ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
@@ -251,6 +311,11 @@ const profileSources = /** @type {const} */ ([
     "DEEPSEEK_FLASH",
     "extensions/deepseek/model-profiles/flash.yml",
     { provider: "deepseek", model: "deepseek-flash", scope: "catalog" },
+  ],
+  [
+    "PARTICLE_1",
+    "extensions/particle/model-profiles/particle-1.yml",
+    { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
@@ -327,6 +392,24 @@ const profileSources = /** @type {const} */ ([
   ],
   ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
   [
+    "OPENROUTER_DEEPSEEK_V4",
+    "extensions/openrouter/model-profiles/deepseek-v4.yml",
+    {
+      provider: "openrouter",
+      classId: "openclaw:openrouter-deepseek-v4",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "CLAWROUTER_OPENAI_SPEECH",
+    "extensions/clawrouter/model-profiles/openai-speech.yml",
+    {
+      provider: "clawrouter",
+      task: "speech-synthesis",
+      classId: "openclaw:clawrouter-openai-speech",
+    },
+  ],
+  [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
     { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
@@ -355,13 +438,14 @@ function audioContract(association) {
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
-function serverVadDefaults(vad, includeInterruptResponse = false) {
+function serverVadDefaults(vad, { createResponse = false, interruptResponse = false } = {}) {
   return {
     mode: "server-vad",
     threshold: vad?.threshold,
     prefixPaddingMs: vad?.prefixPaddingMs,
     silenceDurationMs: vad?.silenceDurationMs,
-    ...(includeInterruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
+    ...(createResponse ? { createResponse: vad?.createResponse } : {}),
+    ...(interruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
   };
 }
 
@@ -370,6 +454,16 @@ function serverVadDefaults(vad, includeInterruptResponse = false) {
  * @param {import("agentprofiles").ResolvedAgentProfileV2Common["behavior"]} behavior
  */
 function projectAudioDefaults(association, behavior) {
+  if (
+    "inputAudio" in association &&
+    (association.inputAudio !== true ||
+      association.task !== "transcription" ||
+      association.mode !== undefined ||
+      (association.segmentation !== "endpointing" &&
+        association.segmentation !== "commit-strategy"))
+  ) {
+    throw new Error(`Unsupported streaming audio association for ${association.provider}`);
+  }
   if (association.task === "speech-synthesis") {
     const { voice, speed, language, outputFormat } = behavior?.synthesis ?? {};
     if (association.language && (!language || language.trim() !== language)) {
@@ -407,11 +501,19 @@ function projectAudioDefaults(association, behavior) {
     }
     return { section: "synthesis", defaults: { ...defaults, speed } };
   }
+  if (association.task === "realtime" && association.mode === "delegation") {
+    const voice = behavior?.realtime?.voice;
+    if (!voice || voice.trim() !== voice) {
+      throw new Error(`Missing or invalid delegation voice for ${association.provider}`);
+    }
+    return { section: "realtime", mode: association.mode, defaults: { voice } };
+  }
   if (association.task === "realtime" && association.mode === "conversation") {
     if (association.audio !== undefined) {
       if (
         association.audio !== "pcm16-mono" ||
         association.inputTranscriptionModel !== undefined ||
+        association.createResponse !== undefined ||
         association.interruptResponse !== undefined
       ) {
         throw new Error(`Unsupported realtime audio association for ${association.provider}`);
@@ -438,6 +540,9 @@ function projectAudioDefaults(association, behavior) {
     ) {
       throw new Error(`Missing or invalid input transcription model for ${association.provider}`);
     }
+    if (association.createResponse && turnDetection?.createResponse === undefined) {
+      throw new Error(`Missing realtime response creation policy for ${association.provider}`);
+    }
     if (association.interruptResponse && turnDetection?.interruptResponse === undefined) {
       throw new Error(`Missing realtime interruption policy for ${association.provider}`);
     }
@@ -447,9 +552,7 @@ function projectAudioDefaults(association, behavior) {
       defaults: {
         ...(voice === undefined ? {} : { voice }),
         ...(association.inputTranscriptionModel ? { inputTranscriptionModel } : {}),
-        ...(turnDetection
-          ? { turnDetection: serverVadDefaults(turnDetection, association.interruptResponse) }
-          : {}),
+        ...(turnDetection ? { turnDetection: serverVadDefaults(turnDetection, association) } : {}),
       },
     };
   }
@@ -463,7 +566,18 @@ function projectAudioDefaults(association, behavior) {
     return { section: "transcription", mode: association.mode, defaults: { prompt: { text } } };
   }
   if (association.task === "transcription" && association.mode === undefined) {
-    const segmentation = behavior?.transcription?.segmentation;
+    const { inputAudio, segmentation } = behavior?.transcription ?? {};
+    // The relay forwards the mono telephony frames unchanged. A different profile
+    // format would label the same bytes as a different stream.
+    if (
+      (association.inputAudio ||
+        association.segmentation === "provider" ||
+        association.segmentation === undefined) &&
+      !isDeepStrictEqual(inputAudio, { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 })
+    ) {
+      throw new Error(`Unsupported audio defaults for ${association.provider}`);
+    }
+    const audio = association.inputAudio ? { inputAudio } : {};
     if (association.segmentation === "commit-strategy") {
       const mode =
         segmentation?.mode === "server-vad" || segmentation?.mode === "manual"
@@ -472,7 +586,7 @@ function projectAudioDefaults(association, behavior) {
       return {
         section: "transcription",
         mode: "streaming",
-        defaults: { segmentation: { mode } },
+        defaults: { ...audio, segmentation: { mode } },
       };
     }
     if (association.segmentation === "endpointing") {
@@ -481,10 +595,9 @@ function projectAudioDefaults(association, behavior) {
       return {
         section: "transcription",
         mode: "streaming",
-        defaults: { segmentation: { mode: "endpointing", endpointingMs } },
+        defaults: { ...audio, segmentation: { mode: "endpointing", endpointingMs } },
       };
     }
-    const inputAudio = { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 };
     if (association.segmentation === "provider") {
       return { section: "transcription", mode: "streaming", defaults: { inputAudio } };
     }
@@ -823,7 +936,8 @@ export async function generateModelProfileModules(sources = profileSources) {
     const models =
       typeof manifestDefault.model === "string" ? [manifestDefault.model] : manifestDefault.model;
     const manifestPath = posix.join(posix.dirname(source), "../openclaw.plugin.json");
-    const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
+    const manifestUrl = new URL(manifestPath, root);
+    const original = outputs.get(manifestPath) ?? readFileSync(manifestUrl, "utf8");
     const manifest = JSON.parse(original);
     const { providerCatalogEntry } = manifest;
     const keys = [manifest.id, provider, ...models];
@@ -847,6 +961,14 @@ export async function generateModelProfileModules(sources = profileSources) {
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
+    let packagedProviderCatalogEntry;
+    if (providerCatalogEntry !== undefined) {
+      const pkg = JSON.parse(readFileSync(new URL("package.json", manifestUrl), "utf8"));
+      packagedProviderCatalogEntry = toPackageRuntimeEntry(
+        providerCatalogEntry,
+        resolvePluginRuntimeFormat(pkg),
+      );
+    }
     let changed = false;
     for (const model of models) {
       const rows = catalogs[provider].models.filter(
@@ -869,6 +991,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         profileId: `${namespace}/${name}`,
         pluginId: manifest.id,
         providerCatalogEntry,
+        packagedProviderCatalogEntry,
         provider,
         model,
         scope: manifestDefault.scope,
