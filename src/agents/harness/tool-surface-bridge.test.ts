@@ -330,8 +330,8 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     },
   );
 
-  it("uses a selected profile's mode and search limits in local and placed Tool Search controls", async () => {
-    const resolveFixture = prepareOpenClawModelProfiles(
+  function directoryProfileFixture() {
+    return prepareOpenClawModelProfiles(
       {
         schemaVersion: 2,
         profiles: [
@@ -361,6 +361,75 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       },
       { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
     );
+  }
+
+  it.each([
+    {
+      explicit: false,
+      mode: "tools",
+      guidance: "Call dispatch_action",
+      defaultCount: 5,
+      maxCount: 10,
+    },
+    {
+      explicit: true,
+      mode: "directory",
+      guidance: "Call a unique name directly",
+      defaultCount: 1,
+      maxCount: 2,
+    },
+  ])(
+    "runs $mode Tool Search locally and after placement on a compact model",
+    async ({ explicit, mode, guidance, defaultCount, maxCount }) => {
+      const modelProfile = directoryProfileFixture()({
+        providerId: "test",
+        canonicalModelId: "fixture",
+        runtime: "embedded",
+        task: "chat",
+      });
+      const params: Omit<RuntimeOptions, "modelToolsEnabled"> = {
+        runtimePlan: { modelProfile },
+        model: { toolSearchMode: "tools", compat: { codeMode: "preferred" } },
+        config: { tools: { codeMode: false, ...(explicit ? { toolSearch: true } : {}) } },
+      };
+      const presentation = preparePresentation(params);
+      expect(presentation.codeMode.enabled).toBe(false);
+      expect(presentation.toolSearch).toMatchObject({
+        enabled: true,
+        mode,
+        searchDefaultLimit: defaultCount,
+        maxSearchLimit: maxCount,
+      });
+      const names = Array.from({ length: 12 }, (_, i) => `fixture_${i}`);
+      const local = rawRuntime(params);
+      const worker = createPreparedAgentHarnessToolSurfaceRuntime({
+        presentation: structuredClone(presentation),
+        modelToolsEnabled: true,
+      });
+      runtimes.push(worker);
+      const searches = [local, worker].map((runtime) => {
+        const surface = runtime.compactTools(tools(names));
+        expect(toolNames(surface.tools)).toEqual(searchControlNames);
+        expect(surface.catalog.catalogToolCount).toBe(names.length);
+        const policy = surface.promptToolPolicy.apply();
+        expect(policy.callableToolNames).toEqual(expect.arrayContaining(names));
+        expect(policy.toolSchemaDirectoryPrompt).toContain(guidance);
+        return getTool(surface.tools, "tool_search");
+      });
+      expect(expectDefined(searches[0], "local search").parameters).toEqual(
+        expectDefined(searches[1], "placed search").parameters,
+      );
+      for (const search of searches) {
+        const omitted = await search.execute("fixture-default", { query: "fixture" });
+        const capped = await search.execute("fixture-maximum", { query: "fixture", limit: 20 });
+        expect(omitted.details).toHaveLength(defaultCount);
+        expect(capped.details).toHaveLength(maxCount);
+      }
+    },
+  );
+
+  it("uses a selected profile's mode and search limits in local and placed Tool Search controls", async () => {
+    const resolveFixture = directoryProfileFixture();
     vi.spyOn(builtInModelProfiles, "resolveBuiltInModelProfile").mockImplementation(resolveFixture);
     const params: Omit<RuntimeOptions, "modelToolsEnabled"> = {
       config: { tools: { codeMode: false } },
