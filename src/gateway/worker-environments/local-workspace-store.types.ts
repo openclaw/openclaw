@@ -51,7 +51,10 @@ export type LocalWorkspaceManifestAction =
 export type LocalWorkspaceManifestCheckpoint = Omit<
   LocalWorkspaceManifestScan,
   "observation" | "preparations" | "preparedEntries" | "existingObjects" | "oversizedFiles"
->;
+> & {
+  /** Only the local guest-to-canonical checkpoint can own a Files resolution. */
+  fileResolutions?: { path: string; sha256: string; mode: number }[];
+};
 
 export type LocalWorkspaceManifestInput = {
   id: string;

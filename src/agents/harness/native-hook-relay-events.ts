@@ -8,6 +8,7 @@ import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { getToolHookMatcherScope } from "../../plugins/hooks.js";
 import { mergePluginToolMatcherScopes } from "../../plugins/tool-hook-matcher.js";
 import { getTrustedToolPolicyMatcherScope } from "../../plugins/trusted-tool-policy.js";
+import { nativeApprovalPreflight } from "../agent-tools.before-tool-call.approval.js";
 import {
   cancelDeferredPluginToolApproval,
   hasBeforeToolCallPolicy,
@@ -122,6 +123,9 @@ export async function processNativeHookRelayInvocation(params: {
   return nativeHookRelayHandlers[params.invocation.event](params);
 }
 
+const UNSUPPORTED_CODEX_REWRITE =
+  "OpenClaw tool policy rewrote Codex native tool input that Codex cannot apply; refusing original request. Only `command` can change for Bash and apply_patch. MCP arguments must be a JSON object within plugin hook limits, and the rewrite must not contain a number that JavaScript parsing altered.";
+
 async function runNativeHookRelayPreToolUse(
   params: Parameters<typeof processNativeHookRelayInvocation>[0],
 ): Promise<NativeHookRelayProcessResponse> {
@@ -130,6 +134,21 @@ async function runNativeHookRelayPreToolUse(
   const originalToolInputFingerprint = stableStringify(toolInput);
   const approvalMode = readNativeHookRelayApprovalMode(params.invocation.rawPayload);
   const policyRequest = {
+    ...(approvalMode === "report"
+      ? {}
+      : {
+          [nativeApprovalPreflight]: (candidate: unknown) =>
+            !nativeHookRelayParamsWereRewritten(originalToolInputFingerprint, candidate) ||
+            Boolean(
+              resolveCodexUpdatedToolInput({
+                rawPayload: params.invocation.rawPayload,
+                originalToolInputFingerprint,
+                candidate,
+              }),
+            )
+              ? undefined
+              : UNSUPPORTED_CODEX_REWRITE,
+        }),
     toolName,
     params: toolInput,
     ...(params.invocation.toolUseId ? { toolCallId: params.invocation.toolUseId } : {}),
@@ -192,7 +211,7 @@ async function runNativeHookRelayPreToolUse(
     });
     if (!updatedInput) {
       return codexNativeHookRelayResponseCodec.renderPreToolUseBlockResponse(
-        "OpenClaw tool policy rewrote Codex native tool input that Codex cannot apply; refusing original request. Only `command` can change for Bash and apply_patch. MCP arguments must be a JSON object within plugin hook limits, and the rewrite must not contain a number that JavaScript parsing altered.",
+        UNSUPPORTED_CODEX_REWRITE,
       );
     }
   }

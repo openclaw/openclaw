@@ -5,6 +5,7 @@ import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
+import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
@@ -235,6 +236,7 @@ export function createJob(
   delete initialState.unreadNoticeThroughMs;
   delete initialState.exposedNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
+  clearNoticeRefusal(initialState);
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
@@ -485,6 +487,7 @@ export function applyJobPatch(
     delete statePatch.unreadNoticeThroughMs;
     delete statePatch.exposedNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
+    clearNoticeRefusal(statePatch);
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
@@ -492,6 +495,9 @@ export function applyJobPatch(
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
+    if (Object.hasOwn(statePatch, "nextRunAtMs")) {
+      statePatch.forcePreservedNextRunAtMs = statePatch.nextRunAtMs;
+    }
     job.state = { ...job.state, ...statePatch };
   }
   if (patch.enabled === true) {

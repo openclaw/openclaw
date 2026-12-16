@@ -4,9 +4,9 @@ import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -221,17 +221,10 @@ assert(
   "Baseline owner was not loaded",
 );
 
-async function collect() {
-  for (let pass = 0; pass < 3; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
-
 for (let index = 0; index < 20; index++) {
   await retain(createFixture());
 }
-await collect();
+await collectGarbage(3);
 const hostLoadBefore = loadavg();
 if (values.mode === "heap") {
   const memoryBefore = process.memoryUsage();
@@ -240,7 +233,7 @@ if (values.mode === "heap") {
   for (let index = 0; index < records; index++) {
     held.push(await retain(createFixture()));
   }
-  await collect();
+  await collectGarbage(3);
   const memoryAfter = process.memoryUsage();
   const heapAfter = memoryAfter.heapUsed;
   const retainedFixtures = held.filter((record) => record.fixture.deref() !== undefined).length;

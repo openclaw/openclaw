@@ -38,6 +38,8 @@ import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harn
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
+import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
+import { requestParticipationToolAccess } from "../src/agents/participation-access-request.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
 import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
@@ -72,6 +74,15 @@ import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
+
+vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/agents/participation-access-request.js")>();
+  return {
+    ...actual,
+    requestParticipationToolAccess: vi.fn(actual.requestParticipationToolAccess),
+  };
+});
 
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
@@ -250,6 +261,173 @@ it("resumes a partial transfer without duplicating rows or touching workspace pr
   });
   expect(await checkpoints.lookup(key)).toBeUndefined();
   expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
+});
+
+async function openDailyImport(excerpt: string) {
+  const { f, workspace } = await openImport("");
+  const sources = ["daily-notes"] as const;
+  const note = "memory/2026-11-09-handover.md";
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  await writeFile(path.join(workspace, note), excerpt);
+  const check = { operation: "check", files: [{ path: note }] };
+  const start = () => {
+    const work = new MemoryScribeWork(sources);
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources },
+      knowledge_memory_import_progress: work.observe,
+    });
+    return wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
+      work.observe({ completed: [], readPage: page }),
+    );
+  };
+  const submit = async (
+    batch: { kind: string; text: string; occurred_at: string; subject?: string }[],
+    passage = excerpt,
+  ) => {
+    const read = start();
+    const inventory = await f.tool(progress, check);
+    expect(inventory.completed).toEqual([]);
+    const page = await read.execute("read-note", { path: note });
+    const readReceipt = expectDefined(
+      page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
+      "daily note receipt",
+    );
+    return f.tool(progress, {
+      operation: "complete",
+      file: inventory.files[0],
+      readReceipt,
+      result: { excerpt: passage, items: batch },
+    });
+  };
+  return { f, start, check, submit, note };
+}
+
+const datedDelivery = "The courier arrived on 2026-11-08.";
+const statedVisit = "On 2026-11-09, the courier arrived.";
+const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";
+
+it.each([
+  [`2026-11-09: ${datedDelivery}`, datedDelivery, datedDelivery, "2026-11-08"],
+  [labelledVisit, labelledVisit, labelledVisit, "2026-11-08"],
+  [statedVisit, "The courier arrived.", statedVisit, "2026-11-09"],
+  [`${statedVisit} Other notes.`, "The courier arrived.", statedVisit, "2026-11-09"],
+])("uses the event date after rereading %s", async (excerpt, text, correction, date) => {
+  const { f, submit, note } = await openDailyImport(excerpt);
+  const event = { kind: "event", text, occurred_at: "2026-11-09" };
+  expect(await submit([event])).toMatchObject({ completed: [], unresolvedDate: true });
+  const corrected = { ...event, text: correction, occurred_at: date };
+  expect(await submit([corrected])).toMatchObject({ completed: [note], saved: 1 });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(1);
+  expect((await f.detail(records[0].id)).occurredAt).toBe(date);
+});
+
+it("requires each signer's correction before completing the same passage", async () => {
+  const { f, submit, note } = await openDailyImport(
+    "Alice signed the contract on 2026-11-08. Bob signed the contract on 2026-11-07.",
+  );
+  const person = (title: string) =>
+    f.write("knowledge_save_page", { title, type: "person", body: title });
+  const alice = await person("Alice");
+  const bob = await person("Bob");
+  const signed = (subject: string, day: string) => ({
+    kind: "event",
+    subject,
+    text: "Signed the contract.",
+    occurred_at: "2026-11-" + day,
+  });
+  expect(await submit([signed("Alice", "09"), signed("Bob", "09")])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([signed(alice.id, "08")])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 1,
+  });
+  expect(await submit([signed("Bob", "07")])).toMatchObject({ completed: [note], saved: 1 });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  const claims = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
+  expect(claims).toHaveLength(2);
+  expect(claims).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        occurredAt: "2026-11-08",
+        metadata: expect.objectContaining({ entities: [alice.id] }),
+      }),
+      expect.objectContaining({
+        occurredAt: "2026-11-07",
+        metadata: expect.objectContaining({ entities: [bob.id] }),
+      }),
+    ]),
+  );
+});
+
+it("keeps submitted dates but leaves a filename-only date pending on re-import", async () => {
+  const items = [
+    { kind: "event", text: "The courier came on 27/04/2025.", occurred_at: "2025-04-27" },
+    { kind: "event", text: "The studio opened in Sept 2025.", occurred_at: "2025-09" },
+    { kind: "event", text: "The handover took place.", occurred_at: "2026-11-09" },
+    { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-09" },
+  ];
+  const excerpt =
+    items
+      .map((item, i) =>
+        i === 2
+          ? "2026-11-09: " + item.text
+          : i === 3
+            ? "The courier arrived on 2026-11-08."
+            : item.text,
+      )
+      .join("\n") + "\nThe courier arrived on 2026-11-07.\nThe courier arrived on 2026-11-06.";
+  const { f, start, check, submit, note } = await openDailyImport(excerpt);
+  const other = { ...items[3]!, occurred_at: "2026-11-07" };
+  start();
+  const earlier = {
+    operation: "save",
+    file: (await f.tool(progress, check)).files[0],
+    result: {
+      excerpt: "The courier arrived on 2026-11-06.",
+      items: [{ ...other, occurred_at: "2026-11-06" }],
+    },
+  };
+  expect(await f.tool(progress, earlier)).toMatchObject({ saved: 1 });
+  expect(await submit([...items, other])).toMatchObject({
+    saved: 4,
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([other])).toMatchObject({ completed: [], unresolvedDate: true });
+  expect(await submit([other], "The courier arrived on 2026-11-07.")).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await f.tool(progress, earlier)).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  const correction = { ...other, occurred_at: "2026-11-08" };
+  expect(await submit([correction], "The courier arrived on 2026-11-08.")).toMatchObject({
+    saved: 1,
+    completed: [note],
+  });
+  start();
+  expect((await f.tool(progress, check)).completed).toEqual([note]);
+  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(hits).toHaveLength(6);
+  const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
+  expect(details.map((detail) => detail.occurredAt)).toEqual(
+    expect.arrayContaining([
+      "2025-04-27",
+      "2025-09",
+      "2026-11-09",
+      "2026-11-08",
+      "2026-11-07",
+      "2026-11-06",
+    ]),
+  );
 });
 
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {
@@ -801,6 +979,50 @@ it("a later plugin grant cannot restore a denied snapshot through a direct pin o
   expect(
     applyEmbeddedAttemptToolsAllow(gated, [revision], { toolAliases: () => [revision] }),
   ).toEqual([]);
+});
+
+it("asks the session creator only for history operations the participant's sender policy admits", async () => {
+  const { tools, id, sequence } = await fixture();
+  const original = expectDefined(
+    tools.find((t) => t.name === history),
+    "history",
+  );
+  const [senderLimited] = applyToolPolicyPipeline({
+    tools: [original],
+    toolMeta: () => ({ pluginId: "knowledge" }),
+    warn: () => {},
+    steps: [{ label: "sender", policy: { allow: ["group:plugins"], deny: ["*_revision"] } }],
+  });
+  const ceiling = {
+    kind: "send" as const,
+    profileId: "participant",
+    sessionKey: "agent:main:held",
+    tools: ["read"],
+  };
+  const held = expectDefined(
+    resolveTurnToolSurface({
+      sessionTools: [original],
+      turnTools: [],
+      ownerOnlyDenied: new Set(),
+      outsideTurnReason: (name) => `${name} is outside the tools this run allows.`,
+      participation: {
+        toolsBeforeParticipation: [expectDefined(senderLimited, "sender-limited history")],
+        gate: (tool, admitted) => holdParticipationTool(tool, ceiling, admitted),
+      },
+    }).tools.find((tool) => tool.name === history),
+    "held history",
+  );
+  const request = vi.mocked(requestParticipationToolAccess);
+  request.mockResolvedValue({ status: "allowed", forSession: false });
+  onTestFinished(() => {
+    request.mockReset();
+  });
+  expect(JSON.stringify((await held.execute("snapshot", { sequence })).content)).toContain(
+    "No permitted knowledge_history operation accepts these fields",
+  );
+  expect(request).not.toHaveBeenCalled();
+  expect((await held.execute("list", { id })).details).toHaveProperty("entries");
+  expect(request.mock.calls.map(([call]) => call.args)).toEqual([{ id }]);
 });
 
 it("selects only granted operations, including the overlapping oldest-first since query", async () => {

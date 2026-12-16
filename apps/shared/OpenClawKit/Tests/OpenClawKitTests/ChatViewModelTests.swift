@@ -8231,10 +8231,14 @@ struct ChatViewModelTests {
         #expect(await transport.sentRunIds().isEmpty)
 
         vm.input = "Keep this draft"
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "# marker\n*item*", senderLabel: "Agent")
+        vm.replyTarget = excerpt
         #expect(vm.startNewChatDraft(agentID: "reviewer"))
         let submittedKey = vm.sessionKey
         await vm.bootstrapTask?.value
         #expect(vm.input == "Keep this draft")
+        #expect(vm.replyTarget == excerpt)
+        #expect(vm.savedReplyTargetsBySession[abandonedKey] == nil)
         #expect(submittedKey != abandonedKey)
         #expect(submittedKey.hasPrefix("agent:reviewer:ios-"))
         vm.selectModel("anthropic/draft-model")
@@ -8247,7 +8251,7 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "First message")?.value
         #expect(await transport.lastSentSessionKey() == submittedKey)
-        #expect(await transport.sentMessages() == ["First message"])
+        #expect(await transport.sentMessages() == ["> **Agent:**\n> \\# marker\n> \\*item\\*\n\nFirst message"])
         let patches = await transport.sessionSettingsPatches()
         #expect(patches.count == 1)
         #expect((patches.first?.model ?? nil) == "anthropic/draft-model")
