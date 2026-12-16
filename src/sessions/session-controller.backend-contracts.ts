@@ -202,6 +202,7 @@ export type ReplyToolAuthorityPreparation = {
 export type ReplyBackendMessageInjectionV2 = {
   readonly version: 2;
   readonly supportsDeferredContext?: true;
+  readonly queuedSteer?: "in-turn";
   isAvailable(): boolean;
   steerNow?: {
     read(queueIdentity: string, queuedFollowup?: boolean): ReplySteerNowState | undefined;

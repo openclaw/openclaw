@@ -253,8 +253,10 @@ function promoteQueuedSteer(
 
 export function captureInterruptibleSteerTarget(input: SessionControllerInput) {
   const active = input.mailbox.owner.active;
-  const control = active && getAttachedBackend(active)?.messageInjectionV2?.steerNow;
-  if (control?.read(input.instance.id, true)?.status !== "available") {
+  const injection = active && getAttachedBackend(active)?.messageInjectionV2;
+  const inTurn = input.custody.enqueued && injection?.queuedSteer === "in-turn";
+  const control = inTurn ? undefined : injection?.steerNow;
+  if (!inTurn && control?.read(input.instance.id, true)?.status !== "available") {
     return undefined;
   }
   const target = captureReplyMessageInjectionTarget(active);
@@ -306,6 +308,7 @@ export async function sendSessionControllerSteer(
     if (await attempt.acceptance) {
       admitted = true;
       if (
+        control &&
         active &&
         input.mailbox.owner.active === active &&
         getAttachedBackend(active)?.messageInjectionV2?.steerNow === control

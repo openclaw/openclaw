@@ -116,6 +116,7 @@ export const replyMessageInjectionTargetOwner = Symbol.for(
 );
 export type ReplyMessageInjectionTarget = {
   readonly [replyMessageInjectionTargetOwner]: ReplyMessageInjectionOwner;
+  readonly queuedSteer?: ReplyBackendMessageInjectionV2["queuedSteer"];
   readonly runId?: string;
   readonly sourceTurnId?: string;
 };
