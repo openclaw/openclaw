@@ -546,7 +546,11 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     const status = f.missing ? "MISSING" : f.truncated ? "TRUNCATED" : "OK";
     const raw = f.missing ? "0" : formatCharsAndTokens(f.rawChars);
     const injected = f.missing ? "0" : formatCharsAndTokens(f.injectedChars);
-    return `- ${label}: ${status} | raw ${raw} | injected ${injected}`;
+    const budget = f.profileBudget;
+    const profileLimit = budget
+      ? ` | profile limit ${formatInt(Math.min(budget.maxChars, budget.remainingChars))} chars`
+      : "";
+    return `- ${label}: ${status} | raw ${raw} | injected ${injected}${profileLimit}`;
   });
 
   const sandboxLine = `Sandbox: mode=${report.sandbox?.mode ?? "unknown"} sandboxed=${report.sandbox?.sandboxed ?? false}`;

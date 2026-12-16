@@ -19,7 +19,10 @@ import {
   resolveSessionAgentId,
 } from "./agent-scope.js";
 import type { BootstrapContextRunKind } from "./bootstrap-mode.js";
-import { buildBootstrapContextForFiles } from "./embedded-agent-helpers/bootstrap.js";
+import {
+  buildBootstrapContextForFiles,
+  type BootstrapProfileBudget,
+} from "./embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
 import type { AgentRunSessionTarget } from "./run-session-target.types.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
@@ -447,7 +450,7 @@ async function resolveBootstrapFiles(
 }
 
 export async function resolveBootstrapContextForRun(
-  params: BootstrapFileResolutionParams,
+  params: BootstrapFileResolutionParams & { profileBudget?: BootstrapProfileBudget },
 ): Promise<{
   bootstrapFiles: WorkspaceBootstrapFile[];
   contextFiles: EmbeddedContextFile[];

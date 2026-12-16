@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
+import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../../workspace-bootstrap-read.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
@@ -70,6 +71,47 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       isRawModelRun: options.isRawModelRun ?? false,
     });
   }
+
+  it("applies the selected profile to actual workspace files before sandbox remapping", async () => {
+    const text = "x".repeat(5_000);
+    const workspace = await makeWorkspace("profile-workspace", { "SOUL.md": text });
+    const render = async (parameterCount: number, selection?: string) => {
+      const { modelProfile } = prepareCandidateModelProfile({
+        provider: "fixture",
+        modelId: "unnamed",
+        runtime: "openclaw",
+        selectedModel: { parameterCount },
+        config: { agents: { defaults: { modelProfile: selection } } },
+      });
+      return await prepare(workspace, workspace, {
+        effectiveWorkspace: path.join(workspace, "sandbox"),
+        attempt: {
+          runtimePlan: { modelProfile } as NonNullable<EmbeddedRunAttemptParams["runtimePlan"]>,
+        },
+      });
+    };
+    const small = await render(596_049_920);
+    const soul = small.contextFiles.find(
+      (file) => file.path === path.join(workspace, "sandbox", "SOUL.md"),
+    );
+    expect(soul?.content).toContain("truncated");
+    expect(soul?.content.length).toBeLessThanOrEqual(2_000);
+    expect(small.bootstrapInjectionStats.find((file) => file.name === "SOUL.md")).toMatchObject({
+      rawChars: text.length,
+      injectedChars: soul?.content.length,
+      truncated: true,
+      profileBudget: { maxChars: 2_000 },
+    });
+    for (const result of [
+      await render(596_049_920, "openclaw/base"),
+      await render(20_000_000_001),
+    ]) {
+      expect(result.contextFiles).toContainEqual(
+        contextFile(path.join(workspace, "sandbox", "SOUL.md"), text),
+      );
+    }
+    expect(await fs.readFile(path.join(workspace, "SOUL.md"), "utf8")).toBe(text);
+  });
 
   it.each([
     ["always", false, true, "default", "full", "none", false, true],

@@ -10,7 +10,10 @@ import {
   isPrimaryBootstrapRun,
   resolveWorkspaceBootstrapRouting,
 } from "../../bootstrap-routing.js";
-import { buildBootstrapContextForFiles } from "../../embedded-agent-helpers/bootstrap.js";
+import {
+  buildBootstrapContextForFiles,
+  prepareBootstrapProfileBudget,
+} from "../../embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { admittedWorkspaceMemoryPath } from "../../project-memory-bootstrap.js";
 import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
@@ -27,7 +30,7 @@ import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.j
 
 export async function prepareEmbeddedAttemptBootstrap(params: {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
-    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
+    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime" | "runtimePlan">;
   setup: Pick<
     EmbeddedAttemptSetup,
     "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId"
@@ -119,10 +122,14 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     effectiveContextInjectionMode === "never" || isContinuationTurn;
   let hookAdjustedBootstrapFiles: WorkspaceBootstrapFile[] = [];
   let resolvedContextFiles: EmbeddedContextFile[] = [];
+  const profileBudget = prepareBootstrapProfileBudget(
+    attempt.runtimePlan?.modelProfile?.workspaceContext?.defaults,
+  );
   if (!shouldSkipBootstrapInjection) {
     hookAdjustedBootstrapFiles =
       preloadedBootstrapFiles ?? (await resolveWorkspaceBootstrapFiles());
     resolvedContextFiles = buildBootstrapContextForFiles(hookAdjustedBootstrapFiles, {
+      profileBudget,
       config: attempt.config,
       agentId: params.setup.sessionAgentId,
       warn: bootstrapWarn,
@@ -142,6 +149,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   const bootstrapInjectionStats = buildBootstrapInjectionStats({
     bootstrapFiles: hookAdjustedBootstrapFiles,
     injectedFiles: injectedContextFiles,
+    profileBudget,
   });
   const contextFiles = remapInjectedContextFilesToWorkspace({
     files: injectedContextFiles,

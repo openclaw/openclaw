@@ -1,4 +1,3 @@
-import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -34,22 +33,30 @@ export type AgentToolSurfacePlanParams = {
 export function selectAgentToolSurfaceRuntimeConfig(
   params: AgentToolSurfacePlanParams,
   privateMessageOnly: boolean,
-) {
-  const runtimeConfig = selectLiveRuntimeConfig(params.config);
-  const selectedToolConfig: OpenClawConfig | undefined =
+  runtimeConfig: OpenClawConfig | undefined,
+  compactCatalog: boolean,
+): OpenClawConfig | undefined {
+  if (
     privateMessageOnly ||
     runtimeConfig?.tools?.toolSearch !== undefined ||
-    (params.model?.toolSearchMode !== "tools" &&
+    (!compactCatalog &&
+      params.model?.toolSearchMode !== "tools" &&
       !isLocalModelLeanEnabled({ ...params, config: runtimeConfig }))
-      ? runtimeConfig
-      : {
-          ...runtimeConfig,
-          tools: {
-            ...runtimeConfig?.tools,
-            toolSearch: { ...BASE_COMPACT_TOOL_SEARCH_DEFAULTS },
-          },
-        };
-  return { runtimeConfig, selectedToolConfig };
+  ) {
+    return runtimeConfig;
+  }
+  return {
+    ...runtimeConfig,
+    tools: {
+      ...runtimeConfig?.tools,
+      toolSearch: {
+        ...BASE_COMPACT_TOOL_SEARCH_DEFAULTS,
+        // Select every eligible tool for deferral. This travels with the worker presentation,
+        // skips optional direct schemas and never grants a tool filtered out by policy.
+        ...(compactCatalog ? { include: [{ name: "*" }] } : {}),
+      },
+    },
+  };
 }
 
 const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 13_000;
@@ -156,7 +163,11 @@ export function applyAgentToolSurfaceCatalog({
   const directToolNames = codeModeControlsEnabled
     ? ["message", "ask_user"]
     : ["message", "ask_user", "progress_card"];
-  if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
+  if (
+    !codeModeControlsEnabled &&
+    !toolSearchConfig.include &&
+    catalogParams.config?.tools?.toolSearch === undefined
+  ) {
     if (
       catalogParams.tools.some(
         (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),
