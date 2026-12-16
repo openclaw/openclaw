@@ -418,7 +418,11 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
       const stages: string[] = [];
       let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
       const prepare = (input: typeof attempt.input, provider: string, modelId: string) => {
-        const model = { ...input.model, provider, id: modelId };
+        const compat: ModelCompatConfig = {
+          thinkingLevels: ["low", "high"],
+          defaultThinkingLevel: provider === backup ? "low" : "high",
+        };
+        const model = { ...input.model, provider, id: modelId, reasoning: true, compat };
         const selected = prepareCandidateModelProfile({
           config,
           agentId: input.agentId,
@@ -526,6 +530,13 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
       });
       const peers = await peerStates(native.peerDirectory);
       expect(peers).toHaveLength(2);
+      expect(peers).toContainEqual(
+        expect.objectContaining({
+          argv: expect.arrayContaining(["--antigravity"]),
+          currentModelId: "selected",
+          effort: "high",
+        }),
+      );
       for (const peer of peers) {
         expect(peer.history).toHaveLength(1);
         expect(peer.history[0]?.split("<persona_latch>")).toHaveLength(2);
@@ -538,6 +549,11 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         first.assistantTexts.join(""),
       );
       expect(reply.sessionId).toEqual(expect.any(String));
+      expect(reply).toMatchObject({
+        argv: expect.arrayContaining(["--offer-compact"]),
+        currentModelId: "selected",
+        effort: "low",
+      });
       expect(reply.history).toHaveLength(1);
 
       // Restart only the fixture service so restored state must come from the same native session.
@@ -553,7 +569,9 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         expect(loaded).toMatchObject({
           sessionId: reply.sessionId,
           currentModelId: "selected",
-          controlsAfterLoad: expect.arrayContaining(["model:selected"]),
+          effort: "low",
+          controlsAfterLoad: expect.arrayContaining(["model:selected", "thinking_level:low"]),
+          compactSettings: { model: "selected", effort: "low" },
           loadedMcpServers: expect.any(Array),
           history: [reply.history[0], "/compact", expect.stringContaining(next.input.prompt)],
         });

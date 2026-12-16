@@ -5,6 +5,10 @@ import {
   type EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  createExactToolMatcher,
+  type ToolGrantOptions,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -596,15 +600,19 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
     | "scheduledRuntimeAuthorityRecoveryRequired"
     | "toolsAllow"
     | "disableTools"
-  >,
+  > &
+    ToolGrantOptions,
 ): string | undefined {
-  const matches = toolPolicy.createToolPolicyMatcher({ allow: params.toolsAllow });
+  const names = params.exactToolGrant?.allow ?? params.toolsAllow;
+  const matches = params.exactToolGrant
+    ? createExactToolMatcher(params.exactToolGrant)
+    : toolPolicy.createToolPolicyMatcher({ allow: names });
   if (
     params.trigger !== "cron" ||
     !params.scheduledRuntimeAuthorityRecoveryRequired ||
     params.scheduledRuntimeAuthority ||
     params.disableTools ||
-    params.toolsAllow?.every((name) => {
+    names?.every((name) => {
       const normalized = name.trim().toLowerCase();
       const suffix = normalized.slice(normalized.indexOf("*") + 1).replaceAll("*", "");
       return ["codex_apps.", "codex_apps__", "mcp__codex_apps.", "mcp__codex_apps__"].every(

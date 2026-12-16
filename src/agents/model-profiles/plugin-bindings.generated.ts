@@ -61,6 +61,10 @@ export const ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/packages/llm-core/src/model-contracts/anthropic.ts#L26-L40","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+export const ANTHROPIC_FABLE_5_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-fable-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/a160e0019dfaf0dd705433c72a8d9e845ea4cf45/packages/llm-core/src/model-contracts/anthropic.ts#L20-L24","revision":"a160e0019dfaf0dd705433c72a8d9e845ea4cf45"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-fable-5"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 export const VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"vercel-claude-opus-4-6","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/vercel-ai-gateway/thinking.ts#L63-L71","revision":"28093c2ab78246e82ffa5c3c2423e07d158fc16b"},{"uri":"https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/src/plugins/provider-claude-thinking.ts#L76-L84","revision":"28093c2ab78246e82ffa5c3c2423e07d158fc16b"}]},"extends":"openclaw/base","appliesTo":{"providers":["vercel-ai-gateway"],"runtimes":["embedded"],"tasks":["chat"],"modelIds":[{"exact":"anthropic/claude-opus-4.6"}]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"adaptive"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -287,6 +291,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
   [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
+  [ANTHROPIC_FABLE_5_MODEL_PROFILE, { classId: "openclaw:anthropic-fable-5" }],
   [VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE, { canonicalModelId: "anthropic/claude-opus-4.6" }],
   [MOONSHOT_KIMI_K3_MODEL_PROFILE, { canonicalModelId: "kimi-k3" }],
   [MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "kimi-k3.1-pro" }],
