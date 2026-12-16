@@ -5,6 +5,7 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const fork = vi.hoisted(() => vi.fn());
 const candidates = vi.hoisted(() => vi.fn());
+const storedSessionId = vi.hoisted(() => ({ current: "run-session" }));
 vi.mock("../agents/session-fork-run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/session-fork-run.js")>()),
   forkSessionLatestTurn: fork,
@@ -28,10 +29,10 @@ vi.mock("../cron/store/read-only.js", async (importOriginal) => ({
 }));
 vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-utils-store-worker.js")>()),
-  loadGatewaySessionEntryReadOnlyInWorker: async () => ({
-    canonicalKey: "agent:main:cron:disk:run:1",
+  loadGatewaySessionEntryReadOnlyInWorker: async ({ key }: { key: string }) => ({
+    canonicalKey: key,
     storePath: "/tmp/sessions",
-    entry: { sessionId: "run-session" },
+    ...(key === "agent:main:cron:disk" ? { entry: { sessionId: storedSessionId.current } } : {}),
   }),
 }));
 
@@ -78,6 +79,7 @@ function setup(
       cfg: {},
       agentId: "main",
       sessionKey: "agent:main:cron:disk:run:1",
+      session: { key: "agent:main:cron:disk", sessionId: "run-session" },
       operatorAuthority: undefined,
       release,
     },
@@ -87,6 +89,7 @@ function setup(
 }
 
 afterEach(() => {
+  storedSessionId.current = "run-session";
   fork.mockReset();
   candidates.mockReset();
 });
@@ -135,6 +138,29 @@ describe("startCronRunReview", () => {
       reviewedAtMs: expect.any(Number),
       configRevision: expect.any(String),
     });
+  });
+
+  it("forks the session row that holds the run, not the run's history key", async () => {
+    fork.mockImplementation(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
+      status: "settled",
+      value: await input.onSettled({ ok: true, text: '{"kind":"none","reason":"Fine."}' }),
+    }));
+    const { recordReview, settled } = setup();
+    await settled;
+    expect(fork).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: expect.objectContaining({ key: "agent:main:cron:disk", sessionId: "run-session" }),
+      }),
+    );
+    expect(recordReview).toHaveBeenCalled();
+  });
+
+  it("skips the review when a newer run replaced the session", async () => {
+    storedSessionId.current = "next-run-session";
+    const { recordReview, settled } = setup();
+    await settled;
+    expect(fork).not.toHaveBeenCalled();
+    expect(recordReview).not.toHaveBeenCalled();
   });
 
   it("records nothing when the review fails, so a later run retries it", async () => {

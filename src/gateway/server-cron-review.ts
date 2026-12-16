@@ -99,11 +99,12 @@ async function reviewCronRun(
   };
   const target = await loadGatewaySessionEntryReadOnlyInWorker({
     cfg,
-    key: run.sessionKey,
+    key: run.session.key,
     agentId,
     assertActive: assertCurrent,
   });
-  if (!target.entry?.sessionId) {
+  if (!target.entry || target.entry.sessionId !== run.session.sessionId) {
+    log.info(`automation review of job ${job.id} skipped: its run session was replaced`);
     return;
   }
   const { toolsAllow } = job.payload;
@@ -120,8 +121,8 @@ async function reviewCronRun(
       session: {
         key: target.canonicalKey,
         storePath: target.storePath,
-        sessionId: target.entry!.sessionId,
-        entry: target.entry!,
+        sessionId: target.entry.sessionId,
+        entry: target.entry,
       },
       prompt,
       tools,
