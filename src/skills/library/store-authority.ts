@@ -2,6 +2,7 @@ import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import type { OpenClawStateDatabaseReadAdmission } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { registerOpenClawStatePathCacheInvalidation } from "../../state/openclaw-state-db-cache.js";
 import { readUserProfileVersion } from "../../state/user-profile-events.js";
+import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillLibraryReadOutput } from "./read.contract.js";
 
@@ -98,6 +99,7 @@ export function fenceSkillLibraryMutationAuthority(admission: OpenClawStateDatab
     if (outcome !== "rolled-back") {
       store.revision = {};
       store.reads.clear();
+      bumpSkillsSnapshotVersion();
     }
   };
 }

@@ -106,6 +106,47 @@ describe("refreshSlashCommands", () => {
     expect(onResolved).not.toHaveBeenCalled();
   });
 
+  it("retires all command variants and held replies on keyless cleanup, but not keyless delete", async () => {
+    const { client, request } = catalogFixture();
+    const held = createDeferred<ReturnType<typeof commandResult>>();
+    const variants = [
+      { sessionKey: "agent:main:one" },
+      { sessionKey: "agent:main:one", sessionSkillScope: "worktree" },
+      { sessionKey: "agent:main:two" },
+    ];
+    request.mockResolvedValue(commandResult("old_pin"));
+    for (const scope of variants) {
+      await refreshSlashCommands({ client, agentId: "main", ...scope });
+    }
+    request.mockReturnValueOnce(held.promise).mockResolvedValue(commandResult("new_pin"));
+    const onResolved = vi.fn();
+    const pending = refreshSlashCommands({
+      client,
+      agentId: "main",
+      sessionKey: "agent:main:held",
+      onResolved,
+    });
+    onTestFinished(async () => {
+      held.resolve(commandResult("late_pin"));
+      await pending;
+    });
+    invalidateChatMetadataForSessionEvent(client, { reason: "delete" }, {});
+    await refreshSlashCommands({ client, agentId: "main", ...variants[0] });
+    expect(commandByName("old_pin")).toBeDefined();
+    invalidateChatMetadataForSessionEvent(client, { reason: "cleanup" }, {});
+    expect(commandByName("old_pin")).toBeUndefined();
+    held.resolve(commandResult("late_pin"));
+    await pending;
+    expect(onResolved).not.toHaveBeenCalled();
+    for (const scope of variants) {
+      await refreshSlashCommands({ client, agentId: "main", ...scope });
+      expect(commandByName("new_pin")).toBeDefined();
+      expect(commandByName("old_pin")).toBeUndefined();
+      expect(commandByName("late_pin")).toBeUndefined();
+    }
+    expect(request).toHaveBeenCalledTimes(7);
+  });
+
   it.each(["start", "reply"])("ignores a parked chat at command %s", async (phase) => {
     const { client, request, refresh } = catalogFixture();
     const parked = createDeferred<ReturnType<typeof commandResult>>();

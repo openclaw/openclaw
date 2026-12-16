@@ -155,6 +155,8 @@ export function invalidateChatMetadataForSessionEvent(
     );
   if (scope && commandsChanged) {
     invalidateSessionSlashCommands(client, scope, sessionDefaults);
+  } else if (commandsChanged && source?.reason === "cleanup") {
+    clearSlashCommandCache(client);
   }
   const sessionModelRevision =
     source?.phase !== "reset" &&
