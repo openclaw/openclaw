@@ -317,4 +317,45 @@ describe("registration lease", () => {
     expect(changes).toHaveBeenCalledTimes(1);
     await lease.stop();
   });
+
+  it("distinguishes checking, held elsewhere and unreachable, and notifies each change", async () => {
+    const network = new Error("network");
+    const { lease, changes } = harness([
+      { status: "refused" },
+      network,
+      { status: "granted", holder, validForMs: 3_000, current: "head" },
+      network,
+      network,
+      network,
+      network,
+      network,
+      network,
+      network,
+      network,
+      { status: "refused" },
+    ]);
+    lease.start();
+    expect(lease.status()).toEqual({ state: "checking" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.status()).toEqual({ state: "held_elsewhere" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lease.status()).toEqual({ state: "unreachable" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lease.status()).toMatchObject({ state: "held" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(lease.status()).toEqual({ state: "unreachable" });
+    expect(changes).toHaveBeenCalledTimes(4);
+    await lease.stop();
+  });
+
+  it("reports held elsewhere when a renewal is refused", async () => {
+    const { lease } = harness([
+      { status: "granted", holder, validForMs: 30_000, current: "head" },
+      { status: "refused" },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lease.status()).toEqual({ state: "held_elsewhere" });
+    await lease.stop();
+  });
 });

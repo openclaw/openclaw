@@ -179,6 +179,18 @@ it.each([
   expect(detail).toContain(fix);
 });
 
+it("does not alarm while the first registration answer is pending", async () => {
+  const h = setup(async () => ({ ...status, status: { state: "standby", reason: "checking" } }));
+  await waitForFast(() =>
+    expect(h.request.mock.calls.some(([method]) => method === "openclawId.status")).toBe(true),
+  );
+  expect(
+    store?.entries.some(
+      (entry) => entry.type === "attention" && entry.kind === "openClawIdStandby",
+    ),
+  ).toBe(false);
+});
+
 it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
   const h = setup(async () => current);

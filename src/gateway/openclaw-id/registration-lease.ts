@@ -21,7 +21,11 @@ export type LeaseTransport = {
   lease(clawId: string, statement: string, signal: AbortSignal): Promise<LeaseAnswer>;
 };
 export type RegistrationLeaseState =
-  | { state: "stopped" | "acquiring" | "stale" }
+  /**
+   * `checking` until Discovery first answers; `held_elsewhere` once it refuses because another run
+   * holds the registration; `unreachable` after a request fails or a held lease lapses without an answer.
+   */
+  | { state: "stopped" | "checking" | "held_elsewhere" | "unreachable" | "stale" }
   | { state: "held"; holder: string; remainingMs: number };
 
 type Held = LeasePin & { holder: string; instance: symbol; deadline: number };
@@ -50,6 +54,7 @@ export function createRegistrationLease(params: {
   const listeners = new Set<() => void>();
   let held: Held | null = null;
   let stale = false;
+  let waiting: "checking" | "held_elsewhere" | "unreachable" = "checking";
   let started = false;
   let lifecycle = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -80,13 +85,23 @@ export function createRegistrationLease(params: {
     timer.unref?.();
   };
   const live = () => (held && now() < held.deadline ? held : null);
+  const wait = (next: typeof waiting) => {
+    const changed = stale || waiting !== next;
+    stale = false;
+    waiting = next;
+    if (changed && !held) {
+      notify();
+    }
+  };
 
-  function lose() {
+  function lose(reason: typeof waiting = "unreachable") {
     clearTimeout(expiry);
     if (!held) {
       return;
     }
     held = null;
+    stale = false;
+    waiting = reason;
     inflight?.abort();
     notify();
     schedule(params.retryMs, acquire);
@@ -159,7 +174,9 @@ export function createRegistrationLease(params: {
       if (!started) {
         return;
       }
-      if (result?.answer.status === "granted" && validWindow(result.answer.validForMs)) {
+      if (result?.answer.status === "refused") {
+        wait("held_elsewhere");
+      } else if (result?.answer.status === "granted" && validWindow(result.answer.validForMs)) {
         const { holder, validForMs, current } = result.answer;
         const deadline = result.sentAt + validForMs;
         const wasStale = stale;
@@ -184,6 +201,7 @@ export function createRegistrationLease(params: {
     } catch (error) {
       if (!lifecycle.signal.aborted) {
         params.onError?.(error);
+        wait("unreachable");
       }
     }
     schedule(params.retryMs, acquire);
@@ -200,7 +218,7 @@ export function createRegistrationLease(params: {
     }
     const pin = params.signer.pin();
     if (!pin || pin.clawId !== current.clawId || pin.bindingDigest !== current.bindingDigest) {
-      lose();
+      lose("checking");
       return;
     }
     try {
@@ -209,7 +227,7 @@ export function createRegistrationLease(params: {
         return;
       }
       if (result?.answer.status === "refused") {
-        lose();
+        lose("held_elsewhere");
         return;
       }
       if (result?.answer.status === "granted" && validWindow(result.answer.validForMs)) {
@@ -277,6 +295,8 @@ export function createRegistrationLease(params: {
         return;
       }
       started = true;
+      stale = false;
+      waiting = "checking";
       lifecycle = new AbortController();
       schedule(0, acquire);
     },
@@ -305,7 +325,7 @@ export function createRegistrationLease(params: {
       if (current) {
         return { state: "held", holder: current.holder, remainingMs: current.deadline - now() };
       }
-      return { state: !started ? "stopped" : stale ? "stale" : "acquiring" };
+      return { state: !started ? "stopped" : stale ? "stale" : waiting };
     },
   };
   return registration;

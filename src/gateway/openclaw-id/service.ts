@@ -186,7 +186,7 @@ export function createOpenClawIdService(params: {
             live = owner.api;
             stopRegistrationChanges = owner.api.registration.subscribe(() => {
               refreshBrowserChannels();
-              queue = queue.then(reconcile, reconcile);
+              queue = queue.then(reconcile, reconcile).then(peopleChanged, peopleChanged);
             });
             return owner.authority;
           })
@@ -935,8 +935,14 @@ export function createOpenClawIdService(params: {
 export type OpenClawIdService = ReturnType<typeof createOpenClawIdService>;
 
 function registrationStandby(lease: RegistrationLeaseState): OpenClawIdStatus | null {
-  if (lease.state === "held") {
-    return null;
+  switch (lease.state) {
+    case "held":
+      return null;
+    case "stale":
+    case "held_elsewhere":
+    case "unreachable":
+      return { state: "standby", reason: lease.state };
+    default:
+      return { state: "standby", reason: "checking" };
   }
-  return { state: "standby", reason: lease.state === "stale" ? "stale" : "held_elsewhere" };
 }

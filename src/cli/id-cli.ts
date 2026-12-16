@@ -97,6 +97,12 @@ export function describeKeysState(status: KeysStatus["status"]): string {
   if (status?.state === "standby" && status.reason === "stale") {
     return "Remote access is off: this copy of the claw is out of date. Another copy has made changes this one doesn't have, usually because this one was restored from an older backup. Stop this Gateway and keep using the current copy; running both makes chats, schedules and settings drift apart.";
   }
+  if (status?.state === "standby" && status.reason === "unreachable") {
+    return "Remote access is paused: this Gateway can't reach OpenClaw ID to confirm it is the only running copy of this claw. It retries automatically. Check this computer's internet connection.";
+  }
+  if (status?.state === "standby" && status.reason === "checking") {
+    return "Remote access: starting (confirming this is the running copy of this claw)";
+  }
   if (status?.state === "standby") {
     return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer; this one takes over automatically once it stops.";
   }

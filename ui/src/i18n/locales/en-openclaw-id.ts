@@ -144,6 +144,11 @@ const enOpenClawId = {
     standbyStale: "This copy of the claw is out of date",
     standbyStaleDetail:
       "Another copy of {hostname} has made changes this one doesn't have, usually because this copy was restored from an older backup. Remote access stays off here so people and devices removed since then can't get back in. Stop this Gateway and keep using the current copy. Running both makes chats, schedules and settings drift apart.",
+    standbyUnreachable: "Remote access is paused: OpenClaw ID can't be reached",
+    standbyUnreachableDetail:
+      "This Gateway turns remote access off when it can't confirm it is the only running copy of {hostname}. It retries automatically. Check this computer's internet connection.",
+    standbyChecking: "Starting remote access",
+    standbyCheckingDetail: "Confirming this is the running copy of {hostname}.",
     bindingSuperseded: "Newer keys are in use for this claw",
     bindingSupersededDetail:
       "Moving the Claw or restoring a backup can leave its keys out of sync with OpenClaw ID. If you didn’t move the keys, use your recovery kit to move to new keys on the computer running the Claw.",

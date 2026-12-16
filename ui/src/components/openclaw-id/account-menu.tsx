@@ -177,18 +177,26 @@ function keyAttentionEntries(
 }
 
 function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
-  const reason = status.status.reason;
-  if (status.status.state !== "standby" || (reason !== "held_elsewhere" && reason !== "stale")) {
+  if (status.status.state !== "standby") {
     return null;
   }
-  const label = reason === "stale" ? "standbyStale" : "standbyHeldElsewhere";
+  const reason = status.status.reason;
+  const label =
+    reason === "held_elsewhere"
+      ? "standbyHeldElsewhere"
+      : reason === "stale"
+        ? "standbyStale"
+        : reason === "unreachable"
+          ? "standbyUnreachable"
+          : undefined;
+  const quiet = !label;
   return statusRow(
     "standby",
-    t(`openclawId.${label}`),
-    "alertTriangle",
-    t(`openclawId.${label}Detail`, { hostname: status.link.hostname ?? "" }),
+    t(`openclawId.${label ?? "standbyChecking"}`),
+    quiet ? "radio" : "alertTriangle",
+    t(`openclawId.${label ?? "standbyChecking"}Detail`, { hostname: status.link.hostname ?? "" }),
     undefined,
-    true,
+    !quiet,
   );
 }
 

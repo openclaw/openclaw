@@ -56,16 +56,21 @@ function buildOpenClawIdStandbyAttention(
   if (
     status.channel !== "local_operator" ||
     status.status.state !== "standby" ||
-    (reason !== "held_elsewhere" && reason !== "stale")
+    (reason !== "held_elsewhere" && reason !== "stale" && reason !== "unreachable")
   ) {
     return null;
   }
-  const label = reason === "stale" ? "standbyStale" : "standbyHeldElsewhere";
+  const label =
+    reason === "stale"
+      ? "standbyStale"
+      : reason === "unreachable"
+        ? "standbyUnreachable"
+        : "standbyHeldElsewhere";
   return {
     type: "attention",
     category: "system",
     kind: "openClawIdStandby",
-    severity: "error",
+    severity: reason === "unreachable" ? "warning" : "error",
     icon: "alertTriangle",
     requiresAction: true,
     dismissal: null,
