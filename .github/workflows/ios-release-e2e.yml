@@ -102,10 +102,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 077ebdc4177f845a533acddeab3c2e6808a51d54
+          ref: a545bd1f8db015bf2271384f80670831c197ad01
           persist-credentials: false
       - name: Verify pinned checker source
-        run: test "$(git rev-parse HEAD)" = 077ebdc4177f845a533acddeab3c2e6808a51d54
+        run: test "$(git rev-parse HEAD)" = a545bd1f8db015bf2271384f80670831c197ad01
       - uses: ./.github/actions/setup-node-env
         with:
           node-version: "24.22.1"
@@ -128,7 +128,7 @@ jobs:
           import {writeFileSync} from 'node:fs';
           import path from 'node:path';
           const targetSha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-          const expectedSource='077ebdc4177f845a533acddeab3c2e6808a51d54';
+          const expectedSource='a545bd1f8db015bf2271384f80670831c197ad01';
           const checks=process.env.CHECKS_RESULT;
           const proof={schema:1,kind:'capability-harness',targetSha,expectedSource,checks,
             status:targetSha===expectedSource&&checks==='success'?'passed':'failed',
