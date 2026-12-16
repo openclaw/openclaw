@@ -2,6 +2,12 @@
 set -euo pipefail
 
 case "${CONTROL_INCLUDE_ALERT:-false}" in true) ;; *) exit 2 ;; esac
+case "${CONTROL_SIMSLIM_PROFILE:-stock}" in stock|current|keep-family|keep-all) ;; *) exit 2 ;; esac
+export CONTROL_SIMSLIM_PROFILE="${CONTROL_SIMSLIM_PROFILE:-stock}"
+if [[ "$CONTROL_SIMSLIM_PROFILE" != stock ]]; then
+  [[ "${OPENCLAW_CI_SIMSLIM_BINARY:-}" == /* && -x "$OPENCLAW_CI_SIMSLIM_BINARY" ]] || exit 2
+  [[ "$("$OPENCLAW_CI_SIMSLIM_BINARY" --version)" == 'simslim 0.11.0' ]] || exit 2
+fi
 export CONTROL_INCLUDE_ALERT="${CONTROL_INCLUDE_ALERT:-false}"
 case "${CONTROL_REQUEST_PRIORITY:-}:${CONTROL_REQUEST_TRIGGER:-}" in
   passive:deferred) test_method=testPassiveDeferred ;;
@@ -27,9 +33,11 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'future-trigger-matrix',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'profile-ablation',
                'includeAlert':os.environ['CONTROL_INCLUDE_ALERT']=='true',
                'requestPriority':os.environ['CONTROL_REQUEST_PRIORITY'],'requestTrigger':os.environ['CONTROL_REQUEST_TRIGGER'],
+               'simslimProfile':os.environ['CONTROL_SIMSLIM_PROFILE'],
+               'hostLoadBefore':list(os.getloadavg()),
                'simulatorUIWasRunning':{'1':True,'0':False}.get(os.getenv('CONTROL_REFERENCE_GUI_PRESENT')),
                'qualifiesCurrentTarget':False, 'status': 'failed',
                'stage': 'setup', 'cleanupConfirmed': False}, f)
@@ -51,6 +59,7 @@ with open(p) as f: d=json.load(f)
 d['cleanupConfirmed']=os.environ['CONTROL_CLEANED']=='1'
 d['interrupted']=os.environ['CONTROL_INTERRUPTED']=='1'
 d['exitCode']=int(os.environ['CONTROL_EXIT'])
+d['hostLoadAfter']=list(os.getloadavg())
 if not d['cleanupConfirmed'] or d['interrupted']: d['status']='failed'
 with open(p,'w') as f: json.dump(d,f,indent=2)
 PY
@@ -157,6 +166,23 @@ stage simulator-create
 sim="$(xcrun simctl create "notification-control-$GITHUB_RUN_ID" "$device" "$runtime")"
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim" -b >/dev/null
+export CONTROL_SIM="$sim"
+if [[ -n "${OPENCLAW_CI_SIMSLIM_BINARY:-}" ]]; then
+  python3 "$fixture_dir/profile_state.py" before-prepare
+fi
+if [[ "$CONTROL_SIMSLIM_PROFILE" != stock ]]; then
+  stage simslim-prepare
+  kept_categories="widgets,siri,icloud,store,pim,web,health,photos,apps,messaging,connectivity,telemetry,other"
+  case "$CONTROL_SIMSLIM_PROFILE" in
+    keep-family) kept_categories="$kept_categories,family" ;;
+    keep-all) kept_categories="$kept_categories,family,search" ;;
+  esac
+  "$OPENCLAW_CI_SIMSLIM_BINARY" on "$sim" --except "$kept_categories" > "$work/profile-on.out" 2> "$work/profile-on.err"
+  xcrun simctl bootstatus "$sim" -b >/dev/null
+fi
+if [[ -n "${OPENCLAW_CI_SIMSLIM_BINARY:-}" ]]; then
+  python3 "$fixture_dir/profile_state.py" after-prepare
+fi
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app"
 capture_services before-launch || true
 stage ui-test
@@ -258,6 +284,9 @@ raise SystemExit(0 if d['status']=='passed' else 1)
 PY
 
 capture_services after-result || true
+if [[ -n "${OPENCLAW_CI_SIMSLIM_BINARY:-}" ]]; then
+  python3 "$fixture_dir/profile_state.py" after-result || probe_status=1
+fi
 python3 "$fixture_dir/diagnostics.py" --proof "$proof" \
   --app "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app" \
   --sim "$sim" || true

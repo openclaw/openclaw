@@ -15,12 +15,14 @@ jobs:
       CONTROL_INCLUDE_ALERT: "true"
       CONTROL_REQUEST_PRIORITY: ${{ matrix.priority }}
       CONTROL_REQUEST_TRIGGER: ${{ matrix.trigger }}
-    timeout-minutes: 20
+      CONTROL_PROFILE_ORDER: ${{ matrix.order }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         priority: [passive]
         trigger: [deferred]
+        order: [forward, reverse]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,14 +72,19 @@ jobs:
         run: |
           ./scripts/install-xcodegen.sh "$RUNNER_TEMP/notification-control-tools"
           echo "$RUNNER_TEMP/notification-control-tools" >> "$GITHUB_PATH"
-      - name: Run independent authorization control
+          ./scripts/install-simslim.sh "$RUNNER_TEMP/notification-control-tools"
+          echo "OPENCLAW_CI_SIMSLIM_BINARY=$RUNNER_TEMP/notification-control-tools/simslim" >> "$GITHUB_ENV"
+      - name: Compare notification profiles on fresh devices
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
-        run: /bin/bash test/fixtures/ios-notification-authorization-control/run.sh
+        run: python3 test/fixtures/ios-notification-authorization-control/profile_compare.py
       - name: Upload bounded control receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: notification-scheduling-failure-${{ github.run_id }}-${{ matrix.priority }}-${{ matrix.trigger }}
-          path: ${{ runner.temp }}/notification-authorization-control.json
+          name: notification-profile-comparison-${{ github.run_id }}-${{ matrix.order }}
+          path: |
+            ${{ runner.temp }}/notification-profile-comparison-*.json
+            ${{ runner.temp }}/notification-profile-*.json
+            ${{ runner.temp }}/notification-authorization-control.json
           if-no-files-found: error
           retention-days: 14
