@@ -182,12 +182,13 @@ export type PendingImportDates = {
   settledClaims: string[];
 };
 
-export function reconcileImportDates(
+export async function reconcileImportDates(
   pending: PendingDate[],
   learning: Pick<RememberInput, "excerpt" | "items">,
   accepted: RememberInput["items"],
   results: readonly RememberResult[],
   settled: Set<string>,
+  resolveSubject: (query: string) => Promise<string>,
   start?: number,
 ) {
   const passage = digest(learning.excerpt.trim());
@@ -201,12 +202,10 @@ export function reconcileImportDates(
     if (result && settled.has(result.id)) {
       continue;
     }
+    const named = item.subject?.trim();
+    const page = named && (result ? (result.subjectId ?? named) : await resolveSubject(named));
     const subject = digest(
-      JSON.stringify([
-        item.kind,
-        item.subject?.trim(),
-        item.subject ? undefined : item.about?.trim(),
-      ]),
+      JSON.stringify([item.kind, page, named ? undefined : item.about?.trim()]),
     );
     const text = normalize(item.text);
     const claim = digest(text);

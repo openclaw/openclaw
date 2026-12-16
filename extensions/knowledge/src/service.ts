@@ -526,12 +526,20 @@ export function createKnowledgeService(
                     checked.items.length !== learning.items.length ||
                     finishing.operation === "save"
                   ) {
-                    reconcileImportDates(
+                    await reconcileImportDates(
                       pending,
                       learning,
                       checked.items,
                       results ?? [],
                       settled,
+                      async (query) => {
+                        const found = await runtime.client.call("lookup", access, {
+                          query,
+                          kind: "page",
+                          limit: 10,
+                        });
+                        return found.outcome === "found" ? found.hits[0]!.record.id : query;
+                      },
                       source?.offset,
                     );
                   }

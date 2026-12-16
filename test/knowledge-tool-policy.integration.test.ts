@@ -340,7 +340,7 @@ it("requires each signer's correction before completing the same passage", async
     completed: [],
     unresolvedDate: true,
   });
-  expect(await submit([signed("Alice", "08")])).toMatchObject({
+  expect(await submit([signed(alice.id, "08")])).toMatchObject({
     completed: [],
     unresolvedDate: true,
     saved: 1,
