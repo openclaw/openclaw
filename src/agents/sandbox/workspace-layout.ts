@@ -17,6 +17,7 @@ import { readBrowserRegistry, readRegistry } from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
   migrateSharedWorkspaceFiles,
+  protectSharedWorkspaceFiles,
   sharedWorkspaceFilesReady,
 } from "./shared-workspace-files.js";
 import {
@@ -108,12 +109,11 @@ export async function admitSandboxWorkspaceLayout(
         : selected.runtime.isolationSubject,
     workspaceDir: localWorkspaceDir ?? params.workspaceDir,
   });
-  const legacyPrivateWorkspaceDirs =
-    paths.scopeKey === "shared" && cfg.workspaceAccess !== "rw"
-      ? (await Promise.all([readRegistry(), readBrowserRegistry()])).flatMap((registry) =>
-          registry.entries.flatMap((entry) => (entry.workspaceDir ? [entry.workspaceDir] : [])),
-        )
-      : undefined;
+  const legacyPrivateWorkspaceDirs = (
+    await Promise.all([readRegistry(), readBrowserRegistry()])
+  ).flatMap((registry) =>
+    registry.entries.flatMap((entry) => (entry.workspaceDir ? [entry.workspaceDir] : [])),
+  );
   const inventory = createSharedWorkspaceMigrationInventory();
   const assertCurrent = params.assertCurrent ?? (() => {});
   const common = {
@@ -126,6 +126,19 @@ export async function admitSandboxWorkspaceLayout(
     signal: params.abortSignal,
   };
   assertCurrent();
+  const sharedPaths = resolveSandboxWorkspaceLayoutPaths({
+    cfg: { ...cfg, scope: "shared", workspaceAccess: "none" },
+    rawSessionKey: "shared",
+    agentId: selected.runtime.agentId,
+  });
+  await protectSharedWorkspaceFiles({
+    rootDir: sharedPaths.workspaceRoot,
+    workspaceDir: sharedPaths.sandboxWorkspaceDir,
+    protectedPaths: legacyPrivateWorkspaceDirs,
+    config: params.config,
+    guard,
+    assertCurrent,
+  });
   if (cfg.workspaceAccess !== "none") {
     await assertLegacySharedWorkspaceRetired(
       { ...common, rootDir: paths.agentWorkspaceDir },

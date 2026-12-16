@@ -23,7 +23,9 @@ export type SharedWorkspaceMigration = {
 
 export type SharedWorkspaceFilesMigration = {
   key: string;
+  phase?: "pending" | "completed";
   rootDir: string;
   workspaceDir: string;
+  protectedPaths?: string[];
   skipped: string[];
 };

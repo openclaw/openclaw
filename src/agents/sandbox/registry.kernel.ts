@@ -524,13 +524,24 @@ export function writeSharedWorkspaceFilesMigrationInDatabase(
   db: EngineConnection,
   { migration }: SandboxRegistryOperations["sandboxRegistry.workspaceFilesMigration"]["input"],
 ): void {
+  const prior = readSharedWorkspaceFilesMigrationInDatabase(db, migration.key);
+  if (prior && prior.phase !== "pending") {
+    return;
+  }
+  migration = {
+    ...migration,
+    protectedPaths: [
+      ...new Set([...(prior?.protectedPaths ?? []), ...(migration.protectedPaths ?? [])]),
+    ],
+  };
   const now = Date.now();
   const reportJson = JSON.stringify(migration);
+  const status = migration.phase ?? "completed";
   recordLegacyMigrationRun(db, {
     runId: migration.key,
     startedAt: now,
-    finishedAt: now,
-    status: "completed",
+    finishedAt: status === "completed" ? now : null,
+    status,
     reportJson,
     upsert: true,
   });
@@ -543,11 +554,44 @@ export function writeSharedWorkspaceFilesMigrationInDatabase(
     sourceSizeBytes: null,
     sourceRecordCount: null,
     runId: migration.key,
-    status: "completed",
+    status,
     importedAt: now,
     reportJson,
     upsert: true,
   });
+}
+
+function readSharedWorkspaceFilesMigrationInDatabase(
+  db: EngineConnection,
+  key: string,
+): SharedWorkspaceFilesMigration | undefined {
+  const receipt = readLegacyMigrationReceiptFromDatabase(db, key);
+  if (!receipt) {
+    return undefined;
+  }
+  const value: unknown = JSON.parse(receipt.reportJson);
+  if (
+    !isRecord(value) ||
+    value.key !== key ||
+    typeof value.rootDir !== "string" ||
+    typeof value.workspaceDir !== "string" ||
+    !Array.isArray(value.skipped) ||
+    !value.skipped.every((item: unknown) => typeof item === "string") ||
+    (value.phase !== undefined && value.phase !== "pending" && value.phase !== "completed") ||
+    (value.protectedPaths !== undefined &&
+      (!Array.isArray(value.protectedPaths) ||
+        !value.protectedPaths.every((item: unknown) => typeof item === "string")))
+  ) {
+    throw new Error("Invalid shared workspace file migration receipt");
+  }
+  return {
+    key,
+    rootDir: value.rootDir,
+    workspaceDir: value.workspaceDir,
+    skipped: value.skipped,
+    ...(value.phase === "pending" || value.phase === "completed" ? { phase: value.phase } : {}),
+    ...(Array.isArray(value.protectedPaths) ? { protectedPaths: value.protectedPaths } : {}),
+  };
 }
 
 const SHARED_WORKSPACE_MIGRATION_KIND = "sandbox-shared-workspace-v1";
@@ -668,10 +712,14 @@ function readSharedWorkspaceMigrationsInDatabase(
 }
 
 export const sandboxRegistryReadOperations = {
-  "sandboxRegistry.workspaceFilesMigrated": ({ key }: { key: string }, db: EngineConnection) => ({
-    type: "sandboxRegistry.workspaceFilesMigrated" as const,
-    completed: readLegacyMigrationReceiptFromDatabase(db, key) !== null,
-  }),
+  "sandboxRegistry.workspaceFilesMigrated": ({ key }: { key: string }, db: EngineConnection) => {
+    const migration = readSharedWorkspaceFilesMigrationInDatabase(db, key);
+    return {
+      type: "sandboxRegistry.workspaceFilesMigrated" as const,
+      completed: migration !== undefined && migration.phase !== "pending",
+      migration,
+    };
+  },
   "sandboxRegistry.workspaceMigrations": (
     { rootDir }: { rootDir?: string },
     db: EngineConnection,

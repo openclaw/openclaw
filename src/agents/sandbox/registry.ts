@@ -100,13 +100,20 @@ export async function writeSharedWorkspaceFilesMigration(
 }
 
 export async function sharedWorkspaceFilesMigrated(key: string): Promise<boolean> {
+  const migration = await readSharedWorkspaceFilesMigration(key);
+  return migration !== undefined && migration.phase !== "pending";
+}
+
+export async function readSharedWorkspaceFilesMigration(
+  key: string,
+): Promise<SharedWorkspaceFilesMigration | undefined> {
   const context = captureOpenClawStateReadWorkerContext();
   const reply = await executeExistingOpenClawStateRead(
     {},
     { type: "sandboxRegistry.workspaceFilesMigrated", input: { key } },
     { context },
   );
-  return reply?.completed ?? false;
+  return reply?.migration;
 }
 
 export async function writeSharedWorkspaceMigration(

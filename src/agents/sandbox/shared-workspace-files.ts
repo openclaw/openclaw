@@ -21,6 +21,7 @@ import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import {
   readBrowserRegistry,
   readRegistry,
+  readSharedWorkspaceFilesMigration,
   sharedWorkspaceFilesMigrated,
   writeSharedWorkspaceFilesMigration,
 } from "./registry.js";
@@ -46,6 +47,42 @@ export async function sharedWorkspaceFilesReady(params: {
       resolveSandboxHostPathViaExistingAncestor(params.rootDir),
       resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
     ),
+  );
+}
+
+export async function protectSharedWorkspaceFiles(params: {
+  rootDir: string;
+  workspaceDir: string;
+  protectedPaths: string[];
+  config?: OpenClawConfig;
+  guard?: WorkspaceStateGuard;
+  assertCurrent?: () => void;
+}): Promise<void> {
+  const rootDir = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
+  const workspaceDir = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
+  const key = migrationKey(rootDir, workspaceDir);
+  const prior = await readSharedWorkspaceFilesMigration(key);
+  if (prior && prior.phase !== "pending") {
+    return;
+  }
+  const protectedPaths = [
+    ...params.protectedPaths,
+    ...(params.config
+      ? listAgentIds(params.config).flatMap((agentId) => [
+          resolveAgentWorkspaceDir(params.config!, agentId),
+          resolveUserPath(resolveSandboxConfigForAgent(params.config, agentId).workspaceRoot),
+        ])
+      : []),
+  ]
+    .map(resolveSandboxHostPathViaExistingAncestor)
+    .filter((value) => value !== rootDir && isPathInside(rootDir, value));
+  if (protectedPaths.every((value) => prior?.protectedPaths?.includes(value))) {
+    return;
+  }
+  params.assertCurrent?.();
+  await writeSharedWorkspaceFilesMigration(
+    { key, phase: "pending", rootDir, workspaceDir, protectedPaths, skipped: [] },
+    params.guard,
   );
 }
 
@@ -88,9 +125,14 @@ export async function migrateSharedWorkspaceFiles(params: {
       if (await sharedWorkspaceFilesMigrated(key)) {
         return;
       }
-      const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
+      const [containers, browsers, prior] = await Promise.all([
+        readRegistry(),
+        readBrowserRegistry(),
+        readSharedWorkspaceFilesMigration(key),
+      ]);
       const protectedPaths = [
         destination.rootReal,
+        ...(prior?.protectedPaths ?? []),
         ...(params.protectedPaths ?? []),
         ...containers.entries.map((entry) => entry.workspaceDir),
         ...browsers.entries.map((entry) => entry.workspaceDir),
@@ -222,6 +264,7 @@ export async function migrateSharedWorkspaceFiles(params: {
         await writeSharedWorkspaceFilesMigration(
           {
             key,
+            phase: "completed",
             rootDir: source.rootReal,
             workspaceDir: destination.rootReal,
             skipped,
