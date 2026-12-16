@@ -1339,6 +1339,71 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
     expect(collectTexts(assistants)).toEqual(["Step A", chartTail]);
   });
 
+  it("keeps an unrelated audio link when an image error repeats its source in a caption", () => {
+    const failed = "https://example.com/failed.png";
+    const other = "https://example.com/other.mp3";
+    const tail = `Final C\nMEDIA:${failed}\nMEDIA:${other}`;
+    const error = {
+      type: "attachment_error",
+      attachment: { kind: "image", label: "failed.png", code: "file-not-found" },
+    };
+    const assistants = reconcileAssistants(
+      "Send both files",
+      makeAgg("failed", `Step A\n\n${tail}`, {
+        displayContent: [{ type: "text", text: `Custom caption\nMEDIA:${failed}` }, error],
+        mediaUrls: [failed, other],
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual([
+      "Step A",
+      `Final C\nMEDIA:${other}`,
+      "Custom caption",
+    ]);
+    expect(collectBlocks(assistants, "attachment_error")).toEqual([error]);
+  });
+
+  it("keeps the source link when the error names another file", () => {
+    const assistants = readChart(
+      [
+        { type: "text", text: "Step A\n\nFinal C" },
+        {
+          type: "attachment_error",
+          attachment: { kind: "image", label: "other.png", code: "file-not-found" },
+        },
+      ],
+      [chartUrl],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail]);
+  });
+
+  it.each(["delivery", "facts"])("keeps an audio link beside a managed image in %s", (source) => {
+    const other = "https://example.com/other.mp3";
+    const tail = `Final C\nMEDIA:${other}`;
+    const custom = `Custom caption\nMEDIA:${other}`;
+    const assistants = reconcileAssistants(
+      "Send both files",
+      makeAgg("audio-link", `Step A\n\n${tail}`, {
+        displayContent: [{ type: "text", text: custom }, canonicalImageBlock],
+        ...(source === "delivery"
+          ? { mediaUrls: [canonicalImageUrl, other] }
+          : { openclaw: { media: [{ kind: "audio", url: other }] } }),
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", tail, custom]);
+    expect(collectBlocks(assistants, "image")).toEqual([canonicalImageBlock]);
+  });
+
+  it("shows a managed image once when its original URL also appears in a caption", () => {
+    const assistants = readChart(
+      [{ type: "text", text: `Custom caption\nMEDIA:${chartUrl}` }, canonicalImageBlock],
+      [chartUrl],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", "Final C", "Custom caption"]);
+    expect(collectBlocks(assistants, "image")).toEqual([canonicalImageBlock]);
+  });
+
   it("shows one image when the saved URL also appears in the combined display text", () => {
     const assistants = readChart([
       { type: "text", text: chartText },

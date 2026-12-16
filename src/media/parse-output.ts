@@ -541,11 +541,16 @@ export function stripMatchingMediaDirectives(
         .join(" ");
       if (parsedLine.wholePayloadBacktickWrapped) {
         payload = `\`${payload}\``;
-      } else if (
-        survivingMediaAndRejected.length > 1 &&
-        !survivingMediaAndRejected[0]?.leadingBacktickConsumed &&
-        unwrapQuoted(payload) !== undefined &&
-        !readQuotedMediaReferenceList(payload)
+      }
+      const reparsed = parseMediaDirectiveLine(parsedLine.prefix + payload);
+      if (
+        reparsed?.items.length !== survivingMediaAndRejected.length ||
+        survivingMediaAndRejected.some((item, index) => {
+          const next = reparsed.items[index];
+          return item.kind === "media"
+            ? next?.kind !== "media" || next.url !== item.url
+            : next?.kind !== item.kind;
+        })
       ) {
         payload = survivingMediaAndRejected
           .map(leadingMediaToken)

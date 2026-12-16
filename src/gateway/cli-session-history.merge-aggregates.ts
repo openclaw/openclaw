@@ -1,3 +1,4 @@
+import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
@@ -5,14 +6,18 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { isToolResultBlock } from "../chat/tool-content.js";
-import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import {
+  isMeaningfulMediaFact,
+  type MediaFact,
+  readPersistedMediaFacts,
+  resolveMediaFactKind,
+} from "../media/media-facts.js";
 import { normalizeMediaReferenceForComparison } from "../media/media-reference-comparison.js";
 import { splitMediaOutput, stripMatchingMediaDirectives } from "../media/parse-output.js";
 import { splitMediaFromOutput } from "../media/parse.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import {
   hasAssistantDisplayableNonTextContent,
-  hasTranscriptMediaFacts,
   isAssistantTextContentType,
 } from "./chat-display-projection.helpers.js";
 import { sanitizeChatHistoryContentBlock } from "./chat-display-projection.sanitize.js";
@@ -173,12 +178,58 @@ function directMediaKey(candidate: unknown): string | undefined {
   return normalizeMediaReferenceForComparison(candidate);
 }
 
+function matchManagedSources(
+  sources: readonly MediaFact[],
+  remaining: Map<string, number>,
+  owned: Set<string>,
+) {
+  const byKind = new Map<string, { count: number; keys: string[] }>();
+  for (const source of sources) {
+    const kind = resolveMediaFactKind(source);
+    if (!kind || !remaining.has(kind)) {
+      continue;
+    }
+    const keys = [source.url, source.path]
+      .map(directMediaKey)
+      .filter((key): key is string => key !== undefined && !owned.has(key));
+    if (keys.length > 0) {
+      const entries = byKind.get(kind) ?? { count: 0, keys: [] };
+      entries.count += 1;
+      entries.keys.push(...keys);
+      byKind.set(kind, entries);
+    }
+  }
+  for (const [kind, entries] of byKind) {
+    const available = remaining.get(kind) ?? 0;
+    if (entries.count <= available) {
+      for (const key of entries.keys) {
+        owned.add(key);
+      }
+    }
+    remaining.set(kind, Math.max(0, available - entries.count));
+  }
+}
+
+function indexAttachmentSources(sources: readonly (string | undefined)[]) {
+  const byName = new Map<string, string | null>();
+  for (const source of sources) {
+    const key = directMediaKey(source);
+    if (!key) {
+      continue;
+    }
+    const name = basenameFromAnyPath(URL.parse(key)?.pathname ?? key);
+    const previous = byName.get(name);
+    byName.set(name, previous === undefined || previous === key ? key : null);
+  }
+  return byName;
+}
+
 function displayableAttachment(value: unknown) {
   const attachment = asOptionalRecord(value);
   const kind = attachment?.kind;
   return typeof attachment?.label === "string" &&
     (kind === "image" || kind === "audio" || kind === "video" || kind === "document")
-    ? attachment
+    ? { kind, label: attachment.label, url: attachment.url, code: attachment.code }
     : undefined;
 }
 
@@ -233,7 +284,8 @@ export function inspectCliAssistantAggregate(
     ? hasAssistantDisplayableNonTextContent({ content: display })
     : false;
   const hasDisplayBlock = display ? hasDisplayNonText : hasContentNonText;
-  const hasMediaFacts = hasTranscriptMediaFacts(record);
+  const mediaFacts = (readPersistedMediaFacts(record) ?? []).filter(isMeaningfulMediaFact);
+  const hasMediaFacts = mediaFacts.length > 0;
   const rawDeliveryUrls = asOptionalRecord(record.openclawDelivery)?.mediaUrls;
   const deliveryMediaUrls = Array.isArray(rawDeliveryUrls)
     ? rawDeliveryUrls.filter(
@@ -275,7 +327,9 @@ export function inspectCliAssistantAggregate(
     ? collectAssistantMediaDirectiveKeys(displayText)
     : new Set<string>();
   const ownedMediaKeySet = new Set<string>();
-  let opaqueSavedMediaBlocks = 0;
+  let errorSources: Map<string, string | null> | undefined;
+  const managedCounts = new Map<string, number>();
+  const delivered = new Set(deliveryMediaUrls);
   let rawMediaKeys: Set<string> | undefined;
   const mediaBlocks =
     display ?? (Array.isArray(record.content) ? (record.content as readonly unknown[]) : undefined);
@@ -284,14 +338,22 @@ export function inspectCliAssistantAggregate(
     if (!item) {
       continue;
     }
-    const url = savedMediaUrl(item);
-    if (
-      item.type === "attachment_error" &&
-      isReplyMediaFailureCode(displayableAttachment(item.attachment)?.code)
-    ) {
-      opaqueSavedMediaBlocks += 1;
+    if (item.type === "attachment_error") {
+      const error = displayableAttachment(item.attachment);
+      if (!error || !isReplyMediaFailureCode(error.code)) {
+        continue;
+      }
+      errorSources ??= indexAttachmentSources([
+        ...deliveryMediaUrls,
+        ...mediaFacts.flatMap((fact) => [fact.url, fact.path]),
+      ]);
+      const key = errorSources.get(error.label);
+      if (key && resolveMediaFactKind({ url: key }) === error.kind) {
+        ownedMediaKeySet.add(key);
+      }
       continue;
     }
+    const url = savedMediaUrl(item);
     if (!url) {
       continue;
     }
@@ -301,48 +363,27 @@ export function inspectCliAssistantAggregate(
     }
     if (url.startsWith(MANAGED_OUTGOING_MEDIA_PATH_PREFIX)) {
       rawMediaKeys ??= collectAssistantMediaDirectiveKeys(rawContentText);
-      if (!rawMediaKeys.has(url)) {
-        opaqueSavedMediaBlocks += 1;
+      if (!rawMediaKeys.has(url) && !delivered.has(url) && !ownedMediaKeySet.has(url)) {
+        const kind =
+          item.type === "attachment"
+            ? displayableAttachment(item.attachment)?.kind
+            : item.type === "audio" || item.type === "video"
+              ? item.type
+              : "image";
+        if (kind) {
+          managedCounts.set(kind, (managedCounts.get(kind) ?? 0) + 1);
+        }
       }
     }
     ownedMediaKeySet.add(url);
   }
-  let remainingOpaqueSlots = opaqueSavedMediaBlocks;
-  if (hasMediaFacts) {
-    const factKeys = new Set<string>();
-    let unmatchedFactCount = 0;
-    for (const fact of (readPersistedMediaFacts(record) ?? []).filter(isMeaningfulMediaFact)) {
-      const newKeys = [fact.url, fact.path]
-        .map(directMediaKey)
-        .filter(
-          (key): key is string =>
-            key !== undefined && !displayMediaKeys.has(key) && !ownedMediaKeySet.has(key),
-        );
-      if (newKeys.length > 0) {
-        unmatchedFactCount += 1;
-        for (const key of newKeys) {
-          factKeys.add(key);
-        }
-      }
-    }
-    if (unmatchedFactCount > 0 && unmatchedFactCount <= remainingOpaqueSlots) {
-      for (const key of factKeys) {
-        ownedMediaKeySet.add(key);
-      }
-      remainingOpaqueSlots -= unmatchedFactCount;
-    }
-  }
-  const unmatchedDeliveryKeys = new Set<string>();
-  for (const url of deliveryMediaUrls) {
-    const key = directMediaKey(url);
-    if (key && !displayMediaKeys.has(key) && !ownedMediaKeySet.has(key)) {
-      unmatchedDeliveryKeys.add(key);
-    }
-  }
-  if (unmatchedDeliveryKeys.size > 0 && unmatchedDeliveryKeys.size <= remainingOpaqueSlots) {
-    for (const key of unmatchedDeliveryKeys) {
-      ownedMediaKeySet.add(key);
-    }
+  if (managedCounts.size > 0) {
+    matchManagedSources(mediaFacts, managedCounts, ownedMediaKeySet);
+    matchManagedSources(
+      [...delivered].map((url) => ({ url })),
+      managedCounts,
+      ownedMediaKeySet,
+    );
   }
   const ownedMediaKeys = [...ownedMediaKeySet];
 
