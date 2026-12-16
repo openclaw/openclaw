@@ -48,7 +48,7 @@ export async function withLinkReader(
   const server = await startControlUiE2eServer();
   const { executablePath, wsEndpoint } = inject("controlUiE2eChromium");
   const browser = wsEndpoint
-    ? await chromium.connect(wsEndpoint)
+    ? await chromium.connect(wsEndpoint, { timeout: 30_000 })
     : await chromium.launch({ executablePath });
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
