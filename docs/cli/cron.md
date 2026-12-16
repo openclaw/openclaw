@@ -424,7 +424,11 @@ Legacy `system heartbeat` controls apply only to converted/default jobs. See [He
 Use the schedule to control when a job runs. For scheduled jobs, the `--wake`
 flag and the `wakeMode` field are deprecated. OpenClaw still stores `now` and
 `next-heartbeat` for compatibility. Neither adds a wake or delays a due job
-until a heartbeat. The `mode` option for a direct `wake` action still applies.
+until a heartbeat.
+
+A direct `wake` action still uses `mode`. With a `sessionKey`, including one
+inherited from the caller, both modes queue the event immediately. See
+[system event timing](/cli/system#system-event).
 
 <Note>
 If you have automation jobs from before the current delivery and store format, run `openclaw doctor --fix`. Doctor normalizes legacy job fields: `jobId`, `schedule.cron`, top-level delivery fields including legacy `threadId`, and payload `provider` delivery aliases. It also migrates `notify: true` webhook fallback jobs from the retired raw `cron.webhook` value to explicit webhook delivery. It removes that config key afterwards. Jobs that already announce to a chat keep that delivery and get a completion webhook destination. Without a legacy webhook, Doctor removes the inert top-level `notify` marker for jobs with no migration target. The existing delivery is preserved unchanged. `doctor --fix` therefore stops re-warning about them.
