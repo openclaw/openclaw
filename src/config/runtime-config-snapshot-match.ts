@@ -50,13 +50,28 @@ function stableConfigText(config: OpenClawConfig): string {
   return text;
 }
 
+export function isAgentResponsePreference(key: string): boolean {
+  return (
+    key === "verboseDefault" ||
+    key === "reasoningDefault" ||
+    key === "thinkingDefault" ||
+    key === "toolProgressDetail" ||
+    key === "typingMode"
+  );
+}
+
+export function isDefaultResponsePreference(key: string): boolean {
+  return isAgentResponsePreference(key) || key === "typingIntervalSeconds";
+}
+
 export function isDisplayOnlyConfigChange(
   sourceConfig: OpenClawConfig,
   config: OpenClawConfig,
 ): boolean {
   const sameEntries = isDeepStrictEqual(sourceConfig.agents?.entries, config.agents?.entries);
+  const sameDefaults = isDeepStrictEqual(sourceConfig.agents?.defaults, config.agents?.defaults);
   if (
-    (sameEntries && isDeepStrictEqual(sourceConfig.ui, config.ui)) ||
+    (sameEntries && sameDefaults && isDeepStrictEqual(sourceConfig.ui, config.ui)) ||
     !isDeepStrictEqual(
       serializeConfigResolutionFacts(sourceConfig),
       serializeConfigResolutionFacts(config),
@@ -66,6 +81,16 @@ export function isDisplayOnlyConfigChange(
   }
   const runtimeInputs = ({ ui: _ui, meta, ...rest }: OpenClawConfig) => {
     const { lastTouchedVersion: _lastTouchedVersion, ...runtimeMeta } = meta ?? {};
+    if (!sameDefaults && config.agents?.defaults && rest.agents) {
+      rest.agents = {
+        ...rest.agents,
+        defaults: Object.fromEntries(
+          Object.entries(rest.agents.defaults ?? {}).filter(
+            ([key]) => !isDefaultResponsePreference(key),
+          ),
+        ),
+      };
+    }
     const entries = rest.agents?.entries;
     if (!sameEntries && entries) {
       rest.agents = {
@@ -73,7 +98,9 @@ export function isDisplayOnlyConfigChange(
         entries: Object.fromEntries(
           Object.entries(entries).map(([id, { name: _name, identity: _identity, ...entry }]) => [
             id,
-            entry,
+            Object.fromEntries(
+              Object.entries(entry).filter(([key]) => !isAgentResponsePreference(key)),
+            ),
           ]),
         ),
       };
@@ -88,7 +115,7 @@ export function projectDisplayConfigChange(
   before: OpenClawConfig,
   after: OpenClawConfig,
 ): void {
-  if (!isDeepStrictEqual(before.agents?.entries, after.agents?.entries)) {
+  if (!isDeepStrictEqual(before.agents, after.agents)) {
     runtime.agents = projectSetupConfigChanges(
       { agents: runtime.agents },
       { agents: before.agents },

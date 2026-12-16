@@ -23,6 +23,7 @@ import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import { redactConfigObject, restoreRedactedValues } from "../../config/redact-snapshot.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
+import { isDefaultResponsePreference } from "../../config/runtime-config-snapshot-match.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayRuntimeConfigSchema,
@@ -42,7 +43,7 @@ import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
 } from "../../secrets/runtime.js";
-import { agentIdFromDisplayPath, diffGatewayConfigPaths } from "../config-diff.js";
+import { agentIdFromPreferencePath, diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
 import {
   listConfigReloadRefinementPrefixes,
@@ -711,10 +712,14 @@ export const configHandlers: GatewayRequestHandlers = {
     const validatedConfig = validatedSubmission.config;
     if (
       restoredChangedPaths.every((path) => {
-        if (isHashlessPatchLwwPath(path)) {
+        if (
+          isHashlessPatchLwwPath(path) ||
+          (path.startsWith("agents.defaults.") &&
+            isDefaultResponsePreference(path.slice("agents.defaults.".length)))
+        ) {
           return true;
         }
-        const id = agentIdFromDisplayPath(path);
+        const id = agentIdFromPreferencePath(path);
         return (
           id !== undefined &&
           Object.hasOwn(sourceConfig.agents?.entries ?? {}, id) &&

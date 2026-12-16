@@ -10,7 +10,7 @@ import {
 } from "./models-integration.test-support.js";
 
 it(
-  "keeps chat and agent display writes off the credential provider until an explicit reload",
+  "keeps chat, agent display and response preference writes off the credential provider until an explicit reload",
   { timeout: 120_000 },
   async () => {
     await using state = await createModelsTestState("chat-prefs-secrets", {
@@ -50,28 +50,58 @@ it(
     expect(getRuntimeConfig().ui?.prefs?.chatShowToolCalls).toBe(true);
     expect(lookups.mock.calls.length).toBe(0);
     expect(getRuntimeConfig().models?.providers?.fixture?.apiKey).toBe("before-rotation");
-    const patchDisplay = async (name: string | null, identity: { name: string } | null) => {
+    const patchAgents = async (agents: object) => {
       const { hash } = await client.request<{ hash: string }>("config.get", {});
       await expect(
         client.request("config.patch", {
           baseHash: hash,
-          raw: JSON.stringify({ agents: { entries: { main: { name, identity } } } }),
+          raw: JSON.stringify({ agents }),
           response: "summary",
         }),
       ).resolves.toMatchObject({ ok: true });
     };
-    await patchDisplay("Renamed", { name: "Assistant" });
+    await patchAgents({ entries: { main: { name: "Renamed", identity: { name: "Assistant" } } } });
     expect(getRuntimeConfig().agents?.entries?.main).toMatchObject({
       name: "Renamed",
       identity: { name: "Assistant" },
       workspace: state.workspaceDir,
     });
     expect(lookups.mock.calls.length).toBe(0);
-    await patchDisplay(null, null);
+    await patchAgents({ entries: { main: { name: null, identity: null } } });
     expect(getRuntimeConfig().agents?.entries?.main?.name).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.identity).toBeUndefined();
     expect(lookups.mock.calls.length).toBe(0);
     expect(getRuntimeConfig().models?.providers?.fixture?.apiKey).toBe("before-rotation");
+    const inherited = getRuntimeConfig().agents?.defaults;
+    const defaults = {
+      verboseDefault: "on",
+      reasoningDefault: "stream",
+      thinkingDefault: "low",
+      typingMode: "instant",
+      typingIntervalSeconds: 3,
+      toolProgressDetail: "raw",
+    };
+    await patchAgents({ defaults });
+    expect(getRuntimeConfig().agents?.defaults).toMatchObject({ ...inherited, ...defaults });
+    expect(lookups.mock.calls.length).toBe(0);
+    const main = {
+      verboseDefault: "off",
+      reasoningDefault: "on",
+      thinkingDefault: "high",
+      toolProgressDetail: "explain",
+      typingMode: "never",
+    };
+    await patchAgents({ entries: { main } });
+    expect(getRuntimeConfig().agents?.entries?.main).toMatchObject(main);
+    expect(lookups.mock.calls.length).toBe(0);
+    await patchAgents({
+      defaults: { typingIntervalSeconds: null },
+      entries: { main: { typingMode: null } },
+    });
+    expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
+    expect(getRuntimeConfig().agents?.entries?.main?.typingMode).toBeUndefined();
+    expect(getRuntimeConfig().agents?.defaults?.typingMode).toBe("instant");
+    expect(lookups.mock.calls.length).toBe(0);
     await client.request("secrets.reload", {});
     expect(lookups.mock.calls.length).toBe(1);
     expect(getRuntimeConfig().models?.providers?.fixture?.apiKey).toBe("after-rotation");
@@ -80,7 +110,7 @@ it(
       baseHash: hash,
       raw: JSON.stringify({
         ui: { prefs: { chatShowToolCalls: false } },
-        agents: { entries: { main: { name: "Mixed" } } },
+        agents: { defaults: { typingMode: "never" }, entries: { main: { name: "Mixed" } } },
         models: { providers: { fixture: { apiKey: { id: "/other" } } } },
       }),
       response: "summary",

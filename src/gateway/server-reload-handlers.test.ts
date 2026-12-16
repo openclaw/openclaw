@@ -1959,7 +1959,7 @@ describe("gateway hot reload model state", () => {
     });
   });
 
-  it("keeps context windows on agent display edits but refreshes on a mixed workspace edit", async () => {
+  it("keeps context windows on agent display and response edits but refreshes on a mixed workspace edit", async () => {
     const { applyHotReload } = createReloadHandlersForTest();
     const previous = { agents: { entries: { main: { name: "Before" } } } };
     const renamed = { name: "After", identity: { name: "Display" } };
@@ -1971,8 +1971,23 @@ describe("gateway hot reload model state", () => {
     };
     setRuntimeConfigSnapshot(previous);
     await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(previous, display)), display);
+    const responses = {
+      agents: {
+        entries: {
+          main: {
+            ...renamed,
+            typingMode: "never",
+            verboseDefault: "on",
+            reasoningDefault: "off",
+            thinkingDefault: "low",
+            toolProgressDetail: "raw",
+          },
+        },
+      },
+    } as const;
+    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(display, responses)), responses);
     expect(hoisted.refreshContextWindowCache).not.toHaveBeenCalled();
-    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(display, moved)), moved);
+    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(responses, moved)), moved);
     expect(hoisted.refreshContextWindowCache).toHaveBeenCalledExactlyOnceWith(moved);
   });
 

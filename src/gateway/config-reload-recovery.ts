@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { resolveChannelConfigActivationFacts } from "../config/channel-config-activation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { agentIdFromDisplayPath, diffConfigPaths } from "./config-diff.js";
+import { agentIdFromPreferencePath, diffConfigPaths } from "./config-diff.js";
 import { isPluginInstallTimestampPath, type GatewayReloadPlan } from "./config-reload-plan.js";
 
 export function shouldRefreshContextWindowCache(plan: GatewayReloadPlan): boolean {
@@ -15,7 +15,7 @@ export function shouldRefreshContextWindowCache(plan: GatewayReloadPlan): boolea
         path === "agents" ||
         path === "agents.defaults" ||
         path === "agents.entries" ||
-        (path.startsWith("agents.entries.") && agentIdFromDisplayPath(path) === undefined) ||
+        (path.startsWith("agents.entries.") && agentIdFromPreferencePath(path) === undefined) ||
         path === "agents.defaults.workspace" ||
         path.startsWith("agents.defaults.workspace."),
     )
