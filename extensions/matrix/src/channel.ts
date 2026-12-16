@@ -64,8 +64,10 @@ import { normalizeMatrixUserId, resolveMatrixDirectTarget } from "./matrix/monit
 import { buildMatrixRoomScopeTree, resolveMatrixRoomScopePath } from "./matrix/monitor/rooms.js";
 import type { MatrixProbe } from "./matrix/probe.js";
 import {
+  isMatrixEventId,
   normalizeMatrixMessagingTarget,
   normalizeMatrixResolvableTarget,
+  requireMatrixThreadRoot,
   resolveMatrixDirectUserId,
   resolveMatrixTargetIdentity,
 } from "./matrix/target-ids.js";
@@ -670,10 +672,22 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
       },
     },
     threading: {
+      threadAddressing: "address",
+      operations: {
+        reply: {
+          action: "send",
+          resolveTarget: ({ target, threadId, replyTo }) => {
+            if (replyTo && !isMatrixEventId(replyTo)) {
+              throw new Error("Set --reply-to to the selected Matrix event ID, including the $ prefix.");
+            }
+            return { target, threadId: requireMatrixThreadRoot(threadId) };
+          },
+        },
+      },
       matchesToolContextTarget: matchesMatrixToolContextRoom,
       resolveAutoThreadId: ({ to, toolContext }) => {
         const threadId = normalizeOptionalString(toolContext?.currentThreadTs);
-        if (!threadId || !toolContext) {
+        if (!isMatrixEventId(threadId) || !toolContext) {
           return undefined;
         }
         return matchesMatrixToolContextRoom({ target: to, toolContext }) ? threadId : undefined;
@@ -688,8 +702,7 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         const currentTarget = context.To;
         return {
           currentChannelId: normalizeOptionalString(currentTarget),
-          currentThreadTs:
-            context.MessageThreadId != null ? String(context.MessageThreadId) : undefined,
+          currentThreadTs: isMatrixEventId(context.MessageThreadId) ? context.MessageThreadId : undefined,
           currentDirectUserId: resolveMatrixDirectUserId({
             from: context.From,
             to: context.To,

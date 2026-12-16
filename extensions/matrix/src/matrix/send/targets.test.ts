@@ -200,4 +200,6 @@ describe("resolveMatrixRoomId", () => {
 it("normalizeThreadId returns null for empty thread ids", () => {
   expect(normalizeThreadId("   ")).toBeNull();
   expect(normalizeThreadId("$thread")).toBe("$thread");
+  expect(normalizeThreadId("$" + "é".repeat(127))).toBe("$" + "é".repeat(127));
+  expect(() => normalizeThreadId(42)).toThrow("--thread-id");
 });

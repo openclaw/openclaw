@@ -6,6 +6,17 @@ const ROOM_PREFIX = "room:";
 const CHANNEL_PREFIX = "channel:";
 const USER_PREFIX = "user:";
 
+export function isMatrixEventId(raw: unknown): raw is string {
+  return typeof raw === "string" && /^\$\S+$/u.test(raw) && Buffer.byteLength(raw) <= 255;
+}
+
+export function requireMatrixThreadRoot(raw: unknown): string {
+  if (!isMatrixEventId(raw)) {
+    throw new Error("Set --thread-id to the Matrix root event ID, including the $ prefix.");
+  }
+  return raw;
+}
+
 function stripKnownPrefixes(raw: string, prefixes: readonly string[]): string {
   let normalized = raw.trim();
   while (normalized) {

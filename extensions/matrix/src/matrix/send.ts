@@ -15,7 +15,7 @@ import {
 } from "./delivery-plan.js";
 import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
-import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
+import { buildMatrixMessageRelation, resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 import {
@@ -129,11 +129,7 @@ function resolveMediaPresentationDuration(format: IFormat): number | undefined {
 
 function resolvePreviousThreadId(previousEvent: unknown): string | undefined {
   const content = asOptionalObjectRecord(asOptionalObjectRecord(previousEvent)?.content);
-  const relation = asOptionalObjectRecord(content?.["m.relates_to"]);
-  if (relation?.rel_type !== RelationType.Thread || typeof relation.event_id !== "string") {
-    return undefined;
-  }
-  return normalizeThreadId(relation.event_id) ?? undefined;
+  return content ? resolveMatrixThreadRootId(content) : undefined;
 }
 
 function withMatrixExtraContentFields<T extends Record<string, unknown>>(

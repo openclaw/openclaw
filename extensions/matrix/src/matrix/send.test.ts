@@ -643,6 +643,11 @@ describe("sendMessageMatrix mentions", () => {
 });
 
 describe("sendMessageMatrix threads", () => {
+  it("rejects a room ID used as a thread root before sending", async () => {
+    await expect(send("threaded", { threadId: "!room:example.org" })).rejects.toThrow("--thread-id");
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it("preserves an explicit reply target inside its thread", async () => {
     await send("hello thread", { threadId: "$thread", replyToId: "$reply" });
 

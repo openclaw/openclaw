@@ -3,6 +3,18 @@ import { resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "../relat
 import { resolveMatrixThreadRouting } from "./threads.js";
 
 describe("resolveMatrixThreadRouting", () => {
+  it.each([undefined, true])("does not promote a reply to the root of a malformed thread (fallback=%s)", (isFallingBack) => {
+    const content = {
+      "m.relates_to": {
+        rel_type: "m.thread",
+        is_falling_back: isFallingBack,
+        "m.in_reply_to": { event_id: "$child" },
+      },
+    };
+    expect(resolveMatrixThreadRootId(content)).toBeUndefined();
+    expect(resolveMatrixReplyToEventId(content)).toBe(isFallingBack ? undefined : "$child");
+  });
+
   it.each([undefined, true])(
     "keeps thread placement independent from reply fallback %s",
     (isFallingBack) => {

@@ -34,6 +34,13 @@ Explicit conversation bindings always win over `sessionScope`; bound rooms and t
 
 Selecting a reply target inside a thread preserves both the thread and the selected message. Ordinary threaded messages can carry reply metadata for older clients; OpenClaw does not treat that compatibility fallback as a quoted message in the agent's context.
 
+Use the room as the target and the root event ID as `--thread-id`. To quote a specific message inside the thread, add `--reply-to` with its own event ID. Keep the leading `$` and quote both IDs so the shell passes them unchanged.
+
+```bash
+openclaw message thread reply --channel matrix --target 'room:!room:example.org' \
+  --thread-id '$root' --reply-to '$selected' --message "I can take this"
+```
+
 ### Mentions in bot-created threads
 
 Set `channels.matrix.requireMentionInBotThreads: false` to accept unmentioned
