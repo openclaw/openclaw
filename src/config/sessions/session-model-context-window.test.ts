@@ -35,6 +35,63 @@ function selectSeqs(requests: ModelContextRequest[], prefixBytes: number) {
   ).map(({ entry }) => entry.seq);
 }
 
+it.each([false, true])(
+  "keeps the opening request when its handoff goal cannot fit (compacted: %s)",
+  (compacted) => {
+    const entries = [
+      user(0, "goal").entry,
+      ...[1, 2].map(
+        (seq) =>
+          request(
+            seq,
+            Object.assign(
+              { role: "user" as const, content: "attachment", timestamp: seq },
+              { __openclaw: { lateMedia: true } },
+            ),
+          ).entry,
+      ),
+      user(3).entry,
+      assistant(4, "earlier").entry,
+    ];
+    if (compacted) {
+      entries.push({
+        type: "compaction",
+        ...entryBase(5),
+        firstKeptEntryId: "entry-0",
+        summary: "summary",
+        tokensBefore: 100,
+      });
+    }
+    const start = entries.length;
+    const question = user(start, "switch request").entry;
+    const answer = assistant(start + 1, "answer").entry;
+    if (answer.type !== "message") {
+      throw new Error("missing answer");
+    }
+    Object.assign(answer.message, {
+      __openclaw: {
+        contextHandoff: {
+          omitted: 2,
+          anchor: { goalEntryIds: ["entry-0", "entry-1", "entry-2"], total: 5 },
+        },
+      },
+    });
+    entries.push(question, answer);
+    const context = projectSessionModelContext(
+      {
+        header: { type: "session", id: "handoff", version: 4 },
+        entries,
+        version: { generation: null, rawSeq: entries.length - 1, updatedAt: 1 },
+        readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
+        readModelEntrySizes: sizing(entries.map(() => 100)),
+      },
+      { maxBytes: 1000, maxEvents: 4 },
+    );
+    expect(context.events.slice(-2)).toMatchObject([{ id: question.id }, { id: answer.id }]);
+    expect(context.events).not.toContainEqual(expect.objectContaining({ id: "entry-0" }));
+  },
+);
+
 it("retains the last inference model when command history and provider output leave the bounded window", () => {
   const entries = [
     assistant(0, "answer").entry,

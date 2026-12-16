@@ -8,6 +8,7 @@ import { iterateSessionContextEntries } from "../../../packages/agent-core/src/h
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import { createReplayAnswerPredicate } from "../../agents/embedded-agent-runner/replay-history-sanitization.js";
+import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import {
   handoffRecord,
   isLateMedia,
@@ -144,6 +145,7 @@ function missingHandoffGoal(
 function reserveHandoffGoal(
   window: ModelContextRequest[],
   { group, marker }: { group: ModelContextRequest[]; marker: ModelContextRequest },
+  payloads: ReadonlyMap<ContextEntry, SessionTreeEntry>,
   readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
   limits: SessionModelContextLimits,
 ) {
@@ -157,12 +159,34 @@ function reserveHandoffGoal(
   if (selected.length <= maxEvents && bytes(selected) <= maxBytes) {
     return selected;
   }
-  const tail = selected.slice(selected.indexOf(marker));
-  if (tail.length > maxEvents || bytes(tail) > maxBytes) {
+  const start = selected.slice(0, selected.indexOf(marker)).findLastIndex(({ entry }) => {
+    const row = payloads.get(entry);
+    return (
+      row?.type === "message" &&
+      row.message.role === "user" &&
+      !isLateMedia(row.message) &&
+      !isSteeredTurnInput(row.message)
+    );
+  });
+  if (start < 0) {
     return undefined;
   }
-  const retained = selectBoundedModelRequests(selected, readSizes, { maxBytes, maxEvents });
-  return retained.includes(marker) ? retained : undefined;
+  const required = selected.filter(
+    ({ entry }, index) => index >= start || entry.type === "compaction" || entry.type === "reset",
+  );
+  if (required.length > maxEvents || bytes(required) > maxBytes) {
+    return undefined;
+  }
+  try {
+    const retained = selectBoundedModelRequests(selected, readSizes, { maxBytes, maxEvents });
+    const keep = new Set(retained);
+    return required.every((request) => keep.has(request)) ? retained : undefined;
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+    return undefined;
+  }
 }
 
 export function projectSessionModelContext(
@@ -211,7 +235,7 @@ export function projectSessionModelContext(
   ) {
     const pin = missingHandoffGoal(requests, selected, payloads, limits, prepared?.prefix);
     if (pin) {
-      const retained = reserveHandoffGoal(selected, pin, readModelEntrySizes, {
+      const retained = reserveHandoffGoal(selected, pin, payloads, readModelEntrySizes, {
         ...limits,
         maxBytes: limits.maxBytes - pendingBytes,
       });
