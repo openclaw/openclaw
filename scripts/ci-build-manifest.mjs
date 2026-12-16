@@ -771,10 +771,10 @@ if (selectedTestTargets) {
   if (!uiTestGroups) {
     throw new Error("Current PR CI requires UI target groups");
   }
-  const { controlUiE2eTestGlobs, isUiTestTarget, uiE2eRealGatewayTestFiles } = await import(
+  const { controlUiE2eTestGlobs, isUiTestTarget, getUiE2eRealGatewayTestFiles } = await import(
     fromTarget("./test/vitest/vitest.ui-paths.mjs")
   );
-  const realGatewayTargets = new Set(uiE2eRealGatewayTestFiles);
+  const realGatewayTargets = new Set(getUiE2eRealGatewayTestFiles());
   if (prUiCoverage) {
     selectedTestTargets = selectedTestTargets.filter((file) => !realGatewayTargets.has(file));
   }

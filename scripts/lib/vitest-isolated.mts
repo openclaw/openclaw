@@ -7,7 +7,7 @@ import {
 } from "../../test/vitest/vitest.pattern-file.ts";
 import {
   controlUiE2eTestGlobs,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { resolvePnpmRunner } from "../pnpm-runner.mts";
 import { resolveFsSafePackageManifest } from "./fs-safe-windows-helper-asset.mts";
@@ -296,7 +296,7 @@ export async function snapshotIsolatedVitestSource(
       "-z",
       "--",
       ...controlUiE2eTestGlobs.map((glob) => ":(glob)" + glob),
-      ...uiE2eRealGatewayTestFiles,
+      ...getUiE2eRealGatewayTestFiles(root),
     ]);
     if (candidates.code !== 0) {
       throw new Error("Cannot enumerate Control UI E2E tests.");

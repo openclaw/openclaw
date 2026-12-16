@@ -8,7 +8,8 @@ import {
   isPluginControlUiPath,
   isUiBrowserTestFile,
   isUiTestTarget,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
+  isUiE2eRealGatewayTestFile,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { isBoundaryTestFile } from "../../test/vitest/vitest.unit-paths.mjs";
 import {
@@ -238,7 +239,7 @@ export function hasUiE2eAffectingChange(
       ) ||
       hasImportGraphImpactOnTargets(
         relevantPaths,
-        [...uiE2eRealGatewayTestFiles, UI_REAL_GATEWAY_TEST_CONFIG],
+        [...getUiE2eRealGatewayTestFiles(cwd), UI_REAL_GATEWAY_TEST_CONFIG],
         cwd,
         { tooling: true, resolveAliases: true },
       )
@@ -280,7 +281,7 @@ export function hasUiE2eAffectingChange(
     relevantPaths,
     (file) =>
       isUiBrowserTestFile(file) ||
-      uiE2eRealGatewayTestFiles.includes(file) ||
+      isUiE2eRealGatewayTestFile(file, cwd) ||
       controlUiE2eTestGlobs.some((pattern) => path.matchesGlob(file, pattern)),
     cwd,
     { tooling: true, resolveAliases: true },

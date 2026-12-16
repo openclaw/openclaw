@@ -3,14 +3,14 @@ import {
   controlUiE2eTestGlobs,
   isUiTestTarget,
   resolveUiTypeScriptPath,
-  uiE2ePrebuiltParallelTestFiles,
-  uiE2eRealGatewayTestFiles,
+  getUiE2ePrebuiltParallelTestFiles,
+  getUiE2eRealGatewayTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import {
   isRuntimeTestFileIncluded,
   type RuntimeTestSelection,
 } from "./ci-runtime-test-eligibility.mts";
-import { RELEASE_ONLY_UI_TEST_FILES } from "./ci-test-tier-policy.mts";
+import { isReleaseOnlyUiTestFile } from "./ci-test-tier-policy.mts";
 import { readUiE2eFileTimings } from "./ci-test-timings.mts";
 import { listTrackedTestFiles } from "./list-test-files.mts";
 
@@ -21,10 +21,11 @@ export function createUiTestShardGroups(
     uiE2eFiles?: readonly string[];
   } = {},
 ) {
+  const realGatewayFiles = getUiE2eRealGatewayTestFiles();
   const includeReleaseOnlyTests = options.includeReleaseOnlyTests ?? true;
   const changedPaths = new Set(options.changedPaths ?? []);
   const includeUiTest = (file: string) =>
-    includeReleaseOnlyTests || !RELEASE_ONLY_UI_TEST_FILES.has(file) || changedPaths.has(file);
+    includeReleaseOnlyTests || !isReleaseOnlyUiTestFile(file) || changedPaths.has(file);
   const files =
     includeReleaseOnlyTests && options.includePrExemptRuntimeTests !== false
       ? undefined
@@ -42,18 +43,16 @@ export function createUiTestShardGroups(
     "test/vitest/vitest.ui-e2e.config.ts",
     (file) =>
       controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)) ||
-      uiE2eRealGatewayTestFiles.includes(file),
+      realGatewayFiles.includes(file),
   );
   if (options.uiE2eFiles) {
     const retained = (files ?? listTrackedTestFiles(".")).filter((file) =>
-      uiE2eRealGatewayTestFiles.includes(file),
+      realGatewayFiles.includes(file),
     );
     e2eGroups[0]!.includePatterns = [
       ...new Set([
         ...options.uiE2eFiles.filter(includeUiTest),
-        ...(options.includeReleaseOnlyE2eTests
-          ? uiE2eRealGatewayTestFiles.filter(includeUiTest)
-          : retained),
+        ...(options.includeReleaseOnlyE2eTests ? realGatewayFiles.filter(includeUiTest) : retained),
       ]),
     ].toSorted();
   }
@@ -70,12 +69,11 @@ export function createUiRealGatewayTestShards(
   env: Readonly<Record<string, string | undefined>> = process.env,
   shardCount: 2 | 3 = 2,
 ) {
-  const selected = new Set(
-    e2eGroups.flatMap((group) => group.includePatterns ?? uiE2eRealGatewayTestFiles),
-  );
-  const parallelFiles = new Set(uiE2ePrebuiltParallelTestFiles);
+  const realGatewayFiles = getUiE2eRealGatewayTestFiles();
+  const selected = new Set(e2eGroups.flatMap((group) => group.includePatterns ?? realGatewayFiles));
+  const parallelFiles = new Set(getUiE2ePrebuiltParallelTestFiles());
   const desktop = resolveUiTypeScriptPath("ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts");
-  const files = uiE2eRealGatewayTestFiles.filter((file) => selected.has(file) && file !== desktop);
+  const files = realGatewayFiles.filter((file) => selected.has(file) && file !== desktop);
   const timings = readUiE2eFileTimings();
   const optInEnabled = new Map([
     [
