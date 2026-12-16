@@ -163,7 +163,7 @@ export type CronRunErrorClassification =
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
-  | { kind: "scheduler-setup-timeout" }
+  | { kind: "scheduler-setup-timeout"; settled: boolean }
   | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }

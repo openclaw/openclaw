@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
@@ -263,6 +264,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
     interruption: CronRunTimeout | "cancelled",
     execution?: CronAgentExecutionStarted,
     watchdog?: ReturnType<typeof createCronAgentWatchdog>,
+    settlement?: Promise<unknown>,
   ): Promise<CronCoreRunOutcome> => {
     const error =
       interruption === "cancelled"
@@ -333,8 +335,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
       }),
       ...(isolatedAgentSetupTimeout ? { isolatedAgentSetupTimeout } : {}),
       failureNotificationDetail:
-        setupTimeout && job.payload.kind === "agentTurn" && !execution
-          ? { kind: "scheduler-setup-timeout" }
+        setupTimeout && job.payload.kind === "agentTurn" && !execution && settlement
+          ? {
+              kind: "scheduler-setup-timeout",
+              settled: Boolean(
+                await Promise.race([Promise.allSettled([settlement]), setImmediate()]),
+              ),
+            }
           : interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
             ? { kind: "scheduler-execution-deadline" }
             : undefined,
@@ -500,7 +507,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       return "status" in first
         ? first
         : {
-            ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
+            ...(await createInterruptionOutcome(
+              first,
+              watchdog?.activeExecution(),
+              watchdog,
+              runPromise,
+            )),
             executionSettlement: runPromise,
           };
     } finally {

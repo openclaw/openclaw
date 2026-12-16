@@ -589,13 +589,16 @@ it.each([true, false])(
           expect(jobState().failureAlertIncident).toBeUndefined();
           break;
         }
-        const runner = pendingRunner();
+        const runner = pendingRunner(({ abortSignal }) => {
+          abortSignal?.addEventListener("abort", () => runner.result.reject(abortSignal.reason), {
+            once: true,
+          });
+        });
         run.mockImplementationOnce(runner.run);
         const timer = onTimer(state);
         await runner.started.promise;
         await advance(60_100);
         await timer;
-        runner.result.resolve(done);
         await vi.waitFor(() =>
           expect(
             inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
@@ -619,6 +622,37 @@ it.each([true, false])(
     }
   },
 );
+
+it("alerts without replay when timed-out setup ignores cancellation", async () => {
+  const job = dueJob("stuck-setup", {
+    schedule: { kind: "every", everyMs: 300_000, anchorMs: SCHEDULED_AT },
+    failureAlert: { after: 1, channel: "telegram", to: "67890" },
+  });
+  const runner = pendingRunner();
+  const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+    async () => {},
+  );
+  const { state, advance, jobState } = await fixture(job, {
+    nowMs: Date.now,
+    runIsolatedAgentJob: runner.run,
+    sendCronFailureAlert,
+  });
+  const timer = onTimer(state);
+  try {
+    await runner.started.promise;
+    await advance(60_100);
+    await timer;
+    vi.setSystemTime(jobState().nextRunAtMs! + 1);
+    await onTimer(state);
+    expect(runner.run).toHaveBeenCalledOnce();
+    expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+    expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain("still stopping");
+  } finally {
+    runner.result.resolve(done);
+    await drain(timer, runner.result.promise);
+    stop(state);
+  }
+});
 
 it("notifies setup timeout after startup catch-up finalization", async () => {
   const job = agentJob("startup-setup-timeout", 120);

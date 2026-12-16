@@ -106,7 +106,9 @@ export function cronFailureDetailLines(
       options.latestRun
         ? "Latest run: setup timed out before the agent started."
         : "Setup timed out before the agent started.",
-      "Check automation history for a later run before trying again.",
+      failureNotificationDetail.settled
+        ? "Check automation history for a later run before trying again."
+        : "Setup is still stopping. OpenClaw will not start another run until it stops.",
     ];
   }
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";

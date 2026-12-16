@@ -422,7 +422,7 @@ describe("CronService failure repair", () => {
           status: "error",
           error: "cron: agent setup timed out before runner start",
           errorClassification: { kind: "reason", reason: "timeout" },
-          failureNotificationDetail: { kind: "scheduler-setup-timeout" },
+          failureNotificationDetail: { kind: "scheduler-setup-timeout", settled: true },
         });
         await runDue(f.cron, job.id);
         expectNotifications(f, 1, 1);
