@@ -976,13 +976,20 @@ activation without retiring the preceding working UI.
 
 If **Customize UI** already shows the view you want, select **Keep on reload**
 beside it. Changing the selection also records your choice for this connection.
-Plugin defaults cannot replace your choice during or after activation. If
-the view you chose returns you to **Built-in**, that becomes your choice
-for the rest of the connection unless you select another view. Removing the plugin,
-unregistering its view, or switching between bundled and Gateway-served plugin
-assets clears that plugin view selection. Choose the view again even if it
-has the same ID. Reconnecting or changing accounts clears all choices,
-including **Built-in**.
+A plugin cannot switch you to another plugin view. Its startup selection
+also cannot override your choice on reload. After activation, the selected
+plugin can return its own surface to **Built-in** by calling
+`host.ui.selectReplacement(surface, null)`. Reserve that call for recovery.
+It works from the plugin host as well as the mounted view and keeps
+**Built-in** selected until you choose another view or reconnect.
+
+The first recovery account can become available after you choose a view.
+The choice carries over when the same plugin registers the same view for
+that surface from the same source. Removing the plugin, unregistering the
+view, or switching between bundled and Gateway-served assets clears that
+plugin choice. If the new activation lacks access to its assets, choose
+the view again after access returns. Reconnecting or changing accounts
+clears all choices, including **Built-in**.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new

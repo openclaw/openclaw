@@ -137,7 +137,7 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
 });
 
-function startRecoveryRuntime() {
+function startRecoveryRuntime(config = configForRuntime()) {
   const request = vi.fn(async (method: string) =>
     method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
   );
@@ -146,7 +146,7 @@ function startRecoveryRuntime() {
     recoveryScope: "account-a",
     recoveryScopeReady: false,
   };
-  const context = connectedContext(client);
+  const context = connectedContext(client, config);
   let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
   context.gateway.subscribe = (listener) => {
     onConnection = listener;
@@ -208,6 +208,27 @@ it.each([null, "review/personal"])(
     );
   },
 );
+
+it("requires a new choice after the recovery catalog loses access to plugin assets", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  let granted = true;
+  const config = configForRuntime(async () => ({
+    pluginAssetsRequireAuth: true,
+    pluginFrameGrants: granted ? grants() : [],
+  }));
+  const { runtime, client, sync } = startRecoveryRuntime(config);
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+  runtime.selectReplacement("workspace", "review/personal");
+  granted = false;
+  client.recoveryScopeReady = true;
+  sync();
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+  expect(runtime.registrations("replacements")).toEqual([]);
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
+  granted = true;
+  await runtime.refresh();
+  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+});
 
 it("retries a confirmed view after a failed first recovery catalog request", async () => {
   const { runtime, client, request, sync } = startRecoveryRuntime();
