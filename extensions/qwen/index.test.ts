@@ -175,7 +175,8 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: "qwen3.8-max", level: "xhigh", requested: "xhigh" },
     { owner: "qwen", modelId: " QWEN3.8-MAX ", level: "low", requested: "low" },
     { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: undefined },
-    { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: "low" },
+    { owner: TOKEN_PLAN, modelId: "QWEN3.8-MAX", level: "low", requested: undefined },
   ] as const)("keeps $owner/$modelId default ownership", ({ owner, modelId, level, requested }) => {
     const resolve = getProvider(owner).resolveThinkingProfile;
     assert(resolve, "Missing Qwen thinking policy");
