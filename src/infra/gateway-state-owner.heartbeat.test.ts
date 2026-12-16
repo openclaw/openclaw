@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -730,6 +730,49 @@ it("keeps renewing the root when a projection disappears during its heartbeat", 
       error: `${projectionPath}: owner lock was removed or replaced`,
     },
   ]);
+});
+
+it("reports queued root loss before worker exit rejects pending verification", async () => {
+  const { rootPath } = lockFixture("openclaw-owner-exit-loss-");
+  const worker = Object.assign(new EventEmitter(), {
+    ref: vi.fn(),
+    unref: vi.fn(),
+    postMessage: vi.fn(),
+    terminate: vi.fn(async () => 0),
+  });
+  vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementationOnce((_url, options) => {
+    if (!options) {
+      throw new Error("Expected heartbeat worker options");
+    }
+    const { events } = options.workerData as GatewayStateOwnerHeartbeatData;
+    events.postMessage({ type: "verified", id: 1, current: true }, []);
+    events.postMessage(
+      {
+        type: "lost",
+        lockPath: rootPath,
+        error: "owner lock was removed or replaced",
+      },
+      [],
+    );
+    events.close();
+    return worker as unknown as Worker;
+  });
+  const lost = vi.fn();
+  const heartbeat = startGatewayStateOwnerHeartbeat(
+    new Set([{ lockPath: rootPath, verifyStillHeld: () => true }]),
+    lost,
+  );
+  try {
+    const pending = heartbeat.verify([rootPath]);
+    worker.emit("exit", 0);
+    await expect(pending).rejects.toThrow("verification worker stopped");
+    expect(lost).toHaveBeenCalledWith(
+      new Error("owner lock was removed or replaced; restart the Gateway."),
+      rootPath,
+    );
+  } finally {
+    await heartbeat.stop();
+  }
 });
 
 it("stops a cold heartbeat before it can renew a lock", async () => {
