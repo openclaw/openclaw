@@ -67,12 +67,12 @@ Only the external fixtures are bundled using installed esbuild 0.28.2 and
 ws 8.23.0. No bundled dependency source is committed.
 
 This run qualifies the exact merged package source
-`96f801ec04d9ee392a91c74a353da2f2f5f9d321` after
-[#225090](https://github.com/openclaw/openclaw/pull/225090). All five required
+`e621fb892f2929446dd4979213e6692d22028f52` after
+[#225162](https://github.com/openclaw/openclaw/pull/225162). All six required
 fix commits are recorded in `candidate.json`. The original-order fixture remains
-unchanged from signed `de785f3ebe29c800061fbbd5d81575eb1aa6f41d`; only package
+unchanged from signed `41a34cb0143b9868ba5eb9017a570f1bad8a04aa`; only package
 bindings and branch admission change. Intervening changes beyond the earlier
-`4910d1510d1a4c15e14460db1062933ba435b2ba` package prevent this single run from
+`96f801ec04d9ee392a91c74a353da2f2f5f9d321` package prevent this single run from
 isolating any individual fix's performance effect.
 
 The existing external sampler additionally retains the first positive command
