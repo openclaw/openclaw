@@ -420,6 +420,30 @@ it.each([
   expectMediaState(h, testCase.pending, 0);
 });
 
+it("waits for a retained block's late delivery failure before the revision reads its tool media", async () => {
+  const delivery = createDeferred<void>();
+  const onBlockReply = vi.fn(() => delivery.promise);
+  const h = setup({
+    builtinToolNames: new Set(["tts"]),
+    onBlockReply,
+    onBeforeTerminalDelivery: async () => revisedDraft,
+  });
+  h.tool("tts", voiceResult);
+  await h.drain();
+  h.message(
+    assistantMessage([{ type: "text", text: "Here is the audio." }, readCall()], "toolUse"),
+  );
+  h.tool("read");
+  const draft = answer("Rejected draft.");
+  h.message(draft);
+  h.end([draft]);
+  setTimeout(() => delivery.reject(new Error("send failed")), 20);
+  await h.drain();
+  expect(onBlockReply).toHaveBeenCalledOnce();
+  expect(h.replies()[0]).toMatchObject({ mediaUrls: voiceMedia.mediaUrls });
+  expect(h.subscription.getPendingToolMediaReply()).toEqual(voiceMedia);
+});
+
 it("delivers queued media after a rejected reasoning reply", async () => {
   const callback = vi
     .fn()

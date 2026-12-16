@@ -570,10 +570,12 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       emitBlockReplySafely(payload, deferredToolMedia);
     }
   };
-  const clearDeferredBlockReplies = (options?: { keepToolMedia?: boolean }) => {
+  const clearDeferredBlockReplies = (options?: {
+    keepToolMedia?: boolean;
+  }): void | Promise<void> => {
     const replies = state.deferredBlockReplies.splice(0);
     if (!options?.keepToolMedia) {
-      return;
+      return undefined;
     }
     const earlier: BlockReplyPayload[] = [];
     for (const payload of replies.toReversed()) {
@@ -598,6 +600,14 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     for (const payload of earlier) {
       emitBlockReplySafely(payload, deferredToolMediaReplies.get(payload));
     }
+    if (pendingBlockReplyTasks.size === 0) {
+      return undefined;
+    }
+    return (async () => {
+      while (pendingBlockReplyTasks.size > 0) {
+        await Promise.allSettled(pendingBlockReplyTasks);
+      }
+    })();
   };
 
   const rememberAssistantText = (text: string, normalizedText?: string) => {

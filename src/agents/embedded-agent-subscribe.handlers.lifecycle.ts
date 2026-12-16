@@ -535,9 +535,11 @@ export function handleAgentEnd(
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
-      ctx.clearDeferredBlockReplies({ keepToolMedia: decision.revisingDraft === true });
+      const releasedBlocks = ctx.clearDeferredBlockReplies({
+        keepToolMedia: decision.revisingDraft === true,
+      });
       finalizeAgentEnd();
-      return undefined;
+      return releasedBlocks;
     }
     if (decision?.continueCurrentTurn === true) {
       ctx.releaseDeferredReplies();

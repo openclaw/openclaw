@@ -116,7 +116,7 @@ export type EmbeddedAgentSubscribeContext = {
   flushAssistantStream: () => void;
   releaseDeferredReplies: () => void;
   clearAssistantStream: () => void;
-  clearDeferredBlockReplies: (options?: { keepToolMedia?: boolean }) => void;
+  clearDeferredBlockReplies: (options?: { keepToolMedia?: boolean }) => void | Promise<void>;
   holdsEarlierSegmentRelease: () => boolean;
 };
 
