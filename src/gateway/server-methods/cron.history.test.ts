@@ -656,3 +656,59 @@ it.each([false, true])(
       }
     }),
 );
+
+it.each([false, true])(
+  "rechecks the completed run during rollover and a pending successor write (revoke sharing: %s)",
+  (revokeSharing) =>
+    withCronTranscript(async ({ latest, query, withDetail }) => {
+      persistHistory([
+        withDetail({
+          sessionId: latest.sessionId,
+          sessionKey: `${latest.sessionKey}:run:${latest.sessionId}`,
+        }),
+      ]);
+      const readBinding = cronReadOnly.readCronRunHistoryBinding;
+      let write: ReturnType<typeof upsertSessionEntryCore> | undefined;
+      const binding = vi
+        .spyOn(cronReadOnly, "readCronRunHistoryBinding")
+        .mockImplementationOnce(readBinding)
+        .mockImplementationOnce(async (...args) => {
+          await upsertSessionEntryCore(latest, {
+            sessionId: "queued-successor",
+            updatedAt: 3,
+            visibility: "shared",
+          });
+          return readBinding(...args);
+        })
+        .mockImplementationOnce(async (...args) => {
+          const selected = await readBinding(...args);
+          const granted = createDeferred();
+          write = upsertSessionEntryCore(
+            latest,
+            {
+              sessionId: "queued-successor",
+              updatedAt: 4,
+              visibility: revokeSharing ? "draft" : "shared",
+            },
+            { assertCommitAllowed: granted.resolve },
+          );
+          await awaitGateBeforeSettlement(granted.promise, write, "successor skipped commit grant");
+          return selected;
+        });
+      try {
+        const result = await query({ runId: "public-old-run" });
+        expect(await write).toMatchObject({ sessionId: "queued-successor" });
+        expect(result.calls).toHaveLength(1);
+        expect(result.ok, JSON.stringify(result.calls)).toBe(!revokeSharing);
+        if (revokeSharing) {
+          expect(result.payload?.messages).toBeUndefined();
+          expect(JSON.stringify(result.calls)).not.toContain(latest.sessionKey);
+        } else {
+          expectMessages(result, "Latest run only");
+        }
+      } finally {
+        binding.mockRestore();
+        await write;
+      }
+    }),
+);
