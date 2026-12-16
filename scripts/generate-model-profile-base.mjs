@@ -135,6 +135,7 @@ const profileSources = /** @type {const} */ ([
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
   [
     "INWORLD_SPEECH",
     "extensions/inworld/model-profiles/speech.yml",
