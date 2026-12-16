@@ -104,8 +104,9 @@ require V2 and reject visibly before queue or I/O when only V1 is available;
 they never fall back to an unchecked V1 callback. Existing deprecation windows
 for injection capabilities are unchanged.
 
-Copilot remains V1-only: `@github/copilot-sdk` 1.0.11 awaits trace-context and
-JSON-RPC writer preparation after `send` entry without a final-dispatch guard.
+Copilot message injection still uses V1. The `@microsoft/copilot-sdk` public
+`send` method awaits trace context and gives the harness no way to check
+that the source is still authorized immediately before dispatch.
 Scoped steering therefore fails before its queue, question claim, or provider
 I/O; ordinary unscoped injection is unchanged. Check status, cancel the run, or
 start a new explicit request instead. Update the runtime when guarded injection

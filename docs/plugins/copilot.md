@@ -413,12 +413,11 @@ filtering, and catalog cleanup stay in the shared helper.
 For Copilot, `tools.toolSearch.mode: "directory"` uses structured `tools`
 semantics: discover with `tool_search` or `tool_describe`, then execute through
 `dispatch_action` with `id` and `args`. Hidden OpenClaw catalog names are not registered
-as SDK tool handlers and cannot be called directly. The pinned Copilot SDK
-1.0.13 supports native deferral of registered tool declarations through
-`Tool.defer`; that is a separate SDK catalog, not a resolver for omitted
-OpenClaw tools. OpenClaw keeps its compact bridge rather than registering every
-hidden schema with the SDK. The agent configuration is not rewritten, and the
-embedded harness retains its direct directory-name hydration.
+as SDK tool handlers and cannot be called directly. The Copilot SDK can defer
+loading a registered tool with `Tool.defer`. That setting only affects tools
+in the SDK catalog. OpenClaw keeps hidden schemas in its compact bridge,
+leaves the agent configuration intact, and preserves direct directory-name
+hydration in the embedded harness.
 
 ### Session-level GitHub token
 
