@@ -308,6 +308,72 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
     expect(result.model).toBe("gpt-5.6");
   });
 
+  it("escalates the selected model when a sticky backup ran first", async () => {
+    runWithModelFallback.mockImplementation(async (params) => {
+      if (params.fallbacksOverride?.length === 0) {
+        return runFallback(params);
+      }
+      const backup = await params.run("anthropic", "claude-sonnet-4-6", {
+        ...fallbackAttemptOptions(params, "unknown"),
+      });
+      await params.classifyResult?.({
+        result: backup,
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        attempt: 1,
+        total: 2,
+      });
+      const selected = await params.run(params.provider, params.model, {
+        ...fallbackAttemptOptions(params, "unknown"),
+      });
+      await params.classifyResult?.({
+        result: selected,
+        provider: params.provider,
+        model: params.model,
+        attempt: 2,
+        total: 2,
+      });
+      return {
+        outcome: "exhausted" as const,
+        result: selected,
+        provider: params.provider,
+        model: params.model,
+        attempts: [],
+      };
+    });
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model, options) => {
+      if (provider === "openai") {
+        return options.cyberAccessProgram === "daybreak_blue"
+          ? makeResult({ provider, model })
+          : makeRefusalResult(provider, model);
+      }
+      const failed = makeResult({ provider, model });
+      failed.meta.error = { kind: "incomplete_turn", message: "backup failed", fallbackSafe: true };
+      return failed;
+    });
+    await runEntry(runCandidate);
+    expect(runCandidate.mock.calls.at(-1)?.slice(0, 2)).toEqual(["openai", "gpt-5.6"]);
+    expect(runCandidate.mock.calls.at(-1)?.[2].cyberAccessProgram).toBe("daybreak_blue");
+  });
+
+  it("restores the selected model's refusal when the backup also refused and Access fails", async () => {
+    runWithModelFallback.mockImplementation(runWithBackup);
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model, options) => {
+      if (options.cyberAccessProgram === "daybreak_blue") {
+        throw Object.assign(new Error("401 unauthorized"), { status: 401 });
+      }
+      const refusal = makeRefusalResult(provider, model);
+      refusal.payloads = [{ text: `${provider} refusal`, isError: true }];
+      if (provider !== "openai") {
+        refusal.meta.agentMeta!.providerRefusal = { provider, category: "bio" };
+      }
+      return refusal;
+    });
+    const result = await runEntry(runCandidate);
+    expect(result.model).toBe("gpt-5.6");
+    expect(result.result.payloads).toEqual([{ text: "openai refusal", isError: true }]);
+  });
+
   it("propagates a retry's terminal stop", async () => {
     const thrown = new Error("recorded terminal stop");
     recordModelFallbackStop(thrown);

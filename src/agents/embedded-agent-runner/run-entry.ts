@@ -304,7 +304,15 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   let recordedFallbackTarget: string | undefined;
   try {
     let capturedCyberRefusal:
-      | { provider: string; model: string; authProfileId?: string }
+      | {
+          provider: string;
+          model: string;
+          authProfileId?: string;
+          original?: {
+            result: T;
+            errorTranscript: ReturnType<typeof assistantErrorTranscript.snapshot>;
+          };
+        }
       | undefined;
     const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
     const runFallbackSearch = async (
@@ -422,6 +430,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             throw new Error("Model fallback attempt is missing routing provenance");
           }
           const isFallbackRetry = runOptions.forceFallbackRetry === true || candidateIndex > 0;
+          const isRequestedRoute =
+            runOptions.captureCyberRefusal === true &&
+            modelKey(provider, model) ===
+              modelKey(
+                options.modelRoutingProvenance.requestedProvider,
+                options.modelRoutingProvenance.requestedModel,
+              );
           const resolvedModelSelection = runOptions.forceFallbackRetry
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
@@ -478,7 +493,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                   provider: agentMeta?.provider ?? provider,
                   result,
                 });
-              if (runOptions.captureCyberRefusal && !isFallbackRetry) {
+              if (isRequestedRoute) {
                 const refusal = agentMeta?.providerRefusal;
                 capturedCyberRefusal =
                   cyberRefusal &&
@@ -583,9 +598,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
             completedCandidates.push(result.meta.agentMeta);
+            const classification = classifyResult(result);
+            if (isRequestedRoute && capturedCyberRefusal) {
+              capturedCyberRefusal.original = {
+                result,
+                errorTranscript: assistantErrorTranscript.snapshot(),
+              };
+            }
             return {
               result,
-              classification: classifyResult(result),
+              classification,
               turnAttempt: contextEngineTurnCandidate,
             };
           } catch (error) {
@@ -653,7 +675,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const originalFallbackResult = await runFallbackSearch(runSelection, {
       captureCyberRefusal: true,
     });
-    const originalErrorTranscript = assistantErrorTranscript.snapshot();
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
     if (
@@ -688,11 +709,19 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           attempts,
           cooloffMs: cyberFailover.cooloffMs,
         });
+      const original = capturedCyberRefusal.original;
       const restoreOriginalRefusal = () => {
-        assistantErrorTranscript.restore(originalErrorTranscript);
+        if (original) {
+          assistantErrorTranscript.restore(original.errorTranscript);
+        }
         fallbackResult = {
           ...originalFallbackResult,
-          result: { ...originalFallbackResult.result, turnAttempt: undefined },
+          ...(original ? { provider: target.provider, model: target.model } : {}),
+          result: {
+            ...originalFallbackResult.result,
+            result: original?.result ?? originalFallbackResult.result.result,
+            turnAttempt: undefined,
+          },
         };
       };
       try {
