@@ -265,19 +265,22 @@ export function projectChatSystemNotice(
     const outcome = restartNotice(extractTextCached(item.message) ?? "");
     return outcome ? notice(readMessage()?.timestamp ?? 0, outcome) : [];
   }
-  if (
-    (typeof noticeKey === "string" &&
-      noticeKey.startsWith("cron-failure-alert:") &&
-      isOpenClawAutomationResultMessage(item.message)) ||
-    (mirror && readPluginNoticeData(item.message, "cron", "system-notice"))
-  ) {
-    return notice(readMessage()?.timestamp ?? 0, {
-      ...automationAlert(
-        extractTextCached(item.message) ?? "",
-        asRecord(raw?.openclawAutomation)?.jobId,
-      ),
-      startsTurn: true,
-    });
+  const automationKey =
+    typeof noticeKey === "string" && isOpenClawAutomationResultMessage(item.message)
+      ? noticeKey
+      : undefined;
+  if (automationKey || (mirror && readPluginNoticeData(item.message, "cron", "system-notice"))) {
+    const text = extractTextCached(item.message) ?? "";
+    const missedRun =
+      automationKey?.startsWith("cron-current-completion:") &&
+      /^Automation ".+" did not start: /u.test(text) &&
+      text.endsWith("Check automation history, resolve the cause, then run it again.");
+    if (mirror || missedRun || automationKey?.startsWith("cron-failure-alert:")) {
+      return notice(readMessage()?.timestamp ?? 0, {
+        ...automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
+        startsTurn: true,
+      });
+    }
   }
   const legacySkillNotice =
     mirror &&
@@ -339,27 +342,29 @@ export function projectChatSystemNotice(
       ...optionalBoundaryIdentity(userTurnRunId(item.message)),
     });
   }
-  if (sourceTool === "cli_harness_context" || !fields) {
-    return notice(message.timestamp, { text: "", activityBoundary: true });
+  if (sourceTool === "cli_harness_context" || !fields || "activity" in fields) {
+    const items = notice(message.timestamp, {
+      text: "",
+      activityBoundary: true,
+      ...(sourceTool === "cli_harness_context" || sourceTool === "claude_cli_task_notification"
+        ? {}
+        : { startsTurn: true }),
+    });
+    if (fields && "activity" in fields && showToolCalls) {
+      items.splice(1, 0, {
+        ...item,
+        message: {
+          role: "assistant",
+          timestamp: message.timestamp,
+          content: [],
+          activity: [fields.activity],
+        },
+      });
+    }
+    return items;
   }
   if (!text) {
     return pendingItems;
-  }
-  if ("activity" in fields) {
-    return showToolCalls
-      ? [
-          {
-            ...item,
-            message: {
-              role: "assistant",
-              timestamp: message.timestamp,
-              content: [],
-              activity: [fields.activity],
-            },
-          },
-          ...pendingItems,
-        ]
-      : pendingItems;
   }
   const plugin = sourceTool?.startsWith("plugin:") ? sourceTool.slice("plugin:".length) : undefined;
   const steering = plugin ? asRecord(asRecord(raw?.["__openclaw"])?.pluginSteering) : null;

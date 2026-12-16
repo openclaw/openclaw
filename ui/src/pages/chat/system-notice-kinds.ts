@@ -19,30 +19,65 @@ function failure(text: string, description: string): Notice {
 }
 
 export function automationAlert(text: string, jobId?: unknown): Notice {
-  const first = text.split("\n", 1)[0] ?? "";
-  const match = /^Automation "(.+)" (failed|skipped|couldn’t complete these checks:)/u.exec(first);
+  const first = text.split("\n", 1)[0]?.replace(/^⚠️\s*/u, "") ?? "";
+  const match = /^Automation ["“](.+)["”] (.+)$/u.exec(first);
   if (!match) {
     return { text };
   }
-  const name = match[1] !== jobId ? match[1] : undefined;
-  if (match[2] === "couldn’t complete these checks:") {
+  const [, label, outcome = ""] = match;
+  const named = label && label !== jobId && !text.includes("automations enable " + label);
+  const name = named
+    ? t("chat.systemNotice.automationName", { name: label })
+    : t("chat.systemNotice.automation");
+  if (outcome.startsWith("couldn’t complete these checks:")) {
     return failure(
-      name
-        ? t("chat.systemNotice.automationIncomplete", { name })
-        : t("chat.systemNotice.checksIncomplete"),
+      t("chat.systemNotice.automationIncomplete", { name }),
       t("chat.systemNotice.incomplete"),
     );
   }
-  const title = name
-    ? first
-    : t(
-        match[2] === "skipped"
-          ? "chat.systemNotice.automationSkipped"
-          : "chat.systemNotice.automationFailed",
-      );
+  if (outcome.startsWith("was auto-disabled") || outcome.startsWith("is paused because")) {
+    return failure(
+      t("chat.systemNotice.paused", { name }),
+      t(
+        outcome.startsWith("was auto-disabled")
+          ? "chat.systemNotice.fixSchedule"
+          : "chat.systemNotice.restoreChat",
+      ),
+    );
+  }
   if (
+    outcome.startsWith("finished, but OpenClaw couldn’t deliver the result.") ||
+    outcome === "delivery failed"
+  ) {
+    return failure(
+      t("chat.systemNotice.deliveryFailed", { name }),
+      t("chat.systemNotice.noDelivery"),
+    );
+  }
+  if (outcome.startsWith("did not start:")) {
+    return failure(
+      t("chat.systemNotice.notStarted", { name }),
+      t("chat.systemNotice.reviewAutomation"),
+    );
+  }
+  const signIn = outcome.startsWith("could not run: no account is signed in");
+  if (!signIn && !/^(?:failed|skipped)\b/u.test(outcome)) {
+    return { text };
+  }
+  const title = signIn
+    ? t("chat.systemNotice.notStarted", { name })
+    : named
+      ? first
+      : t(
+          outcome.startsWith("skipped")
+            ? "chat.systemNotice.automationSkipped"
+            : "chat.systemNotice.automationFailed",
+        );
+  if (
+    signIn ||
     text.includes("couldn’t sign in") ||
-    text.includes("Check the provider account under Models")
+    text.includes("under Models") ||
+    text.includes("needs a new login")
   ) {
     return failure(title, t("chat.systemNotice.modelSignIn"));
   }
@@ -259,10 +294,16 @@ export function eventNotice(
       return {
         activity: {
           itemId,
-          kind: "task",
-          title: t("chat.systemNotice.helper"),
-          phase: done ? "end" : "update",
-          status: done ? "completed" : "running",
+          kind: done ? "task" : "helper-update",
+          title: t(
+            done
+              ? "chat.systemNotice.helper"
+              : text.startsWith("Started ")
+                ? "chat.systemNotice.started"
+                : "chat.systemNotice.helperUpdate",
+          ),
+          phase: "end",
+          status: "completed",
           ...(snippet ? { progressText: snippet } : {}),
         },
       };

@@ -254,8 +254,17 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       'Automation "Inventory check" failed 2 times in a row\nCause: automation script failed internally\nOpenClaw couldn\'t confirm whether a message was delivered.',
     timestamp: 1000,
   };
+  const completion = { ...message, idempotencyKey: "cron-current-completion:inventory:1" };
+  const missed = {
+    ...completion,
+    content:
+      'Automation "Inventory check" did not start: private reason. Check automation history, resolve the cause, then run it again.',
+  };
+  expect(render([missed], [])).toMatchObject([
+    { kind: "notice", failure: true, text: "“Inventory check” couldn’t start" },
+  ]);
   const alert = { ...message, idempotencyKey: "cron-failure-alert:inventory:1" };
-  expect(render([message], [])).toMatchObject([{ kind: "group", role: "assistant" }]);
+  expect(render([completion], [])).toMatchObject([{ kind: "group", role: "assistant" }]);
   expect(render([alert], [])).toMatchObject([
     {
       kind: "notice",
@@ -283,20 +292,29 @@ it("recognizes saved restart and automation notices in delivery mirrors", () => 
     model: "delivery-mirror",
     timestamp: 1000,
   };
+  const automation = (content: string) => ({
+    ...mirror,
+    content,
+    openclawDeliveryMirror: {
+      kind: "plugin-notice",
+      pluginId: "cron",
+      type: "system-notice",
+      data: {},
+    },
+  });
   const messages = [
     { ...mirror, idempotencyKey: "restart-sentinel-notice:main:1", content: "Gateway restart ok" },
-    {
-      ...mirror,
-      openclawDeliveryMirror: {
-        kind: "plugin-notice",
-        pluginId: "cron",
-        type: "system-notice",
-        data: {},
-      },
-      content: 'Automation "Health check" failed\nOpenClaw couldn’t sign in to the model provider.',
-    },
+    automation(
+      '⚠️ Automation "Health check" was auto-disabled after 3 consecutive schedule errors.\nRun `openclaw automations enable private-id`.',
+    ),
+    automation(
+      'Automation "Health check" failed\nOpenClaw couldn’t sign in to the model provider.',
+    ),
   ];
-  expect(render(messages, [])).toMatchObject([
+  const rows = render(messages, []);
+  expect(JSON.stringify(rows)).not.toContain("private-id");
+  expect(rows).toMatchObject([
+    { kind: "notice", failure: true, text: "“Health check” is paused" },
     {
       kind: "notice",
       failure: true,
@@ -329,7 +347,9 @@ it("routes helper progress through activity while failures stay visible with too
     {
       kind: "group",
       role: "tool",
-      messages: [{ message: { activity: [{ progressText: "checking active files" }] } }],
+      messages: [
+        { message: { activity: [{ progressText: "checking active files", status: "completed" }] } },
+      ],
     },
   ]);
   const items = buildCachedChatItems(

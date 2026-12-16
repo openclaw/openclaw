@@ -97,6 +97,10 @@ it("does not treat a search-hidden source as a displayed adjacent message", () =
 });
 it.each([
   boundary("sender-less user", false, { role: "user" }),
+  boundary("Ping", false, {
+    role: "user",
+    provenance: { kind: "internal_system", sourceTool: "hook" },
+  }),
   boundary("[System] Scheduled report", false, {
     role: "user",
     provenance: { kind: "internal_system", sourceTool: "cron" },
