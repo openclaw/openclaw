@@ -10,6 +10,7 @@ import {
   appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import {
   annotateInterSessionPromptText,
@@ -309,5 +310,53 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     await steer(44, "Guidance for background maintenance", "background-run");
     const hiddenFork = await forkContext("background-run", hidden.messageId);
     expect(hiddenFork ?? "").not.toContain("Guidance for background maintenance");
+    const olderImages = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        saveMediaBuffer(createSolidPngBuffer(1, 1, { r: index + 16, g: 0, b: 0 }), "image/png"),
+      ),
+    );
+    await append(45, {
+      ...makeUserMessage("Older stopped images", 45_000),
+      idempotencyKey: "stopped-46:user",
+      __openclaw: {
+        media: olderImages.map(({ id }) => ({ kind: "image", url: `media://inbound/${id}` })),
+        mediaImageLayout: {
+          slots: olderImages.map((_, factIndex) => ({ kind: "inline", factIndex })),
+        },
+      },
+    });
+    await gatewayRow(46, "Older interrupted reply", true);
+    const currentPng = createSolidPngBuffer(1, 1, { r: 70, g: 90, b: 110 });
+    const current = await paste(47, "Current screenshot", currentPng);
+    const priority = await forkFrom(current.messageId);
+    expect(priority.forkImages).toHaveLength(8);
+    expect(priority.forkImages?.map((image) => image.data)).toContain(
+      currentPng.toString("base64"),
+    );
+    expect(priority.forkImages?.[0]?.data).toBe(currentPng.toString("base64"));
+    expect(readRuntimePromptImageFactIndexes(priority.forkImages)?.[0]).toBe(10);
+    expect(priority.resumeContext).toContain(
+      JSON.stringify({ role: "user", content: "Current screenshot", images: [11] }),
+    );
+    const newestPng = createSolidPngBuffer(1, 1, { r: 110, g: 90, b: 70 });
+    const newest = await paste(48, "Newest screenshot", newestPng);
+    const nested = await load({
+      cliSessionBinding: forkBinding,
+      forkRequesterUserEntryId: newest.messageId,
+      forkImageInput: { workspaceDir: dir },
+      liveForkRequester: {
+        runId: "nested-run",
+        opening: priority.forkReplay && {
+          ...priority.forkReplay,
+          sourceSessionId: forkBinding.sessionId,
+        },
+        sentImages: [...(priority.forkImageSources?.values() ?? [])],
+      },
+    });
+    expect(nested.forkImages?.[0]?.data).toBe(newestPng.toString("base64"));
+    expect(readRuntimePromptImageFactIndexes(nested.forkImages)?.[0]).toBe(6);
+    expect(nested.resumeContext).toContain(
+      JSON.stringify({ role: "user", content: "Newest screenshot", images: [7] }),
+    );
   }
 });

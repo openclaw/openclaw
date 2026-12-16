@@ -694,7 +694,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       captioned ? "Attached screenshots in order: 1, 2." : "Attached screenshots in order: 1.",
     );
     const inherited = await fresh("message-policy", leaf, taskId);
-    expect(inherited.forkImages).toEqual([...opening.forkImages, ...steered]);
+    expect(inherited.forkImages).toEqual([...steered, ...opening.forkImages]);
     expect(inherited.reseedMessages.slice(-2)).toMatchObject([
       { content: "[Image message 2]" },
       { content: "Use the revised design" },
@@ -727,8 +727,8 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       forkImages: checkpointOpening.forkImages,
     });
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([
-      ...opening.forkImages,
       ...steered,
+      ...opening.forkImages,
     ]);
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
@@ -754,10 +754,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     );
     const sent = execute.mock.lastCall?.[0].promptContext;
     expect(sent?.forkInputImages?.map((image) => image.data)).toEqual(
-      [png, steerPng].map((image) => image.toString("base64")),
+      [steerPng, png].map((image) => image.toString("base64")),
     );
     expect(sent?.prependContext).toContain(captions);
-    expect(sent?.appendContext).toContain("Attached screenshots in order: 1, 3.");
+    expect(sent?.appendContext).toContain("Attached screenshots in order: 3, 1.");
   }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
     checkpoint === "compaction summary" ? 1 : 0,
