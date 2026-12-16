@@ -196,6 +196,7 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
   timeoutMs?: number;
 } & (K extends "before_agent_reply"
   ? {
+      observeOnly?: boolean;
       eligibleTriggers?: readonly [PluginHookAgentTrigger, ...PluginHookAgentTrigger[]];
     }
   : { eligibleTriggers?: never }) &
@@ -768,6 +769,7 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   matcher?: PluginToolMatcher;
   priority?: number;
   timeoutMs?: number;
+  observeOnly?: boolean;
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
   eligibleDispatchKinds?: readonly PluginHookReplyDispatchKind[];
   requiresToolAuthority?: PromptHookToolAuthority;

@@ -17,7 +17,13 @@ export function getHooksForName<K extends PluginHookName>(
   return (registry.typedHooks as PluginHookRegistration<K>[])
     .filter((hook) => hook.hookName === hookName && isHookContextEligible(hook, ctx))
     .filter((hook) => toolName === undefined || pluginToolMatcherCoversTool(hook.matcher, toolName))
-    .toSorted((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    .toSorted((a, b) =>
+      Boolean(a.observeOnly) === Boolean(b.observeOnly)
+        ? (b.priority ?? 0) - (a.priority ?? 0)
+        : a.observeOnly
+          ? -1
+          : 1,
+    );
 }
 
 export function getToolHookMatcherScope(

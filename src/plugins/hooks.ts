@@ -714,7 +714,7 @@ export function createHookRunner(
           continue;
         }
         admission?.assertCurrent?.();
-        if (handlerResult?.handled) {
+        if (!current.observeOnly && handlerResult?.handled) {
           return { status: "handled", result: handlerResult };
         }
       }

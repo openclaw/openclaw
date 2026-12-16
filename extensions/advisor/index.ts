@@ -269,7 +269,7 @@ export default definePluginEntry({
           admit(ctx.sessionKey, ctx.runId);
         }
       },
-      { eligibleTriggers: ["user"] },
+      { eligibleTriggers: ["user"], observeOnly: true },
     );
 
     api.on("before_agent_run", (_event, ctx) => {

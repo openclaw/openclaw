@@ -140,6 +140,8 @@ contracts above; a modifying hook is not an observation hook.
 | `agent_end`                     | Observe | Observe final messages, success state, and run duration                                                                         |
 | `heartbeat_prompt_contribution` | Modify  | Add context for receipt-owned proactive automation jobs; retains its historical public name                                     |
 
+Register `before_agent_reply` with `observeOnly: true` to observe eligible turns before any handler can claim them. The host ignores replies from observers. Priority orders observers and claimants separately.
+
 For long-running `before_agent_reply` handlers, the runner can supply optional
 `ctx.reportProgress(detail?)` when it binds progress to the active run. Call it
 only after a completed unit of work, such as processing a batch or finishing a

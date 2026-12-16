@@ -122,3 +122,32 @@ describe("before_agent_reply", () => {
     },
   );
 });
+
+it("observes a new user turn before a higher-priority claimant without taking its reply", async () => {
+  const calls: string[] = [];
+  const registry = createMockPluginRegistry([
+    {
+      hookName: "before_agent_reply",
+      priority: 10,
+      handler: () => {
+        calls.push("claim");
+        return { handled: true, reply: { text: "winner" } };
+      },
+    },
+    {
+      hookName: "before_agent_reply",
+      handler: () => {
+        calls.push("observe");
+        return { handled: true, reply: { text: "ignored" } };
+      },
+    },
+  ]);
+  const observer = registry.typedHooks[1]!;
+  observer.observeOnly = true;
+  const result = await createHookRunner(registry).runBeforeAgentReply(event, {
+    ...TEST_PLUGIN_AGENT_CTX,
+    trigger: "user",
+  });
+  expect(calls).toEqual(["observe", "claim"]);
+  expect(result?.reply?.text).toBe("winner");
+});
