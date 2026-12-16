@@ -41,7 +41,11 @@ import { createChatWorkContextAttachment } from "./components/chat-work-context-
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
-import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
+import {
+  beginQueuedMessageEdit,
+  cancelQueuedMessageEdit,
+  updateQueuedMessageEdit,
+} from "./queued-message-edit.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
@@ -254,6 +258,27 @@ it.each([false, true])(
     } else {
       expect(retained).toBeUndefined();
     }
+  },
+);
+
+it.each(["changed", "identical", "untouched"])(
+  "checks the first queued edit even after cancel: %s",
+  async (edit) => {
+    const { host, item, send, release } = await holdDictationPreflight();
+    expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+    if (edit !== "untouched") {
+      expect(updateQueuedMessageEdit(host, edit === "identical" ? item.text : "Changed")).toBe(
+        true,
+      );
+    }
+    expect(cancelQueuedMessageEdit(host)).toBe(true);
+    await release(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe(item.text);
+    expect(payload.dictationAudio).toEqual(
+      edit === "untouched" ? { wavBase64: "clip" } : undefined,
+    );
   },
 );
 

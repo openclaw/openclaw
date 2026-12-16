@@ -156,6 +156,7 @@ export function updateQueuedMessageEdit(
   if (!edit) {
     return false;
   }
+  chatOutboxOwner(host).admissions.discardRecording(edit.id);
   edit.mentions = mentions ?? updateHumanMentions(edit.draftText, draftText, edit.mentions);
   edit.draftText = draftText;
   edit.revision += 1;

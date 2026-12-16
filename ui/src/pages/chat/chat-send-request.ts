@@ -114,7 +114,7 @@ export async function requestChatSend(
       }
     }
     const recording =
-      params.dictationAudio &&
+      params.dictationAudio?.wavBase64 &&
       !params.dictationAudio.consent.aborted &&
       params.dictationAudio.consent === dictationAudioConsent()
         ? params.dictationAudio

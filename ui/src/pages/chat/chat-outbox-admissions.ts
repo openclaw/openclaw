@@ -3,8 +3,10 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
+import type { DictationAudio } from "./chat-dictation.ts";
 
 export class ChatOutboxAdmissions {
+  private readonly recordings = new Map<string, DictationAudio>();
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
@@ -51,6 +53,19 @@ export class ChatOutboxAdmissions {
     }
   }
 
+  holdRecording(scope: StoredChatOutboxScope, id: string, clip: DictationAudio) {
+    this.hold(scope, [id]);
+    this.recordings.set(id, clip);
+  }
+
+  discardRecording(id: string) {
+    const clip = this.recordings.get(id);
+    if (clip) {
+      clip.wavBase64 = "";
+      this.recordings.delete(id);
+    }
+  }
+
   hold(scope: StoredChatOutboxScope, ids: readonly string[], onSettled?: () => void): void {
     const key = storedChatOutboxScopeKey(scope);
     const pending = this.pending.get(key) ?? new Set<string>();
@@ -73,6 +88,7 @@ export class ChatOutboxAdmissions {
   }
 
   release(id: string): void {
+    this.recordings.delete(id);
     for (const [key, pending] of this.pending) {
       pending.delete(id);
       if (!pending.size) {

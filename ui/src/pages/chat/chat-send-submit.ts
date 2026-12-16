@@ -692,9 +692,9 @@ export async function handleSendChat(
       !applyRunPolicy &&
       !pendingSettings &&
       uploadsEnabled(host.uploadConfig);
-    if (checkRecording) {
+    if (checkRecording && opts.dictationAudio) {
       queued.sessionId = submittedSessionId ?? undefined;
-      outbox.admissions.hold(admission.scope, [queued.id]);
+      outbox.admissions.holdRecording(admission.scope, queued.id, opts.dictationAudio);
     }
     try {
       queued = outbox.keep(host, admission.scope, queued);
@@ -715,7 +715,12 @@ export async function handleSendChat(
         if (interrupted || !recordingOwnerIsCurrent()) {
           return rejectRecording();
         }
-        if (supported && opts.dictationAudio && canSendRecording() && !hasDirectSessionRun(host)) {
+        if (
+          supported &&
+          opts.dictationAudio?.wavBase64 &&
+          canSendRecording() &&
+          !hasDirectSessionRun(host)
+        ) {
           dictationAudio = { clip: opts.dictationAudio, isCurrent: recordingOwnerIsCurrent };
         }
       }
