@@ -370,7 +370,9 @@ it("patches only the queued profile belonging to the selected store", () =>
       expect(other.run.preparedModelProfile).toBe(profile);
     } finally {
       const inputs = [chosen, other].flatMap((source) => source.controllerInput ?? []);
-      for (const input of inputs) sessionMailbox.retireSessionControllerInput(input);
+      for (const input of inputs) {
+        sessionMailbox.retireSessionControllerInput(input);
+      }
       await Promise.all(inputs.map((input) => input.settlement.promise));
     }
   }));

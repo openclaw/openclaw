@@ -4,7 +4,6 @@ import { prepareCandidateModelProfile } from "../../../agents/model-profile-sele
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../../cron/scheduled-occurrence.test-support.js";
 import {
-  resolveFollowupSessionTarget,
   submitSessionControllerInput,
   retireSessionControllerInput,
   reserveSessionControllerSource,
@@ -96,9 +95,12 @@ function populateRepresentations(
   return runs;
 }
 
-function refresh(params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "target">) {
+function refresh(
+  queue: SessionControllerMailbox,
+  params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "target">,
+) {
   refreshQueuedFollowupSession({
-    target: resolveFollowupSessionTarget(QUEUE_KEY, makeRun()),
+    target: expectDefined(queue.owner.target, "captured mailbox target"),
     ...params,
   });
 }
@@ -177,11 +179,11 @@ it.each(["session", "thinking", "model", "runtime"] as const)(
       preparedModelProfile,
     });
     if (change === "session") {
-      refresh({ previousSessionId: "session-1", nextSessionId: "session-2" });
+      refresh(queue, { previousSessionId: "session-1", nextSessionId: "session-2" });
     } else if (change === "model") {
-      refresh({ nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
+      refresh(queue, { nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
     } else {
-      refresh({
+      refresh(queue, {
         nextThinking: {
           level: "high",
           catalog: [{ provider: "openai", id: "gpt-5.4", name: "GPT-5.4", reasoning: true }],
@@ -212,7 +214,7 @@ it.each([20_000_000_001, undefined])(
     const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
     const runs = populateRepresentations(queue, { provider, model, preparedModelProfile });
     const update = (parameterCount?: number) =>
-      refresh({
+      refresh(queue, {
         nextThinking: {
           agentRuntime: "openclaw",
           catalog: [{ provider, id: model, name: "Fixture", parameterCount }],
@@ -241,10 +243,10 @@ function thinkingRoute(model: string, level?: string, reasoning = true) {
   };
 }
 
-function retarget(run: Partial<FollowupRun["run"]>, params: Parameters<typeof refresh>[0]) {
+function retarget(run: Partial<FollowupRun["run"]>, params: Parameters<typeof refresh>[1]) {
   const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
   addSources(queue, makeSource(makeRun(run)));
-  refresh({ nextRouteResolution: "resolved", ...params });
+  refresh(queue, { nextRouteResolution: "resolved", ...params });
   return queue.items[0]?.run;
 }
 
@@ -388,7 +390,7 @@ describe("refreshQueuedFollowupSession", () => {
         thinkLevelOverride: requested,
       });
       for (const [index, model] of ["gpt-5.6-sol", "non-reasoner", "gpt-5.6-luna"].entries()) {
-        refresh({
+        refresh(queue, {
           ...thinkingRoute(model, stored, index !== 1),
           nextAuthProfileId: undefined,
           nextAuthProfileIdSource: undefined,

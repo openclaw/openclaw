@@ -161,7 +161,9 @@ it.each([false, true])(
       ]);
     } finally {
       clearFollowupQueue(sessionKey, "reset", foreign);
-      if (selected) clearFollowupQueue(sessionKey, "reset", selected);
+      if (selected) {
+        clearFollowupQueue(sessionKey, "reset", selected);
+      }
     }
   },
 );
