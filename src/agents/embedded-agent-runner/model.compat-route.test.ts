@@ -434,6 +434,39 @@ describe("model route compatibility", () => {
     },
   );
 
+  it.each([false, true])(
+    "allows an explicit xhigh translation only when the catalog owns no profile (owned %s)",
+    async (owned) => {
+      const id = "gpt-5.1";
+      const fixture = createCatalogFixture(catalogRoute, id, {
+        reasoning: true,
+        thinkingLevelMap: { xhigh: null },
+        compat: {
+          ...(owned ? { defaultThinkingLevel: "high" } : {}),
+          supportedReasoningEfforts: ["low", "high"],
+        },
+      });
+      const source = providerConfig(catalogRoute, [
+        { ...configuredModel, id, reasoning: true, thinkingLevelMap: { xhigh: "high" } },
+      ]);
+      for (const config of configVariants(source, fixture)) {
+        const resolved = await resolveModelAsync(provider, id, undefined, config, {
+          ...createResolutionOptions(config, fixture),
+          ...createEmptyAgentDiscoveryStores(),
+          authProfileMode: "api_key",
+          skipProviderRuntimeHooks: true,
+        });
+        expect(resolved.error).toBeUndefined();
+        const model = resolved.model;
+        assert(model);
+        expect(model.thinkingLevelMap?.xhigh).toBe(owned ? null : "high");
+        expect(clampThinkingLevel(model, "xhigh")).toBe(owned ? "high" : "xhigh");
+        const request = buildOpenAIResponsesParams(model, { messages: [] }, { reasoning: "xhigh" });
+        expect(request.reasoning?.effort).toBe("high");
+      }
+    },
+  );
+
   it.each([
     ["max", "high"],
     ["low", "high"],
