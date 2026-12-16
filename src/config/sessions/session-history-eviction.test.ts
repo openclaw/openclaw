@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import {
+  explainQueryPlan,
+  observeQueries,
+} from "../../test-utils/sqlite-query-plan.test-support.js";
 
 const evictionWarnSpy = vi.hoisted(() => vi.fn());
 vi.mock("../../logging/subsystem.js", async () => {
@@ -790,5 +794,69 @@ describe("SQLite historical session disk budget", () => {
     expect(result).toMatchObject({ overBudget: true, removedEntries: 0, removedFiles: 0 });
     expect(sessionExists("warn-old")).toBe(true);
     expect(readArchiveNames("warn-old")).toHaveLength(0);
+  });
+
+  it("narrows session_nodes reference lookups through covering indexes without full table scan", async () => {
+    await seed("refs");
+    const owner = database();
+    const nativeDb = requireNativeSqliteDatabase(owner.db);
+    const insertNode = (sessionKey: string, currentSessionId: string, nodeEntry: object) => {
+      const entryJson = JSON.stringify(nodeEntry);
+      const columns = deriveSessionPredicateColumns(entryJson);
+      nativeDb
+        .prepare(
+          `INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at,
+            session_started_at, has_optional_references, entry_valid) VALUES (?, ?, ?, 1, ?, ?, 1)`,
+        )
+        .run(
+          sessionKey,
+          currentSessionId,
+          entryJson,
+          columns.session_started_at,
+          columns.has_optional_references,
+        );
+    };
+    insertNode("agent:main:untrimmed", "  trimmed-target  ", {
+      sessionId: "  trimmed-target  ",
+      updatedAt: 1,
+    });
+    insertNode("agent:main:optional-ref", "other-current", {
+      sessionId: "other-current",
+      updatedAt: 1,
+      usageFamilySessionIds: ["optional-target"],
+    });
+    insertNode("agent:main:excluded", "excluded-target", {
+      sessionId: "excluded-target",
+      updatedAt: 1,
+    });
+
+    const captured: Array<{ sql: string; params: SQLInputValue[] }> = [];
+    {
+      using _ = observeQueries(/projected_nodes/, (sql, params) => {
+        captured.push({ sql, params });
+      });
+      const referenced = sessionReferences.readReferencedSessionIds(
+        owner,
+        new Set(["agent:main:excluded"]),
+        ["trimmed-target", "optional-target", "excluded-target", "absent-target"],
+      );
+      expect([...referenced].toSorted()).toEqual(["optional-target", "trimmed-target"]);
+    }
+
+    expect(captured).toHaveLength(1);
+    const planDetails = explainQueryPlan(owner.db, captured[0]!.sql, captured[0]!.params).split(
+      "\n",
+    );
+    expect(
+      planDetails.some((detail) =>
+        detail.includes("USING COVERING INDEX idx_agent_session_nodes_current_session_id"),
+      ),
+    ).toBe(true);
+    expect(
+      planDetails.some((detail) =>
+        detail.includes("USING COVERING INDEX idx_agent_session_nodes_optional_references"),
+      ),
+    ).toBe(true);
+    expect(planDetails.some((detail) => detail === "SCAN session_nodes")).toBe(false);
   });
 });
