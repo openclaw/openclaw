@@ -2530,17 +2530,7 @@ function createNodeTestShardsForOwners(
     options.includePrExemptRuntimeTests !== undefined &&
     isPrExemptRuntimeTestFile(file) &&
     isRuntimeTestFileIncluded(file, options);
-  const changedTestPlans = includeReleaseOnlyPluginShards
-    ? []
-    : (preparedChangedTestPlans ??
-      (options.changedPaths ?? [])
-        .filter(
-          (file) =>
-            isTestFileTarget(file) &&
-            !file.endsWith(".live.test.ts") &&
-            statSync(file, { throwIfNoEntry: false })?.isFile(),
-        )
-        .flatMap((file) => buildVitestRunPlans([file])));
+  let changedTestPlans = preparedChangedTestPlans;
 
   return owners.flatMap((shard) => {
     if (
@@ -2629,6 +2619,14 @@ function createNodeTestShardsForOwners(
           RELEASE_ONLY_PLUGIN_SHARDS.has(splitShard.shardName) &&
           !includeReleaseOnlyPluginShards
         ) {
+          changedTestPlans ??= (options.changedPaths ?? [])
+            .filter(
+              (file) =>
+                isTestFileTarget(file) &&
+                !file.endsWith(".live.test.ts") &&
+                statSync(file, { throwIfNoEntry: false })?.isFile(),
+            )
+            .flatMap((file) => buildVitestRunPlans([file]));
           const files = includePatterns ?? listWholeConfigFiles(splitShard.shardName) ?? [];
           includePatterns = [
             ...new Set([

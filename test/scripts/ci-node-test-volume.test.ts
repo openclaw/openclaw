@@ -245,10 +245,18 @@ it("keeps unrelated UI discovery out of a real selected Node baseline", () => {
     `
     import assert from "node:assert/strict";
     import childProcess from "node:child_process";
+    import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     let baselineActive = false;
     const uiQueries = [];
     const spawn = childProcess.spawnSync;
+    const stat = fs.statSync;
+    const unusedChangedTest = "test/fixtures/nonexistent-volume-profile.test.ts";
+    let unusedStats = 0;
+    fs.statSync = function(file, ...args) {
+      if (String(file).endsWith(unusedChangedTest)) unusedStats++;
+      return stat.call(this, file, ...args);
+    };
     childProcess.spawnSync = function(command, args, options) {
       if (baselineActive && command === "git" && args[0] === "ls-files" && args.some(arg => arg === "ui/src" || arg === ":(literal)ui/src")) uiQueries.push(args);
       return spawn.call(this, command, args, options);
@@ -280,6 +288,17 @@ it("keeps unrelated UI discovery out of a real selected Node baseline", () => {
     assert.ok(jobs.some(job => job.targets?.includes(target) || job.groups?.some(group => group.includePatterns?.includes(target))));
     assert.equal(uiQueries.length, 0, JSON.stringify(uiQueries));
     assert.deepEqual(requested, ["test/vitest/vitest.unit-fast.config.ts"]);
+    const volume = jobs.flatMap(job => job.targetVolumes ?? []).find(entry => entry.target === target)?.volume.entries;
+    assert.ok(volume?.some(entry => entry.full?.count > 0 && entry.selected?.count === 1));
+    const options = {
+      changedPaths: [unusedChangedTest], runnerBackend: "github", compactMode: "pull-request",
+      includeReleaseOnlyRuntimeTests: true, includePrExemptRuntimeTests: true,
+      includeReleaseOnlyPluginShards: false, includeProofTests: false,
+    };
+    createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.shared-core.config.ts" });
+    assert.equal(unusedStats, 0);
+    createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.plugins.config.ts" });
+    assert.equal(unusedStats, 1);
   `,
     { imports: ["tsx"] },
   );
@@ -645,13 +664,13 @@ describeSuite("new inventory measurement", () => {
           if (profiles.has(profile)) {
             continue;
           }
-          profiles.add(profile);
           const target = listNodeTestVolumeConfigFiles(config)?.find(
             (file) => !group.includePatterns || group.includePatterns.includes(file),
           );
           if (!target) {
             continue;
           }
+          profiles.add(profile);
           const selected = { ...group, configs: [config], includePatterns: [target], env };
           expect(scoped(selected, [target]), profile).toEqual(complete(selected, [target]));
           checkedConfigs.add(config);
