@@ -50,7 +50,6 @@ it.each([
   const onAbort = vi.fn();
   const onSend = vi.fn();
   if (!status) {
-    // A mount must not synchronously drain another owner's pending layout frame.
     const queuedLayout = {};
     scheduleLayout(queuedLayout, () => {});
     onTestFinished(() => cancelLayout(queuedLayout));
@@ -83,7 +82,6 @@ it.each([
 });
 
 it("waits for startup progress rather than claiming preparation before the first status", async () => {
-  // A pending shared frame keeps this mount's transcript admission asynchronous.
   const queuedLayout = {};
   scheduleLayout(queuedLayout, () => {});
   onTestFinished(() => cancelLayout(queuedLayout));

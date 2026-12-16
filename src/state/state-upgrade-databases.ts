@@ -155,7 +155,6 @@ export async function discoverDatabases(
     }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
-      // One read snapshot: a serving Gateway may commit between these statements.
       return runSqliteReadSnapshotSync(db, () => ({
         anchor: readEngineAnchorIdentity(db, pathname),
         ...readVersion(db, kind),
@@ -191,8 +190,6 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
-      // SQLite checks the header on first read. A raw header probe here would close a
-      // descriptor of a live database and release this process's POSIX locks on it.
       if (isSqliteNotADatabaseError(error)) {
         throw new Error(
           `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
@@ -225,12 +222,9 @@ export async function discoverDatabases(
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
-  } catch {
-    // No agents yet.
-  }
+  } catch {}
   for (const agentId of agents) {
     if (retainedAgentIds.has(agentId)) {
-      // Completed retention belongs to deletion, including during another store's upgrade.
       continue;
     }
     await add(
@@ -253,9 +247,6 @@ export async function discoverDatabases(
     return inventory;
   }
 
-  // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
-  // legacy sources can make an import create them during this upgrade. Use
-  // source owners here: the full detector needs already-migrated agent readers.
   const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
   return {
     ...inventory,
@@ -264,7 +255,6 @@ export async function discoverDatabases(
   };
 }
 
-/** Inspect retained source facts without opening an agent for schema repair. */
 export async function hasLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
@@ -274,7 +264,6 @@ export async function hasLegacyStateSources(
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
   if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
-    // Short-lived readers share schema admission only for this stopped-owner scan.
     const admission = retainSqliteDatabaseAdmissionForPath(state.path);
     if (admission) {
       scanResources.defer(admission.release);
@@ -327,7 +316,6 @@ export async function hasLegacyStateSources(
       error instanceof RetiredStateFormatError &&
       (hasErrnoCode(error.cause, "EACCES") || hasErrnoCode(error.cause, "EPERM"))
     ) {
-      // Startup's warning owner reports unreadable retired files without importing them.
       return false;
     }
     throw error;
@@ -418,12 +406,10 @@ export async function hasLegacyStateSources(
 export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>
   target.kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
 
-/** Version zero is a fresh catalog; normal bootstrap owns it. */
 export function outdatedDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
   return targets.filter((target) => target.version > 0 && target.version < expectedVersion(target));
 }
 
-/** Only a raised reader floor needs a rollback image. Keep classification with inventory. */
 export function floorRaisingDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
   return targets.filter((target) => {
     const supported = expectedVersion(target);
@@ -435,7 +421,6 @@ export function floorRaisingDatabases(targets: readonly DatabaseTarget[]): Datab
   });
 }
 
-/** The resident launcher still restores build-named images through its frozen scan. */
 export function stateUpgradeRefusal(
   { targets }: StateUpgradeInventory,
   stateDir: string,
@@ -452,7 +437,6 @@ export function stateUpgradeRefusal(
   return undefined;
 }
 
-/** Candidate preparation runs this read-only check while the previous Gateway serves. */
 export async function preflightStateUpgrade(
   env: NodeJS.ProcessEnv,
   config: OpenClawConfig,
@@ -484,9 +468,7 @@ export async function preflightStateUpgrade(
   return inventory;
 }
 
-/** Paths whose build-named image the frozen launcher can discover and rename. */
 export function isUpgradeRestorePath(stateDir: string, file: string): boolean {
-  // Absent stores use the launcher's existing addition-removal receipt.
   const stat = fs.statSync(file, { throwIfNoEntry: false });
   if (!stat) {
     return true;

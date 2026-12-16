@@ -304,7 +304,6 @@ export async function assertTelegramRichObservationFlow(
   };
   const timers: ReturnType<typeof setTimeout>[] = [];
   const deliver = (kind: "message" | "edit", action: () => void) => {
-    // Receipts settle first; native updates arrive on a later event-loop turn.
     if (kind === delayedKind) {
       timers.push(setTimeout(action, 1));
     } else {
@@ -357,7 +356,6 @@ export async function assertTelegramRichObservationFlow(
               }
               assert.equal(method, "send");
               assert.ok(args.message);
-              // Telegram extracts Markdown images before dispatching to its renderer.
               const [planned] = createOutboundPayloadPlan([{ text: args.message }], {
                 extractMarkdownImages: true,
               });

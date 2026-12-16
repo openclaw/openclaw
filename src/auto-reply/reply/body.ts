@@ -1,6 +1,5 @@
 import { setAbortMemory } from "./abort-primitives.js";
 
-/** Prompt preparation must leave durable interruption state with the recovery owner. */
 export function applySessionHints(params: {
   baseBody: string;
   abortedLastRun: boolean;

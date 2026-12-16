@@ -64,8 +64,6 @@ export class BoardWidgetTicketRefresh {
       if (this.currentTicket() !== ticket || this.scheduledTicket !== ticket) {
         return;
       }
-      // A fulfilled refresh may be discarded by a superseding provider mutation.
-      // Retry until this exact expiring ticket is actually replaced.
       this.clearTimer();
       this.timer = window.setTimeout(
         () => {

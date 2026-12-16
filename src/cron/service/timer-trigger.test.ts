@@ -78,7 +78,7 @@ describe("resolveTransientCronRetryDecision", () => {
         {
           kind: "failure-alert",
           plainOnly: true,
-          payload: { text: expect.stringContaining("Ask an administrator to review the owner") },
+          payload: { text: expect.stringContaining("Cause: automation-owner-removed") },
         },
       ]);
     });
@@ -94,7 +94,6 @@ describe("resolveTransientCronRetryDecision", () => {
       using _ = vi
         .spyOn(profileReads, "prepareCurrentUserProfileIdentity")
         .mockImplementationOnce(async (...args) => {
-          // Maintenance starts after queue preparation and releases the store before the retry.
           const maintenance = acquireStateDatabaseSchemaLease(resolveOpenClawStateSqlitePath());
           try {
             return await readProfile(...args);

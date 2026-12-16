@@ -1,4 +1,3 @@
-// Hidden-work and shared-origin tab companion to bench-control-ui-engines.ts.
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -95,7 +94,6 @@ const runId = "tab-return-run";
 const typing = interactionScenarios.find((scene) => scene.id === "chat-typing")!;
 const switching = interactionScenarios.find((scene) => scene.id === "session-switch")!;
 const reply = createControlUiStreamingReply().text;
-// This fixture uses headings, fenced code, links, emphasis, and simple tables.
 const normalizeExpectedReply = (text: string) =>
   text
     .replace(/^```.*$/gmu, "")
@@ -111,7 +109,6 @@ const delay = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
-/** Bounded observations: no polling or stored mutation records grow with stream length. */
 function installProbe() {
   const state = {
     mutations: 0,
@@ -284,10 +281,8 @@ for (const engine of engines) {
   }
   for (const mode of modes) {
     for (const count of tabCounts) {
-      // Chromium tracing is browser-wide; concurrent tab measurements retain CPU counters only.
       const trace = values.trace && (engine !== "chromium" || count === 1);
       for (const duration of minutes) {
-        // Session and disconnect cases exercise the longest stream only; duration matrix belongs to stream.
         if (mode !== "stream" && duration !== minutes.at(-1)) {
           continue;
         }
@@ -448,8 +443,6 @@ for (const engine of engines) {
                   (_, i) => `Checkpoint ${i + 1}: accepted synthetic work.\n`,
                 ).join("") +
                 suffix;
-              // Each page receives identical Gateway events. MessageChannel yields preserve event task
-              // boundaries without hidden-page timeout clamping changing the simulated event count.
               await Promise.all(
                 tabs.map(({ page }) =>
                   page.evaluate(
@@ -564,7 +557,6 @@ for (const engine of engines) {
                           await nextTask();
                         }
                         text += finalSuffix;
-                        // Set the authoritative reconnect history before the final notification.
                         const finalMessage = {
                           role: "assistant",
                           content: [{ type: "text", text }],
@@ -792,7 +784,6 @@ for (const engine of engines) {
                 peersMetrics.push((await measurement.stop()).metrics);
               }
               const peersAfter = await Promise.all(peers.map((tab) => read(tab.page, engine)));
-              // Read the existing cache input after returning to the session; no diagnostic owner is added.
               const toolProof = await returning.page.evaluate(
                 ({ key, updates }) => {
                   const host = document.querySelector(".chat-pane-cache__pane--active");
@@ -842,7 +833,6 @@ for (const engine of engines) {
               if (toolProof.missing.length) {
                 throw new Error(`Completed tool output lost: ${toolProof.missing.join(", ")}`);
               }
-              // Expand a real retained card after every measured interval, proving its output is usable.
               await returning.page
                 .locator(`${pane} [data-message-id*="tab-return-final"]`)
                 .evaluate((element) => element.scrollIntoView({ block: "start" }));

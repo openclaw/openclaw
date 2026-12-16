@@ -1,5 +1,3 @@
-// Opt-in, synthetic real-worker regression. Run on a Testbox with Node 24+:
-// pnpm bench:usage-refresh-memory [--expect-oom]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -137,7 +135,6 @@ try {
   const referenceFd = fs.openSync(referenceFile, "w");
   const fixtureStarted = performance.now();
   try {
-    // Fixture-only direct writes keep setup bounded, with no live operator state.
     database.db.exec("BEGIN");
     for (let start = 0; start < count; start += 128) {
       const referenceBatch: string[] = [];
@@ -155,8 +152,6 @@ try {
             usage: { input: 7, output: 3, totalTokens: 10, cost: { total: 1 } },
           },
         };
-        // Text is irrelevant to the usage rollup; the independent JSONL backend
-        // supplies the same contribution without retaining the padded payload.
         referenceBatch.push(JSON.stringify(event));
         event.message.content[0]!.text += "x".repeat(payloadBytes);
         const json = JSON.stringify(event);
@@ -239,7 +234,6 @@ try {
   const bucket = Object.values(reference.rollup.buckets)[0];
   assert.equal(bucket?.totals.totalTokens, count * 10);
   assert.equal(bucket?.totals.totalCost, count);
-  // Start a fresh production refresh worker so its whole lifetime is observed.
   await rotateDatabaseWorkers(costRefreshLane);
   measuring = true;
   const sampler = setInterval(sampleHeaps, 10);

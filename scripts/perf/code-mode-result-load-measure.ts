@@ -1,10 +1,3 @@
-/**
- * Saved-result bridge allocation/CPU attribution (synthetic data, no Gateway).
- * Run on each pinned revision: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/code-mode-result-load-measure.ts [--allocations] [--small]
- * Timing and allocation passes are separate; five samples of 2,000 loads each.
- * Each load verifies exact delivered JSON, then releases the real inbox lease.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

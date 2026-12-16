@@ -113,7 +113,6 @@ def persistent_matrix(root, source, captures, image, pairs):
                     "/tmp/openclaw-deps": 4 * 1024 ** 3, "/run": 256 * 1024 ** 2}
             output = engine("exec", container, "pnpm", "install", "--offline", "--no-frozen-lockfile",
                 "--config.optimistic-repeat-install=false", "--store-dir", env["PNPM_CONFIG_STORE_DIR"])
-            # Retain real install-created bytes on disk for identical pre-stop occupancy.
             engine("exec", container, "cp", "-a", "/tmp/openclaw-deps/.", "/workspace/store-snapshot")
             dependency = workspace / "node_modules/fixture-dependency/data-0"
             fixtures[slot].update(before=before, installed=mounts(container),
@@ -121,8 +120,6 @@ def persistent_matrix(root, source, captures, image, pairs):
                 modules=(workspace / "node_modules/.modules.yaml").read_text(),
                 labels=json.loads(engine("inspect", "--format", "{{json .Config.Labels}}", container)),
                 initialOutput=output)
-        # Every pair contains a true same-policy control and a policy comparison.
-        # Reverse both treatment and group order on alternating pairs.
         for pair in range(1, pairs + 1):
             groups = [("AA", ["A0", "A1"]), ("AB", ["A0", "B"])]
             if pair % 2 == 0:
@@ -202,14 +199,12 @@ def main():
         source.mkdir()
         payload = source / "payload"
         payload.mkdir()
-        # Distinct non-sparse files, 1,100,004,000 bytes excluding fixture manifests.
         for index in range(62000):
             (payload / f"{index:05d}").write_bytes(
                 (hashlib.sha256(str(index).encode()).digest() * 555)[:17742])
         package = root / "package"
         package.mkdir()
         (package / "package.json").write_text('{"name":"fixture-dependency","version":"1.0.0"}')
-        # A real 128-MiB local package avoids registry/network variance inside setup.
         for index in range(8):
             (package / f"data-{index}").write_bytes(os.urandom(16 * 1024 * 1024))
         with tarfile.open(source / "dependency.tgz", "w:gz", compresslevel=1) as archive:
@@ -274,14 +269,11 @@ def main():
                 engine("stop", "--time", "0", container)
             _, stop = measured(retire)
             assert engine("inspect", "--format", "{{.State.Running}}", container).strip() == "false"
-            # Rootless engine reclaims the runtime mount namespace at stop.
             group_gone = not group.exists()
             if not group_gone:
                 assert (group / "memory.current").read_text().strip() == "0"
             _, restart = measured(lambda: engine("start", container))
             resumed = mounts(container)
-            # Podman repopulates image tmpfs files at every start; only the original
-            # image contents may return, not install-created scratch/store pages.
             assert resumed == before, (before, resumed)
             assert resumed["/tmp/openclaw-deps"]["usedBytes"] == 0
             assert dependency.stat().st_ino == stat.st_ino

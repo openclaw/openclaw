@@ -75,7 +75,6 @@ function createUiFixture() {
     uiTemplates,
   );
   const cwd = tempDirs.make("pr-crabbox-ui-plan-");
-  // Plans read each case's private index; case mutations never reach the seed.
   cpSync(uiTemplate, cwd, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   return cwd;
 }

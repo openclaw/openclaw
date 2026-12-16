@@ -628,7 +628,6 @@ describe("Workboard lifecycle service", () => {
           original.stop();
           await replacement.start(context);
         } else {
-          // The interval is armed only after the admitted sweep settles.
           await vi.advanceTimersByTimeAsync(60_000);
         }
         expect(runOperation).toHaveBeenCalled();
@@ -695,8 +694,6 @@ describe("Workboard lifecycle session discovery", () => {
   });
 
   it("treats a full legacy lookup page as possibly ambiguous", async () => {
-    // Keep a full page conservative even when a mock or older peer omits pagination
-    // metadata, or absent sessions could be marked missing.
     const request = vi.fn().mockResolvedValue({
       sessions: Array.from({ length: 2 }, (_, index) => ({
         key: `agent:main:dashboard:${index}`,
@@ -710,6 +707,43 @@ describe("Workboard lifecycle session discovery", () => {
     );
     expect(snapshot.complete).toBe(false);
     expect(snapshot.sessions).toHaveLength(2);
+  });
+});
+
+it("keeps a live worker start pending across an empty recovery sweep", async () => {
+  resetStore();
+  const card = await store.create({
+    title: "Slow worker admission",
+    status: "ready",
+    workspaceAccess: { unrestricted: true },
+  });
+  const requested = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<{ runId: string }>();
+  const dispatch = dispatchAndStartWorkboardCards({
+    store,
+    subagent: {
+      run: () => {
+        requested.resolve();
+        return accepted.promise;
+      },
+    },
+    options: { maxStarts: 1 },
+  });
+  try {
+    await requested.promise;
+    await runSessionSweep({ sessions: [] });
+    await expect(store.get(card.id)).resolves.toMatchObject({
+      status: "running",
+      metadata: { automation: { launch: { phase: "prepared" } } },
+    });
+  } finally {
+    accepted.resolve({ runId: "accepted-run" });
+    await dispatch;
+  }
+  await expect(store.get(card.id)).resolves.toMatchObject({
+    status: "running",
+    runId: "accepted-run",
+    metadata: { attempts: [{ status: "running", runId: "accepted-run" }] },
   });
 });
 

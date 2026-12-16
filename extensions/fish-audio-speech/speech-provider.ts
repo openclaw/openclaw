@@ -429,9 +429,7 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         publicVoices = (Array.isArray(payload.items) ? payload.items : []).flatMap(
           (item) => parseVoiceItem(item) ?? [],
         );
-      } catch {
-        // Own voices remain useful when the public catalog is temporarily unavailable.
-      }
+      } catch {}
 
       const seen = new Set<string>();
       return [...own, ...publicVoices].filter((voice) => {
@@ -442,7 +440,6 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         return true;
       });
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

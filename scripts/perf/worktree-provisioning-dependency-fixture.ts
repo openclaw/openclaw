@@ -5,7 +5,6 @@ import path from "node:path";
 export const dependencyFileBytes = 25_000;
 const dependencyTimestamp = new Date("2020-01-02T03:04:05Z");
 
-/** Unanchored node_modules/ includes tool-local dependencies under .artifacts too. */
 export function dependencyFixturePaths(): string[] {
   const groups: Array<[number, (index: number) => string]> = [
     [8539, (i) => `node_modules/next/dist/server/chunks/group-${Math.floor(i / 64)}/${i}.js`],

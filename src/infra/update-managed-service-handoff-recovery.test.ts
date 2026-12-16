@@ -139,7 +139,6 @@ it.each(["unverified intermediate-parent descendant", "incomplete census"])(
     if (reason === "incomplete census") {
       fixture.processCensus.error = "Host process census is incomplete.";
     } else {
-      // The census cannot trace a surviving worker through an exited parent.
       fixture.processCensus.unverifiedPids.push(81234);
     }
     await expect(prepareRepair()).rejects.toThrow(
@@ -231,18 +230,15 @@ it("retains uncertain recovery facts and artifacts after a failed settlement rec
 });
 
 it("settles a dead original's cancelled family with its retained service root", async () => {
-  // Redact all sibling roots so host temp-path length cannot truncate this receipt.
   env = { ...env, HOME: path.dirname(fixture.root) };
   const keys = fixture.seedCancellation();
   const family = fixture.rows();
   expect(nextUpdate()).toBe("busy");
   using repair = await prepareRepair();
-  // The claim replaces the original; every other family row retires with it.
   expect(fixture.rows().map((row) => row.install_root)).toEqual([fixture.root]);
   const run = completeRepair(repair);
   const detail = settlement(run.runId)?.detail ?? "";
   expect(detail).toContain(`cancelled update custody settled: updater PID ${keys.updater.pid}`);
-  // History shortens every family key under the fixture home.
   const settled = /Settled keys: (.*)\. Current-installation/.exec(detail)?.[1]?.split(", ");
   expect(settled).toHaveLength(family.length);
   expect(settled).toEqual(
@@ -280,11 +276,9 @@ it.each([
 ] as const)("retains cancelled custody unchanged for %s", async (reason, expected) => {
   const keys = fixture.seedCancellation();
   if (reason === "process referencing the retained service root") {
-    // The run's own facts name other paths; every retired family key is censused too.
     fixture.pathCensus.set(keys.service, [81236]);
   }
   if (reason === "surviving descendants of the cancelled updater") {
-    // Windows descendants are observed by the host census, not a POSIX process group.
     if (process.platform === "win32") {
       fixture.processCensus.matchingPids.push(81237);
     } else {
@@ -314,7 +308,6 @@ it("preserves a dependent admitted while cancelled custody was inspected", async
   const keys = fixture.seedCancellation();
   const { inspecting, observation } = pauseInspection();
   const result = prepareRepair();
-  // A repair that skips fact inspection settles first instead of hanging the test.
   await Promise.race([inspecting.promise, result]);
   const mirror = fixture.rows().find((row) => row.install_root === keys.slot);
   fixture.insert([{ ...mirror!, install_root: `${keys.slot}-newer`, updated_at: Date.now() }]);
@@ -340,7 +333,6 @@ it("resumes a failed cancelled-custody repair from its retained original", async
     updated_at: original!.updated_at,
   });
   expect(nextUpdate()).toBe("busy");
-  // The interrupted claim's own process is live: report the cancelled custody, keep the claim.
   const custody = {
     key: fixture.root,
     owner: original!.owner,
@@ -352,7 +344,6 @@ it("resumes a failed cancelled-custody repair from its retained original", async
     custody: { ...custody, reason: expect.stringContaining(`PID ${process.pid}`) },
   });
   expect(fixture.current()).toEqual(retained);
-  // Once that process is gone, grace counts from the cancelled family, not the claim.
   fixture.births.set(process.pid, 20);
   const nextStore = createManagedHandoffLeaseStore();
   using resumed = await prepareRepair(nextStore);

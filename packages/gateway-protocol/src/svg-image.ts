@@ -1,5 +1,3 @@
-// Sticky `\s*` keeps whitespace skipping identical to the character class used by
-// the pattern this scanner replaced, without rescanning the string.
 const SVG_PROLOGUE_WHITESPACE_RE = /\s*/y;
 
 function skipSvgPrologueWhitespace(text: string, index: number): number {
@@ -12,16 +10,6 @@ function startsWithToken(text: string, index: number, token: string): boolean {
   return text.slice(index, index + token.length).toLowerCase() === token;
 }
 
-/**
- * Recognizes an SVG root element after an optional XML declaration and comments.
- *
- * An index scan rather than a regex on purpose: the equivalent
- * `(?:<!--[\s\S]*?-->\s*)*<svg` backtracks exponentially on comment-like bytes that
- * never reach a root element, and these bytes arrive from remote icon and
- * link-favicon responses on the Gateway's single event loop, so one crafted
- * response would stall every session. A comment ends at its first `-->`, so text
- * between a closed comment and the root element is rejected, not absorbed.
- */
 export function startsWithSvgRootElement(text: string): boolean {
   let index = skipSvgPrologueWhitespace(text, 0);
   if (startsWithToken(text, index, "<?xml")) {
@@ -49,10 +37,6 @@ export function startsWithSvgRootElement(text: string): boolean {
   );
 }
 
-/**
- * SVG images stay self-contained: no script, document expansion, embedded
- * documents, or outbound fetches can reach the browser through an image route.
- */
 export function isSelfContainedSvg(text: string): boolean {
   return (
     !text.includes("\0") &&

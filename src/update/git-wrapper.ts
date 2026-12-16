@@ -2,20 +2,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
-import { hasNodeErrorCode } from "../infra/path-guards.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { createSystemPackageOwnershipInspection } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 
-/**
- * The installer's `openclaw` wrapper for a checkout: retired after a switch to a package,
- * or pointed at the launcher beside `replacementRoot` (the release link) once a Git install runs
- * from releases. `previousRoot` is the checkout the installer wrote the wrapper for; a wrapper an
- * earlier Git update pointed at this installation's launcher is recognized too.
- */
 export async function retireStandaloneGitWrapper(params: {
   previousRoot: string;
   replacementRoot?: string;
@@ -30,8 +24,6 @@ export async function retireStandaloneGitWrapper(params: {
     ...(process.env.PATH ?? "").split(path.delimiter),
   ];
   const pathApi = platform === "win32" ? path.win32 : path;
-  // A previously stuck wrapper still names the original checkout, not the release worktree
-  // recorded by its next update. Keep both spellings, including linked-checkout wrappers.
   const checkoutRoot = (
     await fs.stat(path.join(params.previousRoot, ".git")).catch(() => null)
   )?.isFile()
@@ -60,14 +52,12 @@ export async function retireStandaloneGitWrapper(params: {
 
     let stat;
     try {
-      stat = await fs.lstat(wrapperPath, { bigint: true });
+      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
     } catch (error) {
-      if (hasNodeErrorCode(error, "ENOENT")) {
-        continue;
-      }
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     if (
+      !stat ||
       !stat.isFile() ||
       stat.isSymbolicLink() ||
       stat.size > 4096n ||
@@ -83,9 +73,6 @@ export async function retireStandaloneGitWrapper(params: {
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     const lines = contents.trimEnd().split(/\r?\n/u);
-    // The installer's two-line wrapper, or the one an earlier update wrote (see below). install.ps1
-    // wrote `dist\\entry.js` (a literal double backslash) before this fix; Windows resolves that and
-    // differently-cased spellings to the same file.
     const windowsEntry =
       platform === "win32" &&
       ((lines.length === 2 && lines[0] === "@echo off") ||
@@ -118,7 +105,6 @@ export async function retireStandaloneGitWrapper(params: {
       wrapperPath,
     );
     try {
-      // Filesystem and pkg reads can outlive this wrapper or the update's authority.
       const currentFile = await readRegularFile({ filePath: wrapperPath, maxBytes: 4096 });
       const current = await fs.lstat(wrapperPath, { bigint: true });
       if (
@@ -134,26 +120,17 @@ export async function retireStandaloneGitWrapper(params: {
     } catch (error) {
       return { error: `Could not retire ${wrapperPath}: ${String(error)}` };
     }
-    // Ownership refusals must remain errors, never optional filesystem warnings.
     params.assertCurrent?.();
     try {
       if (params.replacementRoot) {
-        // The installer's formats, which its wrapper checks (`install.sh`, `install.ps1`) also
-        // recognize with the launcher entry. The launcher selects a pending release and counts a
-        // foreground Gateway start.
         const entry = pathApi.join(pathApi.dirname(params.replacementRoot), GIT_RELEASE_LAUNCHER);
         if (
           windowsEntry !== undefined
             ? lines.length === 5 && sameWindowsPath(windowsEntry, entry)
             : execArgs?.[2] === entry
         ) {
-          // Already this release's launcher; rewriting would only grow the padding below.
           continue;
         }
-        // cmd.exe rereads a running batch file at its saved byte offset, and `openclaw update` usually
-        // runs through this wrapper: once it returns, cmd resumes in the new file at the old file's
-        // length. The padded comment ends exactly there, so cmd runs the exit line (keeping the
-        // update's exit code) instead of the middle of the new command.
         const head = "@goto run\r\n@rem ";
         const pad = "x".repeat(Math.max(0, Buffer.byteLength(contents) - head.length - 2));
         const next =
@@ -177,10 +154,8 @@ export async function retireStandaloneGitWrapper(params: {
 
 const WINDOWS_WRAPPER_EXIT = "@exit /b %errorlevel%";
 
-/** Bash `printf %q` style quoting, as the installer writes the wrapper. */
 const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
 
-/** The checkout a release is a worktree of. */
 export async function resolveGitReleaseCheckout(
   release: string,
   fallback: string,

@@ -23,7 +23,6 @@ describe("operation-specific pixel limits through the image worker", () => {
       code: "RASTERMILL_OUTPUT_TOO_LARGE",
     });
 
-    // A scoped downscale limit must not change the shared worker's subsequent default policy.
     const normal = await createImageProcessor().encode(image, { format: "png" });
     expect(normal).toMatchObject({ width: 8, height: 8, format: "png" });
   });

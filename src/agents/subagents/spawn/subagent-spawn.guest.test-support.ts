@@ -114,7 +114,6 @@ export function registerGuestSpawnCases(
         if (parentTurn) {
           parentTurns.push({ prompt: params.prompt, internalEvents: params.internalEvents });
         } else {
-          // The sandboxed child runs as the person; its read admission decides creator reads.
           childReads = await withPluginRuntimeGatewayRequestScope(
             {
               context: bound.context as unknown as GatewayRequestContext,
@@ -196,8 +195,6 @@ export function registerGuestSpawnCases(
       failures.push(...(await options.closeBoundGateway(bound, runtime, childRunId)));
       options.throwBoundFailures(failures);
       expect(initialChildVisibility).toBe(visibility);
-      // The child keeps the person's identity, but a subagent is outside the sandbox spawn clamp:
-      // its tree visibility already bounds it, so it gets no creator reads even in a Draft.
       expect(childReads).toEqual({
         profileId: source.authority.profileId,
         restrictToSpawned: false,

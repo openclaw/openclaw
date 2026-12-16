@@ -11,7 +11,6 @@ const suite = createControlUiE2eSuite({
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
 });
 
-// Pad past the transport preview limit while retaining representative Markdown.
 const FULL_ASSISTANT_CONTENT_FILLER_LINE =
   "Repeat neutral filler text to exceed the transport preview limit while staying deterministic and readable.\n";
 
@@ -563,7 +562,6 @@ suite.define(() => {
       const groupedToolBubble = page.locator('.chat-bubble[data-entry-id="oversized-tool-1"]');
       await groupedToolBubble.waitFor({ state: "visible" });
       expect(await groupedToolBubble.getAttribute("data-message-text")).toBe(oversizedNotice);
-      // A late scroll-to-latest affordance can cover the press before contextmenu fires.
       await groupedToolBubble.evaluate((element) => {
         element.addEventListener(
           "mousedown",

@@ -7,12 +7,10 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import type { UsageSummary } from "../infra/provider-usage.types.js";
 import { createCompatibilityNotice } from "../plugins/status.test-fixtures.js";
 import { defaultRuntime } from "../runtime.js";
-import { VERSION } from "../version.js";
 import { createUnreachableGatewayProbe } from "./gateway-status/test-support.js";
 import { statusJsonCommand } from "./status-json.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { statusCommand } from "./status.command.js";
-import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
 import type { StatusScanOverviewResult } from "./status.scan-overview.js";
 import type { StatusScanResult } from "./status.scan-result.js";
 import type { scanStatus } from "./status.scan.js";
@@ -214,73 +212,20 @@ describe("status commands", () => {
         sourceConfig: config,
         gatewayMode: "local",
         gatewayReachable: false,
-        gatewayProbe: createUnreachableGatewayProbe("ws://127.0.0.1:18789", "timeout"),
+        gatewayProbe: null,
         gatewaySelf: null,
         gatewayProbeAuth: {},
         gatewayProbeAuthWarning: undefined,
         gatewayConnection: {
           url: "ws://127.0.0.1:18789",
-          urlSource: "local loopback",
+          urlSource: "",
           message: "Gateway target: ws://127.0.0.1:18789",
         },
         memory: null,
-        memoryPlugin: { enabled: true, slot: "memory-core" },
         pluginCompatibility: [],
-        channels: {
-          rows: [
-            { id: "whatsapp", label: "WhatsApp", enabled: true, state: "ok", detail: "linked" },
-            {
-              id: "signal",
-              label: "Signal",
-              enabled: true,
-              state: "warn",
-              detail: "gateway warning",
-            },
-          ],
-          details: [],
-        },
-        channelIssues: [
-          {
-            channel: "signal",
-            accountId: "default",
-            kind: "runtime",
-            message: "signal-cli unreachable",
-          },
-        ],
       }),
     );
-    const summary = structuredClone(currentScan.summary);
-    const update = structuredClone(currentScan.update);
-    currentScan.gatewayConnection.urlSource = "";
-    currentScan.summary.queuedSystemEvents = [];
-    currentScan.summary.heartbeat.agents = [];
-    for (const row of currentScan.summary.sessions.recent) {
-      delete row.runtime;
-      row.configuredModel = null;
-      row.selectedModel = null;
-    }
-    const git = currentScan.update.git;
-    if (!git) {
-      throw new Error("missing git fixture");
-    }
-    Object.assign(git, { behind: 0, tag: null });
-    currentScan.update.registry = { latestVersion: VERSION };
-    mocks.scan.mockResolvedValue({
-      ...currentScan,
-      gatewayProbe: null,
-      gatewaySelf: { host: "gateway", version: "1.2.3" },
-      channels: { rows: [], details: [] },
-      channelIssues: [],
-      memoryPlugin: { enabled: false, slot: null, reason: "fixture" },
-      summary,
-      update,
-      agentStatus: {
-        ...currentScan.agentStatus,
-        bootstrapPendingCount: 0,
-        totalSessions: 0,
-        agents: [],
-      },
-    });
+    mocks.scan.mockResolvedValue(currentScan);
     mocks.gatewayService.mockReturnValue(runningService());
     mocks.nodeService.mockReturnValue(runningService("node"));
   });
@@ -300,13 +245,12 @@ describe("status commands", () => {
           summary: { critical: 0, warn: 0, info: 0 },
           findings: [],
         });
-        const scan = await mocks.scan(createStatusGatewayProbeBudget());
         const remoteConfig: OpenClawConfig = {
           ...config,
           gateway: { mode: "remote", remote: { url: "wss://gateway.example.com" } },
         };
         mocks.scan.mockImplementation(async (opts) => ({
-          ...scan,
+          ...currentScan,
           cfg: remoteConfig,
           sourceConfig: remoteConfig,
           ...(await resolveGatewayProbeSnapshot({
@@ -398,10 +342,9 @@ describe("status commands", () => {
   ])("$name", async ({ args, summary, agentId, line, timeoutMs = 60_000, elapsedMs = 0 }) => {
     if (elapsedMs) {
       const clock = vi.spyOn(performance, "now");
-      const scan = await mocks.scan(createStatusGatewayProbeBudget(timeoutMs));
       mocks.scan.mockImplementation(async () => {
         clock.mockReturnValue(elapsedMs);
-        return scan;
+        return currentScan;
       });
     }
     mocks.usage.mockResolvedValue(summary ?? summaries.default);
@@ -496,6 +439,27 @@ describe("status commands", () => {
     }));
     setScan({
       summary: { ...currentScan.summary, sessions: { ...currentScan.summary.sessions, recent } },
+      channels: {
+        rows: [
+          { id: "whatsapp", label: "WhatsApp", enabled: true, state: "ok", detail: "linked" },
+          {
+            id: "signal",
+            label: "Signal",
+            enabled: true,
+            state: "warn",
+            detail: "gateway warning",
+          },
+        ],
+        details: [],
+      },
+      channelIssues: [
+        {
+          channel: "signal",
+          accountId: "default",
+          kind: "runtime",
+          message: "signal-cli unreachable",
+        },
+      ],
       pluginCompatibility: [
         createCompatibilityNotice({ pluginId: "legacy-plugin", code: "hook-only" }),
       ],

@@ -147,7 +147,6 @@ if (!isMainThread) {
       assert.equal(task.read().status, "pending");
       release(gate, 1);
       for (;;) {
-        // A producer must publish its reply before waking this blocked host.
         assert.notEqual(Atomics.wait(progress, 0, observed, 10_000), "timed-out");
         observed = Atomics.load(progress, 0);
         task.service();

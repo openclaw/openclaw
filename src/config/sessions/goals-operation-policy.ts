@@ -12,7 +12,6 @@ import {
 } from "./goals-transitions.js";
 import type { InternalSessionEntry as SessionEntry, SessionGoal } from "./types.js";
 
-/** A retried goal-mode send carries the same idempotency key, so it names the same goal. */
 export function deriveSessionGoalStartId(sessionId: string, idempotencyKey: string): string {
   const hex = createHash("sha256")
     .update(`openclaw.session-goal-start\0${sessionId}\0${idempotencyKey}`)
@@ -27,10 +26,6 @@ const STATUS_BY_ACTION = {
   complete: "complete",
 } as const;
 
-/**
- * One compare-and-set against the current row. An operation whose outcome the row already
- * shows succeeds without a write, so a retried request never turns into a refusal.
- */
 export function applySessionGoalOperation(
   entry: SessionEntry,
   operation: SessionGoalOperation,

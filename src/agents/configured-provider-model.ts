@@ -1,4 +1,3 @@
-/** Configured provider rows own exact model ids before plugin normalization. */
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -17,7 +16,6 @@ type ConfiguredModelIdLookup = ConfiguredProviderModelParams & {
   allowShortened?: boolean;
 };
 
-/** Find the first configured provider without rediscovering its normalized key. */
 function findConfiguredModelProvider(
   cfg: OpenClawConfig | undefined,
   provider: string,
@@ -27,7 +25,6 @@ function findConfiguredModelProvider(
     : undefined;
 }
 
-/** Exact configured model rows must survive provider-owned alias rewriting. */
 export function hasExactConfiguredProviderModel(params: ConfiguredProviderModelParams): boolean {
   const model = params.model.trim();
   return Boolean(
@@ -65,7 +62,6 @@ function findConfiguredModelId({ cfg, provider, model, allowShortened }: Configu
     if (id === model) {
       return id;
     }
-    // models list may omit the outer provider when the literal ID starts with it.
     if (
       allowShortened &&
       shortenedMatch === undefined &&
@@ -77,13 +73,11 @@ function findConfiguredModelId({ cfg, provider, model, allowShortened }: Configu
   return shortenedMatch;
 }
 
-/** A configured self-prefixed ID must survive both legacy prefix and provider alias normalization. */
 export function resolveConfiguredSelfPrefixedModelId(params: ConfiguredModelIdLookup) {
   const id = findConfiguredModelId(params);
   return id?.toLowerCase().startsWith(params.provider + "/") ? id : undefined;
 }
 
-/** Authored API routes and exact model rows own their IDs before runtime aliases. */
 export function allowsPluginModelNormalization(params: ConfiguredProviderModelParams): boolean {
   const provider = findConfiguredModelProvider(params.cfg, params.provider);
   if (!provider) {

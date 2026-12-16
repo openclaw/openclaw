@@ -377,7 +377,6 @@ describe("channel ingress queue", () => {
         deriveLaneKey: (record) => {
           if (!inserted) {
             inserted = true;
-            // A competing writer commits after the candidate snapshot was read.
             executeSqliteQuerySync(
               db,
               getNodeSqliteKysely<ChannelIngressTestDatabase>(db)
@@ -591,10 +590,8 @@ describe("channel ingress queue", () => {
         insertCorruptRow(stateDir, "bad-direct", {
           payload_json: "{corrupt",
         });
-        // The corrupt row should not be claimable.
         const badClaim = await queue.claim("bad-direct");
         expect(badClaim).toBeNull();
-        // The good row should still be claimable.
         const goodClaim = await queue.claim("good-1");
         expect(goodClaim).not.toBeNull();
         expect(goodClaim!.payload.text).toBe("hello");
@@ -614,7 +611,6 @@ describe("channel ingress queue", () => {
           expect(result.duplicate).toBe(true);
           expect(result.record.reason).toBe("corrupt_payload");
         }
-        // Verify the corrupt row was actually tombstoned in the DB.
         expectTombstone(stateDir, "dup-bad");
       });
     });
@@ -662,7 +658,6 @@ describe("channel ingress queue", () => {
           staleMs: Date.now() - oldTime,
         });
         expect(recovered).toBe(1);
-        // The corrupt claimed row should now be tombstoned as failed.
         expectTombstone(stateDir, "stale-bad");
         await expect(queue.recoverStaleClaims({ staleMs: Date.now() - oldTime })).resolves.toBe(0);
       });
@@ -671,10 +666,6 @@ describe("channel ingress queue", () => {
       await withTempState(async (stateDir) => {
         const queue = createTestIngressQueue<{ text: string }>(stateDir);
         const payload = JSON.stringify({ text: "still valid" });
-        // Valid payloads, but incomplete claim columns: no owner can ever
-        // release these rows. A NULL claimed_at dodges cutoff-based scans, and
-        // a corrupt future claimed_at dodges every cutoff comparison; the
-        // missing columns alone must pull both rows into the recovery scan.
         insertCorruptRow(stateDir, "claimless", {
           payload_json: payload,
           status: "claimed",
@@ -690,7 +681,6 @@ describe("channel ingress queue", () => {
         await expect(
           queue.recoverStaleClaims({ staleMs: 10, now: 20, shouldRecoverCorrupt }),
         ).resolves.toBe(2);
-        // No reachable owner exists, so ownership policy is not consulted.
         expect(shouldRecoverCorrupt).not.toHaveBeenCalled();
         const { db } = openIngressStateDatabase(stateDir);
         const rows = executeSqliteQuerySync(
@@ -960,10 +950,6 @@ describe("ingress listing access", () => {
           stateDir,
           access: "read-only",
         });
-        // The read-only opener never creates, migrates or configures the file, so a
-        // caller that runs before it owns the state cannot bring the store into being.
-        // Account discovery runs before the inspection facade is even opened, so it is
-        // the first thing that could create the store.
         expect(
           await listChannelIngressQueueAccountIdsReadOnly({ channelId: "line", stateDir }),
         ).toEqual([]);
@@ -972,9 +958,6 @@ describe("ingress listing access", () => {
         expect(await reader.listClaims()).toEqual([]);
         expect(await reader.listFailed?.({ limit: "all" })).toEqual([]);
         await expect(fs.access(sqlitePath)).rejects.toThrow();
-        // A read-write queue is what actually creates it, and the read-only reader then
-        // sees the same rows - so the empty results above are the access mode, not a
-        // broken reader.
         await createChannelIngressQueue<{ text: string }>({
           channelId: "line",
           accountId: "default",

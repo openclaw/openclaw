@@ -24,7 +24,6 @@ const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([
   "LD_PRELOAD",
 ]);
 
-/** Resolves the concrete command/argv/shell settings used to spawn Codex app-server. */
 export function resolveCodexAppServerSpawnInvocation(
   options: CodexAppServerStartOptions,
   env: NodeJS.ProcessEnv,
@@ -46,8 +45,6 @@ export function resolveCodexAppServerSpawnInvocation(
     resolved.resolution === "direct" &&
     [".cjs", ".js", ".mjs"].includes(path.extname(resolved.command).toLowerCase())
   ) {
-    // Keep upstream's package/architecture selection and environment markers, but
-    // never let its env shebang choose another Node architecture from PATH.
     return {
       ...resolved,
       command: resolveLaunchableNodePath(),
@@ -58,7 +55,6 @@ export function resolveCodexAppServerSpawnInvocation(
   return resolved;
 }
 
-/** Merges app-server environment overrides while honoring clearEnv and unsafe key filtering. */
 export function resolveCodexAppServerSpawnEnv(
   options: Pick<CodexAppServerStartOptions, "env" | "clearEnv" | "managedGitConfigParameters">,
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -81,8 +77,6 @@ export function resolveCodexAppServerSpawnEnv(
     const runtimeInjection =
       RUNTIME_INJECTION_ENVIRONMENT_KEYS.has(upperKey) || upperKey.startsWith("DYLD_");
     if (keysToClear.has(normalizeKey(key)) || runtimeInjection) {
-      // Package managers and agent hosts may inject loader paths into their children. Codex does
-      // not need them, so strip them before attestation and spawn instead of self-failing setup.
       delete env[key];
     }
   }
@@ -92,13 +86,11 @@ export function resolveCodexAppServerSpawnEnv(
   return env;
 }
 
-/** Keep inherited Git settings in the private process environment, outside thread config. */
 export function withCodexAppServerGitConfig(
   options: CodexAppServerStartOptions,
   parameters: string,
 ): CodexAppServerStartOptions {
   const env = resolveCodexAppServerSpawnEnv(options);
-  // Node selects the first sorted casing when Windows receives duplicate environment keys.
   const key =
     process.platform === "win32"
       ? Object.keys(env)
@@ -112,7 +104,6 @@ export function withCodexAppServerGitConfig(
   };
 }
 
-/** Spawns the Codex app-server process and returns the shared transport interface. */
 export async function createStdioTransport(
   options: CodexAppServerStartOptions,
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -154,11 +145,8 @@ export async function createStdioTransport(
       invocation.command,
       invocation.argv,
       {
-        // Preserve the shipped Supervisor endpoint contract: relative commands and
-        // config discovery may depend on the endpoint's process working directory.
         ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
         env,
-        // Child environment overrides cannot change the Gateway's containment boundary.
         detached: process.platform !== "win32" && !isHostedGateway,
         shell: invocation.shell,
         windowsHide: invocation.windowsHide,
@@ -172,7 +160,6 @@ export async function createStdioTransport(
     if (nativeCommand && invocation.resolution === "node-entrypoint") {
       observeManagedCodexLauncherFailure(child, nativeCommand);
     }
-    // Attach lifecycle observers before inspection can yield to an early exit.
     onSpawn?.(child);
     await register(child);
     await assertCurrent?.();

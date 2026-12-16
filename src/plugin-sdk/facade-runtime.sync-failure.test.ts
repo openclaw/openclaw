@@ -28,8 +28,6 @@ it("does not replay failed activation initialization", () => {
   );
   resetFacadeRuntimeStateForTest();
   const require = Module.createRequire(import.meta.url);
-  // Keep this caller-boundary regression on the tiny sidecar; the shared loader
-  // independently covers native/source selection and terminal error handling.
   const nativeLoad = nativeModule.tryNativeRequireModule;
   vi.spyOn(nativeModule, "tryNativeRequireModule").mockImplementation((specifier, options) =>
     /facade-activation-check\.runtime\.[jt]s$/u.test(specifier)

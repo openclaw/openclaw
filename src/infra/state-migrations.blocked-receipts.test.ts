@@ -106,7 +106,6 @@ it.each([
     const execBytes = JSON.stringify({ version: 1, defaults: {}, agents: {} });
     fs.writeFileSync(execPath, execBytes);
     if (exitHeartbeat) {
-      // Held or empty fleets intentionally avoid the writer lease this fault requires.
       stateDatabase.openOpenClawStateDatabase({ env });
       openOpenClawAgentDatabase({ agentId: "planner", env });
       closeOpenClawAgentDatabasesForTest();

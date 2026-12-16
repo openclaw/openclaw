@@ -278,7 +278,6 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
             db.prepare('select "session_key", "entry_json" from "session_nodes" where 0').all(),
           ).toEqual([]);
           expect(observed.queries.filter(isSummaryRead)).toHaveLength(1);
-          // A cold reader must perform the real projection, not reuse a warm host snapshot.
           await closeOpenClawAgentDatabasesAsync(state.stateDir);
           observed.queries.length = 0;
           parse.mockClear();
@@ -370,7 +369,6 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       expect(entries).toEqual([
         expect.objectContaining({ sessionKey, contentRevision: expect.stringMatching(/^sqlite:/) }),
       ]);
-      // Pooled history Workers outlive the request; a writable open would leave their lease.
       expect(leases.all(agentPath).filter((row) => !admitted.has(row.lease_id))).toEqual([]);
     });
   });

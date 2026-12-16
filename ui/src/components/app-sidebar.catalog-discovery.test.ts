@@ -178,7 +178,6 @@ describe("AppSidebar hidden catalog discovery", () => {
     expect(retained?.pending).not.toBe(true);
     expect(retained?.error?.code).toBe("NODE_LIST_FAILED");
 
-    // Failure of one known node is not failure to enumerate other nodes.
     const failedNode = {
       ...paired,
       sessions: [],
@@ -591,8 +590,6 @@ describe("AppSidebar expanded catalog refresh visibility", () => {
       const timersAfterDetach = vi.getTimerCount();
       const observationsAfterDetach = observe.mock.calls.length;
       await settleLitElement(sidebar);
-      // The bridge disposes its root after the same-turn reparenting window.
-      // Disposal may retire existing timers; a detached owner must not add any.
       expect.soft(vi.getTimerCount()).toBeLessThanOrEqual(timersAfterDetach);
       expect.soft(observe).toHaveBeenCalledTimes(observationsAfterDetach);
       expect.soft(observed.has(scrollBody!)).toBe(false);
@@ -606,7 +603,6 @@ describe("AppSidebar expanded catalog refresh visibility", () => {
     } finally {
       mounted?.provider.remove();
       await mounted?.sidebar.updateComplete;
-      // A red lifecycle assertion must not leave its retired resources in the next test.
       vi.clearAllTimers();
       vi.unstubAllGlobals();
     }

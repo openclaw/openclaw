@@ -226,7 +226,6 @@ it("applies the current requester's sandbox to old scripts and condition checks"
     const profiles = await prepareUserProfileCatalog();
     const effect = vi.fn(async () => jsonResult({ recorded: true }));
     const script = "await probe({}); return { fire: true };";
-    // Historical rows can identify their requester without a saved operator source.
     const job: CronStoredJob = {
       ...makeCronJob({
         id: "old-script",

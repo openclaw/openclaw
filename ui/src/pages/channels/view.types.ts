@@ -16,7 +16,6 @@ export type ChannelPairingPrompt = {
   request: ChannelsPairingRequest;
   notify: boolean;
   bootstrapCommandOwner: boolean;
-  /** The existing person the approving administrator says this sender is, if any. */
   linkProfileId: string | null;
 };
 
@@ -24,13 +23,11 @@ type ChannelPairingPromptPatch = Partial<
   Pick<ChannelPairingPrompt, "notify" | "bootstrapCommandOwner" | "linkProfileId">
 >;
 
-/** People an administrator can link an approved sender to; `selfProfileId` is the approver. */
 export type ChannelPairingLinkTargets = {
   selfProfileId: string | null;
   people: ReadonlyArray<{ id: string; label: string }>;
 };
 
-/** What the last Save of one channel reported; only that channel's dialog shows it. */
 export type ChannelSaveFeedback = { channelId: string } & (
   | { kind: "error"; message: string }
   | { kind: "conflict"; paths: Array<Array<string | number>> }
@@ -39,7 +36,6 @@ export type ChannelSaveFeedback = { channelId: string } & (
 );
 
 export type ChannelsProps = {
-  /** Unsaved form edits per channel; they reach the config only through Save. */
   configEdits: ChannelsState["configEdits"];
   savingChannel: string | null;
   savedChannel: string | null;
@@ -82,6 +78,5 @@ export type ChannelsProps = {
   onConfigPatch: (channelId: string, path: Array<string | number>, value: unknown) => void;
   onConfigSave: (channelId: string) => void;
   onConfigDiscard: (channelId: string) => void;
-  /** Keep the edits to fields changed elsewhere, or take the newer values; then save. */
   onConfigConflict: (channelId: string, choice: "keep" | "latest") => void;
 };

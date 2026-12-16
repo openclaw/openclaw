@@ -1,12 +1,8 @@
-// Verifies installed packages can bootstrap the default OpenClaw workspace files.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-/**
- * Template pack files that must be present in installed packages.
- */
 export const WORKSPACE_TEMPLATE_PACK_PATHS: readonly string[] = [
   "docs/reference/templates/AGENTS.md",
   "docs/reference/templates/SOUL.md",
@@ -22,9 +18,6 @@ const REQUIRED_BOOTSTRAP_WORKSPACE_FILES = WORKSPACE_TEMPLATE_PACK_PATHS.map((fi
 const WORKSPACE_BOOTSTRAP_SMOKE_TIMEOUT_MS = 15_000;
 const SAFE_UNIX_SMOKE_PATH = "/usr/bin:/bin";
 
-/**
- * Creates a minimal isolated environment for workspace bootstrap smoke runs.
- */
 export function createWorkspaceBootstrapSmokeEnv(
   env: NodeJS.ProcessEnv,
   homeDir: string,
@@ -91,9 +84,6 @@ function describeExecFailure(error: unknown): string {
   return [error.message, ...output].filter(Boolean).join(" | ");
 }
 
-/**
- * Runs the installed CLI workspace bootstrap smoke and validates created files.
- */
 export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: string }): void {
   const tempRoot = mkdtempSync(join(tmpdir(), "openclaw-workspace-bootstrap-smoke-"));
   const homeDir = join(tempRoot, "home");
@@ -101,9 +91,6 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
   mkdirSync(homeDir, { recursive: true });
   mkdirSync(cwd, { recursive: true });
 
-  // One-shot `agent --local` runs intentionally do not seed starter files.
-  // Creating a persistent agent still seeds them through the
-  // workspace owner, so it proves the installed template pack is usable.
   const workspaceDir = join(cwd, "workspace");
   try {
     try {
@@ -143,8 +130,6 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
   } finally {
     try {
       rmSync(tempRoot, { force: true, recursive: true });
-    } catch {
-      // best effort cleanup only
-    }
+    } catch {}
   }
 }

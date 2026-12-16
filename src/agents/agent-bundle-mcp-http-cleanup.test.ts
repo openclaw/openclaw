@@ -54,7 +54,6 @@ it("reacquires MCP tools after a failed server's DELETE times out beside a healt
     try {
       const catalog = first.runtime.getCatalog();
       await deleteStarted.promise;
-      // Inject the HTTP deadline after the server receives DELETE, without a wall-clock wait.
       deadline.abort(new DOMException("fixture DELETE timeout", "TimeoutError"));
       expect((await catalog).tools.map((tool) => tool.serverName)).toEqual(["healthy"]);
     } finally {

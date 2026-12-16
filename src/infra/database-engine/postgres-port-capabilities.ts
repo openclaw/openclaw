@@ -1,7 +1,6 @@
 import type { Client } from "pg";
 import { DatabasePortDataError, type PortDescriptor } from "./port-descriptor.js";
 
-/** One capability contract for dry-run evidence and the actual copy session. */
 export async function readPostgresPortCapabilities(
   db: Client,
   descriptor: Pick<PortDescriptor, "minimumPostgresVersion">,

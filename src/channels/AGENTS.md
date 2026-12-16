@@ -1,11 +1,9 @@
 # Channels Boundary
 
-`src/channels/**` = core channel implementation.
-
 ## Ownership
 
-- Core owns shared message tools, action vocabulary, dispatch; channels own account, security, conversation, transport contracts. Keep typed command/approval/URL/action distinctions until encoding; never infer commands from raw strings.
-- A message tool field that only one channel reads belongs in that channel plugin's `describeMessageTool` schema, tied to the actions that use it. Core field groups hold only fields several channels share.
+- Core owns shared actions, message tools and dispatch. Channels own accounts, security, conversations and transport. Keep commands, approvals, URLs and actions typed until encoding. Never infer commands from strings.
+- Scope single-channel fields to relevant actions in `describeMessageTool`. Only shared fields belong in core.
 
 ## Public Contracts
 
@@ -13,27 +11,18 @@
 
 ## Durable Ingress
 
-Owned by `src/channels/message/ingress-drain.ts` and `ingress-monitor.ts` (+ claim-owner, retry-policy).
-Proof: `src/channels/message/ingress-drain.test.ts`,
-`ingress-claim-owner.test.ts`, `ingress-retry-policy.test.ts`.
+`src/channels/message/ingress-drain.ts` and `ingress-monitor.ts` own ingress with claim and retry owners. Prove in `ingress-drain.test.ts`, `ingress-claim-owner.test.ts` and `ingress-retry-policy.test.ts`.
 
-- Completed rows tombstone via `complete()`, never `delete`.
-- Complete at turn adoption, not settle. Deferred holds the claim; watchdog
-  stays armed through deferral; watchdog timeouts use the shared retry disposition.
-- One retry policy: ordinary failures use attempt floor **and** age gate (defaults 8 / 24h); runtime recovery counts two real failed attempts per live queue, never backoff, and replays at the owner's next eligible time before retaining a failed row.
-- Claim refresh heartbeat while dispatching/deferred (`claimLeaseMs / 3`).
-- Never silently complete on transient failure — release/fail via disposition.
-- Pre-adoption supersede tombstones; post-adoption interruption is core-owned
-  (reply-run registry / queue interrupt).
+- Tombstone with `complete()` at adoption, not settlement. Never delete. Supersede only before adoption. Core reply-run/queue interruption owns later stops.
+- Keep claims and watchdogs through deferral. Refresh every `claimLeaseMs / 3` during dispatch and deferral. Release or fail transient errors and timeouts through shared retry policy.
+- Ordinary failures require both attempts and age (default 8 and 24 hours). Runtime recovery counts two actual failures per live queue, excluding backoff. Replay at next owner eligibility before retaining failure.
 
 ## Boundary Rules
 
-- Hot import paths: `channel.ts`, `shared.ts`, `channel.setup.ts`, `gateway.ts`, `outbound.ts`. Never statically pull async-only surfaces (send, monitor, probe, directory-live, setup/login flows, large `runtime-api.ts` barrels) into them unless startup truly needs them.
-- Prefer small local seam (`channel-api.ts`, `*.runtime.ts`, `*.runtime-api.ts`) to keep heavy runtime off hot path.
-- Gateway/agent-tool discovery reads lightweight artifacts first (`extensions/AGENTS.md`); channel-specific fast-path data: target parsing, thread-binding hints, native command + message tool descriptors, auth bypass paths, setup-promotion hints.
-- Callers that need only registered plugins: pass `{ loadedOnly: true }` to `resolveChannelPluginRegistration`; never fall back to bundled runtime.
-- Repeated test helper calls: install/reset test plugin registry in same lifecycle scope as runtime reset. `beforeAll` registry + `afterEach` runtime reset = later tests may fall through to bundled/default runtime loading.
-- Shared channel change: prove routing, pairing, allowlists, command gating, onboarding, replies across built-in + bundled channels.
+- Keep async operations and broad runtime barrels out of `channel.ts`, `shared.ts`, `channel.setup.ts`, `gateway.ts` and `outbound.ts` unless startup requires them. Prefer narrow local runtime modules.
+- Gateway/tool discovery reads light artifacts first for targets, thread hints, command/tool descriptors, auth bypass and setup promotion. For registered plugins only, pass `{ loadedOnly: true }` to `resolveChannelPluginRegistration` without bundled fallback.
+- Install/reset test registries on the same lifecycle as runtime resets.
+- Prove shared routing, pairing, allowlists, command gates, onboarding and replies across built-in and bundled channels.
 
 ## Verification
 

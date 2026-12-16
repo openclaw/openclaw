@@ -40,7 +40,6 @@ export function createTestBoardStore(options: { stateDir?: string } = {}): Sqlit
     resolveSession: ({ sessionKey, agentId: requestedAgentId }) => {
       const parsed = parseAgentSessionKey(sessionKey);
       const agentId = requestedAgentId ?? parsed?.agentId ?? "main";
-      // Mirror the Gateway resolver so shorthand keys exercise canonical persisted rows.
       const canonicalSessionKey =
         parsed || sessionKey === "global" || sessionKey === "unknown"
           ? sessionKey

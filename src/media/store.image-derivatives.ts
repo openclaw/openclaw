@@ -7,13 +7,6 @@ import { runFsSafeStoreOperation } from "../infra/fs-safe-filesystem-worker.js";
 import { getMediaDir } from "./store-path.js";
 import { MEDIA_FILE_MODE } from "./store.shared.js";
 
-/**
- * Image derivatives are the JPEGs our image sanitizer produced from inbound originals: one
- * directory per original, one file per sanitization variant. They are pruned by the media TTL
- * like the originals, `deleteMediaBuffer` removes them with their original, and a read requires
- * the original to still exist. Callers pass ids already validated by the inbound URI parser or
- * the media store.
- */
 const DERIVATIVE_SUBDIR = "image-derivatives/inbound";
 
 function openStore() {
@@ -29,7 +22,6 @@ function openStore() {
 const derivativePath = (id: string, variant: string) =>
   path.posix.join(DERIVATIVE_SUBDIR, id, `${variant}.jpg`);
 
-/** Reads an inbound original's derivative for `variant`, or undefined when either is gone. */
 export async function readInboundImageDerivative(
   id: string,
   variant: string,
@@ -45,11 +37,6 @@ export async function readInboundImageDerivative(
     : undefined;
 }
 
-/**
- * Stores the JPEG our image sanitizer produced from an inbound original for `variant`. The copy
- * takes the original's mtime rounded down to the second (exact in seconds, never later), so the
- * media TTL prune never keeps it after its original.
- */
 export async function writeInboundImageDerivative(
   id: string,
   variant: string,
@@ -65,7 +52,6 @@ export async function writeInboundImageDerivative(
   await fs.utimes(written, seconds, seconds);
 }
 
-/** Removes every derivative of an inbound original; the original's deletion owns the call. */
 export async function deleteInboundImageDerivatives(id: string): Promise<void> {
   const dir = path.posix.join(DERIVATIVE_SUBDIR, id);
   const names = await fs.readdir(path.join(getMediaDir(), dir)).catch((error: unknown) => {

@@ -45,7 +45,6 @@ export function isLegacyParameterError(err: unknown, method: string, parameter: 
   return message.includes(`invalid ${method} params`) && message.includes(parameter);
 }
 
-/** Owns interactive request cancellation and startup admission lifetimes. */
 export class GatewayChatRequests {
   private readonly lifetime = new AbortController();
   private readonly pendingWrites = new Set<TuiRequestScope & { controller: AbortController }>();
@@ -118,7 +117,6 @@ export class GatewayChatRequests {
         runIds?: string[];
       }>("chat.abort", opts.runId ? params : { ...params, preserveSideRuns: true });
     } catch (err) {
-      // Protocol v4 peers reject unknown fields. Keep their shipped abort shape.
       if (opts.runId || !isLegacyParameterError(err, "chat.abort", "preservesideruns")) {
         throw err;
       }
@@ -135,7 +133,6 @@ export class GatewayChatRequests {
     try {
       const result = await this.client.request<{ abortedRunId?: string | null; status?: string }>(
         "sessions.abort",
-        // As in the Control UI: Stop all also retires the session's MCP runtime.
         {
           key: opts.sessionKey,
           ...(opts.agentId ? { agentId: opts.agentId } : {}),
@@ -148,8 +145,6 @@ export class GatewayChatRequests {
         runIds: result.abortedRunId ? [result.abortedRunId] : [],
       };
     } catch (err) {
-      // FORBIDDEN: this caller may not manage the session (missing write scope, or an
-      // invited member who is not its creator or an admin) but may still stop their own turn.
       if (!(err instanceof GatewayClientRequestError) || err.gatewayCode !== "FORBIDDEN") {
         throw err;
       }

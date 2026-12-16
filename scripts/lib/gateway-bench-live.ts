@@ -95,7 +95,6 @@ type LiveTurn = {
   historyMatches: number;
 };
 
-/** Per-run evidence only. No response bodies or credentials enter the returned proof. */
 export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: number) {
   const turns = new Map<string, LiveTurn>();
   const turnIds = new Set<string>();
@@ -316,7 +315,6 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
         }
       }
     },
-    // The caller proves the owned Gateway group stopped before opening these databases.
     finish(root: string) {
       const persisted: Array<{
         runId: string;

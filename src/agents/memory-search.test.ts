@@ -28,14 +28,10 @@ const multimodalSearch = (overrides: Search = {}): Search => ({
 });
 const asConfig = (cfg: OpenClawConfig): OpenClawConfig => ({
   ...cfg,
-  // Provider registries are supplied explicitly below; plugin loading belongs
-  // to its integration tests and would turn these pure config cases into cold scans.
   plugins: cfg.plugins ?? { enabled: false },
 });
 
 function registerBaseMemoryEmbeddingProviders(options?: { includeGemini?: boolean }): void {
-  // Register provider contracts locally so config tests do not depend on the
-  // plugin loader or live embedding backends.
   for (const [id, defaultModel] of [
     ["openai", "text-embedding-3-small"],
     ["ollama", "nomic-embed-text"],

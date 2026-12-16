@@ -172,8 +172,6 @@ describe("tailscale helpers", () => {
   describe("waitForTailscaleBackendReady", () => {
     const status = (BackendState: string) => ({ ...jsonReply({ BackendState }), stderr: "" });
 
-    // Connect-failure wording as emitted by the tailscale CLI (cmd/tailscale/cli/diag.go),
-    // which differs by platform and by whether a tailscaled process was found.
     it("waits while the daemon is not accepting connections yet", async () => {
       const stderr =
         "failed to connect to local tailscaled process; is the Tailscale service running?";
@@ -527,7 +525,6 @@ describe("tailscale helpers", () => {
         await expect(claim).rejects.toThrow("Funnel is not enabled on your tailnet.");
         expect(fires).toBe(1);
       } finally {
-        // Leave the native deadline armed if fixture readiness fails; await real worker cleanup.
         await completion;
         timerSpy.mockRestore();
       }

@@ -53,6 +53,9 @@ export function useBrowserDashboardTestHarness(
         async withSessionFacts() {
           throw new Error("Unexpected selected session facts request");
         },
+        async notifyPage() {
+          throw new Error("Unexpected page notification");
+        },
         async appendAgentMessage() {
           throw new Error("Unexpected agent message");
         },

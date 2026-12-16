@@ -201,7 +201,6 @@ export function WorkboardCardView(input: {
         }
         const previous = event.currentTarget;
         const id = input.card.id;
-        // A lane change remounts the focused tile. Never pull focus back from another control.
         requestAnimationFrame(() => {
           if (!previous.isConnected && document.activeElement === document.body) {
             input.cardRefs?.get(id)?.focus({ preventScroll: true });

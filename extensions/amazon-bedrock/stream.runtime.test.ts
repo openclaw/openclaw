@@ -767,8 +767,6 @@ it("lifts non-Claude tool images into user content, keeping result associations"
 });
 
 function bedrockEvent(type: string, payload: unknown): Buffer {
-  // Amazon event-stream frames carry string headers and CRCs over the prelude
-  // and full message. Exercise the SDK decoder instead of mocking its output.
   const headers = Buffer.concat(
     Object.entries({
       ":message-type": "event",
@@ -898,7 +896,6 @@ it.for([false, true])(
           parsedChars += text.length;
         }
       }
-      // Do not retain every historical argument prefix in the measuring spy.
       probe.mockClear();
     };
     const gates = deltas.map(() => createDeferred<void>());

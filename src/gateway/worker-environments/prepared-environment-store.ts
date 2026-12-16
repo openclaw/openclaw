@@ -279,8 +279,6 @@ export function createPreparedEnvironmentStoreOps(options: {
         throw new Error("Prepared worker refresh completion changed its target");
       }
       const nowMs = options.now();
-      // An idle, unconsumed reserve is unavailable to claims. Recovery retires it
-      // if this owner never commits readiness after registering the new baseline.
       executeWorkerEnvironmentWrite(
         db,
         query(db)
@@ -395,8 +393,6 @@ export function createPreparedEnvironmentStoreOps(options: {
           );
         });
         if (reusable) {
-          // Explicit build demand must survive a disabled reserve target while
-          // this allocation finishes. Reuse never renews its expiry window.
           executeWorkerEnvironmentWrite(
             db,
             query(db)
@@ -478,7 +474,6 @@ export function createPreparedEnvironmentStoreOps(options: {
   };
 }
 
-/** Placement and consumption commit together; dropping a placement never recreates a spare. */
 export function consumePreparedEnvironment(
   db: EngineConnection,
   input: Omit<PreparedEnvironmentSelection, "assertCurrent">,
@@ -510,8 +505,6 @@ export function consumePreparedEnvironment(
   }
   const preparation = readWorkerEnvironmentPreparation(environment);
   const profile: unknown = JSON.parse(environment.profile_snapshot_json);
-  // Reserves inherit their activating placement's explicit mode. Artifact hash
-  // defaults do not authorize inferring a mode when assigning a durable reserve.
   if (
     !preparation ||
     preparation.key !== input.preparationKey ||
@@ -559,8 +552,6 @@ export function assertPreparedEnvironmentAttachment(
   if (!environment.preparation) {
     return;
   }
-  // Consumption closes reserve expiry. Exact placement recovery may attach later,
-  // including after a restart, without making the workspace available again.
   const placement = findPlacement(db, sessionId);
   if (
     !binding ||

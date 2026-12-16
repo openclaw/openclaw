@@ -45,8 +45,6 @@ export async function maybeHandleMSTeamsApprovalCardSubmit(params: {
     ignored("unknown or expired card token");
     return true;
   }
-  // A card is valid only on the bot instance that issued it. Without this
-  // receiver check, another account's listener could resolve the approval.
   if (normalizeAccountId(binding.accountId) !== normalizeAccountId(deps.accountId)) {
     ignored("card token account mismatch");
     return true;

@@ -4,6 +4,7 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
@@ -100,22 +101,22 @@ type FullMessageCache = FullMessageScope & {
 };
 const fullMessageCaches = new WeakMap<object, FullMessageCache>();
 
+function matchesFullMessageScope<Scope extends FullMessageScope>(cache: Scope, scope: Scope) {
+  for (const field in scope) {
+    if (cache[field] !== scope[field]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function currentFullMessageCache(
   state: ChatPageHost,
   gateway: ApplicationGateway,
 ): FullMessageCache {
   const scope = readSidebarFullMessageScope(state, gateway);
   const cache = fullMessageCaches.get(state);
-  if (
-    cache &&
-    cache.owner === scope.owner &&
-    cache.sessionKey === scope.sessionKey &&
-    cache.agentId === scope.agentId &&
-    cache.sessionId === scope.sessionId &&
-    cache.displayedSessionId === scope.displayedSessionId &&
-    cache.lifecycleRevision === scope.lifecycleRevision &&
-    cache.authorizationKey === scope.authorizationKey
-  ) {
+  if (cache && matchesFullMessageScope(cache, scope)) {
     return cache;
   }
   const next: FullMessageCache = { ...scope, messages: new Map() };
@@ -131,75 +132,64 @@ export function createSidebarFullMessageLoader(
     return null;
   }
   const cache = currentFullMessageCache(state, gateway);
-  if (cache.load) {
-    return cache.load;
-  }
-  cache.load = async (request) => {
-    if (!state.client || !state.connected) {
+  return (cache.load ??= async ({
+    sessionKey,
+    agentId,
+    messageId,
+    sessionId: requestedSessionId,
+    maxChars: requestedMaxChars,
+  }) => {
+    const client = state.client;
+    if (!client || !state.connected) {
       return null;
     }
-    const client = state.client;
-    const generation = state.connectionEpoch;
     const scope = currentFullMessageCache(state, gateway);
-    const maxChars = request.maxChars ?? DETAIL_FULL_MESSAGE_MAX_CHARS;
-    const pendingInput = request.messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX);
-    const sameConversation = uiConversationMatches(
-      state,
-      scope.sessionKey,
-      request.sessionKey,
-      request.agentId,
-      scope.agentId,
-    );
+    const maxChars = requestedMaxChars ?? DETAIL_FULL_MESSAGE_MAX_CHARS;
+    const owned =
+      !messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) &&
+      uiConversationMatches(state, scope.sessionKey, sessionKey, agentId, scope.agentId);
+    const sameTranscript = scope.sessionId === scope.displayedSessionId;
     const sessionId =
-      request.sessionId ??
-      (sameConversation && !pendingInput && scope.displayedSessionId !== scope.sessionId
-        ? scope.displayedSessionId
-        : undefined);
-    const cacheable =
-      !pendingInput &&
-      sameConversation &&
+      requestedSessionId ?? (owned && !sameTranscript ? scope.displayedSessionId : undefined);
+    const key =
+      owned &&
+      sameTranscript &&
       scope.sessionId !== undefined &&
-      scope.sessionId === scope.displayedSessionId &&
       (sessionId === undefined || sessionId === scope.sessionId) &&
-      scope.lifecycleRevision !== undefined;
-    const key = JSON.stringify([scope.sessionKey, scope.agentId, request.messageId, maxChars]);
-    const cached = cacheable ? scope.messages.get(key) : undefined;
+      scope.lifecycleRevision !== undefined
+        ? JSON.stringify([messageId, maxChars])
+        : null;
+    const cached = key && scope.messages.get(key);
     if (cached) {
       return cached;
     }
+    const ownsConnection = captureChatConnectionOwner(state);
     const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
       "chat.message.get",
       {
-        sessionKey: request.sessionKey,
-        ...(request.agentId ? { agentId: request.agentId } : {}),
+        sessionKey,
+        ...(agentId ? { agentId } : {}),
         ...(sessionId ? { sessionId } : {}),
-        messageId: request.messageId,
+        messageId,
         maxChars,
       },
     );
-    if (
-      !state.connected ||
-      state.client !== client ||
-      state.connectionEpoch !== generation ||
-      currentFullMessageCache(state, gateway) !== scope
-    ) {
+    if (!ownsConnection() || currentFullMessageCache(state, gateway) !== scope) {
       return null;
     }
     const message = asOptionalRecord(result?.message);
     if (
-      cacheable &&
+      key &&
       result?.ok &&
       message &&
       !asOptionalRecord(message["__openclaw"])?.importedFrom &&
       !(message.role === "assistant" && message.stopReason === "error")
     ) {
-      // Imported content and retry-hidden errors can change without a session lifecycle change.
       if (scope.messages.size >= 16) {
         scope.messages.delete(scope.messages.keys().next().value!);
       }
       scope.messages.set(key, result);
     }
     return result;
-  };
-  return cache.load;
+  });
 }

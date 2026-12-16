@@ -7,7 +7,6 @@ import { LMSTUDIO_DEFAULT_MODEL_ID } from "./defaults.js";
 import { resolveLoadedContextWindow, type LmstudioModelWire } from "./models.js";
 
 const LMSTUDIO_APP_GUIDED_MIN_CONTEXT_TOKENS = 16_384;
-// The tool-free connection check fits 16K, but the default first chat request does not.
 const LMSTUDIO_APP_GUIDED_CHAT_CONTEXT_TOKENS = 32_768;
 
 export function selectDefaultLmstudioModelId(

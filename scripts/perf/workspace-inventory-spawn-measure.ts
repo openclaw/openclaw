@@ -1,21 +1,3 @@
-/**
- * Linux inventory fork cost, using frozen source and only synthetic workspace files.
- * Prepare on a checkout with esbuild installed:
- *   node scripts/perf/workspace-inventory-spawn-measure.ts --prepare /task/proof --base-ref HEAD
- * On Linux with Git and Node 26.12+ (copy this script and prepared directory):
- *   node workspace-inventory-spawn-measure.ts --fixture /task/workspace
- *   node workspace-inventory-spawn-measure.ts --compare /task/proof --fixture /task/workspace
- * Add --control for A/A; --samples 5 --commands 5 --rss-mib 2048 --mappings 2000 are defaults.
- * Separate allocation diagnostics: --sample <bundle> --heap-profile <output-prefix> samples
- * each warm inventory command at 1 KiB intervals; do not use its timings for comparison.
- * Preparation builds the original owner from --base-ref and the current owner, sharing each
- * owner's real dependency graph with its broker context. No production module is mocked.
- * Acceptance: identical bytes, zero candidate host forks, lower blocking; flag >=20% increases
- * in latency, CPU or allocation. Report first-owner and warm samples separately. Filesystem
- * caches are warm, not dropped. This measures two real ls-files commands per inventory and
- * pack-objects with file input, not full synchronization, Git-worker selection, or a Gateway.
- * The owner never reads agent databases; padding a 35 GiB database adds no exercised work.
- */
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";

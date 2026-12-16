@@ -50,7 +50,6 @@ function applyObservedChatSessionRow(
 ): void {
   const selectedAgentId = resolveChatAgentId(state);
   if (!row) {
-    // The row owner retired this target even if a list already projected its successor.
     retireSessionMutations();
     const result = state.sessionsResult;
     if (!result || state.sessionsResultAgentId !== selectedAgentId) {
@@ -82,7 +81,6 @@ function applyObservedChatSessionRow(
     existing && existing.key !== row.key
       ? state.sessions.inheritRow({ ...row, key: existing.key }, row)
       : row;
-  // The row owner already admitted this incarnation; do not reapply history's clock gate.
   const result =
     current && existing
       ? projectSessionResultRows(
@@ -115,7 +113,6 @@ function applyObservedChatSessionRow(
     visibleSessionMatches(state, candidate.key, candidate.agentId),
   );
   if (previous && previous.sessionId !== row.sessionId) {
-    // Release pending header presentation before publishing a replacement incarnation.
     retireSessionMutations();
   }
   state.sessionsResult = result;
@@ -183,7 +180,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       });
     }
   }
-  // Capability identity matters because a replacement restarts its canonical revision at zero.
   private canonicalSessionList?: {
     sessions: SessionCapability;
     revision: number;
@@ -230,10 +226,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       state.sessionKey,
       resolveChatAgentId(state),
     );
-    // Live rows retire on disconnect; the session owner retains same-identity
-    // presentation (including deferred metadata) until the next canonical list.
     const presentation = this.context.sessions.presentation;
-    // A list for another agent must not overwrite this pane's global history.
     if (
       !isUiSelectedGlobalSessionKey(state, state.sessionKey) ||
       presentation.agentId === resolveChatAgentId(state)
@@ -279,8 +272,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
           : undefined,
     };
     if (applySelectedSessionProjection(state, selectedSession)) {
-      // Hidden retained panes keep this subscription alive; only the pane the
-      // user is actually looking at may clear unread/attention state.
       if (this.presented) {
         this.markSessionRead(selectedSession);
       }
@@ -314,8 +305,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       void resumeStoredChatOutboxes(state);
       return;
     }
-    // First canonical idle and changed run/branch identity can release a queue.
-    // Re-decoding an unchanged row after foreign activity is not new delivery intent.
     if (
       canonicalListPublished &&
       previousCanonical?.outboxState !== outboxState &&
@@ -488,7 +477,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     const previousObservationSessionId = previous?.matchesPane()
       ? previous.observation?.sessionId
       : null;
-    // Unidentified live content keeps its observed incarnation across metadata rebinding.
     const retainedTranscriptSessionId =
       state.chatRunId ||
       state.chatStream != null ||
@@ -521,7 +509,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       (row, notification) => {
         if (ownsPane() && (row !== null || binding.observation?.hasObserved)) {
           const pending = state.pendingAbort;
-          // A resolved absence retires this target; a row still loading keeps its intent.
           if (
             !row &&
             pending &&
@@ -537,7 +524,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             void replayPendingChatAbort(state);
           }
         }
-        // Apply the retired row first so deletion cannot survive the replacement binding.
         if (
           !notification?.eventPending &&
           ownsPane() &&
@@ -594,7 +580,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               void resumeStoredChatOutboxes(state, event);
               return;
             }
-            // The captured recipient can finish its frame; its retired row receipt cannot transfer.
             eventResult = { applied: false };
           }
           const observation = this.sessionObservation?.observation;
@@ -612,7 +597,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               state.chatStream != null ||
               getChatSessionProjection(state).entries.some((entry) => !entry.pending))
           ) {
-            // Row rebinding cannot transfer a predecessor's transcript or live work.
             void this.refreshHistory({ replaceSession: true });
             void resumeStoredChatOutboxes(state, event);
             return;
@@ -627,7 +611,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (!ownsPane()) {
       binding.observation.dispose();
     } else {
-      // The owner can publish its first result synchronously before the handle returns.
       this.projectObservedSessionRow();
       const observation = binding.observation;
       const pendingAbort = state.pendingAbort;
@@ -636,7 +619,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         !observation.hasObserved &&
         uiConversationMatches(state, pendingAbort.sessionKey, key, agentId, pendingAbort.agentId)
       ) {
-        // A parked pane skips resource discovery, but its queued Stop needs current ownership.
         refreshRunner.refresh();
       } else if (
         this.presented &&
@@ -644,8 +626,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         parseAgentSessionKey(key) &&
         !isUiSelectedGlobalSessionKey(state, key)
       ) {
-        // Mobile may have no roster yet. Discover only concrete targets, and never let this
-        // optional read clear a row or replace facts accepted by history or another reader.
         const reconcile = observation.captureReconcile();
         void sessions.describe({ key }, { client: scope.client }).then(
           ({ session }) => {
@@ -667,7 +647,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         transcriptSessionId &&
         transcriptSessionId !== observation.sessionId
       ) {
-        // A canonical read can admit the successor after its event was fenced.
         void this.refreshHistory({ replaceSession: true });
       }
     }

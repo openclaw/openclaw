@@ -93,7 +93,6 @@ function observeFixture(source: { subscribe?: (notify: () => void) => () => void
   };
 }
 
-/** Fill only missing capabilities in partial page fixtures; real owners retain their identity. */
 export function completeConfigContext(context: ApplicationContext): ApplicationContext {
   const subscribe = () => () => undefined;
   Object.assign(context, {
@@ -230,7 +229,6 @@ export function mountConfigPage(
   };
 }
 
-/** Mount the page's public presentation contract without rendering unrelated settings sections. */
 export function mountConfigPageState(
   initialContext: ApplicationContext,
   initial: { pageId?: ConfigPageId; routeData?: ConfigRouteData | null } = {},

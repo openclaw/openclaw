@@ -90,7 +90,6 @@ export async function buildStatusCommandReportLines(
     { key: "Model", header: "Model", minWidth: 14 },
     { key: "Runtime", header: "Runtime", minWidth: 14 },
     { key: "Tokens", header: "Tokens", minWidth: 16 },
-    // Verbose mode exposes prompt-cache details because it can widen rows substantially.
     ...(params.opts.verbose ? [{ key: "Cache", header: "Cache", minWidth: 16, flex: true }] : []),
   ] satisfies TableColumn[];
   const securityAudit = params.securityAudit;
@@ -191,14 +190,12 @@ export async function buildStatusCommandReportLines(
         theme.muted(`Inspect: ${formatCliCommand("openclaw devices list")}`),
       ]
     : [];
-  // Explain sessions pinned to a model different from the current configured default.
   const mismatches = params.summary.sessions.recent.filter((sess) => {
     if (!sess.configuredModel || !sess.selectedModel || !sess.modelSelectionReason) {
       return false;
     }
     return (
       sess.configuredModel !== sess.selectedModel &&
-      // Runtime aliases such as provider-qualified model refs should not warn as real mismatches.
       !areRuntimeModelRefsEquivalent(sess.configuredModel, sess.selectedModel)
     );
   });
@@ -318,7 +315,6 @@ export async function buildStatusCommandReportLines(
         continue;
       }
       const normalized = normalizeLowercaseStringOrEmpty(detail);
-      // Auxiliary failures warn; intentionally disabled channel accounts remain OFF.
       const status = warningLines.includes(line)
         ? theme.warn("WARN")
         : normalized === "healthy" ||

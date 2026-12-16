@@ -87,10 +87,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   });
   const { client, baseUrl, botToken } = createMattermostAccountClient(account, opts);
 
-  // Wait for the Mattermost API to accept our bot token before proceeding.
-  // When a bot account is disabled and re-enabled, the session is invalidated
-  // and API calls return 401 until the account is fully active again. Retrying
-  // here keeps the monitor alive instead of exhausting the auto-restart budget.
   let botUser!: MattermostUser;
   await runWithReconnect(
     async () => {
@@ -115,10 +111,8 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   const botUsername = normalizeOptionalString(botUser.username);
   runtime.log?.(`mattermost connected as ${botUsername ? `@${botUsername}` : botUserId}`);
 
-  // Derive a stable HMAC secret so CLI and gateway validate the same callbacks.
   setInteractionSecret(account.accountId, botToken);
   const interactionPath = resolveInteractionCallbackPath(account.accountId);
-  // Refresh the cached URL on every monitor start for reconnects and config reloads.
   const callbackUrl = computeInteractionCallbackUrl(account.accountId, {
     gateway: cfg.gateway,
     interactions: account.config.interactions,
@@ -140,9 +134,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
         `mattermost: interactions callbackUrl resolved to ${callbackUrl} without channels.mattermost.interactions.allowedSourceIps. For safety, non-loopback callback sources will be rejected until you allowlist the Mattermost server or trusted ingress IPs.`,
       );
     }
-  } catch {
-    // Invalid callback URLs fail naturally if Mattermost tries to deliver to them.
-  }
+  } catch {}
 
   const logger = core.logging.getChildLogger({ module: "mattermost" });
   const logVerboseMessage = (message: string) => {
@@ -209,7 +201,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       botUserId,
     });
   } catch (error) {
-    // The callback route must exist before remote slash setup, but not outlive failed startup.
     unregisterInteractions();
     throw error;
   }
@@ -236,7 +227,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
     buildKey: buildDebounceKey,
-    // One channel reserves admission order; only contiguous same-sender/thread posts merge.
     canAppend: (entry, pending) => {
       const last = pending.at(-1);
       return (
@@ -250,7 +240,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
         return false;
       }
       const text = normalizeOptionalString(entry.post.message) ?? "";
-      // Same mention-stripped view as the post handler, so "@bot /new" is never batched.
       return (
         Boolean(text) &&
         !core.channel.commands.isControlCommandMessage(normalizeMention(text, botUsername), cfg)
@@ -321,8 +310,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     runtime,
     abortSignal: opts.abortSignal,
     dispatch: async (post, payload, turnAdoptionLifecycle) => {
-      // Deferred claims settle through lifecycle callbacks, so terminal flush
-      // errors spend the drain's bounded retry budget before dead-lettering.
       if (shutdown.signal.aborted || turnAdoptionLifecycle.abortSignal.aborted) {
         await fanInChannelIngressLifecycles([turnAdoptionLifecycle]).cancel();
         return { kind: "deferred" };
@@ -357,8 +344,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       if (slashShutdownCleanup) {
         return;
       }
-      // Snapshot registered commands before deactivation and keep monitor shutdown
-      // alive until the remote cleanup completes.
       const commands = getSlashCommandState(account.accountId)?.registeredCommands ?? [];
       deactivateSlashCommands(account.accountId);
       slashShutdownCleanup = cleanupSlashCommands({
@@ -401,7 +386,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     }
     try {
       const stopped = await Promise.allSettled([ingress.stop(), debouncer.drain()]);
-      // Reserved immediate tasks can report cancellation while the collector drains.
       const cancelled = await Promise.allSettled(cancellationSettlements);
       shutdownFailures = [...stopped, ...cancelled].flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],

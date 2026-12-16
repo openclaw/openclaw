@@ -180,7 +180,6 @@ export function failArchiveHardening(
     spies.push(
       vi.spyOn(root, "openWritable").mockImplementation(async (relativePath, options) => {
         const opened = await openWritable(relativePath, options);
-        // Publication uses a backend-dependent chmod path; fail the explicit hardening only.
         if (
           armed &&
           options?.writeMode === "update" &&
@@ -203,7 +202,6 @@ export function failArchiveHardening(
   };
 }
 
-/** Refuse one move at fs-safe's public boundary, leaving its source untouched. */
 export function failAuditMove(
   fixture: AuditMigrationFixture,
   sourcePath: string,
@@ -233,7 +231,6 @@ export function failAuditMove(
 }
 
 export async function failSecondScrubWrite(fixture: AuditMigrationFixture) {
-  // The source inode becomes the raw archive; sibling publication writes must succeed.
   const sourceIdentity = await fs.stat(fixture.config.source, { bigint: true });
   const probe = await fs.open(path.join(fixture.stateDir, "write-probe"), "w+");
   type WriteArgs = [Uint8Array, number, number, number | null];

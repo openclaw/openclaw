@@ -1,5 +1,3 @@
-// Markdown code spans/fences that survive embedded backticks.
-
 function longestBacktickRun(value: string): number {
   let longest = 0;
   let current = 0;
@@ -14,14 +12,8 @@ function longestBacktickRun(value: string): number {
   return longest;
 }
 
-/**
- * Wraps text in an inline code span whose delimiter is longer than any
- * backtick run inside it. Edge backticks and newlines get spacer padding so
- * renderers do not glue the delimiter onto the content.
- */
 export function formatInlineCodeSpan(value: string): string {
   const delimiter = "`".repeat(longestBacktickRun(value) + 1);
-  // CommonMark strips one edge U+0020 unless the content is entirely U+0020.
   const padding =
     value.startsWith("`") ||
     value.endsWith("`") ||
@@ -32,7 +24,6 @@ export function formatInlineCodeSpan(value: string): string {
   return `${delimiter}${padding}${value}${padding}${delimiter}`;
 }
 
-/** Wraps text in a fenced code block whose fence is longer than any run inside it. */
 export function formatFencedCodeBlock(text: string, language?: string): string {
   const fence = "`".repeat(Math.max(3, longestBacktickRun(text) + 1));
   return `${fence}${language ?? ""}\n${text}\n${fence}`;

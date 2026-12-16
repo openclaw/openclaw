@@ -1,4 +1,3 @@
-// Hermes environment interpolation shared by provider and MCP config.
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const MCP_ENV_REFERENCE_RE = /\$\{([^}]+)\}/gu;

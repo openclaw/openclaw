@@ -1,4 +1,3 @@
-// Text format tests cover command-facing shortening helpers.
 import { describe, expect, it } from "vitest";
 import { formatTextCell, shortenText } from "./text-format.js";
 
@@ -42,7 +41,6 @@ describe("formatTextCell raw output bound", () => {
   ])("preserves whole graphemes and bounds %s", (_name, input, expected) => {
     const result = formatTextCell(input, 2);
     expect(result).toBe(expected);
-    // The raw cap includes the ellipsis and every padding character.
     expect(result.length).toBeLessThanOrEqual(16);
   });
 });

@@ -1,4 +1,3 @@
-// Managed Gateway heap tests cover capacity policy and safe native service controls.
 import os from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {

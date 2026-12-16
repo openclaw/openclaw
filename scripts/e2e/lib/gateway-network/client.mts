@@ -82,7 +82,6 @@ function remainingDeadlineMs(deadline: number) {
 }
 
 function deadlineSignal(deadline: number) {
-  // Keep headers and response-body reads inside the same phase-wide client deadline.
   return AbortSignal.timeout(remainingDeadlineMs(deadline));
 }
 

@@ -32,7 +32,6 @@ export function findWorkboardSession(
   if (resolution?.key === key) {
     return resolution.status === "resolved" ? resolution.session : null;
   }
-  // A filtered roster proves exact positive matches, never provisional uniqueness.
   return sessions.get(key) ?? null;
 }
 

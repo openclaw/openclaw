@@ -10,12 +10,11 @@ import {
 export type ChatRunBufferState = {
   rawBuffer?: string;
   rawOffset?: number;
-  /** Positions are absolute; null ends retain identity facts after a source replacement. */
   assistantItems?: Map<
     string | symbol | undefined,
     {
       committed?: true;
-      /** False while saved history has not taken over this live occurrence. */
+      source?: AgentAssistantSourceReceipt;
       published?: boolean;
       start?: number;
       end?: number | null;
@@ -76,14 +75,12 @@ export const bufferVisibleText = (record: ChatRunBufferState) => {
       continue;
     }
     if (!visible && (item.start ?? 0) > offset) {
-      // Retired native boundaries do not leave presentation padding in the tail.
       part = part.replace(/^\n{1,2}/, "");
     } else if (visible && scope !== item.scope) {
       const trailing = visible.endsWith("\n\n") ? 2 : visible.endsWith("\n") ? 1 : 0;
       const leading = part.startsWith("\n\n") ? 2 : part.startsWith("\n") ? 1 : 0;
       visible += "\n".repeat(Math.max(0, 2 - trailing - leading));
     } else if (visible) {
-      // Unscoped corrections can retain native padding between owned intervals.
       visible += gap;
     }
     visible += part;
@@ -187,8 +184,6 @@ export const updateBuffer = (
     commonEnd = previousEnd;
   } else {
     const limit = Math.min(previousEnd, end);
-    // Compare cumulative prefixes natively; corrections still need the full walk.
-    // Recheck the last code unit because an append can complete a surrogate pair.
     if (
       previous &&
       end >= previousEnd &&
@@ -231,6 +226,7 @@ export const updateBuffer = (
     : sameItem
       ? Math.max(scopeOffset ?? 0, Math.min(item.start ?? previousEnd, commonEnd))
       : (scopeOffset ?? item.start ?? commonEnd);
+  item.source = source;
   item.start = start;
   item.end = end;
   item.scope = scope;

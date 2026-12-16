@@ -70,8 +70,6 @@ describe("cron startup catch-up concurrency", () => {
           schedule: change === "schedule" ? { kind: "every", everyMs: 120_000 } : deferred.schedule,
         });
         if (change === "reactivated") {
-          // The same future slot can belong to a newly enabled schedule; the
-          // missed occurrence retired by this edit must not regain catch-up.
           now += 1;
           await update(state, deferred.id, { enabled: false });
           now += 1;
@@ -94,7 +92,6 @@ describe("cron startup catch-up concurrency", () => {
         const persisted = await readJobState(storePath, deferred.id);
         expect(persisted?.nextRunAtMs).toBe(expected);
         expect(persisted?.startupCatchupAtMs).toBe(replacedSchedule ? undefined : expected);
-        // A fresh scheduler must see the durable pacing fact, not replay the old due slot.
         const restarted = createCronServiceState(state.deps);
         await runMissedJobs(restarted);
         expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
