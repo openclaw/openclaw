@@ -46,7 +46,6 @@ export function schedulePluginMaintenance(): void {
           { resolvePluginBatchReload },
           { pluginConvergenceSettled },
         ] = await Promise.all([
-          // Ordinary boots need the maintenance command without loading Git or package preparation.
           import("./release-commands.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
