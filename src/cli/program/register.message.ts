@@ -183,7 +183,8 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
     return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
       const selected = await resolveMessageChannelSelection({
         cfg: config,
-        channel: typeof args.channel === "string" ? args.channel : undefined,
+        channel:
+          typeof args.channel === "string" ? args.channel : resolveMessageSecretScope(args).channel,
         accountResolution: "read_only",
         allowBootstrap: false,
       });
