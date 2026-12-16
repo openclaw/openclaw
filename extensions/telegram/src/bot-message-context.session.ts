@@ -382,6 +382,9 @@ export async function buildTelegramInboundContextPayload(
         threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
       })
     : undefined;
+  const privateLabel = prior?.topicName
+    ? { ThreadLabel: prior.topicName, ThreadLabelSource: prior.topicNameSource }
+    : { ThreadLabel: topicName, ThreadLabelSource: topicNameSource };
   const previousTimestamp = useSavedTitle
     ? prior?.updatedAt
     : await sessionRuntime.readSessionUpdatedAtAsync(scope);
@@ -680,9 +683,7 @@ export async function buildTelegramInboundContextPayload(
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
-      ThreadLabel:
-        !isGroup && threadSpec.scope === "dm" ? (prior?.topicName ?? topicName) : undefined,
-      ThreadLabelSource: !isGroup && threadSpec.scope === "dm" ? topicNameSource : undefined,
+      ...(!isGroup && threadSpec.scope === "dm" ? privateLabel : {}),
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);
 
