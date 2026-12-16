@@ -440,6 +440,7 @@ impl GatewayConnectionState {
 pub(crate) struct RequestFailure {
     message: String,
     pub(crate) cancelled_chat_input: bool,
+    pub(crate) failed_chat_input: bool,
     disconnect: bool,
     connect_details: ConnectErrorDetails,
     connect_state: Option<GatewayConnectionState>,
@@ -462,6 +463,7 @@ impl RequestFailure {
         Self {
             message: message.into(),
             cancelled_chat_input: false,
+            failed_chat_input: false,
             disconnect: true,
             connect_details: ConnectErrorDetails::default(),
             connect_state: None,
@@ -479,6 +481,7 @@ impl RequestFailure {
         Self {
             message: message.into(),
             cancelled_chat_input: false,
+            failed_chat_input: false,
             disconnect: false,
             connect_details: ConnectErrorDetails::from_value(details),
             connect_state: None,
@@ -505,6 +508,11 @@ impl RequestFailure {
                     && details
                         .as_ref()
                         .is_some_and(|d| d["reason"] == "chat-input-cancelled"),
+                failed_chat_input: method == "chat.send"
+                    && code == "UNAVAILABLE"
+                    && details
+                        .as_ref()
+                        .is_some_and(|d| d["reason"] == "chat-input-failed"),
                 ..Self::method_with_details(message, details.as_ref())
             },
             SharedClientError::DispatchRejected(message) => {
@@ -711,10 +719,12 @@ impl GatewayClient {
     }
 
     pub fn configure(&self, app: &AppHandle, config: GatewayWsConfig) {
-        self.set_configuration(app, Some(config));
+        if !self.resume_if_configured(&config) {
+            self.set_configuration(app, Some(config));
+        }
     }
 
-    pub fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
+    fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
         let unchanged = self
             .inner
             .config
@@ -3038,7 +3048,7 @@ pub(crate) mod tests {
                 "chat must be queued before replacement"
             );
             match case {
-                "unchanged" => {}
+                "unchanged" => client.configure(app, config.clone()),
                 "replacement" | "roundtrip" => {
                     client.configure(
                         app,

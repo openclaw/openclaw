@@ -4,10 +4,15 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import type { SessionAgentActivity } from "../../../../src/shared/session-types.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
-import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
+import {
+  compareSessionRowsByUpdatedAt,
+  rosterReply,
+  sessionMatchesArchivedFilter,
+} from "./navigation.ts";
 import {
   normalizeAgentId,
   areUiSessionKeysEquivalent,
@@ -58,6 +63,10 @@ export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
   }
   const keys = asOptionalRecord(event.payload)?.keys;
   return Array.isArray(keys) && keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY);
+}
+
+export function agentActivityKeys(item: SessionAgentActivity) {
+  return [item.reply?.key, ...(item.activeKeys ?? [])];
 }
 
 export function canApplySessionListSnapshot(
@@ -196,7 +205,12 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    if (countsOnly && !existing) {
+    const activity =
+      result.hasMore && options.includeAgentActivity ? result.agentActivity : undefined;
+    if (
+      !existing &&
+      (countsOnly || activity?.some((item) => agentActivityKeys(item).includes(info.key)))
+    ) {
       return false;
     }
     const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;
@@ -245,7 +259,12 @@ export function canApplySessionListSnapshot(
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;
-    if (excluded && result.hasMore === true && sortBy === "updatedAt") {
+    if (
+      excluded &&
+      (!activity || excluded.archived) &&
+      result.hasMore === true &&
+      sortBy === "updatedAt"
+    ) {
       const newerRows = result.sessions.filter(
         (row) =>
           sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active") &&
@@ -282,6 +301,10 @@ export function canApplySessionListSnapshot(
     if (
       !existing ||
       !next ||
+      activity?.some(
+        ({ reply }) =>
+          reply?.key === info.key && (rosterReply(next)?.timestamp ?? -Infinity) < reply.timestamp,
+      ) ||
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
       hasUnconfirmedChildLinks(existing, next.childSessions, options.archivedFilter, change) ||
       existing.sessionId !== next.sessionId ||

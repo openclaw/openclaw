@@ -6,7 +6,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../infra/agent-run-terminal-writes.js";
 import {
   createOperationalRunInstanceRef,
+  decideSessionExecutionGrant,
   prepareAgentRunAdmission,
+  type ExecutionGrant,
   type OperationalRunInstanceRef,
 } from "./admitted-run-context.js";
 import {
@@ -47,6 +49,7 @@ function prepareAgentCommandRunAdmission(
     onAdmitted?: Parameters<typeof prepareAgentRunAdmission>[0]["onAdmitted"];
     assertSourceCurrent?: () => void;
     operatorAuthority?: AgentCommandOpts["operatorAuthority"];
+    executionGrant?: ExecutionGrant;
   },
   spawnFacts?: AgentCommandExecutionIdentitySpawnFacts,
 ) {
@@ -77,6 +80,7 @@ function prepareAgentCommandRunAdmission(
     ...(params.onAdmitted ? { onAdmitted: params.onAdmitted } : {}),
     assertSourceCurrent: params.assertSourceCurrent,
     operatorAuthority: params.operatorAuthority,
+    executionGrant: params.executionGrant,
   });
 }
 
@@ -109,6 +113,11 @@ export function prepareAgentCommandExecutionIdentity(params: {
     runId: prepared.runId,
     assertSourceCurrent: opts.assertSourceCurrent,
     operatorAuthority: opts.operatorAuthority,
+    executionGrant: decideSessionExecutionGrant({
+      permissionMode: prepared.sessionEntry?.permissionMode,
+      sessionRoot: prepared.sessionEntry?.sessionRoot,
+      operatorAuthority: opts.operatorAuthority,
+    }),
     onAdmitted: opts.onAdmittedRunContext,
   };
   const spawnFacts = readAgentCommandExecutionIdentitySpawnFacts(opts);
