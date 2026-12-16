@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Normalizes a docs route by stripping query, hash, and edge slashes. */
 export function normalizeRoute(p: string) {
   const withoutFragment = p.split("#")[0] ?? "";
   const withoutQuery = withoutFragment.split("?")[0] ?? "";
@@ -49,7 +48,6 @@ export function collectNavPageEntries(node: unknown): string[] {
   return entries;
 }
 
-// The docs publisher mirrors ClawHub; its navigation entries declare the public routes.
 export function collectMirroredDocsRoutes(navigation: unknown): Set<string> {
   const routes = new Set<string>();
   for (const page of collectNavPageEntries(navigation)) {

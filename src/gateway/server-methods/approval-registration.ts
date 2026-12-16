@@ -8,7 +8,6 @@ import {
 import { respondApprovalStorageUnavailable } from "./approval-shared.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
-/** Capture the validated requester before any approval preparation can yield. */
 export function captureApprovalWorkerOwner(
   runtimeIdentity: AgentRuntimeIdentity | undefined,
 ): WorkerTurnLiveEventOwner | undefined {
@@ -21,7 +20,6 @@ export function captureApprovalWorkerOwner(
     : undefined;
 }
 
-/** Registers an approval record and converts manager registration errors to gateway errors. */
 export async function registerPendingApprovalRecord<TPayload>(params: {
   manager: ExecApprovalManager<TPayload>;
   record: ExecApprovalRecord<TPayload>;
@@ -37,7 +35,6 @@ export async function registerPendingApprovalRecord<TPayload>(params: {
         params.manager.isPending(params.record),
       );
       if (wait) {
-        // Decision, expiry and withdrawal settle this original registration.
         void registration.decision.then(
           () => wait.close(),
           () => wait.close(),

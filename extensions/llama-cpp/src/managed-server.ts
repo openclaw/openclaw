@@ -75,9 +75,8 @@ export type ManagedLlamaServer = {
 
 const modelPromises = new Map<string, Promise<string>>();
 const log = createSubsystemLogger("llama-cpp");
-// A new host process recovers once; in-process restarts retain that host's children.
 const recoveries = new Map<string, Promise<"recovered" | "cancelled">>();
-const resolvedModelArtifacts = new Map<string, ModelArtifact>(); // Presets remain request-scoped.
+const resolvedModelArtifacts = new Map<string, ModelArtifact>();
 type PresetRevision = {
   preset: string;
   applied?: string;
@@ -92,7 +91,7 @@ type PresetRevision = {
 };
 const presetRevisions = new Map<string, PresetRevision>();
 const runPresetTransition = createAsyncLock();
-const LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS = 15_000; // Allows five seconds beyond model shutdown.
+const LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS = 15_000;
 
 function readUniqueArgument(argv: readonly string[], name: string): string | undefined {
   const values = argv.flatMap((argument, index) => {
@@ -325,7 +324,6 @@ export async function resolveLlamaCppModelDownloadSize(
   if (artifact.expectedSize !== undefined) {
     return artifact.expectedSize;
   }
-  // HEAD is advisory setup metadata; cached model reuse stays offline-capable.
   const result = await fetchWithSsrFGuard({
     url: artifact.url,
     init: { method: "HEAD" },
@@ -370,7 +368,6 @@ export async function ensureLlamaCppModel(params: {
   let load = modelPromises.get(destination);
   if (!load) {
     const shared = (async () => {
-      // Shared work outlives any caller; only each caller's wait is cancellable.
       const exists = await fsp
         .stat(destination)
         .then((stat) => stat.isFile())
@@ -393,7 +390,6 @@ export async function ensureLlamaCppModel(params: {
         const repair = resolveLlamaCppMediaArtifact(localSource)
           ? " Run openclaw models auth login --provider llama-cpp --method local-media to download and verify the missing or invalid artifact."
           : " Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
-        // An existing file reached here only after failing the size/hash checks above.
         const problem = exists
           ? `Model file is damaged or incomplete at ${destination}.`
           : `Model is not cached at ${destination}.`;
@@ -411,7 +407,6 @@ export async function ensureLlamaCppModel(params: {
       return destination;
     })();
     modelPromises.set(destination, shared);
-    // Evict only on settlement so a cancelled waiter cannot start duplicate work.
     const release = () => {
       if (modelPromises.get(destination) === shared) {
         modelPromises.delete(destination);
@@ -668,7 +663,6 @@ async function findAvailableLlamaServerPort(preferred = LLAMA_CPP_DEFAULT_PORT):
 }
 
 export async function prepareManagedLlamaServer(params: {
-  // Runtime embedding refreshes preserve chat. Explicit embedding-only setup removes it.
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
@@ -752,7 +746,6 @@ export async function prepareManagedLlamaServer(params: {
               return "recovered" as const;
             })().catch((error: unknown) => {
               recoveries.delete(key);
-              // A cancelled owner has joined cleanup; live waiters can try under their own signal.
               if (signal?.aborted && error === signal.reason) {
                 return "cancelled" as const;
               }
@@ -769,8 +762,6 @@ export async function prepareManagedLlamaServer(params: {
       }
     }
   }
-  // Existing services may own a direct --model command instead of a router preset.
-  // Keep that public localService contract; only setup creates a new router.
   if (params.localService && !configuredPreset && !params.isolated) {
     await runPresetTransition(async () => {
       presetRevisions.get(reconcileOrigin)?.weights?.changed.abort();
@@ -781,8 +772,6 @@ export async function prepareManagedLlamaServer(params: {
   const defaultPreset = configuredPreset
     ? path.resolve(params.localService?.cwd ?? process.cwd(), configuredPreset)
     : resolveManagedLlamaServerPaths(params.asset).presetPath;
-  // Setup candidates own their preset. Verification must never rewrite the active
-  // server's restart configuration before the candidate is accepted.
   const presetPath = params.isolated
     ? path.join(path.dirname(defaultPreset), `models-${randomUUID()}.ini`)
     : defaultPreset;

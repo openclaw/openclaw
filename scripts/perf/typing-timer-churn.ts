@@ -1,13 +1,3 @@
-/**
- * Typing-owner benchmark: 64 concurrent turns, 256 text deltas each, tool activity
- * every eighth delta. Runs the real signaler/controller; no network or live state.
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/typing-timer-churn.ts --mode timing
- * Use --mode allocation or --mode counts in separate passes. --mode cpu repeats
- * the workload 64 times for diagnostic timer-internal CPU samples. --owner <module>
- * selects an unchanged owner for AB/BA comparisons; imports must resolve normally.
- * Acceptance: one TTL timer/turn, identical start/cleanup counts and lower CPU or
- * allocation per delta. This is channel typing work, not internal-webchat traffic.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

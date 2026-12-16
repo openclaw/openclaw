@@ -72,16 +72,12 @@ export async function resolveDiscordProviderCommandSpecs(params: {
     if (!params.voiceEnabled) {
       return standardSpecs;
     }
-    // The specialized voice handler owns /vc before plugin merging and cap planning;
-    // remove generic specs so the deployed catalog cannot contain a shadow duplicate.
     const voiceName = DISCORD_VOICE_COMMAND_SPEC.name;
     return [
       ...standardSpecs.filter((spec) => normalizeLowercaseStringOrEmpty(spec.name) !== voiceName),
       DISCORD_VOICE_COMMAND_SPEC,
     ];
   };
-  // Defer first-pass diagnostics until the skill-limit decision. A collision can disappear
-  // when fallback removes skills, so only the final retained command set should report it.
   const provisionalCollisions: string[] = [];
   const skillNames = new Set<string>();
   const skillCommands =

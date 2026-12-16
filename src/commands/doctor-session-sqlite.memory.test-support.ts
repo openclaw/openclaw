@@ -22,7 +22,6 @@ async function main() {
   process.env.OPENCLAW_STATE_DIR = stateDir;
   process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
   const sessionCount = scenario === "batch" ? 256 : 1;
-  // Public payload is 390.625 MiB: exceed the child heap while retaining deep ancestry.
   const eventCount = scenario === "public" ? 25_000 : scenario === "batch" ? 64 : 8;
   const payloadBytes = scenario === "public" ? 16_384 : scenario === "batch" ? 32768 : 256;
   const expectedProjection = [eventCount - 1, eventCount - 1, `e-${eventCount - 2}`, 0];
@@ -58,7 +57,6 @@ async function main() {
         const message = { ...tool, toolCallId, content: [{ type: "text", text }] };
         write({ type: "message", id: eventId, parentId, timestamp, message });
       }
-      // Force the full projection owner, including a deep selected ancestry.
       write({
         type: "leaf",
         id: "selected-leaf",
@@ -124,8 +122,6 @@ async function main() {
   closeOpenClawStateDatabaseForTest();
   process.stdout.write(JSON.stringify({ scenario }));
 }
-// Node resolves the bundled module through a worktree's shared node_modules
-// symlink; resolve argv too or the child exits without running the proof.
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   await main();
 }

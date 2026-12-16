@@ -134,8 +134,6 @@ if os.environ["NPM_DIST_TAG"] == "extended-stable":
                 f"release_candidate_branch must be {extended_branch} and requires "
                 "protected release-publish workflow tooling."
             )
-        # The preceding identity check binds the protected tag to WORKFLOW_SHA.
-        # Source and tooling ancestry are separate release admission boundaries.
         require_current_main_tooling(
             "Extended-stable plugin workflow revision is not reachable from current main."
         )

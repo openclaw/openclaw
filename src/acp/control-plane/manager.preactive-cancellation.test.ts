@@ -38,7 +38,6 @@ it.each(["controls", "submission", "setup-disposal"] as const)(
       onLifecycle,
       ...(phase === "submission" ? { onBeforePrompt: paused.wait } : {}),
     });
-    // Observe rejection before releasing the paused producer.
     const settlement = Promise.allSettled([turn]);
     await paused.entered;
     const cancellation =

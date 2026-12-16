@@ -78,7 +78,6 @@ describe("worker transcript delivery mirrors", () => {
         .slice(-2)
         .map((entry) => entry.id);
       expect(committedEntryIds).toHaveLength(2);
-      // branchAsync only selects this manager's next append; recovery reads durable navigation.
       await manager.appendLeafControlAsync({
         targetId: baseLeafId,
         appendParentId: baseLeafId,
@@ -136,7 +135,6 @@ describe("worker transcript delivery mirrors", () => {
       const baseLeafId = await commitStart([user, assistant]);
       const mirrorForRun = (key: string) =>
         mirror(key, scenario === "different-run mirror" ? "another-run" : runId);
-      // The real message-tool persistence owner commits before returning its result to the worker.
       await mirrorForRun("source-reply-before-result");
       if (scenario === "later user" || scenario === "later assistant") {
         const manager = await SessionManager.openAsync(fixture.sessionTarget);
@@ -153,7 +151,6 @@ describe("worker transcript delivery mirrors", () => {
       }
 
       await fixture.interrupt(request, "lost result receipt");
-      // Delivery bookkeeping can also follow the committed result before its ACK is recovered.
       await mirrorForRun("source-reply-after-result");
       const recovered = requireSuccess(await commit(request));
       expect(recovered.result.entryIds).toHaveLength(1);

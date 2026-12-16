@@ -70,9 +70,7 @@ function parseSeedTtsFrames(text: string): VolcengineTtsResponse[] {
 
   try {
     return [toTtsResponse(parseJsonObject(trimmed, "BytePlus Seed Speech"))];
-  } catch {
-    // The HTTP API streams JSON frames; Response.text() preserves line breaks.
-  }
+  } catch {}
 
   const frames: VolcengineTtsResponse[] = [];
   for (const line of trimmed.split(/\r?\n/)) {
@@ -197,7 +195,6 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
         gender: v.includes("_female_") ? "female" : "male",
       })),
 
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

@@ -42,8 +42,6 @@ it.each(["recovered", "unreadable", "retained", "settlement-failed"] as const)(
         Object.assign(new Error("database disk image is malformed"), { errcode: 11 }),
       );
     }
-    // The same snapshot failure occurs again during unwind. A later read must
-    // prove admission before terminal publication can touch the real ledger.
     inspect.mockRejectedValueOnce(original);
     const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);

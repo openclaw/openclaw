@@ -74,7 +74,6 @@ export function registerOpenResponsesHttpAdmissionTests(getPort: () => number) {
             return;
           }
           lifecycleTerminals.push(phase);
-          // Observe restart admission before the next-turn SSE finalizer.
           queueMicrotask(() => terminalAdmission.resolve(getActiveGatewayRootWorkCount()));
         });
         expect(agentCommandMock).toHaveBeenCalledTimes(1);

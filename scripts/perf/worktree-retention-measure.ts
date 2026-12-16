@@ -1,15 +1,3 @@
-/**
- * Synthetic retired-checkout retention through ManagedWorktreeService.gc.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-retention-measure.ts <new-output>
- * Run two baseline A/A controls then five serial interleaved baseline/candidate pairs;
- * OPENCLAW_BENCH_BASELINE_DIR selects a sparse owner overlay. Setup/imports are untimed.
- * Acceptance: 20 empty retired roots finish, two non-empty roots retain their bytes/refs,
- * and the second pass/reopened service performs no repeated retention attempt or warning.
- * This fixture matches the observed empty directories, not the unrelated transcript DB
- * or scratch clone payloads. Report additional successful retirement work separately
- * from steady-state holds; logical counts, main CPU/allocation, and total process CPU
- * are measured. Native Git and state-broker child CPU are outside process CPU.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -86,7 +74,6 @@ const records = Array.from({ length: 22 }, (_, index) => {
   };
 });
 try {
-  // Warm actual snapshot expiration, including its lazy imports, outside measurement.
   const warm = {
     ...records[0]!,
     id: "warm",
@@ -130,7 +117,6 @@ try {
       load,
       result,
     });
-    // A fresh service cannot use an in-memory hold to hide repeated work.
     service = new ManagedWorktreeService({ env: process.env });
   }
   for (const record of records.slice(20)) {

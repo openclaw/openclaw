@@ -36,7 +36,6 @@ const config = {
 } as unknown as OpenClawConfig;
 
 describe("ambient provider credentials are not queued behind a declared profile", () => {
-  // Losing a subscription must not bill an undeclared account.
   it("does not substitute ambient auth", () => {
     const prepared = prepareAgentRuntimeAuth({
       provider: "claude-cli",

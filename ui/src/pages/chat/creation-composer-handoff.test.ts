@@ -31,7 +31,6 @@ const transfer = (overrides: Partial<CreationComposerTransfer> = {}): CreationCo
   reads: new ChatAttachmentReadLifecycle(vi.fn()),
   inputs: [
     { id: "first", text: "first follower", attachments: [], createdAt: 20 },
-    // Wall-clock reversal cannot reverse submission order.
     { id: "second", text: "second follower", attachments: [], createdAt: 10 },
   ],
   incognito: false,

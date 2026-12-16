@@ -38,7 +38,6 @@ function cacheKey(baseUrl: string, token: string, id: string): string {
   return `${baseUrl}::${token}::${id}`;
 }
 
-/** Mattermost IDs are 26-character lowercase alphanumeric strings. */
 function isMattermostId(value: string): boolean {
   return /^[a-z0-9]{26}$/.test(value);
 }
@@ -123,7 +122,6 @@ export async function resolveMattermostOpaqueTarget(
           return undefined;
         }
       }
-      // Cache only authoritative lookups: transient fallbacks must not fork private sessions.
       try {
         const channel = await fetchMattermostChannel(client, input);
         return resolveMattermostTrustedChatKind({ channelType: channel.type }) === "group"

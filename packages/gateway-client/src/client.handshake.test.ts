@@ -103,7 +103,7 @@ it("rejects oversized UTF-8 requests without disconnecting or losing a smaller r
   const onClose = vi.fn();
   const received: string[] = [];
   server.on("connection", (socket) => {
-    socket.on("error", () => {}); // ws reports its payload rejection before closing with 1009.
+    socket.on("error", () => {});
     sendChallenge(socket, { nonce: "payload-limit", ts: Date.now() });
     socket.on("message", (raw) => {
       const frame = JSON.parse(rawDataToString(raw)) as { id: string; method: string };
@@ -409,8 +409,6 @@ it("keeps a hello received during WebSocket closing in the pre-hello failure pat
     sendChallenge(socket, { nonce: "synthetic-nonce", ts: Date.now() });
     socket.once("message", (raw) => {
       const frame = JSON.parse(rawDataToString(raw)) as { id: string };
-      // Write both frames before admitting the peer's close reply, preserving
-      // their wire order without waiting for retired application callbacks.
       socket.pause();
       client.updateNodeManifest(structuredClone(nodeManifest));
       sendResponse(socket, frame.id, { type: "hello-ok" });
@@ -476,7 +474,6 @@ describe("GatewayClient", () => {
   });
 
   afterEach(() => {
-    // Timer spies must restore their fake functions before the clock uninstalls them.
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -519,7 +516,6 @@ describe("GatewayClient", () => {
       onHelloOk: () => {
         helloCount += 1;
         if (helloCount === 1) {
-          // Keep the real reconnect lifecycle fast without changing production defaults.
           const { protocol } = client as unknown as {
             protocol: { reconnectSupervisor: { reset(delay: number): void } };
           };

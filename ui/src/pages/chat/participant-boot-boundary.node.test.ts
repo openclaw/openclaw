@@ -44,7 +44,6 @@ it("keeps optional participant presentation and copy behind Chat and Home lazy b
         name: "participant-boot-boundary",
         enforce: "pre",
         resolveId(source, importer) {
-          // Retain the changed participant rendering/copy edges and their real UI ingress.
           if (importer && !owners.has(path.resolve(path.dirname(importer), source))) {
             return { id: source, external: true };
           }

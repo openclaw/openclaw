@@ -48,10 +48,6 @@ function serverUiPrefProvenanceHint(provenance: ServerUiPrefProvenance): string 
   }
   return t("configView.syncedHint");
 }
-/**
- * One sentence for a group of synced preferences. Every key in a group normally
- * shares a scope; the least-settled one wins so the group never over-promises.
- */
 export function serverUiPrefsScopeHint(provenances: readonly ServerUiPrefProvenance[]): string {
   for (const provenance of ["pending", "device-local", "profile"] as const) {
     if (provenances.includes(provenance)) {
@@ -104,7 +100,6 @@ function MediaDeviceField(props: {
   const selectCamera = action(function* (deviceId: string, completion: Promise<void> | undefined) {
     setSelectedDeviceId(deviceId);
     setSelectingCamera(true);
-    // The retained owner receipt reports errors through the status boundary.
     yield completion?.catch(() => {});
   });
   const selectOptions = createMemo(() => {
@@ -122,7 +117,6 @@ function MediaDeviceField(props: {
         label: device.label,
         value: device.deviceId,
       })),
-      // Preserve a selected unplugged device until the operator chooses another.
       ...(selectedDeviceId() && !devices.some((device) => device.deviceId === selectedDeviceId())
         ? [
             {
@@ -239,7 +233,6 @@ export function ChatPreferencesSection(props: ConfigProps) {
           mode: serverQueueMode(),
         })
       : undefined;
-  // Isolate committed values from unrelated settings and translation refreshes.
   const messageWidth = createMemo(() => props.chatMessageMaxWidth ?? "");
   const sendShortcutProvenance = () => serverUiPrefProvenanceHint(props.chatSendShortcutProvenance);
   const followUpProvenance = () => serverUiPrefProvenanceHint(props.chatFollowUpModeProvenance);
@@ -425,8 +418,6 @@ export function SidebarPreferencesSection(
 ) {
   const catalogLabelsScope = createMemo(() => props.hiddenSessionCatalogLabels.scope);
   const hiddenCatalogIds = createMemo(() => [...props.hiddenSessionCatalogIds].toSorted());
-  // The delete dialog's "Don't ask me again" writes this off; this row is where
-  // the operator turns it back on, so it has to stay next to the session prefs.
 
   return (
     <section

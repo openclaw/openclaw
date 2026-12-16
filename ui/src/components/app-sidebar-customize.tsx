@@ -57,14 +57,12 @@ function sidebarPluginTarget(plugin: PluginCatalogEntry, basePath: string) {
 }
 
 function SidebarPages(props: { host: AppSidebarRenderHost; pluginSelected: boolean }) {
-  // Enabled routes respect the advanced Templates opt-out.
   const pages = () =>
     CUSTOMIZE_PAGES.filter(([route]) => props.host.enabledRouteIds?.includes(route) ?? true);
   return (
     <For each={pages()}>
       {(page) => {
         const [pageRoute, icon, label] = page;
-        // A listed plugin's detail selects its own row instead of the catalog's.
         const active = () =>
           props.host.activeRouteId === pageRoute &&
           !(pageRoute === "plugins" && props.pluginSelected);
@@ -104,7 +102,6 @@ function SidebarPluginArt(props: { plugin: PluginCatalogEntry }) {
     <PluginArtTile
       registerIcon={props.plugin.hasIcon ? loadIcon : undefined}
       slug={props.plugin.id}
-      // One initial reads at row size; the detail page shows the full monogram.
       name={Array.from(props.plugin.name.trim())[0] ?? ""}
       iconUrl={iconUrl()}
       loading={props.plugin.hasIcon === true && !unavailable()}
@@ -142,7 +139,6 @@ function SidebarPlugins(props: {
                 href={target().pathname}
                 active={props.pathname === target().pathname}
                 icon={
-                  // A fresh list is not a new icon. Reload only for a changed installation or icon availability.
                   <Show
                     when={JSON.stringify([
                       plugin().catalogId,
@@ -180,12 +176,10 @@ export function SidebarCustomize(props: { host: AppSidebarRenderHost }): JSX.Ele
   );
   const client = createMemo(() => gateway.read().snapshot.client);
   const epoch = createMemo(() => gateway.read().connectionRevision);
-  // Installs, removals and enablement advance the plugin generation.
   const generation = createMemo(() => gateway.read().snapshot.pluginCapabilities?.generation);
   const allowed = createMemo(() =>
     canCallGatewayMethod(gateway.read().snapshot, "plugins.list", "operator.read"),
   );
-  // Inventory refreshes must not hold route updates.
   const inventory = createDeferred(() => {
     epoch();
     generation();
@@ -200,7 +194,6 @@ export function SidebarCustomize(props: { host: AppSidebarRenderHost }): JSX.Ele
     plugins().some(
       (plugin) => sidebarPluginTarget(plugin, props.host.basePath).pathname === location.read(),
     );
-  // Pages render at once; the inventory only adds rows below them when it lands.
   const PagesOnly = () => <SidebarPages host={props.host} pluginSelected={false} />;
   return (
     <nav

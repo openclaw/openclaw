@@ -22,7 +22,6 @@ afterEach(() => vi.restoreAllMocks());
 
 it("settles a streamless native spawn failure and releases its execution scope", async () => {
   const child = new ChildProcess();
-  // Observe the OS error independently from the owner's startup and cleanup promises.
   child.on("error", () => {});
   vi.mocked(spawnProcess).mockReturnValue(child);
   const supervisor = createProcessSupervisor();

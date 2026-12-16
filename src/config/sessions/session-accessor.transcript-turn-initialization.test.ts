@@ -193,7 +193,6 @@ describe("first transcript turn initialization", () => {
       const competing = { sessionId: competingSessionId, updatedAt: now };
       const turn = await admit({
         messages: preparingMessage(() => {
-          // Direct/cross-process writers bypass the process-local queue.
           replaceSessionEntrySync(scope(), competing);
           return true;
         }),

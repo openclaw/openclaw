@@ -1,6 +1,4 @@
 /* @vitest-environment jsdom */
-// Plain-HTTP origins have no crypto.subtle; device identity must still mint,
-// fingerprint, and sign with the pure-JS paths so pairing works everywhere.
 import { createHash } from "node:crypto";
 import { verifyAsync } from "@noble/ed25519";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +14,6 @@ function base64UrlDecode(value: string): Uint8Array {
 describe("device identity on an insecure context", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
-    // Real insecure contexts keep getRandomValues; only crypto.subtle is gated.
     vi.stubGlobal("crypto", {
       getRandomValues: (array: Uint8Array) => {
         for (let i = 0; i < array.length; i += 1) {
@@ -39,7 +36,6 @@ describe("device identity on an insecure context", () => {
       createHash("sha256").update(base64UrlDecode(identity.publicKey)).digest("hex"),
     );
 
-    // The identity round-trips from storage with a stable id.
     const reloaded = await loadOrCreateDeviceIdentity();
     expect(reloaded.deviceId).toBe(identity.deviceId);
 
@@ -55,8 +51,6 @@ describe("device identity on an insecure context", () => {
   });
 
   it("keeps one stable identity per page lifetime when storage is blocked", async () => {
-    // The suite's default RNG stub is deterministic, which would mint identical
-    // keys and mask churn; every draw must differ for this regression to bite.
     let draw = 0;
     vi.stubGlobal("crypto", {
       getRandomValues: (array: Uint8Array) => {

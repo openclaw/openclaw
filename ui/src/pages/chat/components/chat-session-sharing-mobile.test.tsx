@@ -153,12 +153,9 @@ it.each(["event", "canonical-list"] as const)(
     const operation = vi.spyOn(source, "onVisibilityChange");
     const view = accessFixture(source);
     view.button(/Shared/).click();
-    // Busy can reflect hydration before the lazy mutation reaches the transport.
     await writeStarted.promise;
     await view.expectDisabled(/Shared/, true);
-    // A delayed header render may check hydration while the write is pending.
     pane.syncSelectedSessionSharing(previous);
-    // Hold every post-write read, including any competing header hydration.
     holdRefresh = true;
     response.resolve({});
     await refreshStarted.promise;
@@ -171,7 +168,6 @@ it.each(["event", "canonical-list"] as const)(
     holdRefresh = false;
     rows[0] = replacement;
     if (replacementSource === "canonical-list") {
-      // Publish the successor before the old row observation delivers its retirement.
       await fixture.sessions.refresh({ agentId: "main", force: true });
     }
     fixture.emitGatewayEvent("sessions.changed", {
@@ -181,7 +177,6 @@ it.each(["event", "canonical-list"] as const)(
       reason: "update",
       session: replacement,
     });
-    // Retirement crosses the roster refresh path; loaded 4-vCPU PR runners exceed 1s here.
     await waitForSolid(
       () =>
         expect(

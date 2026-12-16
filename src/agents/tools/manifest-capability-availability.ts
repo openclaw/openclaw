@@ -28,7 +28,6 @@ const CAPABILITY_METADATA = {
   imageGenerationProviders: ["imageGenerationProviderMetadata", "image-generation"],
   videoGenerationProviders: ["videoGenerationProviderMetadata", "video-generation"],
   musicGenerationProviders: ["musicGenerationProviderMetadata", "music-generation"],
-  // Media understanding has separate image-input and transcription operations.
   mediaUnderstandingProviders: [undefined, undefined],
 } as const;
 
@@ -85,7 +84,6 @@ function hasConfiguredCapabilityProviderSignal(params: {
   ) {
     return true;
   }
-  // Older manifests only declare provider ids; derive auth signals from aliases/providers.
   const authSignals = metadata?.authSignals?.length
     ? metadata.authSignals
     : [params.providerId, ...(metadata?.aliases ?? []), ...(metadata?.authProviders ?? [])].map(
@@ -109,8 +107,6 @@ function hasConfiguredCapabilityProviderSignal(params: {
             store: params.authStore,
           })
         : undefined;
-    // Explicit bindings own execution; another account cannot make a rejected
-    // selection available just because it supports the same capability.
     if (binding?.kind === "profile-incompatible") {
       continue;
     }
@@ -159,7 +155,6 @@ function hasConfiguredCapabilityProviderSignal(params: {
   return false;
 }
 
-/** Returns the active capability metadata snapshot when one is already loaded. */
 export function getCurrentCapabilityMetadataSnapshot(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -171,7 +166,6 @@ export function getCurrentCapabilityMetadataSnapshot(params: {
   });
 }
 
-/** Loads capability metadata from current config/workspace plugin state. */
 export function loadCapabilityMetadataSnapshot(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;

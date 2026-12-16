@@ -291,7 +291,6 @@ export function createWorkerSessionPlacementStore(
       if (sessionIds.every((id, index) => id === normalizedIds[index])) {
         return placements ? { ...projection, placements } : projection;
       }
-      // Stored session entries can retain whitespace even though placement keys are normalized.
       const requestedIds = new Map(sessionIds.map((id, index) => [id, normalizedIds[index]!]));
       const byRequestedId = <T>(records: ReadonlyMap<string, T>) => {
         const requested = new Map<string, T>();
@@ -333,7 +332,6 @@ export function createWorkerSessionPlacementStore(
         context.admission.assertCurrent();
         return projection;
       } catch {
-        // A replaced reader must use ordinary preparation, never the old receipt.
         return undefined;
       }
     },

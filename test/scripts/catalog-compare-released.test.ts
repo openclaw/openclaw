@@ -1,5 +1,3 @@
-// Catalog Compare Released tests cover the baseline-vs-candidate diff of released reader
-// observations and the CLI's release install cache.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -94,8 +92,6 @@ describe("catalog compare released diff", () => {
   });
 });
 
-// A fake npm that installs a release listing one provider, then fails that
-// provider's registry lookup the way a timeout does (not E404).
 const FAKE_NPM = `#!/bin/sh
 case "$1" in
   install)
@@ -182,7 +178,6 @@ describe("catalog compare released publish gate", () => {
     }).failure;
 
   it.each([
-    // Audit: beta salvaged rows of v2-20-enum-pricing-status and reported updated.
     [
       "a dropped published row",
       verdict([1244, updated(1243)], [1244, updated(1244)]),
@@ -222,7 +217,6 @@ describe("catalog compare released publish gate", () => {
 });
 
 describe("catalog compare released --check", () => {
-  // Fake releases that list no provider plugins and ship only v1/v2 readers.
   function runCheck(schemaVersion: number, args: string[]) {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "catalog-check-test-")));
     const bin = path.join(root, "bin");
@@ -256,13 +250,9 @@ exit 0
     return result;
   }
 
-  // 2026.11.10-beta.1 shipped whitespace-minified chunks; the declaration-at-line-start
-  // search found no refresh there and failed every publish from 2026-11-19.
   const V3_READER = "function validateAndSanitizeRemoteModelCatalogBundleV3(e){return e}";
   const MINIFIED_CHUNK = `const t=1;${V3_READER}async function refreshRemoteModelCatalog(e){return{status:\`updated\`,models:1}}function captureRuntimeConfigAsyncReader(){return async()=>({})}export{refreshRemoteModelCatalog as n,captureRuntimeConfigAsyncReader as r,t};`;
   const CONFIG_ENTRY = "export function captureRuntimeConfigAsyncReader(){return async()=>({})}";
-  // Plugin loading dials the release's native resource broker at /tmp/oc-br-*/resource.sock;
-  // redirected to the fake upstream, it read HTTP bytes as a frame length and no plugin loaded.
   const BROKER_SOCKET_REFRESH = `import fs from "node:fs"; import net from "node:net";
 export async function refreshRemoteModelCatalog() {
   const dir = fs.mkdtempSync("/tmp/oc-br-");
@@ -278,8 +268,6 @@ export async function refreshRemoteModelCatalog() {
   if (reply !== "echo ping") throw new Error("broker socket reply: " + reply);
   return { status: "updated", models: 1 };
 }`;
-  // A released PluginLoadFailureError carries its plugin registry; Node's dump of it filled
-  // the reported log tail and hid the message.
   const REGISTRY_ERROR_REFRESH = `export async function refreshRemoteModelCatalog() {
   const plugins = Array.from({ length: 40 }, (_, index) => ({ id: "plugin-" + index, status: "error", error: "AggregateError: Native resource creation cleanup failed" }));
   throw Object.assign(new Error("plugin load failed", { cause: new Error("first real error") }), { registry: { plugins } });
@@ -389,8 +377,6 @@ export async function refreshRemoteModelCatalog() {
     ]);
   });
 
-  // The 2026.10.33 provider plugins declare the peer `openclaw >=2026.11.4`; resolving
-  // it moved the 2026.10.33 install to 2026.11.5 and the publish gate checked 2026.11.5 twice.
   it.each([
     ["keeps the release when a plugin peer wants a newer openclaw", "", undefined],
     ["fails setup when npm installs another openclaw anyway", "always", "openclaw@2099.2.0"],
@@ -400,7 +386,6 @@ export async function refreshRemoteModelCatalog() {
       const bin = path.join(root, "bin");
       fs.mkdirSync(bin);
       fs.mkdirSync(path.join(root, "tmp"));
-      // npm resolving the peer moves the root openclaw unless peers are ignored.
       fs.writeFileSync(
         path.join(bin, "npm"),
         `#!/bin/sh

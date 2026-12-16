@@ -250,7 +250,6 @@ describe("gateway bind probe lifecycle", () => {
     expect(closeSpy).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
 
-    // Model a late native bind with a real ephemeral socket, not just a mock event.
     listenSpy.mockRestore();
     const closed = new Promise<void>((resolve) => {
       server.once("close", resolve);
@@ -276,7 +275,6 @@ describe("gateway bind probe lifecycle", () => {
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(6000);
       expect(closeSpy).toHaveBeenCalledOnce();
-      // The other terminal event must not change the already published decision.
       server.emit(event === "error" ? "listening" : "error", new Error("late event"));
       expect(await result).toEqual(expected);
     },
@@ -342,13 +340,10 @@ it.each([
 
 describe("isSecureWebSocketUrl", () => {
   it.each([
-    // wss:// always accepted
     ["wss://remote.example.com:18789", true],
-    // ws:// loopback accepted
     ["ws://127.0.0.1:18789", true],
     ["ws://localhost:18789", true],
     ["ws://[::1]:18789", true],
-    // ws:// trusted LAN/Tailnet endpoints accepted
     ["ws://10.0.0.5:18789", true],
     ["ws://172.16.0.1:18789", true],
     ["ws://192.168.1.100:18789", true],
@@ -360,10 +355,8 @@ describe("isSecureWebSocketUrl", () => {
     ["ws://machine.tail123.ts.net:18789", true],
     ["ws://[::]:18789", false],
     ["ws://[ff02::1]:18789", false],
-    // ws:// public addresses rejected
     ["ws://remote.example.com:18789", false],
     ["ws://1.1.1.1:18789", false],
-    // invalid URLs
     ["not-a-url", false],
     ["http://127.0.0.1:18789", true],
     ["https://remote.example.com:18789", true],

@@ -1123,13 +1123,23 @@ verified digest while the file's device, inode, size, and nanosecond birth,
 modification, and change times remain identical. Each family observation still
 checks the database, WAL, and rollback journal; private-copy verification and
 WAL commit checks remain in place. Changed or unavailable identities require
-hashing again. Reuse ends with that observation and does not cross Doctor
-invocations. Reuse also requires nanosecond bigint stat fields and modification
+hashing again. Reuse also requires nanosecond bigint stat fields and modification
 and change times more than two seconds older than the start of hashing. Recent
 writes can share a coarse filesystem timestamp even when nanosecond fields are
 available, so their digests are recomputed. Millisecond-only stats never enable
 reuse. The runtime performing the observation must contain this change;
 a newer candidate cannot change an older installed updater's own reads.
+
+During a shipped updater's migrated-finalize step, one Doctor database write
+capture can also reuse its own verified digest on later paired worker reads.
+This applies only to an unchanged database with **no rollback journal or WAL**;
+even an empty WAL forces fresh hashing. The first observation and each new
+capture start without a digest. Only same-runtime workers exchange these facts
+over stdin and bounded stdout. If the reply would exceed the stdout limit, the
+worker discards the optional digests and returns just the required generations
+through its normal private result file. Nothing is retained for a later Doctor
+invocation. This does not change the release updater, activation snapshots,
+receipt verification, or restore checks.
 
 Update snapshots and database backups accept a database whose only integrity
 findings are `malformed inverted index` reports on canonical, schema-validated

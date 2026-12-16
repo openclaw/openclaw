@@ -1,5 +1,3 @@
-// Shared target resolution applies plugin defaults, allowlists, prefixes, and
-// fallback errors for direct and loaded-channel send paths.
 import { mapAllowFromEntries } from "openclaw/plugin-sdk/channel-config-helpers";
 import { resolveChannelAllowFrom } from "../../channels/account-resolution.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
@@ -13,9 +11,6 @@ import { resolveReservedTargetLiteral } from "./target-normalization.js";
 
 export type OutboundTargetResolution = { ok: true; to: string } | { ok: false; error: Error };
 
-/**
- * Inputs shared by direct and heartbeat outbound target resolution.
- */
 export type ResolveOutboundTargetParams = {
   channel: string;
   to?: string;
@@ -25,9 +20,6 @@ export type ResolveOutboundTargetParams = {
   mode?: ChannelOutboundTargetMode;
 };
 
-/**
- * Resolves a target through a channel plugin or the generic fallback path.
- */
 export async function resolveOutboundTargetWithPlugin(params: {
   plugin: ChannelPlugin | undefined;
   target: ResolveOutboundTargetParams;
@@ -46,7 +38,6 @@ export async function resolveOutboundTargetWithPlugin(params: {
     return undefined;
   }
 
-  // Plugin defaults and allowlists can be account-scoped; resolve them before target validation.
   const allowFromRaw =
     params.target.allowFrom ??
     (params.target.cfg
@@ -74,7 +65,6 @@ export async function resolveOutboundTargetWithPlugin(params: {
     return { ok: false, error: targetPrefixError };
   }
   const hint = plugin.messaging?.targetResolver?.hint;
-  // Heartbeats defer reserved literals to the async resolver so directory hits can win.
   if (params.target.mode !== "heartbeat") {
     const reservedLiteral = resolveReservedTargetLiteral({ raw: effectiveTo, plugin });
     if (reservedLiteral) {

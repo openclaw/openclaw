@@ -19,7 +19,6 @@ type VoiceSession = {
   connId: string;
   sessionTarget: PreparedTalkSessionTarget;
   selection: Omit<TalkVoiceSelection, "voiceSessionId" | "sessionKey">;
-  /** Exact provider route; private model identifiers never leave this owner. */
   launch: { provider: string; model?: string };
   providerReady: boolean;
 };
@@ -88,9 +87,7 @@ function cancelChange(change: VoiceChange, error: Error) {
   change.completion.reject(error);
   try {
     change.send(event(change, "cancelled"));
-  } catch {
-    // A disconnected client cannot receive cancellation; the caller still gets the failure.
-  }
+  } catch {}
 }
 
 function assertChangeCurrent(change: VoiceChange, assertSource = change.assertCurrent) {

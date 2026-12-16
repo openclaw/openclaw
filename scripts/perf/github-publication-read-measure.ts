@@ -1,15 +1,3 @@
-/**
- * Publication recovery owner benchmark; no live Gateway, credentials or GitHub traffic.
- * node --import ./scripts/tsx.mjs scripts/perf/github-publication-read-measure.ts <prs-module> <relevance-module> [5000] [--allocations] [--slow-details]
- * Baseline overrides must be adjacent to their source owners for relative imports.
- * Run base/candidate interleaved. Reads select from a 10k-session identity space and 40 branches;
- * 65 concurrent readers consume lists with three open PRs and a fourth merged PR.
- * Acceptance: identical recovery facts, no display-detail requests for publication,
- * lower CPU/allocation per read, and p95 below 1s with 1.2s optional detail responses.
- * Timing and allocation sampling run separately. Cold list misses are intentional;
- * repeated immutable-head coverage is measured in the same flow. This is owner proof,
- * not whole-Gateway or live GitHub latency. --slow-details uses 260 reads.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

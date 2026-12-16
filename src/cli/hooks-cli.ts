@@ -295,11 +295,8 @@ async function withHooksReport<T>(
   target: HooksReportTarget,
   consume: (report: HookStatusReport) => T,
 ): Promise<T> {
-  // Plugin-managed and workspace hooks share one resolved policy view for status/actions.
   const workspaceDir = target.workspaceDir;
   const workspaceEntries = loadWorkspaceHookEntries(workspaceDir, { config });
-  // Native plugin hooks only exist after registration. Match the Gateway's startup
-  // plan so active hooks remain visible without executing unrelated installed plugins.
   const startup = loadGatewayStartupPluginPlanWithMetadata({
     config,
     workspaceDir,
@@ -353,7 +350,6 @@ async function loadHooksReport<T>(
     ) {
       throw error;
     }
-    // Only implicit local Gateways may use offline or older-Gateway discovery.
     return withHooksReport(config, target, consume);
   }
   return signal?.aborted ? undefined : consume(report);
@@ -363,7 +359,6 @@ function resolveHookSelection(
   report: HookStatusReport,
   hookName: string,
 ): HookStatusEntry | undefined {
-  // A metadata key may alias another hook's name; exact names always win.
   const nameMatches = report.hooks.filter((hook) => hook.name === hookName);
   const matches =
     nameMatches.length > 0 ? nameMatches : report.hooks.filter((hook) => hook.hookKey === hookName);
@@ -388,7 +383,6 @@ function writeHooksOutput(value: string, json: boolean | undefined): void {
 }
 
 function hooksCliFailure(message: string): ExpectedCliError {
-  // Owner remedies span lines (Config:/Fix:); keep the breaks, strip controls per line.
   const humanOutput = `${theme.error("Error:")} ${message
     .split("\n")
     .map((line) => terminalText`${line}`)
@@ -411,8 +405,6 @@ async function runOneShotHooksCliAction(
     throw new Error("unreachable");
   });
   const exitCode = typeof result === "number" ? result : 0;
-  // CLI setup and handlers can leave ref'd handles behind. Defer exit until
-  // runCli finishes shared teardown and drains both output streams.
   requestExitAfterOneShotOutput(defaultRuntime, exitCode);
 }
 
@@ -427,8 +419,6 @@ export function registerHooksCli(program: Command): void {
     Boolean(opts?.json || hooks.opts<{ json?: boolean }>().json);
   hooks.hook("preAction", (_thisCommand, actionCommand) => {
     const parentAgent = hooks.opts<{ agent?: string }>().agent;
-    // preAction runs outside runOneShotHooksCliAction; plain errors would reach the
-    // root renderer as a generic failure and hide these messages.
     if (parentAgent !== undefined && !parentAgent.trim()) {
       throw hooksCliFailure("--agent must not be blank");
     }

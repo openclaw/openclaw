@@ -5,9 +5,6 @@ description: Debug OpenClaw model/provider/tool-surface/code-mode/streaming and 
 
 # OpenClaw Debugging
 
-Behavior differs between local tests, live models, providers, code mode, Tool
-Search, Crabbox, CI: get debug signal before guessing.
-
 ## Read First
 
 - `docs/logging.md`: log files, `openclaw logs`, targeted debug flags.
@@ -18,14 +15,10 @@ Search, Crabbox, CI: get debug signal before guessing.
 
 ## Default Loop
 
-1. State suspected boundary: config, tool construction, provider payload, fetch,
-   stream/SSE, transcript replay, worker/runtime, package/dist, CI.
-2. Add/enable narrowest signal proving boundary.
-3. Reproduce with same provider/model/config. Never randomly switch models
-   unless model itself = tested variable.
-4. Compare configured state with actual run activation.
-5. Patch root cause.
-6. Rerun exact failing probe; broaden only if contract requires.
+1. Enable the narrowest signal for the suspected boundary below.
+2. Reproduce with the same provider, model and config. Change models only when testing model choice.
+3. Compare configured and active behavior. Fix the first mismatch that causes the failure.
+4. Repeat the failing probe. Broaden only if the contract requires it.
 
 ## Model Transport Logs
 
@@ -57,11 +50,7 @@ openclaw logs --follow
 
 ## Common Boundaries
 
-- **Config vs activation:** enabled config can coexist with disabled run tools,
-  raw run, empty allowlist, missing model tool support. Check actual visible
-  tools before enforcing provider payload invariants.
-- **Tool surface:** inspect final model-visible tool names, not only registry/
-  config. Code mode = exactly `exec` + `wait` only after actual activation.
+- **Tool activation:** Inspect final visible tools before enforcing payload invariants. Raw runs, disabled tools, empty allowlists or unsupported models can override config. Only active code mode requires exactly `exec` + `wait`.
 - **Provider payload:** before SDK call, log fields, model id, service tier,
   reasoning, input size, metadata keys, prompt-cache key presence, tool names.
 - **Fetch vs SSE:** fetch response proves HTTP headers arrived; first SSE event
@@ -156,10 +145,4 @@ console.log(JSON.stringify(db.prepare(
 
 ## Output Habit
 
-Report:
-
-- boundary tested
-- exact command/env shape, redacted
-- observed signal, e.g. tool names or first SSE event timing
-- fix location
-- narrow proof + remaining risk
+Report the boundary, redacted command and environment, signal, fix location, focused proof and remaining risk.

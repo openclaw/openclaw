@@ -10,6 +10,7 @@ import { prepareUpdateFailureReport } from "../../infra/update-failure-report-pr
 import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
+import { activationFixture, runtimeFixture } from "./update-command-fixtures.test-support.js";
 import { resolveTargetNodeRuntime } from "./update-command-node-runtime-resolution.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
 import {
@@ -34,21 +35,7 @@ const refreshableService: PreManagedServiceStop = {
 };
 
 const probeState = vi.hoisted(() => ({ text: true, container: false }));
-const sqliteProbe = { available: true, version: "3.51.3", text: true, blob: true, json: true };
-function runtimeInfo(version = "24.22.1") {
-  return {
-    status: "supported" as const,
-    version,
-    sqliteVersion: sqliteProbe.version,
-    nodeSharedSqlite: false,
-    sqliteProbe,
-  };
-}
-const activationRuntime = (executable: string) => ({
-  kind: "node",
-  path: executable,
-  identity: `fixture:${executable}`,
-});
+const { sqliteProbe } = runtimeFixture("24.22.1");
 const runtimeFailure = expect.arrayContaining([
   expect.objectContaining({ check: "node-runtime", code: "node-runtime-preflight" }),
 ]);
@@ -63,7 +50,7 @@ const expectSelected = (result: unknown, executable: string, extra = {}) =>
     ok: true,
     value: {
       targetVersion: "2026.9.4",
-      activationRuntime: activationRuntime(executable),
+      activationRuntime: activationFixture("node", executable),
       ...extra,
     },
   });
@@ -78,10 +65,9 @@ function stubRuntime(
   });
 }
 function mockUnsupportedNode() {
-  vi.mocked(resolveNodeRuntimeInfo).mockResolvedValue({
-    ...runtimeInfo("22.23.2"),
-    status: "unsupported",
-  });
+  vi.mocked(resolveNodeRuntimeInfo).mockResolvedValue(
+    runtimeFixture("22.23.2", undefined, "unsupported"),
+  );
 }
 vi.mock("../../infra/container-environment.js", () => ({
   isContainerEnvironment: () => probeState.container,
@@ -115,7 +101,7 @@ vi.mock("../../../node-sqlite.mjs", async (importOriginal) => {
 
 describe("package runtime compatibility guidance", () => {
   beforeEach(() => {
-    vi.mocked(resolveBunRuntimeInfo).mockResolvedValue(runtimeInfo("1.4.4"));
+    vi.mocked(resolveBunRuntimeInfo).mockResolvedValue(runtimeFixture("1.4.4"));
     stubRuntime({ node: "24.22.1", bun: undefined }, { execPath: path.resolve("/fixture/node") });
   });
   afterEach(() => {
@@ -130,10 +116,9 @@ describe("package runtime compatibility guidance", () => {
 
   it("reports the patched Bun minimum when the selected runtime is unsupported", async () => {
     stubRuntime({ bun: "1.4.3" });
-    vi.mocked(resolveBunRuntimeInfo).mockResolvedValue({
-      ...runtimeInfo("1.4.3"),
-      status: "unsupported",
-    });
+    vi.mocked(resolveBunRuntimeInfo).mockResolvedValue(
+      runtimeFixture("1.4.3", undefined, "unsupported"),
+    );
     expect(await preflight()).toEqual({
       ok: false,
       error: "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.",
@@ -191,12 +176,7 @@ describe("package runtime compatibility guidance", () => {
               value: {
                 ...(nodeRunner ? { nodeRunner } : {}),
                 targetVersion: "2027.1.0",
-                activationRuntime: {
-                  kind: "bun",
-                  path: executable,
-                  identity: `fixture:${executable}`,
-                  env: runtimeEnv,
-                },
+                activationRuntime: activationFixture("bun", executable, runtimeEnv),
               },
             }
           : { ok: false, error: "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required." },
@@ -212,7 +192,7 @@ describe("package runtime compatibility guidance", () => {
   it("does not offer the current Bun as a fallback for a managed Node service", async () => {
     stubRuntime({ bun: "1.4.4" }, { execPath: path.resolve("/fixture/app-runtime") });
     vi.mocked(resolveNodeRuntimeInfo).mockImplementation(async (node) =>
-      node === "/recovered/node" ? runtimeInfo() : unsupportedServiceRuntimeFixture,
+      node === "/recovered/node" ? runtimeFixture("24.22.1") : unsupportedServiceRuntimeFixture,
     );
     vi.mocked(resolveTargetNodeRuntime).mockResolvedValue("/recovered/node");
     const result = await preflight({
@@ -354,7 +334,6 @@ describe("package runtime compatibility guidance", () => {
     if (result.ok) {
       throw new Error("Expected runtime refusal");
     }
-    // The terminal shows only the block before the blank line; the owner step must be in it.
     expect(result.error.split("\n\n")[0]).toContain(
       "have its deployment owner select Node 24.22.1 in the service definition",
     );
@@ -466,12 +445,12 @@ describe("package runtime compatibility guidance", () => {
     async (version, restart, error) => {
       vi.mocked(resolveNodeRuntimeInfo)
         .mockResolvedValueOnce({
-          ...runtimeInfo(),
+          ...runtimeFixture("24.22.1"),
           status: "unsupported",
           sqliteProbe: { ...sqliteProbe, text: false },
           capabilityError: "broken TEXT decoder",
         })
-        .mockResolvedValueOnce(runtimeInfo(version));
+        .mockResolvedValueOnce(runtimeFixture(version));
       const result = await preflight({
         target: { version: "2026.9.4", nodeEngine: ">=24.22.1 <25 || >=26.12.1" },
         nodeRunner: "/old/node",
@@ -594,7 +573,7 @@ describe("package runtime compatibility guidance", () => {
         }
         return allowance < startupMs
           ? { status: "probe-failed", error: new Error("runtime startup timed out") }
-          : runtimeInfo();
+          : runtimeFixture("24.22.1");
       });
       const result = await preflight({
         nodeRunner: "/fixture/bin/node",

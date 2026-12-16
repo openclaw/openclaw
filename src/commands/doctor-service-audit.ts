@@ -6,6 +6,7 @@ import {
   isNodeVersionChangeIssue,
 } from "../daemon/node-version-prefix.js";
 import {
+  reportableDefinitionError,
   SERVICE_AUDIT_CODES,
   type ServiceConfigAudit,
   type ServiceConfigIssue,
@@ -32,7 +33,6 @@ export function formatServiceConfigIssues(issues: ServiceConfigIssue[]): string[
   return issues.map(({ message, detail }) => `- ${message}${detail ? ` (${detail})` : ""}`);
 }
 
-/** Keep source-checkout and native audit findings in one panel. */
 export function reportGatewayServiceConfigAudit(
   audit: ServiceConfigAudit,
   layout: GatewayServiceLayoutSummary | undefined,
@@ -65,7 +65,6 @@ export function reportGatewayServiceConfigAudit(
   return sourceCheckoutWarningToShow;
 }
 
-/** Describe the selected install plan without changing runtime or launcher policy. */
 export function formatGatewayServiceRepairPreview(params: {
   command: GatewayServiceCommandConfig;
   managedDefinition: GatewayServiceCommandConfig;
@@ -142,16 +141,16 @@ export function formatGatewayServiceRepairPreview(params: {
 }
 
 export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
+  const definitionError = reportableDefinitionError(audit);
   const messages = [
     ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-    ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
+    ...(definitionError ? [definitionError] : []),
   ];
   if (messages.length > 0) {
     note(messages.map((message) => `- ${message}`).join("\n"), "Gateway service definition");
   }
 }
 
-/** Installation repair cannot implicitly approve other service-definition changes. */
 export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): boolean {
   return (
     !audit.definitionDriftError &&
@@ -184,7 +183,6 @@ export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boo
   );
 }
 
-/** Native policy repair must not auto-approve unrelated command or credential changes. */
 export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolean {
   const policyCodes: ReadonlySet<string> = new Set([
     SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
@@ -203,7 +201,6 @@ export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolea
   return audit.issues.every((issue) => policyCodes.has(issue.code));
 }
 
-/** The install plan retains pins/wrappers; only a changed, owned Node runtime is repairable. */
 export async function canRepairRuntime(
   audit: ServiceConfigAudit,
   command: GatewayServiceCommandConfig,

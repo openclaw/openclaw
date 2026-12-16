@@ -1,4 +1,3 @@
-/** Real registry/SQLite lifetime shared by cancellation ownership regressions. */
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -62,7 +61,6 @@ vi.mock("../announce/subagent-announce.js", { spy: true });
 vi.mock("../announce/subagent-announce.requester-settle-wake.js", { spy: true });
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
 
-// Fault gates delegate to the native worker; it owns admission, transactions, and receipts.
 export const { runOpenClawStateWorkerOperation: runSubagentStateWorkerOperation } =
   await vi.importActual<typeof stateWorker>("../../../state/openclaw-state-worker-store.js");
 
@@ -135,10 +133,8 @@ export function useSubagentControlFixture(options: { reuseStateDir?: boolean } =
     } finally {
       vi.restoreAllMocks();
     }
-    // Preserve stores and their environment if detached writers have not settled.
     if (schedulerClosed && getActiveGatewayRootWorkCount() === 0) {
       try {
-        // Shared fixtures clear durable rows through the registry owner before reusing workers.
         if (options.reuseStateDir) {
           worker.mockReset().mockImplementation(runSubagentStateWorkerOperation);
         }

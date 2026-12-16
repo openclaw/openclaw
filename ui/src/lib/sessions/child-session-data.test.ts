@@ -95,7 +95,6 @@ it.each([
       return listResult(children, children.length, null);
     }
     const offset = query.offset ?? 0;
-    // Optional cursor flags are absent: advance using raw page membership.
     const page = children.slice(offset, offset + (query.limit ?? 100));
     return listResult(page, children.length);
   });

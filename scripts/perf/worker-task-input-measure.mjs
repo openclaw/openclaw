@@ -1,13 +1,3 @@
-/**
- * Worker input owner microbenchmark, using the real pool and a synthetic echo transport.
- * node --expose-gc --allow-natives-syntax scripts/perf/worker-task-input-measure.mjs \
- *   BASE_OWNER_FILE CANDIDATE_OWNER_FILE
- * Run from a checkout with esbuild installed. Five AB/BA passes, 5,000 tasks per
- * arm/pass; untraced CPU and separately sampled allocation (including collected objects).
- * The separate V8 work-count regression asserts zero dictionary conversions on
- * candidate tasks. Baseline counts are reported without asserting zero.
- * This does not measure IPC, provider work, or whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -108,7 +98,6 @@ function createPool(Pool) {
     },
   );
 }
-// Synthetic catalog reads across 10k sessions and 40 agents; inputs remain immutable.
 const inputs = Array.from({ length: 100 }, (_, i) =>
   Object.freeze({
     kind: "query",

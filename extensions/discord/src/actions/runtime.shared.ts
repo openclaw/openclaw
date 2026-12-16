@@ -13,7 +13,6 @@ import type {
   DiscordChannelMove,
 } from "../send.types.js";
 
-/** Discord REST auto_archive_duration allowlist (minutes). */
 const DISCORD_AUTO_ARCHIVE_MINUTES = new Set([60, 1440, 4320, 10080]);
 
 export function readDiscordParentIdParam(
@@ -24,10 +23,6 @@ export function readDiscordParentIdParam(
     : readStringParam(params, "parentId");
 }
 
-/**
- * Reads Discord auto-archive duration minutes and rejects values Discord will
- * not accept, so thread/channel edits fail closed before the REST call.
- */
 export function readDiscordAutoArchiveDurationParam(
   params: Record<string, unknown>,
   key: string,

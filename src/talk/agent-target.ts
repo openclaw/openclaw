@@ -4,7 +4,6 @@ import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/sess
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 
-/** Agent-scoped keys own their Talk session; legacy/unscoped aliases use the Talk target. */
 export function resolveTalkSessionAgentId(
   config: OpenClawConfig,
   sessionKey?: string | null,

@@ -22,7 +22,6 @@ const fault = vi.hoisted(() => ({
   state: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2),
 }));
 
-// Fail a real SQLite statement at either startup boundary, without filling the host disk.
 vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/worker-cpu.js")>();
   const preload = `
@@ -118,7 +117,6 @@ test.each(["transcript", "admission"] as const)(
           ...params,
           revalidateAllowed: async () => {
             Atomics.store(diskState, 0, 2);
-            // Exercise real worker failure inside mandatory startup, independent of warm caches.
             await placements.getWithMoveAsync("disk-full-admission");
             await params.revalidateAllowed?.();
           },

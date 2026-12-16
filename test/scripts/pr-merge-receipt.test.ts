@@ -277,7 +277,6 @@ describePosix("native merge outcome with real Git and supervised lock recovery",
     expect(remoteGit(f, "rev-parse", "topic")).toBe(f.head);
     expect(f.state()).toMatchObject({ mutations: 1, posts: 0 });
     expect(() => f.git(["--no-lazy-fetch", "cat-file", "-e", missing])).toThrow();
-    // A missing ancestor invalidates Git's negotiated "have" graph; refetch this synthetic hole.
     f.git([
       "fetch",
       ...(fault === "recovery-commit" ? ["--refetch"] : []),

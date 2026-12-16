@@ -1,8 +1,3 @@
-/**
- * Live Anthropic transport smoke tests.
- * Runs only when live credentials are enabled and verifies the native messages
- * transport against the configured provider.
- */
 import http from "node:http";
 import { streamAnthropic } from "@openclaw/ai/internal/anthropic";
 import { createAnthropicMessagesTransportStreamFn } from "@openclaw/ai/transports";

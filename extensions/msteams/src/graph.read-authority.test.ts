@@ -40,7 +40,6 @@ vi.mock("../runtime-api.js", async (original) => {
     ...actual,
     async fetchWithSsrFGuard(params: Parameters<typeof actual.fetchWithSsrFGuard>[0]) {
       const url = new URL(params.url);
-      // Keep the actual guard, pinned transport and body cleanup; only route Graph to the fixture.
       const guarded = await actual.fetchWithSsrFGuard({
         ...params,
         url: `${transport.origin}${url.pathname}${url.search}`,

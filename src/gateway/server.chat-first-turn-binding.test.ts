@@ -314,7 +314,6 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
   await client.request("sessions.messages.subscribe", { key: sessionKey });
   const receiptUrl = "https://github.com/example/repository/pull/1";
   const atReplay = createDeferred();
-  // Use the same independent writer as a real publication, not the follow-up's writer scope.
   const publication = atReplay.promise.then(() =>
     reportGitHubPublicationTranscript(
       () => import("./session-utils.js"),

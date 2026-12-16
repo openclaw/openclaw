@@ -1,20 +1,3 @@
-/**
- * Synthetic exec-policy owner benchmark. Run on baseline and candidate separately:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/exec-approvals-measure.ts \
- *   --state-dir .local/exec-policy-base --iterations 3000
- * Use --owners-only (without --state-dir) for matcher and 32 KiB mixed-case
- * approval-result parsing only; this mode opens no database.
- * Repeat with --allocation and a fresh state directory for sampled allocation;
- * never use traced timing/GC to judge regressions. Sampling includes collected
- * objects. Fixtures: 40 agents, 64 allowlist entries and 8 MCP grants per agent.
- * Warm prepared reads and final current-policy guards use the real SQLite owner.
- * Matching rotates basename/path grants, denial, a dot-segment escape, and an
- * argv-restricted grant with a prebuilt argv vector.
- * Setup, warmup, explicit GC, and teardown are outside measured windows. GC
- * counts and maxima describe these short owner runs, not Gateway latency tails.
- * The supplied state directory must not exist; this script removes its own
- * synthetic database after closing it. It never opens an operator's state.
- */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -224,7 +207,6 @@ try {
     const pauses = measuredCollections.map((entry) => entry.duration);
     const byKind: Record<number, { count: number; totalMs: number; maxMs: number }> = {};
     for (const entry of measuredCollections) {
-      // The observer subscribes only to Node GC entries; kind uses NODE_PERFORMANCE_GC_*.
       const { kind }: { kind: number } = (entry as PerformanceNodeEntry).detail;
       const stats = (byKind[kind] ??= { count: 0, totalMs: 0, maxMs: 0 });
       stats.count++;

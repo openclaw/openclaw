@@ -127,7 +127,6 @@ suite.define(() => {
             label: index === 0 ? "Release workstation" : `Workstation ${index + 1}`,
             worker: {
               ...environment.worker,
-              // The machine still reports an old generation of a reused routing key.
               attachedSessionIds: [generation(index === 1 ? 200 : index)],
             },
           };
@@ -237,8 +236,6 @@ suite.define(() => {
           await setTheme(page, theme);
           await gateway.waitForRequest("environments.list");
           if (!realVncWsUrl) {
-            // CI uses the canonical scripted RFB endpoint. Visual proof sets
-            // OPENCLAW_DESKTOP_REAL_VNC_WS_URL to a genuine VNC desktop.
             await installScriptedRfbServer(page);
           }
           await panel.getByRole("button", { name: "Connect", exact: true }).click();
@@ -330,7 +327,6 @@ suite.define(() => {
             .poll(async () => (await gateway.getRequests("desktop.observe")).length)
             .toBe(2);
           expect(await page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
-          // The authenticated handoff keeps both canvases until the replacement connects.
           await expect
             .poll(() => screenHandle?.evaluate((element) => element.isConnected))
             .toBe(false);
@@ -339,7 +335,6 @@ suite.define(() => {
             .poll(() => panel.getByRole("button", { name: "Take control", exact: true }).count())
             .toBe(0);
 
-          // Escape and browser controls both exit through the fullscreenchange path.
           await page.evaluate(() => document.exitFullscreen());
           await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
           await expect

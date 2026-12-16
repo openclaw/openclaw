@@ -1,4 +1,3 @@
-// Per-file setup leases the shard-scoped production bundle through the test helper.
 import { inject } from "vitest";
 import {
   setSharedControlUiE2eServerBaseUrl,

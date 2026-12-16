@@ -169,7 +169,6 @@ it.each([
     await fs.mkdir(control);
     await fs.writeFile(path.join(root, "package.json"), '{"name":"openclaw","version":"1.0.0"}\n');
     if (flow === "prepare") {
-      // Exercise modern parent-owned completion before the config preparation boundary.
       await fs.writeFile(path.join(home, "handoff.json"), '{"completionOwner":"parent"}\n');
     }
     vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
@@ -282,8 +281,6 @@ it.each([
           );
           vi.spyOn(postCoreConvergence, "runPostCorePluginConvergence").mockImplementation(
             async ({ cfg: pluginConfig }) => ({
-              // A real config change: without one, publication writes records only and
-              // never reaches the config write this flow fences.
               config: { ...pluginConfig, plugins: { ...pluginConfig.plugins, allow: ["fixture"] } },
               configChanges: ["Reconciled fixture policy."],
               installedPluginIdRecovery: new Map(),
@@ -359,8 +356,6 @@ it.each([
         const factory = vi.spyOn(factoryModule, "createConfigIO").mockImplementation((options) =>
           realCreateConfigIO({
             ...options,
-            // Keep the real reader and observer; revoke after snapshot preparation,
-            // immediately before observation and the caller's next fence assertion.
             measure: async (name, operation) => {
               const result = await operation();
               if (
@@ -484,7 +479,6 @@ it.each([
         expect(observations()).toEqual(before);
         expect(await fs.readFile(configPath, "utf8")).toBe(candidate);
 
-        // The update-only fence policy must not disable ordinary config observation.
         factory.mockRestore();
         mutationBoundary?.mockRestore();
         if (preparationFlow) {

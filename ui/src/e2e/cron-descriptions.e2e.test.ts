@@ -65,7 +65,6 @@ suite.define(() => {
         }
         const at = page.locator("#cron-schedule-at");
         expect(await at.inputValue()).toBe("2030-03-10T02:10");
-        // The original minute falls in New York's spring gap.
         await cdp.send("Emulation.setTimezoneOverride", {
           timezoneId: action === "rename" ? "Asia/Kathmandu" : "America/New_York",
         });
@@ -124,7 +123,6 @@ suite.define(() => {
           const saved = { ...job, ...patch, configRevision: `dst-${previous}` };
           await gateway.setMethodResponse("cron.list", durationResponses([saved])["cron.list"]);
           await gateway.resolveDeferred("cron.update", saved);
-          // A saved edit returns to the prompt; Edit reopens the form for the next instant.
           await page.locator('[data-test-id="cron-edit"]').click();
           await page.locator('[data-test-id="cron-submit"]:not(:disabled)').waitFor();
         }

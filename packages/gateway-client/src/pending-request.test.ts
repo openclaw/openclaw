@@ -219,7 +219,7 @@ it("settles each retired request once when its timing observer shuts down again"
   const timings: string[] = [];
   const { requests } = fixture({
     nowMs: () => 0,
-    onTiming: ({ method }) => {
+    onRequestTiming: ({ method }) => {
       timings.push(method);
       if (timings.length === 1) {
         requests.flush(new Error("nested shutdown"));

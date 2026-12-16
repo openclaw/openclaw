@@ -13,7 +13,6 @@ it("opens the shared viewer from the preview and returns keyboard focus", async 
   });
   await diagram.updateComplete;
   const preview = page.getByRole("button", { name: "Expand diagram", exact: true });
-  // Native actionability waits for the cold renderer, rather than polling its startup time.
   await preview.click();
   const image = diagram.querySelector<HTMLImageElement>(".preview img")!;
   await image.decode();

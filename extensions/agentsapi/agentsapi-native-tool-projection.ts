@@ -51,7 +51,6 @@ type NativeToolState = {
   recoveredOutputTruncated?: boolean;
 };
 
-/** Native tools own lifecycle, bounded output, and canonical transcript facts. */
 export class AgentsApiNativeToolProjection {
   private readonly items = new Map<string, NativeToolState>();
   private readonly turnByItem = new Map<string, string>();
@@ -133,8 +132,6 @@ export class AgentsApiNativeToolProjection {
     if (canonical) {
       state.canonicalItem = item;
     }
-    // Saved state has no replay cursor. Recovered partial output waits for an
-    // authoritative completion; new native tool items continue streaming.
     if (canonical && !terminal) {
       state.recoveredPartial = true;
       if (item.type === "command_execution" && typeof item.output === "string") {
@@ -172,8 +169,6 @@ export class AgentsApiNativeToolProjection {
         continue;
       }
       if (!state.resultRecorded && !currentItemIds.has(state.item.id)) {
-        // Retain previously retrieved facts, but do not promise their original
-        // position when the terminal snapshot no longer contains this item.
         transcriptReady = false;
       }
       await this.finishTool(state, status, true);
@@ -313,8 +308,6 @@ export class AgentsApiNativeToolProjection {
       isError: outcome.isError,
     });
     if (canonical && recordTranscript && state.canonicalItem && !state.resultRecorded) {
-      // Only retrieved items supply durable calls and results. Streamed tool
-      // names, arguments, and output may still be partial.
       state.resultRecorded = await recordAgentsApiNativeToolTranscript(
         this.params,
         this.remoteSessionId,
@@ -420,8 +413,6 @@ export class AgentsApiNativeToolProjection {
           status: outcome.status,
         }
       : undefined;
-    // The bounded digest detects changed projected facts without retaining a
-    // second payload. Canonical enrichment replaces the same terminal item.
     const projectionHash = hashText(
       JSON.stringify({
         tool: toolSnapshot,

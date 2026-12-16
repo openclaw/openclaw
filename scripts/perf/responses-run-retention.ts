@@ -1,15 +1,3 @@
-/**
- * Repeated real Responses conversion, sanitation, fingerprinting and HTTP continuation ownership.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/responses-run-retention.ts
- * Run fresh A/A processes; --retained samples live allocation sites, --allocation includes garbage.
- * Fixed session/history size distinguishes per-run retention from current-session baselines.
- * Default: 20 independent 2,000-entry user/tool/assistant histories, 512-character payloads,
- * ten rounds of 200 requests. Only each history's tail changes; this tests baseline replacement.
- * Require zero retired request/input/tail witnesses, exactly 20 current baselines, and full
- * collection after HTTP plus transcript cleanup. Report post-GC old_space + large_object_space
- * and process CPU; sampled runs are separate from untraced A/A timing controls.
- * No Gateway, provider network, database or workspace scan is represented by this owner fixture.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { hash } from "node:crypto";
@@ -141,7 +129,6 @@ let serial = 0;
 let lastFingerprint = "";
 function runTurn(session: number) {
   const history = histories[session]!;
-  // Replace one tail message instead of growing the transcript: old runs must not accumulate.
   history.messages[entries - 1] = freezeJsonSnapshot({
     role: "user",
     timestamp: serial,
@@ -328,7 +315,6 @@ await runWithAiTransportHost(host, async () => {
   assert.equal(afterRelease.full, 0);
   assert.equal(afterRelease.input, 0);
   console.log(JSON.stringify({ kind: "released", ...released, latest: afterRelease }));
-  // The conversion cache follows immutable transcript messages, independently of HTTP cleanup.
   histories.length = 0;
   const sourcesReleased = await collect();
   assert.deepEqual(living(latest.values()), {

@@ -1,4 +1,3 @@
-// Private live continuations across the installed CLI, never serialized execution authority.
 import { realpathSync } from "node:fs";
 import { z } from "zod";
 import {
@@ -17,7 +16,6 @@ import {
   type UpdateRequesterAuthority,
 } from "./update-requester-authority.js";
 
-// Reuse the handoff admission/shutdown budget; cleanup loss must return to the caller.
 const TRIAGE_HANDOFF_GRACE_MS = 30_000;
 
 const continuationSchema = z.strictObject({
@@ -130,9 +128,7 @@ export async function acceptTriageContinuation() {
       if (lease) {
         store.settle(lease, "closing");
       }
-    } catch {
-      // Revocation failure retains the claim; local cancellation must still drain resources.
-    }
+    } catch {}
     controller.abort(
       reason instanceof Error
         ? reason
@@ -141,9 +137,7 @@ export async function acceptTriageContinuation() {
     if (lease?.action.kind === "triage" && lease.action.lifetime.kind === "native") {
       try {
         store.stopNative(lease, true);
-      } catch {
-        /* Native helper also owns scope closure. */
-      }
+      } catch {}
     }
   };
   const onMessage = (message: unknown) => {

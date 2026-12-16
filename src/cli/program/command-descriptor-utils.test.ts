@@ -1,4 +1,3 @@
-// Command descriptor utilities retain the shared first-wins grouping contract.
 import { describe, expect, it } from "vitest";
 import { collectUniqueCommandDescriptors } from "./command-descriptor-utils.js";
 

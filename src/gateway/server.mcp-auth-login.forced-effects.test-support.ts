@@ -74,7 +74,6 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
         invocation().context.wizardSessions.get(String(invocation().params.sessionId)),
         "registered wizard",
       );
-    // Replacing the method registry ends the admitted sign-in through its server fence.
     const replaceRegistry = () => {
       const context = invocation().context;
       if (!restoreRegistry) {
@@ -290,7 +289,6 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
         expect((await stored()).lastAuthorizationUrl).toBeDefined();
       } else {
         await finishError(await start());
-        // A dispatched rotating-grant refresh may have been consumed, so it stays fenced.
         expect(await stored()).toEqual({ ...before, refreshClaim: expect.any(String) });
       }
       expect(responseBoundary).toBe(1);

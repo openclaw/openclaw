@@ -5,7 +5,6 @@ const gatewayPrefix = (gatewayUrl: string) =>
 export const pluginRecoveryAccountPrefix = (gatewayUrl: string, scope: string) =>
   `${gatewayPrefix(gatewayUrl)}${JSON.stringify(scope)}:`;
 
-/** Credential retirement removes literal drafts before another account is admitted. */
 export function retirePluginRecoveryStorage(gatewayUrl: string, retainedScope?: string): void {
   const prefix = gatewayPrefix(gatewayUrl);
   const retained = retainedScope
@@ -19,7 +18,5 @@ export function retirePluginRecoveryStorage(gatewayUrl: string, retainedScope?: 
         storage.removeItem(key);
       }
     }
-  } catch {
-    // Storage denial cannot prevent sign-out. Retired handles still fail closed.
-  }
+  } catch {}
 }

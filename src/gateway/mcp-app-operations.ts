@@ -9,7 +9,7 @@ import {
 } from "@modelcontextprotocol/core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
-import type { McpCatalogTool } from "../agents/agent-bundle-mcp-catalog.types.js";
+import type { McpCatalogTool, McpToolCatalog } from "../agents/agent-bundle-mcp-catalog.types.js";
 import { peekSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-api.js";
 import { completeDeferredSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-cleanup.js";
 import {
@@ -17,6 +17,7 @@ import {
   runWithSessionMcpRequestSignal,
 } from "../agents/agent-bundle-mcp-request-context.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import {
   createMcpClientElicitationHandler,
   runWithMcpElicitationHandler,
@@ -33,6 +34,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { restoreMcpAppView } from "./mcp-app-reconstruction.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
@@ -53,7 +55,6 @@ export function resolveMcpAppRequesterId(
 
 export type McpAppActiveView = NonNullable<Awaited<ReturnType<typeof restoreMcpAppView>>>;
 
-/** Current policy facts for a bearer-ticket App call, which has no Gateway requester. */
 export type McpAppPolicyContext = Pick<
   GatewayRequestContext,
   "getRuntimeConfig" | "sessionRowProjectionOwner"
@@ -124,8 +125,49 @@ export async function resolveMcpAppAllowedToolNames(active: McpAppActiveView): P
 async function getRequestCatalog(runtime: SessionMcpRuntime) {
   const signal = getSessionMcpRequestSignal();
   signal?.throwIfAborted();
-  // A caller can leave the wait, but the session still owns its shared refresh.
   return racePromiseWithAbortSignal(runtime.getCatalog(), signal);
+}
+
+async function projectedMcpAppTool(catalog: McpToolCatalog, serverName: string, toolName: string) {
+  const { buildBundleMcpToolsFromCatalog } =
+    await import("../agents/agent-bundle-mcp-materialize.js");
+  return buildBundleMcpToolsFromCatalog({
+    catalog,
+    includeAppOnlyInventory: true,
+  }).find((entry) => {
+    const mcp = getPluginToolMeta(entry)?.mcp;
+    return mcp?.operation === "tool" && mcp.serverName === serverName && mcp.toolName === toolName;
+  });
+}
+
+async function assertMcpAppGatewayToolPolicy(params: {
+  runtime: SessionMcpRuntime;
+  serverName: string;
+  toolName: string;
+  input: unknown;
+  config: OpenClawConfig | undefined;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
+}): Promise<void> {
+  if (!params.config?.tools?.gatewayPolicy) {
+    return;
+  }
+  const catalog = await getRequestCatalog(params.runtime);
+  const tool = catalog.tools.find(
+    (entry) => entry.serverName === params.serverName && entry.toolName === params.toolName,
+  );
+  const policyName = params.appToolPolicyNames
+    ? params.appToolPolicyNames.get(params.toolName)
+    : (await projectedMcpAppTool(catalog, params.serverName, params.toolName))?.name;
+  if (!tool || !policyName) {
+    throw new Error(`MCP tool "${params.toolName}" is not app-callable`);
+  }
+  createGatewayToolPolicyAssertion(
+    {
+      name: policyName,
+      parameters: tool.inputSchema,
+    },
+    params.config,
+  )(params.input);
 }
 
 async function requireCallableTool(
@@ -170,8 +212,6 @@ export async function resolveMcpAppActiveView(params: {
     }
     return requireRequester({ runtime: liveView.runtime, view: liveView });
   }
-  // An unscoped runtime key cannot prove its owning agent. Prefer transcript
-  // restoration with the prepared owner instead of adopting a sibling runtime.
   const existingRuntime =
     params.agentId && !parseAgentSessionKey(params.sessionKey)
       ? undefined
@@ -214,8 +254,6 @@ export async function withMcpAppActiveView<T>(
     release();
     releaseRuntimeLease?.();
     await completeDeferredSessionMcpRuntimeRetirement(active.runtime).catch((error: unknown) => {
-      // A completed app tool call may have side effects. Cleanup failure must
-      // never turn its successful response into an apparent retryable failure.
       logWarn(`mcp-app: deferred runtime cleanup failed: ${formatErrorMessage(error)}`);
     });
   }
@@ -228,25 +266,26 @@ async function withMcpAppReadAuthority<T>(
   return await withMcpAppActiveView(active, "read", async () => {
     await requireMcpAppInteraction(active.view);
     const result = await operation();
-    // Read results may contain protected data. Recheck after upstream work
-    // so a grant revoked in flight cannot disclose the completed response.
     await requireMcpAppInteraction(active.view);
     return result;
   });
 }
 
-/** Model-created views retain a tool allowlist, not authority to skip current approval policy. */
 export async function prepareModelCreatedAppToolCall(
   active: {
     runtime: SessionMcpRuntime;
     view: Pick<
       McpAppViewLease,
-      "serverName" | "sessionId" | "agentId" | "requesterId" | "allowedAppToolNames"
+      | "serverName"
+      | "sessionId"
+      | "agentId"
+      | "requesterId"
+      | "allowedAppToolNames"
+      | "appToolPolicyNames"
     >;
   },
   request: (
     | { options: GatewayRequestHandlerOptions }
-    // A bearer ticket proves no requester: current policy applies, but nobody can approve.
     | { options?: undefined; context: McpAppPolicyContext | undefined }
   ) & {
     toolName: string;
@@ -257,8 +296,6 @@ export async function prepareModelCreatedAppToolCall(
 ): Promise<() => void> {
   const [
     { loadSessionMcpConfig },
-    { buildBundleMcpToolsFromCatalog },
-    { getPluginToolMeta },
     { createMcpToolFilter, mcpCatalogToolFilterScope, normalizeMcpToolFilter },
     { requiresMcpCodexToolApproval, resolveProjectedMcpCodexToolApprovalMode },
     { getSessionRowProjection },
@@ -266,8 +303,6 @@ export async function prepareModelCreatedAppToolCall(
     { requestMcpAppToolApproval },
   ] = await Promise.all([
     import("../agents/agent-bundle-mcp-runtime-config.js"),
-    import("../agents/agent-bundle-mcp-materialize.js"),
-    import("../plugins/tool-metadata.js"),
     import("../agents/mcp-tool-filter.js"),
     import("../agents/mcp-codex-tool-approval.js"),
     import("./session-row-projection-access.js"),
@@ -329,17 +364,11 @@ export async function prepareModelCreatedAppToolCall(
   ) {
     throw new Error("MCP App approval origin is not known to the current server/native owner");
   }
-  const projected = buildBundleMcpToolsFromCatalog({ catalog, includeAppOnlyInventory: true }).find(
-    (entry) => {
-      const mcp = getPluginToolMeta(entry)?.mcp;
-      return (
-        mcp?.operation === "tool" &&
-        mcp.serverName === view.serverName &&
-        mcp.toolName === request.toolName
-      );
-    },
-  );
-  if (!projected) {
+  const projected = await projectedMcpAppTool(catalog, view.serverName, request.toolName);
+  const policyName = view.appToolPolicyNames
+    ? view.appToolPolicyNames.get(request.toolName)
+    : projected?.name;
+  if (!projected || !policyName) {
     throw new Error("MCP App current tool projection is unavailable");
   }
   const expectedToolPolicy = JSON.stringify({ server, tool });
@@ -374,11 +403,10 @@ export async function prepareModelCreatedAppToolCall(
       client,
       current: live,
       readPreparedSessionEntry: (source) => projection.sharingTarget(source)?.entry,
-      toolName: projected.name,
+      toolName: policyName,
       toolMeta: getPluginToolMeta(projected),
       assertNativeRuntimeCurrent: runtime.assertOwnerCurrent,
     });
-    // Native plugin inventory supplies identity, not an implicit allow grant.
     return requiresMcpCodexToolApproval({
       mode: rawServer
         ? resolveProjectedMcpCodexToolApprovalMode(view.serverName, rawServer)
@@ -429,6 +457,16 @@ export async function executeMcpAppOperation(
       await requireCallableTool(runtime, view, operation.params.name);
       await requireMcpAppInteraction(view);
       const input = operation.params.arguments ?? {};
+      await assertMcpAppGatewayToolPolicy({
+        runtime,
+        serverName: view.serverName,
+        toolName: operation.params.name,
+        input,
+        appToolPolicyNames: view.appToolPolicyNames,
+        config: request?.options
+          ? request.options.context.getRuntimeConfig()
+          : request?.context?.getRuntimeConfig(),
+      });
       const assertViewCurrent = () => {
         request?.assertCurrent?.();
         runtime.assertOwnerCurrent?.();
@@ -462,7 +500,6 @@ export async function executeMcpAppOperation(
         });
         assertCurrent();
       } else {
-        // Ticket-only calls carry no requester, but never skip the current policy check.
         assertPreparedPolicy = await prepareModelCreatedAppToolCall(active, {
           ...(request?.options ? { options: request.options } : { context: request?.context }),
           toolName: operation.params.name,
@@ -485,6 +522,7 @@ export async function executeMcpAppOperation(
             sessionKey: runtime.sessionKey,
             requesterId: resolveMcpAppRequesterId(request.options.client),
             assertCurrent,
+            appToolPolicyNames: view.appToolPolicyNames,
             prepareToolCall: view.prepareToolCall,
           },
           toolName: operation.params.name,
@@ -544,8 +582,6 @@ export async function executeMcpAppOperation(
         if (!runtime.listResources) {
           throw new Error("MCP resources/list is unavailable");
         }
-        // SessionMcpRuntime aggregates every upstream resources/list page, so
-        // callers receive the complete list and no nextCursor is exposed.
         const resources = await runtime.listResources(view.serverName);
         return Array.isArray(resources) ? { resources } : resources;
       }
@@ -575,7 +611,6 @@ export function parseMcpAppOperation(value: unknown): McpAppOperation | undefine
   return parsed.success ? parsed.data : undefined;
 }
 
-/** The current UI request owns approval/question delivery; upstream server callbacks retain that scope. */
 export async function callMcpAppToolWithElicitation(params: {
   options: GatewayRequestHandlerOptions;
   origin: McpAppFormOrigin;
@@ -596,6 +631,14 @@ export async function callMcpAppToolWithElicitation(params: {
     params.origin.assertCurrent();
   };
   assertCurrent();
+  await assertMcpAppGatewayToolPolicy({
+    runtime: params.origin.runtime,
+    serverName: params.origin.serverName,
+    toolName: params.toolName,
+    input: params.input,
+    appToolPolicyNames: params.origin.appToolPolicyNames,
+    config: params.options.context.getRuntimeConfig(),
+  });
   const questions = new Map<string, import("./question-manager.js").QuestionObservation>();
   const retireQuestions = () => {
     const manager = params.options.context.questionManager;

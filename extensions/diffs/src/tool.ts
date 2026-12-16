@@ -255,7 +255,6 @@ export function createDiffsTool(params: {
               ...(artifactContext ? { context: artifactContext } : {}),
             }),
             filePath: artifactFile.filePath,
-            // `path` mirrors filePath so the message tool can send the artifact directly.
             path: artifactFile.filePath,
             fileBytes,
             fileFormat: image.format,

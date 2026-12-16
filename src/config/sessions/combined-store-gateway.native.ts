@@ -1,4 +1,3 @@
-// Keep the deprecated synchronous SDK loader outside the worker topology import graph.
 import { createGatewaySessionLineageReader } from "../../gateway/session-utils-store-lineage.native.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import {

@@ -1,5 +1,3 @@
-// Process-wide models.json coordination state. Dynamic imports can load this
-// module multiple times, so Symbol.for keeps write locks and ready-cache shared.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModelProviderConfig } from "../config/types.models.js";
@@ -28,7 +26,6 @@ export const MODELS_JSON_STATE = resolveGlobalSingleton<ModelsJsonState>(
   }),
 );
 
-/** Publish the catalog owner's read or write, including a known absent root catalog. */
 export function publishModelsJsonCostSource(agentDir: string, contents: string | null) {
   let providers: Record<string, ModelProviderConfig> | undefined;
   try {
@@ -57,7 +54,6 @@ async function readModelsJsonSource(agentDir: string, targetPath: string) {
   return { contents, pricing: publishModelsJsonCostSource(agentDir, contents) };
 }
 
-/** Fresh catalog captures publish in the same order as owning writes. */
 export async function captureModelsJsonSource(agentDir: string) {
   const targetPath = path.join(agentDir, "models.json");
   return MODELS_JSON_STATE.writeQueue.enqueue(targetPath, () =>
@@ -65,7 +61,6 @@ export async function captureModelsJsonSource(agentDir: string) {
   );
 }
 
-/** Pricing consumes any source published while its cold request waited on the owner. */
 export async function captureModelsJsonCostSource(agentDir: string) {
   const cached = MODELS_JSON_STATE.costCache.get(agentDir);
   if (cached) {

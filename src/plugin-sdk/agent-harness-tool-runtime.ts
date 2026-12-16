@@ -1,5 +1,4 @@
 import { prepareConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
-// Keep Tool Search and Code Mode dependencies out of the lightweight harness lifecycle SDK.
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import { isLocalModelLeanEnabled } from "../agents/local-model-lean.js";
 import { withLegacySessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store-legacy.js";
@@ -41,7 +40,6 @@ export {
   createGatewayToolPolicyAssertion,
 } from "../agents/gateway-tool-policy.js";
 export { runAgentHarnessToolInvocation } from "../agents/harness/tool-invocation.js";
-/** The one fresh tool-result bound for routes that execute tools outside the invocation owner. */
 export { boundToolResult as boundAgentHarnessToolResult } from "../agents/embedded-agent-runner/tool-result-bound.js";
 export { runWithToolExecutionValidation } from "../agents/agent-tools.execution-validation.js";
 export {
@@ -81,16 +79,16 @@ type ToolSurfaceParams = Omit<
 
 export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   ToolSurfaceParams,
-  "runtimeToolAllowlist"
+  "runtimeToolAllowlist" | "toolsAllow"
 > & {
   runtimeToolAllowlist?: readonly string[];
+  toolsAllow?: readonly string[];
 };
 
 /** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function createAgentHarnessToolSurfaceRuntime(
   params: AgentHarnessToolSurfaceRuntimeParams,
 ): AgentHarnessToolSurfaceRuntime;
-export function createAgentHarnessToolSurfaceRuntime(params: ToolSurfaceParams): ToolSurfaceRuntime;
 export function createAgentHarnessToolSurfaceRuntime(
   params: ToolSurfaceParams,
 ): ToolSurfaceRuntime {
@@ -105,12 +103,16 @@ export function createAgentHarnessToolSurfaceRuntime(
   );
 }
 
+export function createAgentHarnessToolSurfaceRuntimeAsync<
+  Grant extends ToolSurfaceParams["runtimeToolAllowlist"],
+>(
+  params: ToolSurfaceParams & { runtimeToolAllowlist: Grant },
+): Promise<
+  Grant extends readonly string[] | undefined ? AgentHarnessToolSurfaceRuntime : ToolSurfaceRuntime
+>;
 export function createAgentHarnessToolSurfaceRuntimeAsync(
   params: AgentHarnessToolSurfaceRuntimeParams,
 ): Promise<AgentHarnessToolSurfaceRuntime>;
-export function createAgentHarnessToolSurfaceRuntimeAsync(
-  params: ToolSurfaceParams,
-): Promise<ToolSurfaceRuntime>;
 export async function createAgentHarnessToolSurfaceRuntimeAsync(
   params: ToolSurfaceParams,
 ): Promise<ToolSurfaceRuntime> {

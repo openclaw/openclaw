@@ -22,8 +22,6 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
   return {
     id: "clawrouter",
     label: "ClawRouter",
-    // Omit provider-wide defaultTimeoutMs so shared runtime preserves model-specific defaults (180s vs 610s H3).
-    // No credential-independent models/default: callers select an entitled live row.
     models: [],
     capabilities: CLAWROUTER_IMAGE_CAPABILITIES,
     capabilitiesByModel: {
@@ -39,7 +37,6 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
       const defaultTimeoutMs = minimaxH3
         ? MINIMAX_H3_IMAGE_TIMEOUT_MS
         : CLAWROUTER_IMAGE_TIMEOUT_MS;
-      // The first import is part of this operation's budget, before any credential or network work.
       const deadline = createProviderOperationDeadline({
         timeoutMs: req.timeoutMs ?? defaultTimeoutMs,
         label: google

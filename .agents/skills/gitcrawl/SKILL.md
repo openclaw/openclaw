@@ -58,7 +58,5 @@ cluster IDs, freshness, and known gaps. `close-thread`, `close-cluster`, and
 canonical-member choices are local overrides; they do not mutate GitHub.
 Public mutations use authorized `gh` workflows and checkout proof.
 
-For exact archive counts, Gitcrawl has no `sql` subcommand. Resolve `.db_path`
-from `doctor --json` and use `sqlite3 -readonly`; do not modify database rows
-instead of using the maintainer commands. For Gitcrawl implementation work,
+For exact counts, use `sqlite3 -readonly` on `.db_path` from `doctor --json`. Gitcrawl has no `sql` subcommand. Use maintainer commands for changes. For Gitcrawl implementation work,
 verify the checkout remote is `openclaw/gitcrawl` and use its own instructions.

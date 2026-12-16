@@ -17,7 +17,6 @@ export async function resolveCronSkillsSnapshot(params: {
   isFastTestEnv: boolean;
 }): Promise<SkillSnapshot> {
   if (params.isFastTestEnv) {
-    // Fast unit-test mode skips filesystem scans and snapshot refresh writes.
     return params.existingSnapshot ?? { prompt: "", skills: [] };
   }
 

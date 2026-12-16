@@ -186,7 +186,6 @@ it("keeps describe input schemas visible ahead of long MCP instructions", async 
     "Server instructions exceed the tool_describe response limit; only the visible excerpt can be returned.",
   );
   expect(searchText).not.toContain(INCOMPLETE_INSTRUCTIONS_HINT);
-  // The one tool-result bound cuts the framed describe text; its head keeps the schema.
   const result = await execute(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: entry.id });
   const text = modelText(await boundToolResult(result, undefined, false));
   expect(text).toContain("requiredField");

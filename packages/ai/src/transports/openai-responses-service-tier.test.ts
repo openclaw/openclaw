@@ -26,6 +26,8 @@ async function fixture(
   opts: {
     signal?: AbortSignal;
     native?: boolean;
+    provider?: string;
+    retryOnServiceTierNotAllowed?: boolean;
     persistent?: boolean;
     supportedServiceTiers?: string[];
     onRejected?: () => void;
@@ -57,10 +59,12 @@ async function fixture(
     client,
     model: {
       ...model,
+      provider: opts.provider ?? model.provider,
       ...(opts.native === false ? { baseUrl: "https://proxy.example/v1" } : {}),
-      ...(opts.supportedServiceTiers && {
-        compat: { supportedServiceTiers: opts.supportedServiceTiers },
-      }),
+      compat: {
+        supportedServiceTiers: opts.supportedServiceTiers,
+        retryOnServiceTierNotAllowed: opts.retryOnServiceTierNotAllowed,
+      },
     },
     request,
     buildFullHistoryRequest: () => request,
@@ -180,6 +184,30 @@ it("does not send a retry after cancellation during rejection observation", asyn
 it("leaves custom endpoint policy unchanged", async () => {
   const result = await fixture(() => sse([failed()]), { native: false });
   expect(result.bodies).toHaveLength(1);
+});
+
+it("does not retry an HTTP tier denial based on the provider name alone", async () => {
+  let requests = 0;
+  await expect(
+    fixture(
+      () => {
+        requests++;
+        return Response.json({ error: { code: "service_tier_not_allowed" } }, { status: 400 });
+      },
+      { native: false, provider: "clawrouter" },
+    ),
+  ).rejects.toMatchObject({ status: 400, code: "service_tier_not_allowed" });
+  expect(requests).toBe(1);
+});
+
+it("does not resend a compatible request after HTTP acceptance", async () => {
+  const event = failed({ code: "service_tier_not_allowed", param: "service_tier" });
+  const result = await fixture(() => sse([created, event]), {
+    native: false,
+    retryOnServiceTierNotAllowed: true,
+  });
+  expectTiers(result, ["ultrafast"]);
+  expect(result.events).toEqual([created, event]);
 });
 
 it("does not replay unrelated failures", () => {

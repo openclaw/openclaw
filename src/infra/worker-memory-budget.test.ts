@@ -51,12 +51,10 @@ function setup(options: {
 
 describe("worker memory budget", () => {
   it("admits growth only while usage, pending reservations and the estimate fit", () => {
-    // Transcript estimate 38 MiB; its unstarted floor is pending: 700 + 38 + 38 < 850.
     const { budget, setUsage } = setup({ usageMiB: 700 });
     const pool = budget.registerPool({}, transcriptUrl, 2);
     expect(pool.floor).toBe(1);
     expect(pool.admitGrowth()).toBe(true);
-    // The admitted growth is pending as well: 760 + 38 + 38 + 38 >= 850.
     setUsage(760);
     expect(pool.admitGrowth()).toBe(false);
     pool.releaseGrowth(1);
@@ -73,7 +71,6 @@ describe("worker memory budget", () => {
     const owner = {};
     const { budget, live } = setup({ usageMiB: 790 });
     const pool = budget.registerPool(owner, transcriptUrl, 2);
-    // Floor not yet running: 790 + 38 + 38 >= 850.
     expect(pool.admitGrowth()).toBe(false);
     live.pools.set(1, 1);
     expect(budget.snapshot().pendingBytes).toBe(0);
@@ -130,7 +127,6 @@ describe("worker memory budget", () => {
   it("reserves direct family floors once seen, minus carriers the shared host claims", () => {
     const direct = new Map([["sqlite-store.worker.js", 1]]);
     const unhosted = setup({ usageMiB: 0, live: { direct } }).budget.snapshot();
-    // Two agent carriers plus shared state, one running.
     expect(unhosted).toMatchObject({ floorBytes: 3 * 61 * MiB, pendingBytes: 2 * 61 * MiB });
     const hosted = setup({ usageMiB: 0, live: { direct }, hosted: () => true }).budget.snapshot();
     expect(hosted).toMatchObject({ floorBytes: (61 + 90) * MiB, pendingBytes: 90 * MiB });
@@ -191,7 +187,6 @@ describe("worker memory budget", () => {
     const pools = owners.map((owner, index) =>
       budget.registerPool(owner, new URL(`file:///runtime/plugin-${index}.worker.js`), 2),
     );
-    // 15 x 62 MiB floors > 850 MiB budget, all running, and nothing pending.
     expect(budget.snapshot()).toMatchObject({ floorsExceedBudget: true, pendingBytes: 0 });
     expect(pools[0]!.admitGrowth()).toBe(false);
   });
@@ -222,7 +217,6 @@ describe("worker memory budget", () => {
   it("retires the previous Gateway's policy and inherited flag when standard is selected", async ({
     signal,
   }) => {
-    // The Vitest worker receives the separate floor-only policy, not the Gateway's budget.
     const result = await runNodeScript(
       createNodeEvalArgs(
         `
@@ -271,7 +265,6 @@ describe("worker memory budget", () => {
   );
 
   it("counts the measured startup baseline with the floors", () => {
-    // 700 MiB baseline + one 38 MiB transcript floor + 150 MiB of unmeasured kinds > 850 MiB.
     const { budget } = setup({ usageMiB: 0, baselineMiB: 700 });
     budget.registerPool({}, transcriptUrl, 2);
     expect(budget.snapshot()).toMatchObject({

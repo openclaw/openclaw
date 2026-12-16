@@ -13,7 +13,6 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-// This deprecated public entrypoint is the caller-controlled registrar under test.
 import { registerPluginCommand } from "../../plugin-sdk/plugin-runtime.js";
 import {
   initializeGlobalHookRunner,
@@ -78,9 +77,6 @@ type Fixture = {
   revokeOwner: () => void;
 };
 
-// The fixture is a third-party plugin loaded from disk, not an injected registry record.
-// Only its application handler crosses this bridge; registration, selection, authority,
-// native tool policy, and command lifetime all use their production owners.
 async function withCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: { commands?: CommandMetadata[]; manifestCapabilities?: unknown } = {},
@@ -291,7 +287,6 @@ describe("command-scoped native subagent boundary", () => {
       expect(await commandInvocation(fixture, "/spoofed-review").run()).toBeNull();
       expect(fixture.handler).not.toHaveBeenCalled();
 
-      // The deprecated registrar remains usable for ordinary commands, without authority grants.
       expect(
         registerPluginCommand(pluginId, {
           name: "legacy-command",
@@ -313,7 +308,6 @@ describe("command-scoped native subagent boundary", () => {
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false, args: "/review-panel" }) },
       });
-      // Older command surfaces cannot obtain authority from an ambient hook facade.
       expect(await handlePluginCommand(fixture.params(), true)).toEqual({
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false }) },
@@ -348,7 +342,6 @@ describe("command-scoped native subagent boundary", () => {
       });
       expect(await invocation.run()).toEqual({ shouldContinue: true, reply: undefined });
       const receipt = invocation.recorder.getAdmissionReceipt();
-      // The continuing agent uses the same request recorder, not a second logical user input.
       await invocation.recorder.persistApproved({ expectedSessionId: "command-parent" });
       await invocation.recorder.persistFallback();
       expect(invocation.recorder.getAdmissionReceipt()).toEqual(receipt);

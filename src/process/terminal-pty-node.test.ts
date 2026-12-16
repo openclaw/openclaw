@@ -196,7 +196,6 @@ describe.runIf(process.platform !== "win32")("Node-owned terminal PTY", () => {
         ),
       );
       if (timing === "before") {
-        // The Node helper has started, but its boot acknowledgement has not arrived.
         allowed = false;
       }
       if (timing !== "after") {
@@ -367,9 +366,7 @@ describe.runIf(process.platform !== "win32")("Node-owned terminal PTY", () => {
       await withinTest(exited, signal);
       expect(shellPid).toBeGreaterThan(0);
       expect(backgroundPid).toBeGreaterThan(0);
-      // The worker finishes only after the native shell onExit callback.
       expect(isPidAlive(shellPid!)).toBe(false);
-      // Worker exit joins the shell's onExit, but session signaling does not join foreign descendants.
       await waitForDead(backgroundPid!, signal);
       expect(isPidAlive(backgroundPid!)).toBe(false);
     } finally {
