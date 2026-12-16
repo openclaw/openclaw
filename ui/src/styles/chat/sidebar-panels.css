@@ -471,19 +471,19 @@ button.sidebar-image-view__image {
   font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-}
 
-.sidebar-markdown-shell__eyebrow svg {
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-  stroke: currentColor;
-  fill: none;
-}
+  & svg {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    stroke: currentColor;
+    fill: none;
+  }
 
-.sidebar-markdown-shell__eyebrow svg * {
-  stroke: currentColor;
-  fill: none;
+  & svg * {
+    stroke: currentColor;
+    fill: none;
+  }
 }
 
 .sidebar-markdown-shell__hint,
@@ -807,30 +807,30 @@ button.sidebar-image-view__image {
 
 .session-diff__gap-controls {
   gap: 3px;
-}
 
-.session-diff__gap-controls button {
-  display: inline-grid;
-  place-items: center;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: var(--cursor-action);
-}
+  & button {
+    display: inline-grid;
+    place-items: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 2px;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: var(--cursor-action);
+  }
 
-.session-diff__gap-controls button:hover,
-.session-diff__gap-controls button:focus-visible {
-  background: color-mix(in srgb, var(--muted) 16%, transparent);
-  color: var(--text);
-}
+  & button:hover,
+  & button:focus-visible {
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+    color: var(--text);
+  }
 
-.session-diff__gap-controls .session-diff__gap-count {
-  padding-inline: 5px;
+  .session-diff__gap-count {
+    padding-inline: 5px;
+  }
 }
 
 .session-diff--wrap {

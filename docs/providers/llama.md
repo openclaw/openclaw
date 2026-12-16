@@ -66,7 +66,9 @@ in Llama's settings, pass `--custom-base-url http://127.0.0.1:<port>/v1`.
 - **Llama isn't reachable:** open the Llama app. If you changed its port, update
   `models.providers.llama-app.baseUrl` or rerun setup with the new URL.
 - **Context overflow:** increase the model's context size in Llama, then retry.
-- **No models found:** download a chat model in Llama.
+- **Llama is running but setup offers no model:** download a chat model in Llama,
+  then check again in OpenClaw. On macOS, open the Llama menu and choose a chat
+  model under **Recommended for your Mac**. You don't need to load it first.
 
 ## Related
 

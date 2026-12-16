@@ -44,7 +44,18 @@ with `details.reason: "chat-request-conflict"`.
 A duplicate returns the cached response when available. Otherwise, queued input
 or accepted input with a live owner returns `{ runId, status: "in_flight" }`.
 For a recorded submission without a live owner, a saved failure returns
-`UNAVAILABLE` with `status: "error"`. Other recorded submissions return
+`UNAVAILABLE` with `status: "error"` and `error.details.reason: "chat-input-failed"`.
+Cached `UNAVAILABLE` failures carry that reason only when the same indexed input
+has a saved terminal error and is not queued; their existing payload and error
+fields are preserved. The reason identifies that exact failed submission, not
+the latest run or a generic transport, admission, or provider error. It does not
+apply to active-steer receipts or cancelled inputs, whose existing contract is
+unchanged. After an explicit user decision to send again, clients can use a fresh
+message ID; they must not automatically replace an uncertain submission's ID.
+Older Gateways may omit the reason. Missing or unknown reasons do not confirm a
+failed input: retain the original ID and existing recovery behavior. This is an
+additive error-details field, with no protocol version change.
+Other recorded submissions return
 `{ runId, status: "ok" }`, even if there is no saved outcome. This confirms
 acceptance only. It does not guarantee completion or automatic restart recovery.
 

@@ -51,7 +51,7 @@ it("keeps the TUI support unit owner without a fallback", () => {
   expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
 });
 
-it("resolves known configs without inventorying unrelated sibling profiles", () => {
+it("resolves and qualifies known configs without inventorying unrelated sibling profiles", () => {
   const result = spawnNodeEvalSync(
     `
     import assert from "node:assert/strict";
@@ -66,7 +66,7 @@ it("resolves known configs without inventorying unrelated sibling profiles", () 
     };
     syncBuiltinESMExports();
     const { buildVitestRunPlans } = await import("./scripts/test-projects.test-support.mts");
-    const { resolveCanonicalNodeTestConfig, resolveCanonicalTargetInventory, resolveCompleteCanonicalNodeTestConfig } = await import("./scripts/lib/ci-node-test-plan.mts");
+    const { nodeTestConfigRequiresCanonicalMetadata, resolveCanonicalNodeTestConfig, resolveCanonicalTargetInventory, resolveCompleteCanonicalNodeTestConfig } = await import("./scripts/lib/ci-node-test-plan.mts");
     const tui = ["src/tui/tui-pty-local-test-support.test.ts", "test/vitest/vitest.tui.config.ts"];
     const runtime = ["src/config/io.load-async.test.ts", "test/vitest/vitest.runtime-config.config.ts"];
     const inspect = ([target, config]) => {
@@ -82,11 +82,27 @@ it("resolves known configs without inventorying unrelated sibling profiles", () 
       }
     };
     const first = inspect(tui);
-    assert.equal(uiQueries, 0, "TUI lookup inventoried unrelated UI profiles");
     const second = inspect(runtime);
-    assert.equal(uiQueries, 0, "interleaved config lookup inventoried UI profiles");
     assert.strictEqual(inspect(tui), first);
     assert.notStrictEqual(second, first);
+    const qualify = (config, expected) => {
+      resolving = true;
+      try {
+        assert.equal(nodeTestConfigRequiresCanonicalMetadata(config), expected, config);
+      } finally {
+        resolving = false;
+      }
+    };
+    const tuiPty = "test/vitest/vitest.tui-pty.config.ts";
+    assert.equal(buildVitestRunPlans(["src/tui/tui-pty-local.e2e.test.ts"])[0]?.config, tuiPty);
+    qualify(tuiPty, true);
+    const embedded = "test/vitest/vitest.agents-embedded-agent.config.ts";
+    qualify(embedded, true);
+    qualify("test/vitest/vitest.gateway-client.config.ts", true);
+    qualify(tui[1], false);
+    qualify(tuiPty, true);
+    qualify(embedded, true);
+    assert.equal(uiQueries, 0, "interleaved metadata lookup inventoried UI profiles");
     const complete = resolveCanonicalTargetInventory();
     const files = (inventory, config) => [...inventory.configsByFile]
       .filter(([, configs]) => configs.has(config)).map(([file]) => file).sort();

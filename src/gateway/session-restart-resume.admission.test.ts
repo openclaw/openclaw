@@ -208,7 +208,7 @@ it.for(["current-writer", undefined] as const)(
         log: { warn },
       });
       const refusal =
-        "OperatorRefusalError: I did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+        "OperatorRefusalError: OpenClaw did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
       expect(warn).toHaveBeenCalledWith(
         `Skipped restart resume for ${target.sessionKey}: ${refusal} ${JSON.stringify({
           sessionId: "unavailable-source",
@@ -223,7 +223,7 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+            "OpenClaw did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           details: { error: refusal },
         },
       });
@@ -737,7 +737,7 @@ it.each([
               "run-failed-before-reply",
             ]);
             expect(report.ok && report.value?.content).toContain(
-              "I did not resume this run after the Gateway restarted.",
+              "OpenClaw did not resume this run after the Gateway restarted.",
             );
           }
         } else {
