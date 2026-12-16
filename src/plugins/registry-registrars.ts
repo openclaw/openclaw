@@ -589,12 +589,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       ...(matcher ? { matcher } : {}),
       ...(priority !== undefined ? { priority } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      ...(hookName === "before_agent_reply" &&
-      opts &&
-      "observeOnly" in opts &&
-      opts.observeOnly === true
-        ? { observeOnly: true }
-        : {}),
       ...(eligibleTriggers ? { eligibleTriggers } : {}),
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
       ...(hookName === "before_prompt_build" &&

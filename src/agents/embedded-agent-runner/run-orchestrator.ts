@@ -466,6 +466,7 @@ async function runEmbeddedAgentForSession(
                 assertCurrent: preReplyAssertCurrent,
                 runId: params.runId,
                 trigger: params.trigger,
+                inputProvenance: params.inputProvenance,
                 event: { cleanedBody: params.prompt },
                 context: hookCtx,
                 onDispatch: () =>

@@ -6,11 +6,7 @@ import {
   createTestPluginApi,
   createTestPluginServiceScheduler,
 } from "openclaw/plugin-sdk/plugin-test-api";
-import {
-  createHookRunner,
-  createMockPluginRegistry,
-  createPluginRuntimeMock,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import plugin, { DEFAULT_REVIEW_INSTRUCTIONS } from "./index.js";
 
@@ -59,6 +55,7 @@ async function startAdvisor(
     runContexts.delete(`${runId}:${namespace}`);
   };
   plugin.register(api);
+  expect(on.mock.calls.map(([name]) => name)).not.toContain("before_agent_run");
   const service = registerService.mock.calls.find(([s]) => s.apiVersion === 2)?.[0];
   if (service && service.apiVersion !== 2) {
     throw new Error("Expected service API version 2");
@@ -98,26 +95,16 @@ async function startAdvisor(
       expect(forkSession).toHaveBeenCalledTimes(reviews);
     }
   };
-  const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
-    | Hook
-    | undefined;
-  const beforeRun = on.mock.calls.find(([name]) => name === "before_agent_run")?.[1] as
-    | Hook
-    | undefined;
+  const turn = on.mock.calls.find(([name]) => name === "agent_turn_start")?.[1] as Hook | undefined;
   const resume = async (runId: string, owner: string, sourceTool = "exec") => {
-    await startRun(runId, "event");
-    await beforeRun?.(
-      {},
-      {
-        sessionKey: "agent:main:main",
-        runId,
-        trigger: "event",
-        inputProvenance: { kind: "internal_system", sourceTool, runId: owner },
-      },
+    await turn?.(
+      { trigger: "event", execLaunchRunId: sourceTool === "exec" ? owner : undefined },
+      { sessionKey: "agent:main:main", runId },
     );
+    await send("lifecycle", "start", {}, undefined, runId);
   };
   const admit = (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") =>
-    beforeReply?.({}, { sessionKey, runId, trigger });
+    turn?.({ trigger }, { sessionKey, runId });
   const startRun = async (runId?: string, trigger?: string) => {
     await admit(runId, trigger);
     await send("lifecycle", "start", {}, undefined, runId);
@@ -139,7 +126,6 @@ async function startAdvisor(
     send,
     flush,
     admit,
-    replyRegistration: on.mock.calls.find(([name]) => name === "before_agent_reply"),
     startRun,
     resume,
     tool,
@@ -382,42 +368,15 @@ it("continues a delayed sibling completion from an intermediate turn of the same
   await run.tool(1, "sibling");
 });
 
-it.each([10, -10])(
-  "retires old launches without an idle review when a priority %i hook claims the reply",
-  async (priority) => {
-    const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
-    await run.send("lifecycle", "end");
-    const registry = createMockPluginRegistry([
-      {
-        hookName: "before_agent_reply",
-        priority,
-        handler: () => ({ handled: true, reply: { text: "claimed" } }),
-      },
-    ]);
-    const registration = run.replyRegistration;
-    if (!registration) {
-      throw new Error("Missing reply hook");
-    }
-    const [, handler, options] = registration;
-    registry.typedHooks.push({
-      pluginId: "advisor",
-      hookName: "before_agent_reply",
-      source: "test",
-      handler,
-      priority: options?.priority,
-      ...(options && "observeOnly" in options && options.observeOnly ? { observeOnly: true } : {}),
-    });
-    const reply = await createHookRunner(registry).runBeforeAgentReply(
-      { cleanedBody: "fresh" },
-      { trigger: "user", sessionKey: "agent:main:main", runId: "claimed" },
-    );
-    expect(reply?.reply?.text).toBe("claimed");
-    await run.clock.advanceBy(20 * 60_000);
-    await run.flush();
-    await run.resume("stale", "run-1");
-    await run.tool(0, "stale");
-    await run.clock.advanceBy(20 * 60_000);
-    await run.flush();
-    expect(run.forkSession).not.toHaveBeenCalled();
-  },
-);
+it("does not review an idle conversation when a later hook handles the user reply", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.admit("claimed");
+  await run.clock.advanceBy(20 * 60_000);
+  await run.flush();
+  await run.resume("stale", "run-1");
+  await run.tool(0, "stale");
+  await run.clock.advanceBy(20 * 60_000);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+});

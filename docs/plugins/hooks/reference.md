@@ -135,12 +135,13 @@ contracts above; a modifying hook is not an observation hook.
 | `before_prompt_build`           | Modify  | Add prompt context, narrow the current turn's submitted tools, or perform authorized post-policy enrichment                     |
 | `before_agent_run`              | Gate    | Inspect prompt and session messages before model submission; node turns gate Gateway input before worker-local context assembly |
 | `before_model_request`          | Modify  | Rewrite or withhold the final provider request body, or the prompt text handed to a CLI runtime                                 |
+| `agent_turn_start`              | Observe | Receive user or event turn metadata before reply claims, without gating transcript input                                        |
 | `before_agent_reply`            | Claim   | Short-circuit the model turn with a synthetic reply or silence                                                                  |
 | `before_agent_finalize`         | Modify  | Inspect the natural final answer and request one more model pass                                                                |
 | `agent_end`                     | Observe | Observe final messages, success state, and run duration                                                                         |
 | `heartbeat_prompt_contribution` | Modify  | Add context for receipt-owned proactive automation jobs; retains its historical public name                                     |
 
-Register `before_agent_reply` with `observeOnly: true` to observe eligible turns before any handler can claim them. The host ignores replies from observers. Priority orders observers and claimants separately.
+`agent_turn_start` reports `trigger` (`user` or `event`) and, for linked internal exec completions, `execLaunchRunId`. The context contains run, session and agent identifiers. It carries no prompt or history. Observers cannot claim the reply. An observed turn may be handled without a model run or terminal event.
 
 For long-running `before_agent_reply` handlers, the runner can supply optional
 `ctx.reportProgress(detail?)` when it binds progress to the active run. Call it

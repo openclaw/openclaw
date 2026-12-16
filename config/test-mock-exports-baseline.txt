@@ -1147,7 +1147,6 @@
 ["src/agents/bootstrap-files.test.ts","../plugins/memory-runtime.js","8c0538970a03432a04966620a21395fb6b2b815339c5bb97c555a277a83127d5",1]
 ["src/agents/bundle-mcp-config.test.ts","../plugins/bundle-mcp.js","ddd685741746a5dd12a28aa406e6e283d3947f49a2d52d131119757145d1a534",1]
 ["src/agents/cli-runner.before-agent-reply-cron.test.ts","../gateway/mcp-http.js","520b5b62bcaf24497595779ef50dd9e21307ad8cfcd549a53f7104fee4be9baf",1]
-["src/agents/cli-runner.before-agent-reply-cron.test.ts","../plugins/hook-runner-global.js","aecfbe5f621bd7abae96f478831a5f22b1861ed08874cab25e940c1e19f1c5cb",1]
 ["src/agents/cli-runner.before-agent-reply-cron.test.ts","./cli-runner/cli-live-session-registry.js","37d949b5ed769758365e9ddce2d82dc021811336e11cfa8323b33960821b6650",1]
 ["src/agents/cli-runner.before-agent-reply-cron.test.ts","./cli-runner/execute.runtime.js","2d2f6ad8327f6897888f0d55ee4db23de284b34d0f679f52f2d7815bdd380381",1]
 ["src/agents/cli-runner.before-agent-reply-cron.test.ts","./cli-runner/prepare.runtime.js","ce7e60108686e88291185cf9e011150fbdc2b3e2980a5b971b9aa01e93fd7a76",1]

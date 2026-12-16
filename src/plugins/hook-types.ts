@@ -129,6 +129,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
     promptInjection: true,
     modifyingTimeoutMs: 15_000,
   },
+  agent_turn_start: { conversationAccess: true, voidTimeoutMs: 15000 },
   before_agent_reply: { conversationAccess: true },
   before_agent_finalize: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
   agent_end: { conversationAccess: true, voidTimeoutMs: 30_000 },
@@ -196,7 +197,6 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
   timeoutMs?: number;
 } & (K extends "before_agent_reply"
   ? {
-      observeOnly?: boolean;
       eligibleTriggers?: readonly [PluginHookAgentTrigger, ...PluginHookAgentTrigger[]];
     }
   : { eligibleTriggers?: never }) &
@@ -671,6 +671,10 @@ export type PluginHookHandlerMap = RuntimeHooks & {
     PluginHookAgentContext,
     PluginHookBeforePromptBuildResult
   >;
+  agent_turn_start: AsyncPluginHook<
+    { trigger: "user" | "event"; execLaunchRunId?: string },
+    Pick<PluginHookAgentContext, "runId" | "sessionKey" | "agentId" | "sessionId">
+  >;
   before_agent_reply: AsyncPluginHook<
     PluginHookBeforeAgentReplyEvent,
     PluginHookAgentContext,
@@ -769,7 +773,6 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   matcher?: PluginToolMatcher;
   priority?: number;
   timeoutMs?: number;
-  observeOnly?: boolean;
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
   eligibleDispatchKinds?: readonly PluginHookReplyDispatchKind[];
   requiresToolAuthority?: PromptHookToolAuthority;

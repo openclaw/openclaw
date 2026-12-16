@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { runBeforeAgentReplyForTurn } from "./before-agent-reply.js";
 import { withClaimingHookAdmission } from "./hook-claim-admission.js";
+import { initializeGlobalHookRunner, resetGlobalHookRunner } from "./hook-runner-global.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fixtures.js";
 
@@ -123,7 +125,7 @@ describe("before_agent_reply", () => {
   );
 });
 
-it("observes a new user turn before a higher-priority claimant without taking its reply", async () => {
+it("notifies turn observers before a higher-priority reply claim without enabling input gating", async () => {
   const calls: string[] = [];
   const registry = createMockPluginRegistry([
     {
@@ -135,19 +137,26 @@ it("observes a new user turn before a higher-priority claimant without taking it
       },
     },
     {
-      hookName: "before_agent_reply",
-      handler: () => {
+      hookName: "agent_turn_start",
+      handler: (metadata) => {
+        expect(metadata).toEqual({ trigger: "user" });
         calls.push("observe");
         return { handled: true, reply: { text: "ignored" } };
       },
     },
   ]);
-  const observer = registry.typedHooks[1]!;
-  observer.observeOnly = true;
-  const result = await createHookRunner(registry).runBeforeAgentReply(event, {
-    ...TEST_PLUGIN_AGENT_CTX,
-    trigger: "user",
-  });
-  expect(calls).toEqual(["observe", "claim"]);
-  expect(result?.reply?.text).toBe("winner");
+  initializeGlobalHookRunner(registry);
+  try {
+    expect(createHookRunner(registry).hasHooks("before_agent_run")).toBe(false);
+    const result = await runBeforeAgentReplyForTurn({
+      runId: "test-run-id",
+      trigger: "user",
+      event,
+      context: TEST_PLUGIN_AGENT_CTX,
+    });
+    expect(calls).toEqual(["observe", "claim"]);
+    expect(result?.reply?.text).toBe("winner");
+  } finally {
+    resetGlobalHookRunner();
+  }
 });

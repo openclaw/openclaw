@@ -49,6 +49,7 @@ export function buildHandledBeforeAgentReplyPayloads(reply?: ReplyPayload): Repl
 export function runBeforeAgentReplyForTurn(params: {
   runId: string;
   trigger?: string;
+  inputProvenance?: PluginHookAgentContext["inputProvenance"];
   event: PluginHookBeforeAgentReplyEvent;
   context: PluginHookAgentContext;
   assertCurrent?: () => void;
@@ -60,7 +61,7 @@ export function runBeforeAgentReplyForTurn(params: {
   watchdog?: Pick<SessionControllerWatchdog, "attachAttempt">;
 }): Promise<PluginHookBeforeAgentReplyResult | undefined> {
   const trigger = params.trigger;
-  if (!isPluginHookAgentTrigger(trigger)) {
+  if (trigger !== "event" && !isPluginHookAgentTrigger(trigger)) {
     return Promise.resolve(undefined);
   }
   const context: PluginHookAgentContext = { ...params.context, trigger };
@@ -74,11 +75,37 @@ export function runBeforeAgentReplyForTurn(params: {
   const run = () =>
     runOncePerAgentRun(params.runId, "before_agent_reply", async () => {
       const hookRunner = getGlobalHookRunner();
-      if (!hookRunner?.hasHooks("before_agent_reply", context)) {
+      if (!hookRunner) {
+        return undefined;
+      }
+      const observe =
+        (trigger === "user" || trigger === "event") && hookRunner.hasHooks("agent_turn_start");
+      const claim = trigger !== "event" && hookRunner.hasHooks("before_agent_reply", context);
+      if (!observe && !claim) {
         return undefined;
       }
       await params.awaitSessionDiffBaseline?.();
       assertCurrent?.();
+      if (observe) {
+        const source = params.inputProvenance;
+        const execLaunchRunId =
+          trigger === "event" && source?.kind === "internal_system" && source.sourceTool === "exec"
+            ? source.runId
+            : undefined;
+        await hookRunner.runAgentTurnStart(
+          { trigger, ...(execLaunchRunId ? { execLaunchRunId } : {}) },
+          {
+            runId: params.runId,
+            sessionKey: context.sessionKey,
+            agentId: context.agentId,
+            sessionId: context.sessionId,
+          },
+        );
+        assertCurrent?.();
+      }
+      if (!claim) {
+        return undefined;
+      }
       const observerScope = beforeAgentReplyObserver.getStore();
       const observer =
         observerScope && (!observerScope.runId || observerScope.runId === params.runId)

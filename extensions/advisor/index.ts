@@ -262,33 +262,24 @@ export default definePluginEntry({
       }
     }
 
-    api.on(
-      "before_agent_reply",
-      (_event, ctx) => {
-        if (ctx.sessionKey && ctx.runId && ctx.trigger === "user") {
-          admit(ctx.sessionKey, ctx.runId);
-        }
-      },
-      { eligibleTriggers: ["user"], observeOnly: true },
-    );
-
-    api.on("before_agent_run", (_event, ctx) => {
-      const { sessionKey, runId, inputProvenance } = ctx;
-      if (
-        !sessionKey ||
-        !runId ||
-        ctx.trigger !== "event" ||
-        inputProvenance?.kind !== "internal_system" ||
-        inputProvenance.sourceTool !== "exec" ||
-        !inputProvenance.runId
-      ) {
+    api.on("agent_turn_start", ({ trigger, execLaunchRunId }, { sessionKey, runId }) => {
+      if (!sessionKey || !runId) {
+        return;
+      }
+      if (trigger === "user") {
+        admit(sessionKey, runId);
         return;
       }
       const previous = sessions.get(sessionKey);
-      if (!previous || previous.active || !previous.launches.has(inputProvenance.runId)) {
-        return;
+      if (
+        trigger === "event" &&
+        execLaunchRunId &&
+        previous &&
+        !previous.active &&
+        previous.launches.has(execLaunchRunId)
+      ) {
+        admit(sessionKey, runId, previous);
       }
-      admit(sessionKey, runId, previous);
     });
 
     api.agent.events.registerAgentEventSubscription({

@@ -9,6 +9,7 @@ import {
 
 const hookRunner = vi.hoisted(() => ({
   hasHooks: vi.fn(),
+  runAgentTurnStart: vi.fn(),
   runBeforeAgentReply: vi.fn(),
 }));
 

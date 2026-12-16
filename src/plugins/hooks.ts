@@ -714,7 +714,7 @@ export function createHookRunner(
           continue;
         }
         admission?.assertCurrent?.();
-        if (!current.observeOnly && handlerResult?.handled) {
+        if (handlerResult?.handled) {
           return { status: "handled", result: handlerResult };
         }
       }
@@ -1029,6 +1029,7 @@ export function createHookRunner(
             (hook.requiresToolAuthority === "after-prefilter" && purpose !== "required-actions")) &&
           (ctx === undefined || isHookContextEligible(hook, ctx)),
       ),
+    runAgentTurnStart: bindVoidHook("agent_turn_start"),
     runBeforeAgentReply: bindClaimingHook("before_agent_reply"),
     ...createModelHookBindings(bindModifyingHook, bindVoidHook),
     runBeforeAgentFinalize: async (

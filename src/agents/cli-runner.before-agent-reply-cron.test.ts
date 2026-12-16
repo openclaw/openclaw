@@ -35,6 +35,7 @@ import { FailoverError } from "./failover-error.js";
 const {
   hasHooksMock,
   replyMock,
+  turnStartMock,
   beforeRunMock,
   executeMock,
   prepareMock,
@@ -46,6 +47,7 @@ const {
   authSuccessMock,
 } = vi.hoisted(() => ({
   hasHooksMock: vi.fn<(hookName: string) => boolean>(() => false),
+  turnStartMock: vi.fn<HookRunner["runAgentTurnStart"]>(async () => undefined),
   replyMock: vi.fn<HookRunner["runBeforeAgentReply"]>(async () => undefined),
   beforeRunMock: vi.fn<HookRunner["runBeforeAgentRun"]>(async () => undefined),
   executeMock: vi.fn<(_context: unknown, _cliSessionIdToUse?: string) => Promise<CliOutput>>(
@@ -60,13 +62,20 @@ const {
   authSuccessMock: vi.fn(),
 }));
 
-vi.mock("../plugins/hook-runner-global.js", () => ({
-  getGlobalHookRunner: vi.fn(() => ({
-    hasHooks: hasHooksMock,
-    runBeforeAgentReply: replyMock,
-    runBeforeAgentRun: beforeRunMock,
-  })),
-}));
+vi.mock(import("../plugins/hook-runner-global.js"), async (importOriginal) => {
+  const { createHookRunner } = await import("../plugins/hooks.js");
+  const runner = createHookRunner({ plugins: [], typedHooks: [], hooks: [] });
+  return {
+    ...(await importOriginal()),
+    getGlobalHookRunner: vi.fn(() => ({
+      ...runner,
+      hasHooks: hasHooksMock,
+      runAgentTurnStart: turnStartMock,
+      runBeforeAgentReply: replyMock,
+      runBeforeAgentRun: beforeRunMock,
+    })),
+  };
+});
 
 vi.mock("./cli-runner/prepare.runtime.js", () => ({
   prepareCliRunContext: prepareMock,
@@ -174,6 +183,7 @@ function prepareProfile(provider: string) {
 
 beforeEach(() => {
   hasHooksMock.mockReset().mockReturnValue(false);
+  turnStartMock.mockClear();
   replyMock.mockReset().mockResolvedValue(undefined);
   beforeRunMock.mockReset().mockResolvedValue(undefined);
   executeMock.mockReset().mockResolvedValue({ text: "" });
@@ -499,7 +509,7 @@ describe("runCliAgent before_agent_reply seam", () => {
       sourceTool: "exec",
       runId: "launch",
     };
-    hasHooksMock.mockImplementation((name) => name === "before_agent_run");
+    hasHooksMock.mockImplementation((name) => name === "agent_turn_start");
     executeMock.mockResolvedValueOnce({ text: "done" });
     await runCliAgent({
       provider: "claude-cli",
@@ -508,15 +518,12 @@ describe("runCliAgent before_agent_reply seam", () => {
       runId: "resume",
       prompt: "Command completed",
     });
-    expect(beforeRunMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        sessionKey: runParams.sessionKey,
-        runId: "resume",
-        trigger: "event",
-        inputProvenance,
-      }),
+    expect(turnStartMock).toHaveBeenCalledWith(
+      { trigger: "event", execLaunchRunId: "launch" },
+      expect.objectContaining({ sessionKey: runParams.sessionKey, runId: "resume" }),
     );
+    expect(replyMock).not.toHaveBeenCalled();
+    expect(beforeRunMock).not.toHaveBeenCalled();
   });
 
   it("does not settle auth health when before_agent_run blocks before backend execution", async () => {

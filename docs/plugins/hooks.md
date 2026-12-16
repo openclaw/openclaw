@@ -124,7 +124,7 @@ reload mode, hook policy changes hot-reload the existing plugin runtime.
 
 - Non-bundled plugins need conversation access for
   `before_model_resolve`, `agent_turn_prepare`, `before_prompt_build`, `before_model_request`,
-  `before_agent_reply`, `llm_input`, `llm_output`, `before_agent_finalize`,
+  `agent_turn_start`, `before_agent_reply`, `llm_input`, `llm_output`, `before_agent_finalize`,
   `agent_end`, `before_agent_run`, and `before_channel_ingress`: either an
   installed plugin declares [`contracts.conversationAccess: ["read"]`](/plugins/manifest/capabilities)
   and you approve its capabilities, or you set
