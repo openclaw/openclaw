@@ -154,12 +154,40 @@ describe("legacy migrate provider-shaped config", () => {
       constructor: { tts: legacy },
       slack: { accounts: { prototype: { tts: legacy } } },
     };
+    migrateAtPaths([["messages.tts", legacy, expected]]);
+
+    const layered = {
+      ...expected,
+      providers: { microsoft: { lang: "en-US", rate: "+4%", voice: "en-US-AvaNeural" } },
+    };
     migrateAtPaths([
-      ["messages.tts", legacy, expected],
-      ["plugins.entries.voice-call.config.tts", legacy, expected],
+      ["messages.tts", legacy, layered],
+      ["plugins.entries.voice-call.config.tts", legacy, layered],
       ["channels", blocked, blocked],
       ["plugins.entries.custom.config.tts", legacy, legacy],
     ]);
+  });
+
+  it("preserves layered global speaker fields while moving unrelated voices", () => {
+    const routes = { "+12": { tts: speaker("elevenlabs", "voiceId", "number") } };
+    const plugins = voiceCall({ tts: speaker("openai", "voice", "alloy"), numbers: routes });
+    const layered = { openai: { voice: "coral" }, elevenlabs: { voiceId: "global" } };
+    const tts = { providers: { ...layered, microsoft: { voice: "Ava" } } };
+    const result = migrateLegacyConfig({ tts, plugins });
+    expect(result.config).toEqual({
+      plugins,
+      tts: { providers: { ...layered, microsoft: { speakerVoice: "Ava" } } },
+    });
+    expect(migrateLegacyConfig(result.config)).toEqual({ config: null, changes: [] });
+  });
+
+  it("does not hide an inherited voice behind a blank canonical override", () => {
+    const plugins = voiceCall({
+      tts: speaker("openai", "speakerVoice", " "),
+      numbers: { "+12": { tts: speaker("elevenlabs", "speakerVoiceId", " ") } },
+    });
+    const tts = { providers: { openai: { voice: "coral" }, elevenlabs: { voiceId: "global" } } };
+    expect(migrateLegacyConfig({ tts, plugins })).toEqual({ config: null, changes: [] });
   });
 
   it("moves speaker selection fields only in supported TTS locations", () => {
@@ -179,7 +207,14 @@ describe("legacy migrate provider-shaped config", () => {
           provider: "openai",
           openai: { voice: "alloy", voiceName: "cedar" },
           providers: { elevenlabs: { voiceId: "voice-1", speakerVoiceId: "canonical-voice" } },
-          personas: { narrator: providerTts("google", { voiceName: "Kore" }) },
+          personas: {
+            narrator: providerTts("google", { voiceName: "Kore" }),
+            assistant: providerTts("google", {
+              speakerVoice: "Puck",
+              voiceName: "Kore",
+              voice: "Aoede",
+            }),
+          },
         },
         {
           provider: "openai",
@@ -187,7 +222,10 @@ describe("legacy migrate provider-shaped config", () => {
             elevenlabs: { speakerVoiceId: "canonical-voice" },
             openai: { speakerVoice: "alloy" },
           },
-          personas: { narrator: providerTts("google", { speakerVoice: "Kore" }) },
+          personas: {
+            narrator: providerTts("google", { speakerVoice: "Kore" }),
+            assistant: providerTts("google", { speakerVoice: "Puck" }),
+          },
         },
       ],
       ["agents.defaults.tts", agentTts, agentTts],
@@ -203,7 +241,7 @@ describe("legacy migrate provider-shaped config", () => {
       [
         "plugins.entries.voice-call.config.tts",
         speaker("xai", "voiceId", "eve"),
-        speaker("xai", "speakerVoiceId", "eve"),
+        speaker("xai", "voiceId", "eve"),
       ],
     ]);
   });

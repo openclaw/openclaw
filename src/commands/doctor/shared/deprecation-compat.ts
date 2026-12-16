@@ -369,6 +369,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     source: "TTS provider speaker selection fields named voice, voiceName, and voiceId",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "speakerVoice and speakerVoiceId",
+    notes:
+      "v2026.5.7 supported provider and persona voice fields. Voice Call v2026.12.12 accepts voice and voiceId for defaults and numbers. Its Doctor contract leaves ambiguous or layered speakers for review.",
     docsPath: "/tools/tts",
   }),
   compatRecord("doctor-bundled-plugin-load-paths", "removal-pending", {
