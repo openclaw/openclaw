@@ -7,11 +7,11 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   createQaGatewayChild,
+  seedQaSessionTranscript,
   startQaMockOpenAiServer,
   type MockOpenAiRequestSnapshot,
   type QaGatewayChild,
 } from "../../../../extensions/qa-lab/api.js";
-import { seedQaSessionTranscript } from "../../../../extensions/qa-lab/src/suite-runtime-agent-session.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
