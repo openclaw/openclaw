@@ -6,7 +6,9 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
+import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { projectRequesterForClient } from "../project-access.js";
@@ -95,6 +97,26 @@ export const commandsHandlers: GatewayRequestHandlers = {
       if (!resolved) {
         return;
       }
+      let draftSelections: Parameters<typeof assertPreparedSkillLibrarySelection>[0];
+      const respondCurrent: typeof respond = (ok, payload, error, meta) => {
+        if (ok) {
+          try {
+            assertPreparedSkillLibrarySelection(draftSelections);
+          } catch (cause) {
+            if (!(cause instanceof SkillLibraryError)) {
+              throw cause;
+            }
+            respond(
+              false,
+              undefined,
+              errorShape(ErrorCodes.UNAVAILABLE, cause.message, { retryable: true }),
+              meta,
+            );
+            return;
+          }
+        }
+        respond(ok, payload, error, meta);
+      };
       const discover = async (
         sessionEntry?: SessionEntry,
         projectSkillRoot?: ExecutionSkillWorkspace,
@@ -106,6 +128,9 @@ export const commandsHandlers: GatewayRequestHandlers = {
             context.getRuntimeConfig,
             resolveOperatorSessionCreation(client),
           ));
+        if (!sessionEntry) {
+          draftSelections = skillScope.skillLibrarySelections;
+        }
         return buildCommandsListResult({
           cfg: resolved.cfg,
           agentId: resolved.agentId,
@@ -135,7 +160,7 @@ export const commandsHandlers: GatewayRequestHandlers = {
           });
           const result = await discover(undefined, scope?.root);
           await scope?.assertDisclosable();
-          respond(true, result, undefined);
+          respondCurrent(true, result, undefined);
         } catch (error) {
           if (!(error instanceof ProjectCommandScopeChangedError)) {
             throw error;
@@ -148,7 +173,7 @@ export const commandsHandlers: GatewayRequestHandlers = {
         {
           client,
           context,
-          respond,
+          respond: respondCurrent,
           signal,
           sessionKey: params.sessionKey,
           beforeCreation: "agent-catalog",

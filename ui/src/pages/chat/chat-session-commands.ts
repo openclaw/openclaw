@@ -1,7 +1,4 @@
-import {
-  invalidateSessionSlashCommands,
-  refreshSlashCommands,
-} from "../../lib/chat/slash-command-catalog.ts";
+import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 
@@ -56,15 +53,4 @@ export async function refreshChatCommands(host: ChatPageHost, options: { publish
       }
     },
   });
-}
-
-export function invalidateChatCommands(host: ChatPageHost) {
-  if (!host.client) {
-    return;
-  }
-  invalidateSessionSlashCommands(host.client, {
-    agentId: resolveChatAgentId(host) ?? undefined,
-    sessionKey: host.sessionKey,
-  });
-  void refreshChatCommands(host, { publish: false });
 }

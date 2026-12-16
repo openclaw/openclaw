@@ -109,6 +109,61 @@ test("draft commands preview only the caller's enabled library defaults with pro
   });
 });
 
+test.each([false, true])(
+  "draft replies reject withdrawn library access (project: %s)",
+  async (projectPreview) => {
+    await withSkillState(async (root) => {
+      const cfg = agentConfig(path.join(root, "workspace"));
+      const alice = ensureProfileForEmail("alice@example.test");
+      const bob = ensureProfileForEmail("bob@example.test");
+      const authority = {
+        profileId: alice.id,
+        scopes: CREATOR_SCOPES,
+        getConfig: () => cfg,
+        assertCurrent: () => {},
+      };
+      const saved = await saveSkillLibrary(authority, {
+        slug: "shared-guide",
+        content:
+          "---\nname: shared-guide\ndescription: Shared procedure\n---\nHelp with planning.\n",
+        expectedRevision: null,
+      });
+      await mutateSkillLibrary(authority, {
+        skillId: saved.entry.skillId,
+        expectedRevision: saved.entry.revision,
+        action: "share",
+      });
+      const params = projectPreview
+        ? {
+            projectId: (
+              await registerProjectRegistry({ path: await initializeRepository(root, "project") })
+            ).id,
+          }
+        : {};
+      expect(
+        skillCommands(await listCommands(cfg, params, CREATOR_SCOPES, undefined, bob.id)),
+      ).toContainEqual({ name: saved.entry.name, description: "Shared procedure" });
+      const build = commandsListResult.buildCommandsListResult;
+      using _ = vi
+        .spyOn(commandsListResult, "buildCommandsListResult")
+        .mockImplementation(async (input) => {
+          const result = await build(input);
+          await mutateSkillLibrary(authority, {
+            skillId: saved.entry.skillId,
+            expectedRevision: saved.entry.revision,
+            action: "unshare",
+          });
+          return result;
+        });
+      expect(await listCommands(cfg, params, CREATOR_SCOPES, undefined, bob.id)).toMatchObject({
+        ok: false,
+        payload: undefined,
+        error: { code: "UNAVAILABLE" },
+      });
+    });
+  },
+);
+
 test("New session command discovery previews admitted project skills under runtime rules", async () => {
   await withSkillState(async (root) => {
     const workspace = await initializeRepository(root, "workspace");
