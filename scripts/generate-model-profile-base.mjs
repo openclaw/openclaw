@@ -269,7 +269,13 @@ const profileSources = /** @type {const} */ ([
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
-    { provider: "xiaomi", task: "speech-synthesis" },
+    {
+      provider: "xiaomi",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/xiaomi/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   ["XIAOMI_MIMO_2_6_PRO", "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
