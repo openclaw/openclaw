@@ -618,7 +618,7 @@ it("keeps a review offer across runs and drops only the offer when the definitio
           patch: { payload: { kind: "agentTurn", message: "Check disk usage hourly." } },
           options: { captured: false },
         },
-        snapshot: { nowMs: start + 120_000 },
+        snapshot: { nowMs: start + 120_000, defaultAgentId: "main" },
       }),
     );
     expect(await review()).toEqual({

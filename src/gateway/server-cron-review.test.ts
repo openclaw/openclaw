@@ -14,7 +14,12 @@ vi.mock("../cron/store/read-only.js", () => ({
       jobId: "disk",
       createdAt: index + 1,
       status: "succeeded",
-      detail: { kind: "cron", status: "ok", summary: `run ${id}`, usage: { total_tokens: 1_000 } },
+      detail: {
+        kind: "cron-run",
+        status: "ok",
+        summary: `run ${id}`,
+        usage: { total_tokens: 1_000 },
+      },
     })),
 }));
 vi.mock("./session-utils-store-worker.js", () => ({
