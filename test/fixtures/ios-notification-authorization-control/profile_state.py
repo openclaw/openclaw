@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import time
@@ -29,14 +30,57 @@ def main():
     binary = os.environ["OPENCLAW_CI_SIMSLIM_BINARY"]
     sim = os.environ["CONTROL_SIM"]
     row = {"phase": phase, "profile": profile, "epochMs": round(time.time() * 1000), "valid": False}
-    try:
-        status = subprocess.run([binary, "status", sim, "--json", "--dropped"], capture_output=True, timeout=20)
-        verify = subprocess.run([binary, "verify", sim, "--json", "--except", kept], capture_output=True, timeout=20)
-        row.update(statusExit=status.returncode, verifyExit=verify.returncode)
-        if max(len(status.stdout), len(verify.stdout)) > 262144:
+    path = pathlib.Path(os.environ["CONTROL_PROOF"])
+    proof = json.loads(path.read_text())
+    proof.setdefault("profileStates", []).append(row)
+
+    def save():
+        path.write_text(json.dumps(proof, indent=2))
+
+    def inspect(name, arguments):
+        row["activeProbe"] = name
+        save()
+        started = time.monotonic()
+        try:
+            process = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as error:
+            row["failure"] = name + "-launch-failed"
+            row["errno"] = error.errno
+            raise
+        exceeded = False
+        try:
+            stdout, stderr = process.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            exceeded = True
+            row["failure"] = name + "-timeout"
+            row[name + "DeadlineMs"] = round((time.monotonic() - started) * 1000)
+            save()
+            try:
+                stdout, stderr = process.communicate(timeout=40)
+                row[name + "LateCompletion"] = True
+            except subprocess.TimeoutExpired:
+                row[name + "LateCompletion"] = False
+                process.send_signal(signal.SIGINT)
+                try:
+                    stdout, stderr = process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    stdout, stderr = process.communicate(timeout=5)
+                    row[name + "ForcedTermination"] = True
+        row.update({name + "Exit": process.returncode,
+                    name + "ElapsedMs": round((time.monotonic() - started) * 1000),
+                    name + "StdoutBytes": len(stdout), name + "StderrBytes": len(stderr)})
+        save()
+        if exceeded:
+            raise TimeoutError("preserved original inspection deadline")
+        if len(stdout) > 262144:
+            row["failure"] = name + "-oversized"
             raise ValueError("oversized state")
-        state, validation = json.loads(status.stdout), json.loads(verify.stdout)
-        if not isinstance(state, dict) or not isinstance(validation, dict):
+        return process.returncode, json.loads(stdout)
+
+    try:
+        status_exit, state = inspect("status", [binary, "status", sim, "--json", "--dropped"])
+        if not isinstance(state, dict):
             raise ValueError("invalid state object")
         dropped = state.get("dropped", [])
         if not isinstance(dropped, list):
@@ -49,6 +93,9 @@ def main():
             if not all(isinstance(label, str) for label in group["labels"]):
                 raise ValueError("invalid dropped label")
             actual.update(group["labels"])
+        verify_exit, validation = inspect("verify", [binary, "verify", sim, "--json", "--except", kept])
+        if not isinstance(validation, dict):
+            raise ValueError("invalid verification object")
         for name in ["missing", "extra"]:
             labels = validation.get(name, [])
             if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
@@ -62,7 +109,7 @@ def main():
             if type(state.get(name)) is bool:
                 row[name] = state[name]
         row["valid"] = (
-            status.returncode == 0 and verify.returncode == 0
+            status_exit == 0 and verify_exit == 0
             and validation.get("udid", "").upper() == sim.upper()
             and validation.get("ok") is True
             and validation.get("missing", []) == [] and validation.get("extra", []) == []
@@ -72,8 +119,8 @@ def main():
             and type(state.get("persistent")) is bool
             and row.get("booted") is True
         )
-    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, AttributeError):
-        row["failure"] = "state-unavailable-or-invalid"
+    except (OSError, TimeoutError, subprocess.TimeoutExpired, ValueError, TypeError, AttributeError):
+        row.setdefault("failure", "state-unavailable-or-invalid")
     if phase == "after-prepare" and profile != "stock":
         output = pathlib.Path(os.environ["CONTROL_WORK"]) / "profile-on.out"
         if output.is_file() and output.stat().st_size <= 262144:
@@ -85,12 +132,9 @@ def main():
             ]:
                 if line in text:
                     row["onOutcome"] = result
-    path = pathlib.Path(os.environ["CONTROL_PROOF"])
-    proof = json.loads(path.read_text())
-    proof.setdefault("profileStates", []).append(row)
     if not row["valid"]:
         proof["status"] = "failed"
-    path.write_text(json.dumps(proof, indent=2))
+    save()
     return 0 if row["valid"] else 1
 
 
