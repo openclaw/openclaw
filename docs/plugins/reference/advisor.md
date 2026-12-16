@@ -62,8 +62,7 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 
 - `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
   of work in an active run. Advisor starts timing at user admission and schedules
-  the review on the first run event. A new user request retires old command links even if a higher-priority plugin answers it before the run starts. Such a reply does not schedule a review. Linked exec completions resume the timer immediately.
-  Short runs linked by exec completions share the deadline.
+  the review on the first run event. A new user request retires old command links even if a higher-priority plugin answers it before the run starts. Such a reply does not schedule a review. Linked exec wakes resume the timer immediately and share the original deadline. A quiet command can wake Advisor with a still-running notice before it exits.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
   many tool calls in a conversation.
 - `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in

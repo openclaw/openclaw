@@ -141,7 +141,7 @@ contracts above; a modifying hook is not an observation hook.
 | `agent_end`                     | Observe | Observe final messages, success state, and run duration                                                                         |
 | `heartbeat_prompt_contribution` | Modify  | Add context for receipt-owned proactive automation jobs; retains its historical public name                                     |
 
-`agent_turn_start` reports `trigger` (`user` or `event`) and, for linked internal exec completions, `execLaunchRunId`. The context contains run, session and agent identifiers. It carries no prompt or history. Observers cannot claim the reply. An observed turn may be handled without a model run or terminal event.
+`agent_turn_start` reports `trigger` (`user` or `event`) and, for linked internal exec wakes, `execLaunchRunId`. Both a completion and a still-running notice from a quiet command can carry this ID. It identifies the launching run, not whether the command exited. The context contains run, session and agent identifiers. It carries no prompt or history. Observers cannot claim the reply. An observed turn may be handled without a model run or terminal event.
 
 For long-running `before_agent_reply` handlers, the runner can supply optional
 `ctx.reportProgress(detail?)` when it binds progress to the active run. Call it

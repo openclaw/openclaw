@@ -29,10 +29,9 @@ run already ended, the correction is dropped. Reviews run when a trigger is due:
 - `reviewInstructions`: optional guidance that replaces the built-in definition
   of "off course". Changes apply to the next review.
 
-Advisor starts timing at user admission but schedules the review only when the run emits an event or a linked exec completion resumes work. It does not
+Advisor starts timing at user admission but schedules the review only when the run emits an event or a linked exec wake resumes work. It does not
 need another tool event to become due. Each review attempt, including a failed
-one, starts a new interval. When an exec completion resumes the same work, Advisor
-keeps the deadline from the initiating run. Waiting counts toward the interval,
+one, starts a new interval. A completion or a still-running notice from a quiet command can resume the same work. Advisor keeps the deadline from the initiating run. A launch ID alone does not mean the command exited. Waiting counts toward the interval,
 but no review runs while idle. A new user request starts a fresh interval.
 The chain is in memory and ends on abort, reset, plugin stop or Gateway restart.
 This can use more model calls during event-free active work than event-only checks.
