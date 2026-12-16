@@ -456,8 +456,12 @@ describe("createAnthropicVertexStreamFn", () => {
         {
           ...deps,
           AnthropicVertex: class {
+            readonly region: string;
+            readonly baseURL?: string;
+
             constructor(options: { region: string; baseURL?: string }) {
-              Object.assign(this, options);
+              this.region = options.region;
+              this.baseURL = options.baseURL;
             }
           },
           streamAnthropic,
