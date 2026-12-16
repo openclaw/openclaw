@@ -299,7 +299,7 @@ Switching an installation symlink during an update does not redirect a command
 that was already prepared. A fresh `openclaw` invocation follows the updated link.
 
 - `host=gateway`: merges your login-shell `PATH` into the exec environment. `env.PATH` overrides are rejected for host execution. The daemon itself still runs with a minimal `PATH`:
-  - Shell snapshots initialize over that login PATH, so startup activation stays ahead of login-only directories instead of being overwritten afterward. If a snapshot is unavailable, the prepared login PATH still applies.
+  - Shell snapshots retain their initialized PATH and add missing login-only directories afterward. Login PATH is not fed back into startup, so an environment is not activated twice. If a snapshot is unavailable, the prepared login PATH still applies.
   - macOS: `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`
   - Linux: `/usr/local/bin`, `/usr/bin`, `/bin`
   - To prevent user shell configuration (like `~/.zshenv` or `/etc/zshenv`) from overriding priority paths during startup, `tools.exec.pathPrepend` entries are securely prepended to the final `PATH` inside the shell command right before execution.

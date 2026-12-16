@@ -124,6 +124,7 @@ function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
         home: getTrustedShellHome(),
         stateDir: resolveStateDir(process.env),
         env: buildSafeEnvSignature(buildTrustedSnapshotCaptureEnv(opts)),
+        shellPathBaseline: opts.shellPathBaseline,
         zdotdir: process.env.ZDOTDIR?.trim() || getTrustedShellHome(),
       }),
     )
@@ -133,9 +134,7 @@ function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
 function buildSafeEnvSignature(
   env: Record<string, string | undefined>,
 ): Array<[string, string | null]> {
-  return [
-    ...new Set([...SAFE_ENV_NAMES, ...Object.keys(env).filter(isSafeShellSnapshotEnvironmentName)]),
-  ]
+  return [...SAFE_ENV_NAMES]
     .toSorted()
     .map((key): [string, string | null] => [key, env[key] ?? null]);
 }
@@ -243,11 +242,12 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       `} > ${shQuote(captureOutputPath)}`,
     ].join("\n");
 
+    const captureEnv = buildTrustedSnapshotCaptureEnv(opts);
     const exitCode = await runShell({
       shell: opts.shell,
       shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
       cwd: opts.cwd,
-      env: buildTrustedSnapshotCaptureEnv(opts),
+      env: captureEnv,
       command: captureCommand,
       timeoutMs: 5_000,
     });
@@ -255,7 +255,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       return null;
     }
     const stdout = await output.readFile("utf8");
-    return buildSnapshotFile(stdout);
+    return buildSnapshotFile(stdout, opts.shellPathBaseline, captureEnv.PATH);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -276,16 +276,17 @@ function buildTrustedSnapshotCaptureEnv(
 ): Record<string, string | undefined> {
   const env = buildSnapshotCaptureEnv(process.env);
   env.HOME = getTrustedShellHome();
-  if (opts.shellPathBaseline !== undefined) {
-    env.PATH = opts.shellPathBaseline;
-  }
   if (opts.env.OPENCLAW_SHELL === "exec") {
     env.OPENCLAW_SHELL = "exec";
   }
   return env;
 }
 
-function buildSnapshotFile(stdout: string): string | null {
+function buildSnapshotFile(
+  stdout: string,
+  shellPathBaseline?: string,
+  capturePath?: string,
+): string | null {
   const captureIndex = stdout.indexOf(CAPTURE_MARKER);
   const envIndex = stdout.indexOf(ENV_MARKER);
   if (captureIndex === -1 || envIndex === -1 || envIndex <= captureIndex) {
@@ -301,7 +302,11 @@ function buildSnapshotFile(stdout: string): string | null {
   if (SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(shellState))) {
     return null;
   }
-  const exports = parseSafeEnvExports(stdout.slice(envIndex + ENV_MARKER.length).trim());
+  const exports = parseSafeEnvExports(
+    stdout.slice(envIndex + ENV_MARKER.length).trim(),
+    shellPathBaseline,
+    capturePath,
+  );
 
   return [
     "# OpenClaw exec shell snapshot. Generated; do not edit.",
@@ -315,12 +320,29 @@ function buildSnapshotFile(stdout: string): string | null {
     .join("\n");
 }
 
-function parseSafeEnvExports(envJson: string): string {
+function parseSafeEnvExports(
+  envJson: string,
+  shellPathBaseline?: string,
+  capturePath?: string,
+): string {
   const parsed = safeParseJsonRecord(envJson);
   if (!parsed) {
     return "";
   }
-  return Object.entries(captureShellSnapshotEnvironment(parsed))
+  const captured = captureShellSnapshotEnvironment(parsed);
+  if (captured.PATH !== undefined && shellPathBaseline !== undefined) {
+    const knownPaths = new Set([
+      ...(capturePath ?? "").split(path.delimiter),
+      ...captured.PATH.split(path.delimiter),
+    ]);
+    for (const directory of shellPathBaseline.split(path.delimiter)) {
+      if (!knownPaths.has(directory)) {
+        captured.PATH += path.delimiter + directory;
+        knownPaths.add(directory);
+      }
+    }
+  }
+  return Object.entries(captured)
     .toSorted(([a], [b]) => a.localeCompare(b))
     .map(([key, value]) => `export ${key}=${shQuote(value)}`)
     .join("\n");

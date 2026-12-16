@@ -23,6 +23,7 @@ export const SHELL_SNAPSHOT_INPUT_ENV_NAMES: ReadonlySet<string> = new Set([
 export const SAFE_ENV_NAMES: ReadonlySet<string> = new Set([
   ...SHELL_SNAPSHOT_INPUT_ENV_NAMES,
   "ASDF_DATA_DIR",
+  "CONDA_DEFAULT_ENV",
   "CONDA_EXE",
   "CONDA_PREFIX",
   "CONDA_SHLVL",

@@ -285,6 +285,12 @@ describe("exec shell snapshots", () => {
     const command = "snapshot-selected; printf ' '; snapshot-login-only";
     await expect(run(command, { PATH: baseline }, baseline)).resolves.toBe("activated first");
     await expect(run("snapshot-selected", { PATH: login }, baseline)).resolves.toBe("login");
+    const activatedBaseline = activated + path.delimiter + baseline;
+    const deactivate =
+      "PATH=${PATH#" + JSON.stringify(activated + path.delimiter) + "}; snapshot-selected";
+    await expect(run(deactivate, { PATH: activatedBaseline }, activatedBaseline)).resolves.toBe(
+      "login",
+    );
     const changedBaseline = secondLogin + path.delimiter + process.env.PATH;
     await expect(run(command, { PATH: changedBaseline }, changedBaseline)).resolves.toBe(
       "activated second",
@@ -306,8 +312,9 @@ describe("exec shell snapshots", () => {
       "alias snapshot_parent=\"printf '%s' '${CONDA_PREFIX-unset}:${CONDA_DEFAULT_ENV-unset}:${CONDA_SHLVL-unset}:${CONDA_PREFIX_1-unset}:${CONDA_EXE-unset}'\"",
       'export CONDA_EXE="$(type -P printf)"',
       'export CONDA_PREFIX="/startup"',
+      'export CONDA_DEFAULT_ENV="startup"',
       'export CONDA_SHLVL="1"',
-      'snapshot_startup() { "$CONDA_EXE" "%s" "$CONDA_PREFIX:$CONDA_SHLVL"; }',
+      'snapshot_startup() { "$CONDA_EXE" "%s" "$CONDA_DEFAULT_ENV:$CONDA_PREFIX:$CONDA_SHLVL"; }',
     ]);
     await expect(
       runShell(
@@ -316,7 +323,7 @@ describe("exec shell snapshots", () => {
         sanitizeHostExecEnv({ baseEnv: process.env }),
         "snapshot_parent; printf '|'; snapshot_startup",
       ),
-    ).resolves.toBe("unset:unset:unset:unset:unset|/startup:1");
+    ).resolves.toBe("unset:unset:unset:unset:unset|startup:/startup:1");
   });
 
   it.each(["PNPM_HOME", "CONDA_PREFIX_1"])(
