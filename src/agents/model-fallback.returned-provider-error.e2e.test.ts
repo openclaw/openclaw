@@ -289,3 +289,28 @@ it("does not keep a fallback that also declined", async () => {
   await runCommand("declined-fallback", { ...session, runId: "run:declined-2" });
   expect(providedBy()[0]).toBe("openai");
 });
+
+it("does not keep a fallback that a hook blocked", async () => {
+  runEmbeddedAttemptMock.mockImplementation(async (params) => {
+    const attempt = params as EmbeddedAttemptParams;
+    if (attempt.provider === "openai") {
+      return safetyRefusal("bio")(attempt);
+    }
+    return makeEmbeddedRunnerAttempt({
+      agentHarnessId: "openclaw",
+      terminal: {
+        kind: "failed",
+        source: "hook:before_agent_run",
+        error: new Error("Blocked by before-run policy."),
+      },
+    });
+  });
+  const session = { sessionId: "session:blocked-fallback" };
+
+  await runCommand("blocked-fallback", { ...session, runId: "run:blocked-1" });
+  expect(providedBy()).toEqual(["openai", "groq"]);
+
+  runEmbeddedAttemptMock.mockClear();
+  await runCommand("blocked-fallback", { ...session, runId: "run:blocked-2" });
+  expect(providedBy()[0]).toBe("openai");
+});

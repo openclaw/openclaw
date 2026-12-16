@@ -28,7 +28,7 @@ import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
-import { forgetStickySessionFallback } from "../model-fallback-sticky.js";
+import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
 import {
   PROVIDER_REFUSAL_FAILOVER_CODE,
   PROVIDER_REFUSAL_FAILOVER_LABEL,
@@ -779,8 +779,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } as T)
         : fallbackResult.result.result;
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
-    if (candidateResult.meta.agentMeta?.providerRefusal) {
-      forgetStickySessionFallback(params.identity.sessionId);
+    if (
+      candidateResult.meta.agentMeta?.providerRefusal ||
+      candidateResult.meta.error ||
+      candidateResult.meta.aborted === true
+    ) {
+      forgetStickyRefusalFallback(params.identity.sessionId);
     }
     const servedMeta = candidateResult.meta.agentMeta;
     const ultrafastFallback =
