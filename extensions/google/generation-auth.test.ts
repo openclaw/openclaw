@@ -103,4 +103,19 @@ describe("Google generation credentials", () => {
       ),
     ).rejects.toThrow('No API key found for provider "google"');
   });
+  it("does not use a stored Gemini key omitted from an explicit plan-only auth order", async () => {
+    const params = request({ [PLAN_PROFILE]: planCredential(), [KEY_PROFILE]: keyCredential() });
+    await expect(
+      resolveGoogleGenerationApiKey(
+        { ...params, cfg: { auth: { order: { google: [PLAN_PROFILE] } } } },
+        "image-generation",
+      ),
+    ).rejects.toThrow('No API key found for provider "google"');
+    await expect(
+      resolveGoogleGenerationApiKey(
+        { ...params, cfg: { auth: { order: { google: [KEY_PROFILE] } } } },
+        "image-generation",
+      ),
+    ).resolves.toBe("gemini-api-key");
+  });
 });
