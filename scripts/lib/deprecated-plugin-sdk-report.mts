@@ -4,7 +4,8 @@ import {
 } from "../../src/plugins/compat/registry.ts";
 import { buildDeprecatedPluginSdkModuleSpecifiers } from "./deprecated-plugin-sdk-usage.mts";
 import { createNativeTypeScriptParser } from "./native-typescript.mts";
-import { isTypeOnlyModuleReference, toLine, visitModuleSpecifiers } from "./ts-guard-utils.mts";
+import { toLine, visitModuleSpecifiers } from "./ts-guard-utils.mts";
+import { isTypeOnlyModuleReference } from "./type-only-module-reference.mts";
 
 export function createSdkImportReport() {
   const registry = buildDeprecatedPluginSdkSubpaths();

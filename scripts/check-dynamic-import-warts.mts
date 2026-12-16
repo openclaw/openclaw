@@ -5,11 +5,11 @@ import * as ts from "typescript/ast";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   collectFileViolations,
-  isTypeOnlyModuleReference,
   runAsScript,
   toLine,
   visitModuleSpecifiers,
 } from "./lib/ts-guard-utils.mts";
+import { isTypeOnlyModuleReference } from "./lib/type-only-module-reference.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 const defaultRoots = [path.join(repoRoot, "src"), path.join(repoRoot, "extensions")];
