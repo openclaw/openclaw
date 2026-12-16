@@ -314,6 +314,18 @@ function createServerMcpRuntime(
         requests.run(session, withSessionMcpCallerAuthority(request), signal),
     });
 
+  const runCatalogRequest = async <T>(request: () => Promise<T>): Promise<T> => {
+    const backoff = startup.getCatalogBackoff();
+    if (backoff) {
+      throw backoff;
+    }
+    try {
+      return await request();
+    } catch (error) {
+      throw (await startup.recordCatalogFailure(error)) ?? error;
+    }
+  };
+
   const loadCatalog = async (
     discoveryContext?: NativeMcpClientContext,
   ): Promise<McpToolCatalog> => {
@@ -551,11 +563,13 @@ function createServerMcpRuntime(
         const capabilities = summarizeServerCapabilities(session.client.getServerCapabilities());
         let listedTools: Tool[];
         try {
-          listedTools = await initializeWithDiscoveryContext(session, () =>
-            listAllMcpTools(
-              session!.client,
-              getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
-              lifecycleAbortController.signal,
+          listedTools = await runCatalogRequest(() =>
+            initializeWithDiscoveryContext(session!, () =>
+              listAllMcpTools(
+                session!.client,
+                getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
+                lifecycleAbortController.signal,
+              ),
             ),
           );
         } catch (error) {
@@ -588,8 +602,7 @@ function createServerMcpRuntime(
         });
         session.toolMetadata = projected.metadata;
         return projected.catalog;
-      } catch (caughtError) {
-        const error = (await startup.recordCatalogFailure(caughtError)) ?? caughtError;
+      } catch (error) {
         const message = redactMcpDiagnosticError(error);
         if (error instanceof McpStartupBackoffError && error.authorizationRequired) {
           lastListedCatalog = undefined;
@@ -811,11 +824,13 @@ function createServerMcpRuntime(
     async listTools(requestedServer, requestParams) {
       const session = await getActiveSession(requestedServer);
       return toLegacyMcpListToolsResult(
-        await runGuardedMcpRequest(session, (signal) =>
-          session.client.request(
-            { method: "tools/list", params: requestParams },
-            mcpListToolsResultSchema,
-            { timeout: session.requestTimeoutMs, signal },
+        await runCatalogRequest(() =>
+          runGuardedMcpRequest(session, (signal) =>
+            session.client.request(
+              { method: "tools/list", params: requestParams },
+              mcpListToolsResultSchema,
+              { timeout: session.requestTimeoutMs, signal },
+            ),
           ),
         ),
       );

@@ -409,6 +409,7 @@ it.each([
     const failed = await discoverFor(first, mode, mode === "native");
     expect(failed.waitedMs).toBe(0);
     expect(failed.catalog.diagnostics?.[0]?.message).toContain("HTTP 429");
+    expect(failed.catalog.diagnostics?.[0]?.message).toContain("server unavailable; retry after");
     expect(listRequests).toBe(1);
     expect(initializes).toBe(1);
     await first.dispose();
@@ -431,6 +432,27 @@ it.each([
     expect(initializes).toBe(2);
   },
 );
+
+it("holds explicit listings during a shared cooldown without blocking cached tools", async () => {
+  reachable = true;
+  const first = makeRuntime();
+  const sibling = makeRuntime();
+  await first.getCatalog();
+  await sibling.getCatalog();
+  listRateLimit = "30";
+  await expect(first.listTools!("remote")).rejects.toThrow("HTTP 429");
+  listRateLimit = undefined;
+  await expect(sibling.listTools!("remote")).rejects.toThrow("server unavailable; retry after");
+  await first.callTool("remote", "probe", {});
+  await sibling.callTool("remote", "probe", {});
+  expect(listRequests).toBe(3);
+  expect(initializes).toBe(2);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(sibling.listTools!("remote")).resolves.toMatchObject({
+    tools: [expect.objectContaining({ name: "probe" })],
+  });
+  expect(listRequests).toBe(4);
+});
 
 it("holds connected catalog refreshes during a shared cooldown without blocking cached tools", async () => {
   reachable = true;

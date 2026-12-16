@@ -263,7 +263,6 @@ export function createMcpStartupBackoff(params: {
       ) {
         return undefined;
       }
-      const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
       params.signal.throwIfAborted();
       const requested = error.data.retryAfterMs;
       const state: StartupState = {
@@ -274,7 +273,7 @@ export function createMcpStartupBackoff(params: {
           typeof requested === "number" && Number.isFinite(requested) ? requested : 0,
           startups.get(catalogRateLimitKey)?.retryAfterMs ?? 0,
         ),
-        message: redactMcpDiagnosticError(error),
+        message: "MCP tool listing rate limited (HTTP 429)",
       };
       startups.set(catalogRateLimitKey, state);
       trimMcpStartupBackoff();
