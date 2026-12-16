@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -16,6 +17,7 @@ import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.j
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
 import { getBeforeToolCallSourceTool } from "../../before-tool-call-metadata.js";
+import { runUntilCompleted } from "../../code-mode.test-support.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../participation-ceiling.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -83,6 +85,7 @@ async function prepareTools(
   overrides: Partial<EmbeddedRunAttemptInternalParams>,
   config: OpenClawConfig = baseConfig,
   dispatchTool?: string,
+  cellCode?: string,
 ) {
   setRuntimeConfigSnapshot(config);
   await using resources = new AsyncDisposableStack();
@@ -138,8 +141,28 @@ async function prepareTools(
     preparedToolBase: result,
     bundleTools: bundle,
     abortSignal: result.toolAbortSignal,
-    executeCodeModeTool: async () => ({ content: [], details: {} }),
+    executeCodeModeTool: cellCode
+      ? async ({ toolName, toolCallId, input, signal, acceptResultBeforeProjection }) =>
+          acceptResultBeforeProjection(
+            await expectDefined(
+              tools.find((candidate) => candidate.name === toolName),
+              toolName,
+            ).execute(toolCallId, input, signal),
+          )
+      : async () => ({ content: [], details: {} }),
   });
+  const cellTool = (name: string) =>
+    expectDefined(
+      catalog.effectiveTools.find((tool) => tool.name === name),
+      `Code Mode ${name} control`,
+    );
+  const cell = cellCode
+    ? await runUntilCompleted({
+        execTool: cellTool("exec"),
+        waitTool: cellTool("wait"),
+        code: cellCode,
+      })
+    : undefined;
   const target = dispatchTool && tools.find((tool) => tool.name === dispatchTool);
   const dispatched = target
     ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", { command: "true" })
@@ -174,6 +197,8 @@ async function prepareTools(
       : undefined,
     tools,
     catalogEntries: result.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [],
+    codeMode: result.codeModeControlsEnabledForRun,
+    cell,
   };
 }
 
@@ -598,6 +623,81 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
     }
   },
 );
+
+it.each([
+  ["quickjs", true],
+  ["node", false],
+] as const)("gives a participant Code Mode under %s: %s", async (executor, participantCodeMode) => {
+  const config = {
+    ...baseConfig,
+    tools: { ...baseConfig.tools, codeMode: { enabled: true, executor } },
+  };
+  const participant = await prepareTools(
+    {
+      runId: "participant",
+      trigger: "user",
+      senderIsOwner: true,
+      admittedRunContext: await prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey,
+      }).preparedRunAdmission.admit("embedded"),
+    },
+    config,
+  );
+  const owner = await prepareTools(
+    { runId: "owner", trigger: "user", senderIsOwner: true },
+    config,
+  );
+  expect(owner.codeMode).toBe(true);
+  expect(participant.codeMode).toBe(participantCodeMode);
+});
+
+it("returns each policy's own refusal to a participant's QuickJS cell", async () => {
+  const run = await prepareTools(
+    {
+      runId: "participant-cell",
+      trigger: "user",
+      sessionKey: "agent:main:telegram:group:g1",
+      senderId: "guest",
+      senderIsOwner: false,
+      admittedRunContext: await prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: "agent:main:telegram:group:g1",
+        tools: ["read", "write"],
+      }).preparedRunAdmission.admit("embedded"),
+    },
+    {
+      ...guestConfig,
+      tools: { ...guestConfig.tools, codeMode: { enabled: true, executor: "quickjs" } },
+    },
+    undefined,
+    `
+      const call = async (run) => {
+        try {
+          return await run();
+        } catch (error) {
+          return { error: String(error?.message ?? error) };
+        }
+      };
+      return {
+        write: await call(() => write({ path: "x", content: "" })),
+        exec: await call(() => exec({ command: "true" })),
+        ls: await call(() => ls({})),
+      };
+    `,
+  );
+  expect(run.codeMode).toBe(true);
+  expect(run.cell?.status).toBe("completed");
+  const value = JSON.stringify(run.cell?.value);
+  for (const senderDenied of ["write", "exec"]) {
+    expect(value).toContain(`${senderDenied} is outside the tools this run allows`);
+  }
+  expect(value).toContain("ls is outside this participant's access to the session");
+  expect(value).not.toContain("write is outside this participant's access");
+  expect(value).not.toContain("exec is outside this participant's access");
+});
 
 it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
   "catalog reuses the hook wrappers the run already bound (%s)",

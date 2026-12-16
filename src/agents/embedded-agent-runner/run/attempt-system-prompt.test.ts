@@ -189,7 +189,18 @@ async function preparePermissionPrompt({
   const prepared = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
     activeContextEngine: attempt.contextEngine,
-    bootstrap: { ...createEmptyPromptBootstrap(), contextFiles },
+    bootstrap: {
+      ...createEmptyPromptBootstrap(),
+      contextFiles,
+      bootstrapInjectionStats: contextFiles.map(({ path, content }) => ({
+        name: path,
+        path,
+        missing: false,
+        rawChars: content.length,
+        injectedChars: content.length,
+        truncated: false,
+      })),
+    },
     capabilityToolNames,
     effectiveTools,
     setup: createAttemptSetupFixture({
@@ -705,6 +716,47 @@ describe("buildAttemptSystemPrompt", () => {
     const restore = await prepared.prepareToolPrompt!();
     expect(restore.freshlyRendered).toBe(true);
     expect(restore(restricted)).toBe(original);
+  });
+
+  it("measures the published prompt after additions, replacement and permission refresh", async () => {
+    const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt({
+      contextFiles: [{ path: "AGENTS.md", content: "Follow workspace rules." }],
+      skills: { prompt: skillsCatalog, toolsAllow: ["read"] },
+    });
+    const { systemPromptReport: report, systemPromptText } = prepared;
+    const tools = report?.tools;
+    const published = "Hook prefix\n\n" + systemPromptText + "\n\nHook suffix";
+    prepared.recordPublishedSystemPrompt!(`  ${published}\n`);
+    expect(report?.systemPrompt).toMatchObject({
+      chars: published.length,
+      hash: createHash("sha256").update(published).digest("hex"),
+    });
+    expect(report?.systemPrompt.projectContextChars).toBeGreaterThan(0);
+    expect(report?.skills.entries.map(({ name }) => name)).toEqual(["weather"]);
+    expect(report?.injectedWorkspaceFiles.map(({ name }) => name)).toEqual(["AGENTS.md"]);
+    expect(report?.bootstrapTruncation).toBeDefined();
+    expect(report?.tools).toBe(tools);
+    const replaced = "Only the replacement survives.";
+    prepared.registerSystemPromptTransform!(() => replaced, { replacesBase: true });
+    prepared.recordPublishedSystemPrompt!(replaced);
+    expect(report?.systemPrompt).toEqual({
+      chars: replaced.length,
+      hash: createHash("sha256").update(replaced).digest("hex"),
+      projectContextChars: 0,
+      nonProjectContextChars: replaced.length,
+    });
+    expect(report?.skills.entries).toEqual([]);
+    expect(report?.injectedWorkspaceFiles).toEqual([]);
+    expect(report).not.toHaveProperty("bootstrapTruncation");
+    const refreshed = await refreshSystemPrompt(replaced, [read]);
+    expect(refreshed).toContain(replaced);
+    expect(report?.systemPrompt.chars).toBe(refreshed.trim().length);
+    expect(report?.injectedWorkspaceFiles).toEqual([]);
+    expect(report).not.toHaveProperty("bootstrapTruncation");
+    const pinned = "Pinned prefix";
+    prepared.recordPublishedSystemPrompt!(pinned);
+    expect(report?.systemPrompt.hash).toBe(createHash("sha256").update(pinned).digest("hex"));
+    expect(report?.skills.entries).toEqual([]);
   });
 
   it("keeps literal workspace examples byte-stable across permission refreshes", async () => {
