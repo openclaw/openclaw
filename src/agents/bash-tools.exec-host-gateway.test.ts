@@ -925,6 +925,7 @@ describe("processGatewayAllowlist", () => {
       env,
       secretEgressBindings,
       autoReview: false,
+      shellPathBaseline: "/login/bin:/usr/bin",
       ...durable,
     });
     const expectedGitArgPattern = buildCwdBoundHashedArgPattern(
@@ -939,7 +940,13 @@ describe("processGatewayAllowlist", () => {
     expect(runExecProcessMock).not.toHaveBeenCalled();
     approval.resolve("allow-always");
     await waitForFollowup();
-    expectCall(runExecProcessMock, { env, secretEgressBindings, ...durable, notifyOnExit: false });
+    expectCall(runExecProcessMock, {
+      env,
+      secretEgressBindings,
+      shellPathBaseline: "/login/bin:/usr/bin",
+      ...durable,
+      notifyOnExit: false,
+    });
     expectCall(commitAuthorizationMock, {
       authorization: expect.objectContaining({ source: "explicit-approval" }),
       allowAlwaysDecision: {

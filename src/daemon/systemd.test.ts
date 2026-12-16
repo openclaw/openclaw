@@ -1691,9 +1691,12 @@ describe("systemd service install and uninstall", () => {
     await writeUnit(installed, "[Service]\nExecStart=/usr/bin/sleep infinity\n");
     await writeUnit(`${installed}.bak`, "previous definition");
     await writeUnit(unitPath, "stale shell-path definition");
-    execFileMock.mockImplementation(async (_command, args) =>
-      nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : ""),
-    );
+    execFileMock.mockImplementation(async (_command, args) => {
+      if (args.includes("show") && args.includes("clawdbot-gateway.service")) {
+        return failure("Unit clawdbot-gateway.service could not be found.");
+      }
+      return nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : "");
+    });
 
     const { stdout, write } = captureOutput();
     await uninstallSystemdService({ env, stdout });
@@ -1753,6 +1756,8 @@ describe("systemd service install and uninstall", () => {
     ["lookup-timeout", true],
     ["on-success", true],
     ["active-file", true],
+    ["auto-restart", false],
+    ["failed", false],
     ["reloaded", true],
     ["stop-hook", true],
     ["companion", true],
@@ -1799,7 +1804,8 @@ describe("systemd service install and uninstall", () => {
       if (kind === "custom") {
         await writeUnit(stale, "unrelated unit");
       }
-      const inactive = kind === "foreign" || kind === "manager-home";
+      const stopped = ["foreign", "manager-home", "failed"].includes(kind);
+      const restarting = kind === "auto-restart";
       const packageRoot = path.join(env.HOME!, "package");
       const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
       if (historical) {
@@ -1874,9 +1880,9 @@ describe("systemd service install and uninstall", () => {
               `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
-              `MainPID=${inactive ? 0 : 4242}`,
-              `ActiveState=${inactive ? "inactive" : kind === "active-file" ? "activating" : "active"}`,
-              `SubState=${inactive ? "dead" : kind === "active-file" ? "start-post" : "running"}`,
+              `MainPID=${stopped || restarting ? 0 : 4242}`,
+              `ActiveState=${kind === "failed" ? "failed" : stopped ? "inactive" : kind === "active-file" || restarting ? "activating" : "active"}`,
+              `SubState=${stopped ? "dead" : restarting ? "auto-restart" : kind === "active-file" ? "start-post" : "running"}`,
               `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
@@ -1897,8 +1903,10 @@ describe("systemd service install and uninstall", () => {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
         await expect(uninstall).rejects.toThrow(name);
-      } else if (kind === "active-file") {
+      } else if (kind === "active-file" || restarting) {
         await expect(uninstall).resolves.toBe("legacy-running");
+      } else if (kind === "failed") {
+        await expect(uninstall).resolves.toBeUndefined();
       } else {
         await uninstall;
       }

@@ -97,7 +97,6 @@ type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   promptImages?: ImageContent[];
   promptImageFailedCount?: number;
   forkImages?: ImageContent[];
-  freshForkImageContext?: string;
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   onPromptPrepared?: (prompt: string) => void;
 };
@@ -170,7 +169,7 @@ export async function executePreparedCliRun(
     ? "Screenshots refer to the numbered attachments in the recovered history."
     : preparedResume || preparedFresh
       ? context.resumeContext
-      : options?.freshForkImageContext;
+      : context.freshForkImageContext;
   const { contextEngineSystemPromptAddition, promptContext: privateContext } = context;
   let prompt = attemptPrompt;
   let prependContext = privateContext?.prependContext;
