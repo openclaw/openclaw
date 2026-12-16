@@ -114,7 +114,7 @@ it.each([
         profiles: {
           [environment.profileId]: {
             provider: "device",
-            settings: { device: "paired-node", ...(inference ? { inference } : {}) },
+            settings: { device: " paired-node ", ...(inference ? { inference } : {}) },
           },
         },
       },
@@ -134,7 +134,7 @@ it.each([
     if (outcome === "redispatches") {
       await expect(redispatch(placement, dispatchOptions)).resolves.toBe(ACTIVE_PLACEMENT);
       const settings = dispatch.mock.calls[0]?.[0].inheritedProfile?.profileSnapshot.settings;
-      expect(settings).toMatchObject({ device: "paired-node" });
+      expect(String(settings?.device).trim()).toBe("paired-node");
       expect(settings).not.toHaveProperty("inference");
     } else {
       await expect(redispatch(placement, dispatchOptions)).rejects.toThrow(outcome);

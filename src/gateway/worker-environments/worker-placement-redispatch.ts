@@ -63,10 +63,12 @@ export function createWorkerPlacementRedispatch(params: {
         workerInferencePlacement(previousEnvironment) === "worker"
       ) {
         const configured = getRuntimeConfig().cloudWorkers?.profiles?.[profileId];
+        const configuredDevice = configured?.settings?.device;
         const repaired =
           configured &&
           normalizeCapabilityProviderId(configured.provider) === providerId &&
-          configured.settings?.device === nodeDeviceId
+          typeof configuredDevice === "string" &&
+          configuredDevice.trim() === nodeDeviceId
             ? structuredClone(snapshotWorkerAllocationProfile(configured))
             : undefined;
         if (
