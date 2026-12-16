@@ -1,15 +1,21 @@
-import type { Model } from "@openclaw/llm-core";
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
+import type { StreamFn } from "@openclaw/llm-core";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { requestBody } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
+import { providerResponse } from "../embedded-agent-runner.wire.test-support.js";
 import {
   createAssistant,
-  createAssistantResultStream,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
+import { transformTransportMessages } from "../transport-message-transform.js";
 import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
   createOpenClawCodingToolsMock,
@@ -21,6 +27,7 @@ import {
 import { createCompactHooksResolvedModel } from "./compact.hooks.metadata.test-support.js";
 
 const sessionKey = "agent:main:small-window";
+const pendingRequest = "What was the code word?";
 const fixture = useCompactHooksSessionFixture(sessionKey);
 let compact: Awaited<
   ReturnType<typeof loadCompactHooksHarness>
@@ -37,11 +44,18 @@ beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
 
-it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
+async function compactWithSentTools(trigger: "manual" | "overflow", disableAutomatic = false) {
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");
-  const model = { ...testModel, contextWindow: 32_768, maxTokens: 1_024 };
+  const model = {
+    ...testModel,
+    provider: "openai",
+    id: "gpt-5.4",
+    baseUrl: "https://api.openai.com/v1",
+    contextWindow: 32_768,
+    maxTokens: 1_024,
+  };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
   await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
@@ -49,19 +63,29 @@ it("compacts with the model window beside the sent tools, not the deferred regis
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
   createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
   for (let turn = 0; turn < 8; turn++) {
-    manager.appendMessage({
+    await manager.appendMessageAsync({
       role: "user",
       content: `Remember code word copper. Document ${turn}. ${"older context ".repeat(200)}`,
       timestamp: turn * 2 + 1,
     });
-    manager.appendMessage(createAssistant(model, [{ type: "text", text: "ACK" }]));
+    await manager.appendMessageAsync(createAssistant(model, [{ type: "text", text: "ACK" }]));
+  }
+  if (trigger === "overflow") {
+    await manager.appendMessageAsync({
+      role: "user",
+      content: pendingRequest,
+      timestamp: Date.now(),
+    });
   }
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false, keepRecentTokens: 300, reserveTokens: 1_024 },
     retry: { enabled: false },
   });
   resolveContextWindowInfoMock.mockReturnValue({ tokens: model.contextWindow });
-  resolveModelMock.mockImplementation(() => ({ ...createCompactHooksResolvedModel(), model }));
+  resolveModelMock.mockImplementation(() => ({
+    ...createCompactHooksResolvedModel(model.provider, model.id),
+    model,
+  }));
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
   vi.mocked(createAgentSession).mockImplementation(({ model: activeModel, customTools }) =>
@@ -73,9 +97,26 @@ it("compacts with the model window beside the sent tools, not the deferred regis
     }),
   );
   const summary = "The code word is copper. Eight source documents were acknowledged.";
-  const summaryStream = vi.fn((activeModel: Model) =>
-    createAssistantResultStream(
-      createAssistant(activeModel, [{ type: "text", text: checkpointText({ Goal: summary }) }]),
+  const requests: Request[] = [];
+  const captureFetch: typeof fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    return providerResponse({
+      api: "openai-responses",
+      model: model.id,
+      id: "resp_fixture",
+      messageId: "msg_fixture",
+      text: checkpointText({ Goal: summary }),
+      calls: [],
+    }).response;
+  };
+  const host = createAiTransportHost({
+    transformTransportMessages,
+    buildModelFetch: () => captureFetch,
+  });
+  const transport = createOpenAIResponsesTransportStreamFn();
+  const summaryStream = vi.fn<StreamFn>((activeModel, context, options) =>
+    runWithAiTransportHost(host, () =>
+      transport(activeModel, context, { ...options, apiKey: "sk-test" }),
     ),
   );
   vi.mocked(resolveEmbeddedAgentStream).mockReturnValue({
@@ -83,6 +124,8 @@ it("compacts with the model window beside the sent tools, not the deferred regis
     strategy: "session-custom",
   });
 
+  const history = structuredClone(manager.getEntries());
+  const lastMessage = manager.buildSessionContext().messages.at(-1);
   const result = await compact({
     agentId: "main",
     sessionId: prepared.sessionId,
@@ -90,17 +133,52 @@ it("compacts with the model window beside the sent tools, not the deferred regis
     sessionFile: sessionKey,
     sessionTarget: { agentId: "main", sessionId: prepared.sessionId, sessionKey, storePath },
     workspaceDir: prepared.workspaceDir,
-    config: {},
+    config: disableAutomatic ? { agents: { defaults: { compaction: { enabled: false } } } } : {},
     provider: model.provider,
     model: model.id,
-    trigger: "manual",
-    force: true,
+    trigger,
+    force: trigger === "manual",
     tokenBudget: 512,
   });
 
   expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
-  expect(manager.buildSessionContext().messages[0]).toMatchObject({
+  expect(summaryStream).toHaveBeenCalledOnce();
+  expect(requests).toHaveLength(1);
+  const request = expectDefined(requests[0], "checkpoint request");
+  expect(request.method).toBe("POST");
+  expect(request.url).toBe("https://api.openai.com/v1/responses");
+  const body = await requestBody({ headers: request.headers, body: await request.arrayBuffer() });
+  expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
+  expect(body).not.toHaveProperty("context_management");
+  expect(body.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
+  const instruction: unknown = Array.isArray(body.input) ? body.input.at(-1) : undefined;
+  expect(instruction).toMatchObject({
+    role: "user",
+    content: [{ type: "input_text", text: expect.stringContaining(CHECKPOINT_INSTRUCTION_MARKER) }],
+  });
+  expect(manager.getEntries().slice(0, history.length)).toEqual(history);
+  expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+  const { messages } = manager.buildSessionContext();
+  expect(messages[0]).toMatchObject({
     role: "compactionSummary",
     summary: expect.stringContaining(summary),
   });
+  expect(messages.at(-1)).toEqual(lastMessage);
+  return { details: result.result?.details, messages };
+}
+
+it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
+  await compactWithSentTools("manual");
+});
+
+it("allows a manual checkpoint with automatic compaction off", async () => {
+  await compactWithSentTools("manual", true);
+});
+
+it("keeps the pending request once on overflow with automatic compaction off", async () => {
+  const { details, messages } = await compactWithSentTools("overflow", true);
+  expect(details).toMatchObject({ latestUnresolvedUserRequest: pendingRequest });
+  expect(
+    messages.filter((message) => message.role === "user" && message.content === pendingRequest),
+  ).toHaveLength(1);
 });

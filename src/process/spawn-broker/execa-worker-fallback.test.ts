@@ -27,8 +27,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
             `mkdtemp '${attempt}'`,
         ) as NodeJS.ErrnoException;
         error.code = fallbackFailure.errnoCode;
-        error.syscall = "mkdtemp";
-        error.path = attempt;
         throw error;
       }
       return actual.mkdtemp(prefix);

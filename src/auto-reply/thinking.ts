@@ -350,7 +350,9 @@ function resolveModelThinkingProfile(
     rowLevels?.length ? [] : mappedLevels,
   );
   const requestedDefaultLevel =
-    rowOwned && hasProfileDefaultOrigin(compat)
+    rowOwned &&
+    hasProfileDefaultOrigin(compat) &&
+    normalized.levels.some(({ id }) => isProviderThinkLevel(id))
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
       : undefined;
   return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)

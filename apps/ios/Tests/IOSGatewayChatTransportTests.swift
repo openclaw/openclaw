@@ -234,6 +234,43 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `child session list requests task titles`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            _ = try await transport.listChildSessions(parentKey: "agent:main:main")
+            let request = try #require(await recorder.all().last { $0.method == "sessions.list" })
+            #expect(request.params["spawnedBy"]?.value as? String == "agent:main:main")
+            #expect(request.params["includeDerivedTitles"]?.value as? Bool == true)
+            #expect(request.params["includeLastMessage"] == nil)
+        }
+    }
+
+    @Test func `child roster keeps titles separate from routes`() throws {
+        let parent = "agent:main:main"
+        let id = "fdda0e66-2b8a-41a1-999f-c3ef22888baf"
+        let key = "agent:main:subagent:\(id)"
+        var named = OpenClawChatSessionEntry(key: key, sessionId: "first", label: key, parentSessionKey: parent)
+        named.derivedTitle = "Check hotel reviews"
+        var unnamed = OpenClawChatSessionEntry(key: "subagent:\(id)", displayName: id, parentSessionKey: parent)
+        unnamed.label = unnamed.key
+        var activity = ChatActivityChildren()
+        activity.receive(.init(rows: [named, unnamed], isComplete: true))
+        func title(_ key: String) throws -> String {
+            try #require(activity.roster.first { $0.id == key }).name
+        }
+        #expect(try title(named.key) == "Check hotel reviews")
+        #expect(try title(unnamed.key) == "Subagent · FDDA0E66")
+        named.derivedTitle = nil
+        activity.observe(page: [named], parentKey: parent, advertised: [])
+        #expect(try title(named.key) == "Check hotel reviews")
+        named.sessionId = "replacement"
+        activity.observe(page: [named], parentKey: parent, advertised: [])
+        #expect(try title(named.key) == "Subagent · FDDA0E66")
+        named.displayName = "Check hotel ratings"
+        named.label = "  Hotel shortlist  "
+        activity.observe(page: [named], parentKey: parent, advertised: [])
+        #expect(try title(named.key) == "Hotel shortlist")
+    }
+
     @Test func `swarm capability omits model catalog`() async throws {
         try await self.withSessionTransport { transport, recorder in
             let lease = try #require(await transport.acquireSwarmRouteLease())

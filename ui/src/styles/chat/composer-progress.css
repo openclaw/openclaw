@@ -4,24 +4,22 @@
   corner-shape: superellipse(1.5);
 }
 
+.session-progress-card--composer,
+.agent-chat__progress-float {
+  display: block;
+  width: 100%;
+  max-width: none;
+}
+
 .session-progress-card--composer {
   --session-progress-marker-size: var(--chat-stack-icon-size, 14px);
 
   animation: none;
 
   position: relative;
-  display: block;
-  width: 100%;
-  max-width: none;
   border: 1px solid var(--chat-composer-hairline);
   background: var(--composer-attached-surface, var(--chat-composer-surface));
   backdrop-filter: blur(8px);
-}
-
-.agent-chat__progress-float {
-  display: block;
-  width: 100%;
-  max-width: none;
 }
 
 .agent-chat__progress-float[hidden] {
@@ -554,19 +552,18 @@
   height: 14px;
 }
 
-.session-progress-card__summary-indicator {
-  position: relative;
-  display: inline-grid;
-  width: var(--session-progress-marker-size);
-  height: var(--session-progress-marker-size);
-  place-items: center;
-  flex: 0 0 var(--session-progress-marker-size);
-  color: var(--muted);
-}
-
+.session-progress-card__summary-indicator,
 .session-progress-card__summary-indicator > svg {
   width: var(--session-progress-marker-size);
   height: var(--session-progress-marker-size);
+}
+
+.session-progress-card__summary-indicator {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 var(--session-progress-marker-size);
+  color: var(--muted);
 }
 
 .session-progress-card__summary-indicator--complete {
