@@ -159,7 +159,8 @@ function scanAssertionNodes(
   observe?: (node: AssertionNode, exemption: AssertionExemption) => void,
 ) {
   const safetyCommentLines = collectSafetyCommentLines(sourceFile, source);
-  const descend = containsTrigger(source, /\bas\b|</g);
+  // The parser accepts `0b0as T`; token boundaries would miss valid assertions.
+  const descend = containsTrigger(source, /as|</g);
   let count = 0;
   const visit = (node: ts.Node): void => {
     if (ts.isAsExpression(node) || ts.isTypeAssertion(node)) {

@@ -133,6 +133,8 @@ describe("check-assertion-safety-ratchet", () => {
         "ui/src/example.tsx",
       ),
     ).toBe(1);
+    expect(count("const value = 0b0as A;")).toBe(1);
+    expect(count("const value = 0o1as A;")).toBe(1);
   });
 
   it("counts mixed source files and reports the first malformed source in path order", () => {
