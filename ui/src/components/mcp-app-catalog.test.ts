@@ -537,6 +537,38 @@ describe("app launch catalog", () => {
     expect(request).toHaveBeenCalledTimes(discover ? 1 : 0);
   });
 
+  it("keeps settings and onboarding buttons across rediscovery of the same targets", async () => {
+    const discovery = (label: string) => ({
+      servers: [
+        {
+          serverName: "manuals",
+          label,
+          entrypoints: [],
+          settings: { readTool: "read", updateTool: "update" },
+        },
+      ],
+      onboarding: [{ pluginId: "parts", title: `Parts ${label}` }],
+    });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(discovery("First"))
+      .mockResolvedValueOnce(discovery("Updated"));
+    const { context, events } = discoveryContext(request);
+    const { element } = mountCatalog(context, { sessionKey: "agent:main:one" });
+    const buttons = () =>
+      Array.from(element.querySelectorAll<HTMLButtonElement>(".mcp-app-catalog__entries > button"));
+    await waitForSolid(() => expect(element.textContent).toContain("Parts First"));
+    const [settings, onboarding] = buttons();
+    settings!.focus();
+    for (const listener of events) {
+      listener({ type: "event", event: "config.changed" });
+    }
+    await waitForSolid(() => expect(element.textContent).toContain("Parts Updated"));
+    expect(document.activeElement).toBe(settings);
+    expect(settings!.textContent).toContain("Updated");
+    expect(buttons()[1]).toBe(onboarding);
+  });
+
   it("shares discovery and retains focused entries through refresh before remounting", async () => {
     const current = createDeferred<McpAppDiscoverResult>();
     const refreshed = createDeferred<McpAppDiscoverResult>();

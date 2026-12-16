@@ -144,19 +144,19 @@ export function ChatWelcome(
               >
                 <div class="agent-chat__recents">
                   <div class="agent-chat__recents-title">{t("chat.welcome.recentSessions")}</div>
-                  <For each={props.preparedRecents}>
+                  <For each={props.preparedRecents} keyed={(row) => row.key}>
                     {(row) => (
                       <button
                         type="button"
                         class="agent-chat__recent"
-                        onClick={() => props.onOpenSession?.(row.key)}
+                        onClick={() => props.onOpenSession?.(row().key)}
                       >
-                        <span class="agent-chat__recent-name">{row.name}</span>
-                        <Show when={row.subtitle}>
+                        <span class="agent-chat__recent-name">{row().name}</span>
+                        <Show when={row().subtitle}>
                           {(subtitle) => <span class="agent-chat__recent-sub">{subtitle()}</span>}
                         </Show>
                         <span class="agent-chat__recent-time">
-                          {formatRelativeTimestamp(row.updatedAt, { fallback: "" })}
+                          {formatRelativeTimestamp(row().updatedAt, { fallback: "" })}
                         </span>
                       </button>
                     )}

@@ -319,6 +319,41 @@ describe("shared question panel", () => {
     expect(link?.rel).toBe("noreferrer noopener");
   });
 
+  it("keeps the current answer and preview buttons only within the same question", async () => {
+    const draw = (questionId: string, label: string) =>
+      drawGateway(
+        gatewayPrompt({
+          questions: [
+            {
+              ...freeTextQuestion({ questionId }),
+              resource: { viewId: "parts", selection: "explicit" },
+              options: [
+                {
+                  value: "part",
+                  label,
+                  preview: { type: "resource_link", name: "Part", uri: "parts://item" },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+    draw("first", "Part");
+    await panelIn(container);
+    const answer = container.querySelector<HTMLButtonElement>('[data-option-index="0"]')!;
+    const preview = container.querySelector<HTMLButtonElement>(
+      ".chat-question-panel__resource-actions button",
+    )!;
+    answer.focus();
+    draw("first", "Renamed");
+    expect(document.activeElement).toBe(answer);
+    expect(answer.textContent).toContain("Renamed");
+    expect(preview.textContent).toContain("Renamed");
+    draw("second", "Renamed");
+    expect(answer.isConnected).toBe(false);
+    expect(preview.isConnected).toBe(false);
+  });
+
   it("removes implicit resource selections and never substitutes a free-text URI input", async () => {
     const onSubmit = vi.fn();
     drawGateway(

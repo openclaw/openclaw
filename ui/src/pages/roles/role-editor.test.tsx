@@ -116,6 +116,17 @@ it("uses the first roster label and explicit role order without rescanning eithe
   expect(includes).not.toHaveBeenCalled();
 });
 
+it("keeps the focused agent choice on rename but retires it on replacement", () => {
+  const editor = mountEditor([{ id: "a" }], ["a"]);
+  const agent = editor.checks()[1]!;
+  agent.focus();
+  editor.refresh([{ id: "a", name: "Renamed" }]);
+  expect(document.activeElement).toBe(agent);
+  expect(agent.closest("label")?.textContent).toContain("Renamed");
+  editor.refresh([{ id: "b" }]);
+  expect(agent.isConnected).toBe(false);
+});
+
 it("snapshots wildcard IDs at edit time but follows roster changes for labels and choices", () => {
   const editor = mountEditor([{ id: "b" }, { id: "a" }], "*");
   const initial = editor.checks().slice(1);

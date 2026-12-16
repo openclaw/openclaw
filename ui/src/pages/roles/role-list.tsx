@@ -100,27 +100,27 @@ export function RoleList(props: {
           when={catalog().roles.length}
           fallback={<SettingsEmpty message={t("rolesPage.empty")} />}
         >
-          <For each={catalog().roles}>
+          <For each={catalog().roles} keyed={(role) => role.name}>
             {(role) => {
-              const people = () => props.roles.people().get(role.name) ?? [];
+              const people = () => props.roles.people().get(role().name) ?? [];
               return (
                 <SettingsNavRow
                   info
                   title={
                     <span class="roles-list__title">
-                      {role.name}
-                      <Show when={role.name === catalog().defaultRole}>
+                      {role().name}
+                      <Show when={role().name === catalog().defaultRole}>
                         <span class="chip roles-chip">{t("rolesPage.defaultBadge")}</span>
                       </Show>
-                      <Show when={isAdminRole(role.definition)}>
+                      <Show when={isAdminRole(role().definition)}>
                         <span class="chip chip-warn roles-chip">{t("rolesPage.adminBadge")}</span>
                       </Show>
                     </span>
                   }
                   description={
-                    settingsDraftFor(props.roles.drafts.edits, role.name)
+                    settingsDraftFor(props.roles.drafts.edits, role().name)
                       ? t("rolesPage.unsaved")
-                      : roleFacts(role.definition, agentCount())
+                      : roleFacts(role().definition, agentCount())
                   }
                   control={
                     <span class="roles-list__people">
@@ -132,7 +132,7 @@ export function RoleList(props: {
                       </span>
                     </span>
                   }
-                  onClick={() => props.onOpen(role.name)}
+                  onClick={() => props.onOpen(role().name)}
                 />
               );
             }}

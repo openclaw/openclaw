@@ -266,26 +266,34 @@ export function ChatQuestionResource(props: ResourceProps) {
       </For>
       {props.question?.resource?.viewId && (
         <div class="chat-question-panel__resource-actions">
-          <For each={props.question.options}>
-            {(option, index) => (
-              <>
-                {option.preview &&
-                  (props.question!.resource!.selection !== "implicit" ||
-                    props.selected.has(option.value ?? option.label)) && (
-                    <button
-                      class="btn btn--sm"
-                      type="button"
-                      disabled={isBusy() || props.disabled}
-                      onClick={() =>
-                        void operation(async () => ({ action: "preview", optionIndex: index() }))
-                      }
-                    >
-                      {t("chat.questions.resourcePreview")}: {option.label}
-                    </button>
-                  )}
-              </>
-            )}
-          </For>
+          <Show
+            when={JSON.stringify([props.question.questionId, props.question.resource.viewId])}
+            keyed
+          >
+            <For
+              each={props.question.options}
+              keyed={(option) => JSON.stringify([option.value ?? option.label, option.preview])}
+            >
+              {(option, index) => (
+                <>
+                  {option().preview &&
+                    (props.question!.resource!.selection !== "implicit" ||
+                      props.selected.has(option().value ?? option().label)) && (
+                      <button
+                        class="btn btn--sm"
+                        type="button"
+                        disabled={isBusy() || props.disabled}
+                        onClick={() =>
+                          void operation(async () => ({ action: "preview", optionIndex: index() }))
+                        }
+                      >
+                        {t("chat.questions.resourcePreview")}: {option().label}
+                      </button>
+                    )}
+                </>
+              )}
+            </For>
+          </Show>
           {props.question.resource.userOptions && (
             <label class="field">
               <span>{props.question.header}</span>

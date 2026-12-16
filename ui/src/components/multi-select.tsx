@@ -282,35 +282,35 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
         aria-label={label()}
       >
         <MenuNavigationError binding={menu} />
-        <For each={rows()}>
+        <For each={rows()} keyed={(row) => row.value}>
           {(row) => {
             const itemRef = menu.itemRef();
             return (
               <div
-                {...menu.item(row.value, row.disabled)}
+                {...menu.item(row().value, row().disabled)}
                 ref={itemRef}
                 class="multi-select__option"
                 role="option"
-                aria-selected={menu.highlightedValue() === row.value ? "true" : "false"}
-                aria-disabled={row.disabled ? "true" : "false"}
-                data-value={row.value}
-                data-custom={row.custom ? "" : undefined}
+                aria-selected={menu.highlightedValue() === row().value ? "true" : "false"}
+                aria-disabled={row().disabled ? "true" : "false"}
+                data-value={row().value}
+                data-custom={row().custom ? "" : undefined}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => select(row.value)}
+                onClick={() => select(row().value)}
               >
-                <Show when={row.provider}>
+                <Show when={row().provider}>
                   {(provider) => (
                     <ModelProviderIcon provider={provider()} class="multi-select__option-icon" />
                   )}
                 </Show>
                 <span class="picker-select__copy">
                   <span class="picker-select__label">
-                    {row.custom
-                      ? t("common.multiSelect.addCustom", { value: row.value })
-                      : row.label}
+                    {row().custom
+                      ? t("common.multiSelect.addCustom", { value: row().value })
+                      : row().label}
                   </span>
-                  <Show when={row.description}>
-                    <span class="picker-select__description">{row.description}</span>
+                  <Show when={row().description}>
+                    <span class="picker-select__description">{row().description}</span>
                   </Show>
                 </span>
               </div>

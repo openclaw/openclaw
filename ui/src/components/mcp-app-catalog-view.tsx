@@ -249,6 +249,9 @@ export function McpAppCatalogView(props: {
                         .servers.filter(
                           (server) => server.settings && !props.entries(server).length,
                         )}
+                      keyed={(server) =>
+                        JSON.stringify([server.serverName, server.settings?.readTool])
+                      }
                     >
                       {(server) => (
                         <button
@@ -257,10 +260,10 @@ export function McpAppCatalogView(props: {
                           disabled={!props.catalog.available()}
                           onClick={() =>
                             open(
-                              server,
+                              server(),
                               {
-                                toolName: server.settings!.readTool,
-                                title: server.label,
+                                toolName: server().settings!.readTool,
+                                title: server().label,
                                 resourceUri: "",
                                 entrypoint: { type: "settings" },
                               },
@@ -268,20 +271,23 @@ export function McpAppCatalogView(props: {
                             )
                           }
                         >
-                          {server.label} · {t("mcpApp.settings")}
+                          {server().label} · {t("mcpApp.settings")}
                         </button>
                       )}
                     </For>
                   </Show>
-                  <For each={props.catalog.snapshot().onboarding}>
+                  <For
+                    each={props.catalog.snapshot().onboarding}
+                    keyed={(plugin) => plugin.pluginId}
+                  >
                     {(plugin) => (
                       <button
                         class="btn"
                         type="button"
                         disabled={onboardingBusy() || !props.catalog.available()}
-                        onClick={() => void onboard(plugin.pluginId)}
+                        onClick={() => void onboard(plugin().pluginId)}
                       >
-                        {t("mcpApp.onboarding")} · {plugin.title}
+                        {t("mcpApp.onboarding")} · {plugin().title}
                       </button>
                     )}
                   </For>
