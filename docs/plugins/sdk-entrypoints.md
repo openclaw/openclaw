@@ -442,6 +442,11 @@ preparation followed by a conditional worker commit, and `applySessionEntryPatch
 for already prepared data. For raw transcript reads, await `loadTranscriptEvents`
 from `session-store-runtime`. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
 
+When bot accounts share a session, pass `threadTitleFor` with the channel, account ID,
+delivery target (`to`) and thread ID to `getSessionEntryAsync`. The result omits
+the native topic name and its source if the saved title belongs to a different
+route or its owner is unknown. The session's custom label stays available.
+
 For background work, capture the session generation before starting. Then
 await `api.runtime.system.postSessionNotice` to add a notice to that generation.
 Omit `deliver` for a transcript-only notice. See [background session notices](/plugins/sdk-runtime#background-session-notices).

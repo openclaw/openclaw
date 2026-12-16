@@ -64,6 +64,7 @@ export function resolveAndApplyOutboundReplyToId(
   actionParams: Record<string, unknown>,
   context: {
     channel: ChannelId;
+    target?: string;
     toolContext?: ChannelThreadingToolContext;
     matchesToolContextTarget?: MatchesToolContextTarget;
   },
@@ -94,6 +95,7 @@ export function resolveAndApplyOutboundReplyToId(
     return undefined;
   }
   const explicitTarget =
+    context.target ??
     readToolStringParam(actionParams, "target") ??
     readToolStringParam(actionParams, "to") ??
     readToolStringParam(actionParams, "channelId");

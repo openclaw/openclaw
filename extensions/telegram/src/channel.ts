@@ -47,6 +47,7 @@ import {
   resolveTelegramAccountConfig,
   type ResolvedTelegramAccount,
 } from "./accounts.js";
+import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
@@ -123,7 +124,7 @@ import {
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
-  resolveTelegramTargetThread,
+  resolveTelegramDeliveryThread,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -420,7 +421,10 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramTargetThread(parsed, parseTelegramThreadId(params.threadId));
+        const thread = resolveTelegramDeliveryThread(
+          parsed,
+          parseTelegramThreadId(params.threadId),
+        );
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });
@@ -861,16 +865,10 @@ export const telegramPlugin = createChatChannelPlugin({
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
+    readDeliveryThreadId: readTelegramThreadId,
     resolveAutoThreadId: resolveTelegramAutoThreadId,
-    resolveCurrentChannelId: ({ to, threadId }) => {
-      if (threadId == null) {
-        return to;
-      }
-      const parsed = parseTelegramTarget(to);
-      return parsed.messageThreadId != null || parsed.directMessagesTopicId != null
-        ? to
-        : `${to}:topic:${threadId}`;
-    },
+    resolveCurrentChannelId: ({ to, threadId }) =>
+      threadId == null ? to : formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),
   },
   outbound: telegramChannelOutbound,
 });

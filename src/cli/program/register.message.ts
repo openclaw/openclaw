@@ -38,7 +38,7 @@ import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
 import type { OwnerRequest } from "../local-state-owner.js";
-import { resolveMessageSecretScope } from "../message-secret-scope.js";
+import { resolveMessageSecretScope, resolveMessageTargetChannel } from "../message-secret-scope.js";
 import { requestExitAfterOneShotOutput } from "../one-shot-exit.js";
 import type { ProgramContext } from "./context.js";
 import { collectOption } from "./helpers.js";
@@ -163,13 +163,27 @@ function messageRegistryOptions(
 }
 
 async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
-  const { channel } = resolveMessageSecretScope(args);
-  if (channel) {
-    const request = resolveCliThreadAction(getChannelPlugin(channel), action, args);
-    if (!request.args.channel) {
-      return { action: request.action, args: { ...request.args, channel } };
-    }
-    return request;
+  const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
+    const request = resolveCliThreadAction(plugin, action, { ...args, channel: selectedChannel });
+    return {
+      action: request.action,
+      args: {
+        ...request.args,
+        channel: selectedChannel,
+        ...(args.account ? { account: args.account } : {}),
+        ...(args.dryRun === true ? { dryRun: true } : {}),
+        ...(args.json === true ? { json: true } : {}),
+        ...(args.verbose === true ? { verbose: true } : {}),
+      },
+    };
+  };
+  const channel =
+    typeof args.channel === "string"
+      ? normalizeMessageChannel(args.channel)
+      : resolveMessageSecretScope(args).channel;
+  const plugin = channel && getChannelPlugin(channel);
+  if (channel && plugin) {
+    return adapt(plugin.id, plugin);
   }
 
   const config = await captureRuntimeConfigAsyncReader()();
@@ -178,16 +192,18 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       import("../../plugins/loader.js"),
       import("../../infra/outbound/channel-selection.js"),
     ]);
-  const inspection = await acquirePluginRegistryForInspection(messageRegistryOptions(config));
+  const inspection = await acquirePluginRegistryForInspection(
+    messageRegistryOptions(config, channel),
+  );
   try {
     return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
       const selected = await resolveMessageChannelSelection({
         cfg: config,
-        channel: typeof args.channel === "string" ? args.channel : undefined,
+        channel: channel ?? resolveMessageTargetChannel(args.target, inspection.registry),
         accountResolution: "read_only",
         allowBootstrap: false,
       });
-      return resolveCliThreadAction(selected.plugin, action, { ...args, channel: selected.channel });
+      return adapt(selected.channel, selected.plugin);
     });
   } finally {
     await inspection.release();

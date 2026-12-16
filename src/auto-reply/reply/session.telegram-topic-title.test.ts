@@ -95,6 +95,26 @@ it.each([undefined, "New Chat"])(
       expect(resolveGatewaySessionDisplayName(sessionKey, afterReplyMetadata ?? undefined)).toBe(
         "Test 5",
       );
+
+      await recordInboundSessionMeta({
+        storePath,
+        sessionKey,
+        ctx: { ...ctx, ThreadLabel: "Renamed", ThreadLabelSource: "explicit" },
+      });
+      const renamed = loadSessionEntry({ storePath, sessionKey });
+      expect(resolveGatewaySessionDisplayName(sessionKey, renamed ?? undefined)).toBe("Renamed");
+      await recordInboundSessionMeta({
+        storePath,
+        sessionKey,
+        ctx: { ...ctx, AccountId: "other", ConversationLabel: "Other sender" },
+      });
+      const switched = loadSessionEntry({ storePath, sessionKey });
+      expect(switched?.sessionId).toBe(initialized.sessionId);
+      expect(switched?.topicName).toBeUndefined();
+      expect(switched?.displayName).toBe(cachedDisplayName);
+      expect(resolveGatewaySessionDisplayName(sessionKey, switched ?? undefined)).toBe(
+        cachedDisplayName ?? "Other sender",
+      );
     });
   },
 );

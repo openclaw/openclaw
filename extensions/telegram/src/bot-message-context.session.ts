@@ -31,6 +31,7 @@ import {
   getTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
+  telegramPrivateTopicRoute,
   type TelegramReplyTarget,
 } from "./bot/helpers.js";
 import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
@@ -373,11 +374,13 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
-  // A replayed creation or a quote can outlive the cached edit. Only an actual edit
-  // supersedes a saved private title. Fetch it together with the timestamp.
   const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
   const prior = useSavedTitle
-    ? await sessionRuntime.getSessionEntryAsync({ ...scope, readConsistency: "latest" })
+    ? await sessionRuntime.getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+      })
     : undefined;
   const previousTimestamp = useSavedTitle
     ? prior?.updatedAt

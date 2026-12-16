@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { runMessageAction } from "./message-action-runner.js";
@@ -97,6 +99,55 @@ describe("runMessageAction core send routing", () => {
       text: "synthetic channel policy probe",
     });
   });
+
+  it.each([
+    { action: "send", args: { threadId: 88 } },
+    { action: "send", args: { threadId: "88" } },
+    { action: "poll", args: { threadId: 77, messageThreadId: "88" } },
+    { action: "poll", args: { threadId: "77", message_thread_id: 88 } },
+    { action: "sticker", args: { messageThreadId: 88, fileId: "fixture-sticker" } },
+  ] as const)(
+    "checks the effective native Telegram $action topic before dispatch for $args",
+    async ({ action, args }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const target = "-1001:topic:77";
+      const invoke = (currentThread: string) =>
+        runMessageAction({
+          cfg: {
+            channels: { telegram: { botToken: "123:test" } },
+            tools: { message: { crossContext: { allowWithinProvider: false } } },
+          },
+          action,
+          params: {
+            channel: "telegram",
+            target,
+            ...args,
+            ...(action === "poll"
+              ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] }
+              : { message: "threaded" }),
+          },
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "-1001:topic:" + currentThread,
+            currentThreadTs: currentThread,
+          },
+          dryRun: true,
+        });
+      await expect(invoke("77")).rejects.toMatchObject({
+        reasonCode: "message_cross_context_denied",
+        policyRef: "message-cross-context:target",
+      });
+      if (action === "poll") {
+        await expect(invoke("88")).resolves.toMatchObject({ kind: "poll", dryRun: true });
+      }
+    },
+  );
 
   it("accepts Telegram numeric forum topic targets through plugin-owned grammar", async () => {
     setActivePluginRegistry(

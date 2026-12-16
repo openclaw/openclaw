@@ -210,6 +210,38 @@ describe("runMessageAction core send routing", () => {
     }
   );
 
+  it.each([
+    ["room:topic:77", 88, true],
+    ["room:topic:88", 77, false],
+  ] as const)("uses the effective topic for replies and origin markers on %s with threadId %s", async (target, threadId, local) => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "room"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", sendText },
+      { threading: { resolveCurrentChannelId: ({ to, threadId }) => `${to.split(":")[0]}:topic:${threadId}` } },
+    );
+    const hasRepliedRef = { value: false };
+    await runMessageAction({
+      cfg: {
+        channels: { testchat: { enabled: true } },
+        tools: { message: { crossContext: { marker: { prefix: "Outside " } } } },
+      } as OpenClawConfig,
+      params: { target, message: "Update", threadId },
+      toolContext: {
+        currentChannelProvider: "testchat",
+        currentChannelId: "room:topic:88",
+        currentThreadTs: "88",
+        currentMessageId: "123",
+        replyToMode: "first",
+        hasRepliedRef,
+      },
+    });
+    const sent = mockFirstRecordArg(sendText, "send text");
+    expect(sent.threadId).toBe(String(threadId));
+    expect(sent.text).toBe(local ? "Update" : "Outside Update");
+    expect(sent.replyToId).toBe(local ? "123" : undefined);
+    expect(hasRepliedRef.value).toBe(local);
+  });
+
   it("delivers the numeric thread selected by policy instead of inheriting the current thread", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
     registerTestChatPlugin(

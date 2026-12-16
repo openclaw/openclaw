@@ -136,6 +136,8 @@ Telegram's Bot API cannot list every topic in a chat.
 
     Observed private-topic creation and rename events update the existing session's name in the connected Control UI without starting an agent turn. A manually chosen session label keeps priority over the native topic name. Renaming an unmessaged topic does not create a session.
 
+    If two bot accounts share a session, OpenClaw matches the saved title to the account, chat and topic. Renaming a topic through one bot leaves the other bot's active session alone.
+
     Some Telegram clients create a DM topic in threaded mode but deliver the user's first message to the root chat: the bot sees a `forum_topic_created` service message with the new `message_thread_id`, then the message itself without one. When the same user's root message arrives within 3 seconds of a topic they created, OpenClaw treats it as the first message of that topic, so the session and the reply land in the topic instead of leaving it empty. Topics created by the bot and group chats are not affected.
 
   </Accordion>
