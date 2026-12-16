@@ -3071,3 +3071,12 @@ src/config/sessions/session-context-seed.ts
 src/agents/code-mode-session-store-replay.ts
 src/config/sessions/session-transcript-maintenance-suffix.ts
 src/state/user-channel-authorization-reference.ts
+packages/ai/src/transports/openai-responses-compaction-checkpoint.ts
+packages/ai/src/transports/openai-responses-compaction-window.ts
+packages/ai/src/transports/positive-integer.ts
+packages/ai/src/transports/provider-replay-context.ts
+packages/ai/src/transports/responses-image-input-sanitizer.ts
+src/config/sessions/session-read-capacity-wait.ts
+src/llm/model-transport-context.ts
+src/media/store-extension.ts
+src/plugins/plugin-generation-module-layout.ts
