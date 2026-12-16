@@ -980,7 +980,10 @@ process.exitCode = 23;
                 evaluateWorkflow(value, {
                   eventName: "workflow_dispatch",
                   inputs: { resource_diagnostics: enabled, startup_probe: startupProbe },
-                  steps: { simslim: { outputs: { binary: "" } } },
+                  steps: {
+                    simslim: { outputs: { binary: "" } },
+                    start: { outputs: { "capability-deadline-ms": "1800000000000" } },
+                  },
                 }),
               )
             : value,
@@ -2078,12 +2081,12 @@ it.each([
               code: "exit",
               exitCode: 65,
               context: containing([
-                expect.stringContaining("Expectation failed: synthetic check"),
+                "xcode-output-unclassified",
                 "xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control",
               ]),
             },
           });
-          expect(JSON.stringify(failure)).not.toContain("private-native-token");
+          expect(JSON.stringify(failure)).not.toMatch(/private-native-token|synthetic check/);
           expect(commandsWith("xcresulttool")).toHaveLength(1);
           expectFixtures(
             proof,
