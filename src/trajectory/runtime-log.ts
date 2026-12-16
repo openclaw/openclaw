@@ -13,7 +13,7 @@ import {
   linkSync,
   rmSync,
 } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress } from "node:zlib";
@@ -312,7 +312,11 @@ export async function publishTrajectoryLog(
   const temp = file + ".tmp";
   await rm(temp, { force: true });
   try {
-    await writeFile(temp, encodeLog(log), { mode: 0o600, flag: "wx", flush: true });
+    {
+      await using handle = await open(temp, "wx", 0o600);
+      await handle.writeFile(encodeLog(log));
+      await handle.sync();
+    }
     assertCurrent();
     await rename(temp, file);
   } catch (error) {
