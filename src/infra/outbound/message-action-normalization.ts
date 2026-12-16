@@ -81,10 +81,17 @@ export function normalizeMessageActionInput(params: {
     if (!Object.hasOwn(normalizedArgs, alias) || params.targetAliasSpec?.aliases.includes(alias)) {
       continue;
     }
-    if (!Object.hasOwn(normalizedArgs, key)) {
+    if (!Object.hasOwn(normalizedArgs, key) || (explicitThread && normalizedArgs[key] == null)) {
       normalizedArgs[key] = normalizedArgs[alias];
     }
     delete normalizedArgs[alias];
+  }
+  const threadId = normalizedArgs.threadId;
+  if ((explicitThread || facts?.threadTarget === "delivery") && typeof threadId === "number") {
+    if (!Number.isSafeInteger(threadId)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    normalizedArgs.threadId = String(threadId);
   }
   const { action, toolContext } = params;
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";
