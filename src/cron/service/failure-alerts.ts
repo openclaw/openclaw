@@ -361,6 +361,21 @@ function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTra
   }
 }
 
+export function buildCheckFailureAlert(
+  job: Pick<CronJob, "id" | "name">,
+  checks: CheckFailure[],
+  webhookError?: string,
+): ReplyPayload {
+  const ids = checks.map(({ id }) => id).join(", ");
+  return {
+    text: [
+      `Automation "${job.name || job.id}" couldn’t complete these checks: ${ids}.`,
+      webhookError ??
+        "Results may be incomplete. Review the automation and check the missing items.",
+    ].join("\n"),
+  };
+}
+
 function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
@@ -378,15 +393,11 @@ function buildFailureAlertPayload(params: {
 }) {
   const safeJobName = params.job.name || params.job.id;
   if (params.checks) {
-    const ids = params.checks.map(({ id }) => id).join(", ");
-    return {
-      text: [
-        `Automation "${safeJobName}" couldn’t complete these checks: ${ids}.`,
-        params.route.mode === "webhook"
-          ? params.error
-          : "Results may be incomplete. Review the automation and check the missing items.",
-      ].join("\n"),
-    };
+    return buildCheckFailureAlert(
+      params.job,
+      params.checks,
+      params.route.mode === "webhook" ? params.error : undefined,
+    );
   }
   const errorReason = params.status === "error" ? params.errorReason : undefined;
   const signInFailure = isSignInFailure(errorReason);

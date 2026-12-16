@@ -4,6 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
 import type { CronFailureNotificationDelivery } from "../types.js";
+import { buildCheckFailureAlert } from "./failure-alerts.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -61,15 +62,21 @@ async function requestFailureRepair(
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
     const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    const unresolved = current?.checkFailures?.filter(
+      ({ notice }) => notice && notice.notificationId === cycle.notificationId,
+    );
     if (
       current &&
       current.lastFailureNotificationId !== cycle.notificationId &&
-      !current.checkFailures?.some(({ notice }) => notice?.notificationId === cycle.notificationId)
+      !unresolved?.length
     ) {
       return;
     }
     await dispatchCronNotification(state, {
       ...notification.fallback,
+      ...(unresolved?.length
+        ? { payload: buildCheckFailureAlert(notification.job, unresolved) }
+        : {}),
       routing: notification.routing,
     });
   };

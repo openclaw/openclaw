@@ -223,7 +223,12 @@ describe("CronService failure repair", () => {
         delivered: true,
         checks: [{ id: "replies", requestRepair: "Reader stopped" }],
       };
-      f.runIsolatedAgentJob.mockResolvedValue(partial);
+      const pendingRepair = Promise.withResolvers<void>();
+      f.runCronFailureRepair.mockReturnValueOnce(pendingRepair.promise);
+      f.runIsolatedAgentJob.mockResolvedValue(partial).mockResolvedValueOnce({
+        ...partial,
+        checks: [...partial.checks, { id: "posts", requestRepair: "Posts unavailable" }],
+      });
       await f.cron.run(job.id, "force");
       expect(f.cron.getJob(job.id)?.state).toMatchObject({
         lastRunStatus: "ok",
@@ -261,6 +266,10 @@ describe("CronService failure repair", () => {
       );
       await f.cron.run(job.id, "force");
       expectNotifications(f, 2, 2, 1);
+      pendingRepair.reject(new Error("repair timed out"));
+      await vi.waitFor(() => expectNotifications(f, 2, 3, 1));
+      expectAlertTextContaining(f.sendCronFailureAlert, "posts");
+      expect(alertCallArg(f.sendCronFailureAlert).text).not.toContain("replies");
     }),
   );
 
