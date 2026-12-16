@@ -45,7 +45,7 @@ The Gateway section offers an auth-mode picker. The mode selects the configured 
 
 Remote configuration asks for one **Gateway secret** and stores it as `gateway.remote.token`, whether the remote Gateway calls it a token or password.
 
-For **Trusted Proxy** auth, enter comma-separated IPv4 or IPv6 addresses or CIDR ranges, such as `10.0.0.1, ::1, 10.0.0.0/24`. Malformed addresses and empty entries are rejected; surrounding whitespace is ignored. An entry matching a loopback source shows a security warning and asks for consent before setting `gateway.auth.trustedProxy.allowLoopback`; declining leaves it unset, and loopback proxy requests are rejected at runtime. When reconfiguring, the prompt defaults to the existing choice and `deviceAutoApprove` is kept. See [Trusted proxy auth](/gateway/trusted-proxy-auth#configure-with-the-wizard).
+For **Trusted Proxy** auth, enter comma-separated IPv4 or IPv6 addresses or CIDR ranges, such as `10.0.0.1, ::1, 10.0.0.0/24`. Malformed addresses and empty entries are rejected; surrounding whitespace is ignored. An entry matching a loopback source shows a security warning and asks for consent before setting `gateway.auth.trustedProxy.allowLoopback`; declining leaves it unset, and loopback proxy requests are rejected at runtime. When reconfiguring, the prompt defaults to the existing choice and `deviceAutoApprove` is kept; an explicit refusal revokes loopback consent, and without a matching loopback source the existing setting is kept. See [Trusted proxy auth](/gateway/trusted-proxy-auth#configure-with-the-wizard).
 
 ## Model section
 
@@ -73,7 +73,7 @@ After a provider auth choice, the model pickers show that provider first, includ
 
 For local servers, choose **lmstudio** or **ollama** (including configured aliases), start the server, and download the embedding model first. Ollama supports models such as `bge-m3` and `nomic-embed-text`; LM Studio defaults to `text-embedding-nomic-embed-text-v1.5`. Choose **Use existing credentials / no key** when the server needs no authentication. For managed llama.cpp, see [llama.cpp provider setup](/plugins/llama-cpp).
 
-Skipping, a failed check, or declining to save leaves memory config and agent overrides unchanged. The flow does not download models or build an index. A provider change replaces the shared memory endpoint, headers, and key; agents with their own remote settings, or a pinned provider using the shared settings, keep their previous effective settings as per-agent overrides (SecretRefs stay references). An embedding change can require an index rebuild; see [Memory configuration](/reference/memory-config).
+Skipping, a failed check, or declining to save leaves memory config and agent overrides unchanged. The flow does not download models or build an index. A provider change replaces the shared memory endpoint, headers, and key; agents with their own remote settings, or a pinned provider using the shared settings, keep their previous effective settings as per-agent overrides (SecretRefs stay references); other agents adopt the new shared defaults. An embedding change can require an index rebuild; see [Memory configuration](/reference/memory-config).
 
 ## Web section
 

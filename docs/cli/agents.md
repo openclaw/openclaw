@@ -20,7 +20,7 @@ values in saved configuration and `--json` output retain their original contents
 
 A configured agent with a reserved ID conflicts with managed setup, and for the `openclaw` ID the setup helper is omitted. Full Access and tool allowlists do not resolve the conflict. To fix it, move the agent to a non-reserved ID while preserving its workspace, sessions, database, channel bindings, and credentials. There is no automatic rename: changing only the config key or deleting and recreating the agent does not keep history. Back up the affected state first.
 
-The `openclaw` setup tool manages only the Gateway hosting the conversation. `/openclaw` rescue accepts supported commands, not free-form setup instructions.
+The `openclaw` setup tool manages only the Gateway hosting the conversation. It does not select another Gateway by node or host. `/openclaw` rescue accepts supported commands, not free-form setup instructions, and cannot enable a missing tool from free-form text.
 
 ## Examples
 
@@ -64,8 +64,9 @@ Basic non-interactive creation uses the local Gateway while it is running and ne
 - `main` is an ordinary agent id. Recreating it after another agent owns the installation can require `openclaw doctor --fix` first.
 - Interactive mode offers optional auth copying from a source agent (default: **Skip copying auth profiles**), with confirmation. Only portable static credentials (`api_key` and static `token` profiles) are copied unless a credential sets `copyToAgents: false`; OAuth refresh-token profiles are copied only when a provider sets `copyToAgents: true`. Shared OAuth stays available without copying; sign in separately for an agent-local OAuth profile.
 - An id whose deletion has finished can be recreated. An id whose deletion cleanup is still pending is refused until cleanup finishes.
+- Retained and held agent databases stay out of Gateway startup, runtime discovery, and update migrations; requests to a held agent return restoration guidance while healthy agents stay available.
 - `agents add` can restore a retained or held agent database: it verifies ownership and backs up and migrates an older SQLite schema (stop the Gateway first). A failed restoration leaves the database held; run `openclaw doctor --fix` for guidance.
-- With PostgreSQL agent storage, a retained local anchor must match an initialized server namespace, or creation refuses before changing anything. Restore a matching backup, or follow the [manual discard procedure](/gateway/postgresql#recover-a-retained-agent-store) if the history is intentionally gone.
+- With PostgreSQL agent storage, a retained local anchor must match an initialized server namespace, or creation refuses before changing anything. Restore a matching backup, or follow the [manual discard procedure](/gateway/postgresql#recover-a-retained-agent-store) if the history is intentionally gone. A failed first creation can be retried normally; an incomplete anchor left by an older version needs the same recovery.
 
 #### Role templates
 
@@ -146,7 +147,7 @@ Options: `--force`, `--json`.
 - If Trash is unavailable or session-store cleanup fails, the agent is removed from config but its files and pending cleanup are kept. Gateway deletion returns `UNAVAILABLE` with `removed` and `failed` details (and `purgeFailed: true` for session-store failures); offline `--json` reports the same outcomes. Resolve the reported error, then retry the same command.
 - Gateway `agents.delete` with `deleteFiles: false` keeps the database, workspace, and transcript directories but still retires session entries. Deleting or deleted agents appear under `agentDeletions` in detailed readiness responses and do not fail readiness.
 - On installations that have not migrated shared auth yet, the legacy owner cannot be deleted. Run `openclaw doctor --fix` first.
-- An agent that owns a session database still used by another configured agent cannot be deleted, even when retaining files.
+- An agent that owns a session database still used by another configured agent cannot be deleted, even when retaining files. Keep that owner configured; moving shared history to another owner is not currently supported.
 - Deletion removes only bindings that target the deleted agent, not the channel accounts they routed. Surviving account-wide or channel-wide bindings keep routing; a surviving peer binding covers only that peer. If one agent remains, routing falls back to it. Otherwise unbound traffic is left undispatched unless `agents.defaults.systemAgent.agentId`, a legacy owner, or a caller-supplied owner catches it. Channels that retry inbound messages (Telegram, for example) may deliver a queued message after rebinding; see [routing retry limits](/concepts/multi-agent#routing-rules).
 - To retire the agent's bot too, remove its channel account first, naming a surviving agent: `openclaw channels remove --agent <surviving-agent-id> --channel <channel> --account <id> --delete`. Without `--agent`, a multi-agent config with no fallback owner fails with `AgentSelectionRequiredError`. Skip this if another agent still uses that account.
 - A workspace shared with another agent (same path, parent, or child) is kept, and `--json` reports `workspaceRetained`, `workspaceRetainedReason`, and `workspaceSharedWith`. Directories holding another agent's registered database are also kept. Symlinks resolve by their real target, so a dangling link cannot select an unrelated directory.

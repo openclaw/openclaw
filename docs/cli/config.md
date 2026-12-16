@@ -13,7 +13,7 @@ Reports escape terminal control characters in config file paths; JSON path field
 
 ## Writes with a running Gateway
 
-When a local Gateway owns the state directory, `config set`, `config patch`, and `config unset` send the change to that Gateway as one `config.patch` instead of writing the file. Validation, output, and exit codes match the offline command, and the Gateway applies the change under its reload policy. With `gateway.reload.mode: "off"`, the write is saved without a restart and prints `Restart the gateway to apply.`. If the config changed in between, the Gateway rejects the write; rerun the command. If the outcome is uncertain, the CLI reports the original error; check the path with `openclaw config get` before retrying.
+When a local Gateway owns the state directory, `config set`, `config patch`, and `config unset` send the change to that Gateway as one `config.patch` instead of writing the file. Validation, output, and exit codes match the offline command, and the Gateway applies the change under its reload policy. With `gateway.reload.mode: "off"`, the write is saved without a restart and prints `Restart the gateway to apply.`; older Gateways, such as 2026.10.7, still restart to apply such a write. If the config changed in between, the Gateway rejects the write; rerun the command. If the Gateway saved the edit but failed to apply it, the CLI briefly checks whether that revision became active and reports success if the Gateway confirms it. If the outcome is still uncertain, the CLI reports the original error; check the path with `openclaw config get` before retrying.
 
 Stop the Gateway first (through its service manager, then rerun) for:
 
@@ -39,7 +39,7 @@ openclaw config validate
 openclaw gateway run
 ```
 
-For a service or container, set it in the service environment or container definition. It is a host-environment switch: setting it in config `env` or `env.vars` has no effect, and only the value `1` enables it.
+For a service or container, set it in the service environment or container definition. It is a host-environment switch: setting it in config `env` or `env.vars` has no effect, and only the value `1` enables it. Config reload cannot enable, disable, or change the host-selected read-only mode.
 
 Config writes are blocked, including setup, onboarding, Doctor config repairs, plugin install/update/uninstall/enable/disable, and mutating `openclaw update` flows. Change the config through your deployment system, then let the Gateway reload or restart it. Runtime state still needs a writable `OPENCLAW_STATE_DIR`. `config get` on a valid but unset setting points to the deployment source instead of suggesting a CLI write.
 
@@ -157,7 +157,7 @@ Validates the current config against the active schema without starting the Gate
 - Human diagnostics quote literal record keys, such as `agents.defaults.models["provider/model.v1"].alias`, and use brackets for array positions, such as `agents.entries.main.skills[0]`. `issues[].path` in `--json` stays dot-joined.
 - Every registry-declared SecretRef is checked for provider/source compatibility, including disabled plugin or channel config. This can report an inactive mismatch that would not block Gateway startup.
 - Bundled channel schemas are checked without loading the channel plugin. Other plugin schemas are checked only where the plugin is available, and a channel with a missing or unreadable plugin path is kept with warnings; the running Gateway can still reject those keys on reload. Validate where the same plugins are installed.
-- Manual exec providers get the same non-executing command-path checks as startup: file presence, symlinks, trusted directories, permissions, ownership, and Windows ACL availability. `config set`, `config patch`, and `config unset` check only the providers they change or reference (all remaining providers when replacing `secrets` or `secrets.providers`). Path checks do not run providers; use `--dry-run --allow-exec` to test resolution.
+- Manual exec providers get the same non-executing command-path checks as startup: file presence, symlinks, trusted directories, permissions, ownership, and Windows ACL availability. `config set`, `config patch`, and `config unset` check only the providers they change or reference (all remaining providers when replacing `secrets` or `secrets.providers`); an unrelated inactive provider does not block targeted repairs or removal of that provider. Path checks do not run providers; use `--dry-run --allow-exec` to test resolution.
 
 ```bash
 openclaw config validate
@@ -190,7 +190,7 @@ For structured values that are awkward to quote in your shell, put a config-shap
 
 When a model uses string shorthand, setting its `fallbacks` or a supported tool-model `timeoutMs` preserves that string as `primary`. This also applies to chat `/config set`. Setting `primary` explicitly replaces the primary, and setting the whole model still replaces the whole value.
 
-Writes that change `agents.defaults.model` or `agents.entries.*.model` resolve each changed primary or fallback through the configured catalogs and provider before saving. Exact `provider/model` pins the provider supports are accepted even when absent from the picker. Unknown references are rejected without changing the config, with the entered value and reason. Run `openclaw models list` or check the provider docs for an exact ID. Validation does not prove your account can call the model. A provider option and its model can change together in one patch. [`openclaw models set`](/cli/models#common-commands) is more permissive: it saves a model the local catalog cannot confirm and prints a warning.
+Writes that change `agents.defaults.model` or `agents.entries.*.model` resolve each changed primary or fallback through the configured catalogs and provider before saving. Exact `provider/model` pins the provider supports are accepted even when absent from the picker. Unknown references are rejected without changing the config; refusals for newly authored per-agent references include the entered value and resolver reason, while inherited values and environment-expanded details stay redacted. Run `openclaw models list` or check the provider docs for an exact ID. Validation does not prove your account can call the model. A provider option and its model can change together in one patch. [`openclaw models set`](/cli/models#common-commands) is more permissive: it saves a model the local catalog cannot confirm and prints a warning.
 
 <Note>
 Object assignment replaces the target path by default. Protected paths that commonly hold user-added entries refuse replacements that would remove existing entries unless you pass `--replace`: `agents.defaults.models`, `agents.entries`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, and `auth.profiles`.
@@ -541,7 +541,7 @@ After every successful `config set` / `config patch` / `config unset`, the CLI p
 
 In the default `hybrid` reload mode, `plugins.entries.<id>` edits replace the affected plugin automatically; a plugin's own restart policy or `gateway.reload.mode: "off"` can still require a restart. The hint describes expected behavior, not a confirmation from the Gateway. See [Config hot reload](/gateway/configuration/hot-reload).
 
-If a write moves a configured model consumer to another billing route (metered API key, subscription/OAuth or token profile, or a CLI runtime's own credentials), the CLI prints a warning on stderr naming the consumer path, model, and old and new route. The `config.set`, `config.patch`, and `config.apply` Gateway methods return the same lines as `billingRouteWarnings`. The Gateway log, or the OpenClaw log for offline writes, records them too.
+When a running Gateway commits a write that moves a configured model consumer to another billing route (metered API key, subscription/OAuth or token profile, or a CLI runtime's own credentials), the CLI prints the Gateway's warning on stderr, naming the consumer path, model, and old and new route. The `config.set`, `config.patch`, and `config.apply` Gateway methods return the same lines as `billingRouteWarnings` and write them to the Gateway log. Offline writes (no running Gateway) write the same lines to the OpenClaw log.
 
 `config set` or `config unset` with no effective change prints `No change` and leaves the file untouched. `config unset` on a path absent from the authored config exits `1`. Setting an absent key to its runtime default still saves the explicit value.
 
@@ -581,7 +581,7 @@ Direct editor writes are still allowed, but the running Gateway treats them as u
 
 The agent's `openclaw` tool accepts exact config commands in its `message`: `config set <path> <value>`, `config unset <path>`, `config get <path>`, `config schema <path>`, and `config validate`. These use the normal approval checks and work without a setup-helper model; natural-language requests still need working inference. Permission-policy changes still need their exact human approval.
 
-If broken config blocks an explicitly requested local repair, an agent may use its file or exec tools under their existing permissions: preserve a rollback copy, make the narrow repair, then validate. This cannot override approvals, readonly config, containment, disabled tools, or access policies.
+If broken config blocks an explicitly requested local repair, an agent may use its file or exec tools under their existing permissions: preserve a rollback copy, make the narrow repair, then validate. This cannot override an approval decision, readonly config, containment, or disabled tools, or change access, approval, or ownership policies. Gateway updates, restarts, and service control still use supervised maintenance.
 
 Recovery can restore a valid current backup as-is. Backups that need legacy transformations go through Doctor. Plugin schema changes or `minHostVersion` skew are reported instead of rolling back unrelated settings.
 

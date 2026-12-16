@@ -36,7 +36,7 @@ When the selected agent sets `agents.entries.<id>.runtime.type: "acp"`, the Gate
 
 A completed turn exits `0`. Error, timeout, and cancellation outcomes exit `1`, after any text or JSON result is written. When the CLI stops waiting for a yielded turn's subagents while they keep running (an explicit `--timeout` or a dropped connection), it exits `75`: the work continues and its result is added to the session. `SIGINT` and `SIGTERM` keep their [signal exit status](#signals-and-connection-loss).
 
-The CLI prints Gateway warnings for the accepted run to stderr, so `--json` keeps stdout machine-readable. A tool can fail even when the turn completes, and a tool-failure warning does not hide a later provider failure.
+The CLI prints Gateway warnings for the accepted run to stderr, so `--json` keeps stdout machine-readable. A tool can fail even when the turn completes, and a tool-failure warning does not hide a later provider failure. Existing usage-limit and reset details appear before the tool warning.
 
 Related: [Agent send tool](/tools/agent-send)
 
@@ -121,9 +121,9 @@ The timeout defaults to `agents.defaults.timeoutSeconds` (48 hours unless config
 | Timeout                                                                                               | `2`           |
 | `SIGINT` / `SIGTERM`                                                                                  | `130` / `143` |
 
-A tool-free recovery summary after an output-limit stop still exits `1`: the summary stays visible, `meta.error.kind` is `incomplete_turn`, and the stop reason is `length`.
+A tool-free recovery summary after an output-limit stop still exits `1`: the summary stays visible, `meta.error.kind` is `incomplete_turn`, and the stop reason is `length`. Summary recovery after a normally completed turn stays successful.
 
-Signals cancel the run and wait for cleanup. Temporary state is removed; an explicit `--state-dir` stays intact. If cleanup fails after an error or timeout, the original exit code is kept and stderr reports the cleanup failure. A cleanup failure after success exits `1` but keeps the final text, payloads, and metadata, with `error.kind: "cleanup"` in the JSON envelope. When cleanup is uncertain, temporary state is kept for inspection; check the reported failure before retrying against retained state.
+Signals cancel the run and wait for cleanup. Temporary state is removed; an explicit `--state-dir` stays intact and its lock is released. If cleanup fails after an error or timeout, the original exit code is kept and stderr reports the cleanup failure. A cleanup failure after success exits `1` but keeps the final text, payloads, and metadata, with `error.kind: "cleanup"` in the JSON envelope. When cleanup is uncertain, temporary state is kept for inspection; check the reported failure before retrying against retained state.
 
 ### JSON envelope
 
