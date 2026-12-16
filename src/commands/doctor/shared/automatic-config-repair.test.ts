@@ -94,6 +94,30 @@ const pending = {
 };
 
 describe("automatic config repair", () => {
+  it("preserves legacy X Search preferences across repair and reload", async () => {
+    await withOpenClawTestState({ label: "doctor-x-search" }, async (state) => {
+      const settings = {
+        enabled: false,
+        model: "fixture-model",
+        inlineCitations: true,
+        maxTurns: 2,
+        timeoutSeconds: 17,
+        cacheTtlMinutes: 0,
+      };
+      await state.writeConfig({ tools: { web: { x_search: settings } } });
+      const snapshot = await readFixture(state.configPath);
+      const plan = await requireRepair(snapshot);
+      await commitAutomaticConfigRepair(plan, snapshot);
+
+      const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+      expect(saved).toHaveProperty("plugins.entries.xai.config.xSearch", settings);
+      expect(saved).not.toHaveProperty("tools.web.x_search");
+      const reloaded = await readFixture(state.configPath);
+      expect(reloaded.valid).toBe(true);
+      expect(await planAutomaticConfigRepair(reloaded)).toBeNull();
+    });
+  });
+
   it("doctor --fix preserves an unstamped config's implicit primary without prior state", async () => {
     await withOpenClawTestState({ label: "doctor-unstamped-primary" }, async (state) => {
       await state.writeConfig(
