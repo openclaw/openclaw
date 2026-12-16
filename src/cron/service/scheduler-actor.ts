@@ -36,6 +36,7 @@ import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import { runCronSchedulerMaintenance } from "./scheduler-maintenance.js";
 import { emit, type CronServiceState } from "./state.js";
 import { noteLoadedCronStoreCommit, runPostPersistCronNotifications } from "./store.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { rescheduleDeferredNotices } from "./wake.js";
 
 type ActorConnection = {
@@ -67,17 +68,29 @@ async function executeScheduler(
 ): Promise<CronSchedulerResult> {
   const userTimezone = command.input.snapshot.config.userTimezone ?? null;
   if (connection.noticeUserTimezone !== userTimezone) {
+    let failed = false;
     for (const job of state.store?.jobs ?? []) {
       if (
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
+        canReceiveDeferredSessionEvents(job) &&
         job.activeHours &&
         (job.activeHours.timezone ?? "user") === "user"
       ) {
-        await rescheduleDeferredNotices(state, job, job);
+        try {
+          await rescheduleDeferredNotices(state, job, job);
+        } catch (error) {
+          failed = true;
+          state.deps.log.warn(
+            { jobId: job.id, err: String(error) },
+            "cron: deferred notices could not follow the user timezone",
+          );
+        }
       }
     }
-    connection.noticeUserTimezone = userTimezone;
+    if (!failed) {
+      connection.noticeUserTimezone = userTimezone;
+    }
   }
   if (connection.lease) {
     return connection.lease.execute(command);

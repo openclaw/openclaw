@@ -50,6 +50,7 @@ function resolveDeferredReceiver(
   nowMs: number,
   userTimezone?: string,
   hookAction?: DeferredHookAction,
+  exactPickup = false,
 ): { runAtMs: number; notBeforeRunAtMs: number; awaitingNextCheck?: true } | undefined {
   const next = job.state.nextRunAtMs;
   if (
@@ -123,7 +124,15 @@ function resolveDeferredReceiver(
               }),
         }
       : job.schedule;
-  const pickup = resolveActivePickup(job, schedule, runAt, nowMs, userTimezone, hookAction);
+  const pickup = resolveActivePickup(
+    job,
+    schedule,
+    runAt,
+    nowMs,
+    userTimezone,
+    hookAction,
+    exactPickup,
+  );
   if (pickup !== undefined) {
     return pickup === runAt ? occurrence : { runAtMs: pickup, notBeforeRunAtMs: pickup };
   }
@@ -146,6 +155,7 @@ function resolveActivePickup(
   nowMs: number,
   userTimezone?: string,
   hookAction?: DeferredHookAction,
+  exactPickup = false,
 ): number | undefined {
   const activeHours = job.activeHours;
   if (!activeHours) {
@@ -162,8 +172,16 @@ function resolveActivePickup(
     userTimezone,
     hookAction,
   );
-  if (reachable !== "unknown") {
-    return reachable ? runAt : undefined;
+  if (reachable === false) {
+    return undefined;
+  }
+  if (
+    reachable === true &&
+    (!exactPickup ||
+      !isRecurringTimeSchedule(schedule) ||
+      isCronWithinActiveHours(activeHours, pending, userTimezone))
+  ) {
+    return runAt;
   }
   if (schedule.kind === "every") {
     const step = Math.floor(schedule.everyMs);
@@ -198,8 +216,8 @@ export async function rescheduleDeferredNotices(
   const zone = state.deps.resolveUserTimezone?.();
   const hookTo =
     nextOccurrenceAtMs === undefined
-      ? resolveDeferredReceiver(state, job, nowMs, zone, "wake")?.notBeforeRunAtMs
-      : (resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake") ?? toMs);
+      ? resolveDeferredReceiver(state, job, nowMs, zone, "wake", true)?.notBeforeRunAtMs
+      : (resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake", true) ?? toMs);
   if ("schedule" in source) {
     const directFrom =
       source.state.nextRunAtMs === toMs
