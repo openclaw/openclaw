@@ -224,7 +224,13 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!matchesNativeAssignmentLifecycle(assignment.owner, current)) {
           continue;
         }
-        const recovery = await this.dependencies.readHistory(assignment);
+        const recovery = await this.dependencies.readHistory(assignment).catch((error: unknown) => {
+          embeddedAgentLog.warn("Native assignment history remains unavailable", {
+            childThreadId: assignment.childThreadId,
+            error: formatErrorMessage(error),
+          });
+          return undefined;
+        });
         const pending = await store.read();
         if (!this.dependencies.isCurrent(state) || !custody.isCurrent()) {
           return;

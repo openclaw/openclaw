@@ -51,7 +51,7 @@ export class CodexThreadHistory {
     return { timeoutMs };
   }
 
-  async readThread(): Promise<CodexThread> {
+  async readThread(readLegacyTurns = true): Promise<CodexThread> {
     const read = async (includeTurns: boolean) => {
       const { thread } = await this.client.request(
         "thread/read",
@@ -64,7 +64,7 @@ export class CodexThreadHistory {
       return thread;
     };
     const thread = await read(false);
-    if (thread.historyMode === "paginated" || thread.turns?.length) {
+    if (!readLegacyTurns || thread.historyMode === "paginated" || thread.turns?.length) {
       return thread;
     }
     try {

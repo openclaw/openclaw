@@ -226,6 +226,77 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("restores healthy siblings while one child's second page is unavailable", async () => {
+    const f = await fixture();
+    const client = createClient();
+    const assignments = ["first-child", "second-child"].map((childThreadId) => ({
+      runId: `codex-thread:${childThreadId}`,
+      childThreadId,
+      nativeTurnId: `${childThreadId}-turn`,
+      nativeParentThreadId: "parent-thread",
+      owner: f.historyOwner(),
+    }));
+    for (const assignment of assignments) {
+      await f.record(assignment);
+      const { thread } = finalHistory(
+        assignment.nativeTurnId,
+        `Recovered ${assignment.childThreadId}`,
+        { childThreadId: assignment.childThreadId },
+      );
+      client.setThreadRead(assignment.childThreadId, {
+        thread: { ...thread, historyMode: "paginated", turns: [] },
+      });
+      client.setThreadTurns(assignment.childThreadId, {
+        data: [{ id: assignment.nativeTurnId, status: "completed", items: [] }],
+      });
+    }
+    const original = client.request.getMockImplementation();
+    assert(original);
+    const observed: string[] = [];
+    let available = false;
+    client.request.mockImplementation(async (method, params, options) => {
+      if (method !== "thread/items/list") {
+        return original(method, params, options);
+      }
+      const { threadId, turnId, cursor } = params as {
+        threadId: string;
+        turnId: string;
+        cursor?: string;
+      };
+      if (threadId === "first-child" && !cursor) {
+        return {
+          data: [{ turnId, item: agentMessage("note", "partial", "commentary") }],
+          nextCursor: "tail",
+        };
+      }
+      observed.push(threadId);
+      if (threadId === "first-child" && !available) {
+        throw new Error("second page unavailable");
+      }
+      return {
+        data: [{ turnId, item: agentMessage("message", `Recovered ${threadId}`, "final_answer") }],
+      };
+    });
+    const parent = await f.register(client);
+    try {
+      await parent.ready;
+      expect(observed).toEqual(["first-child", "second-child"]);
+      expect(await f.assignments()).toHaveLength(2);
+      expect(f.deliver).not.toHaveBeenCalled();
+      available = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(observed).toEqual(["first-child", "second-child", "first-child"]);
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([completion]) => completion.result).toSorted()).toEqual([
+        "Recovered first-child",
+        "Recovered second-child",
+      ]);
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      await closeAssignment(parent, client);
+    }
+  });
+
   it("settles restoration writes before reading the next assignment or reporting readiness", async () => {
     const f = await fixture();
     const assignments = ["first-child", "second-child"].map((childThreadId) => ({

@@ -333,6 +333,71 @@ describe("CodexNativeSubagentMonitor", () => {
     }
   });
 
+  it.each(["recovered", "unavailable"])(
+    "preserves the two recovery polls when the final item page is %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { client, runtime, monitor } = createFixture();
+      try {
+        const { thread } = threadRead({ status: "completed" });
+        client.setThreadRead("child-thread", {
+          thread: { ...thread, historyMode: "paginated", turns: [] },
+        });
+        client.setThreadTurns("child-thread", {
+          data: [{ id: "turn-1", status: "completed", items: [] }],
+        });
+        let ready = false;
+        const request = client.request.getMockImplementation();
+        if (!request) {
+          throw new Error("missing fixture request");
+        }
+        client.request.mockImplementation(async (method, params, options) => {
+          if (method !== "thread/items/list") {
+            return request(method, params, options);
+          }
+          const turnId = "turn-1";
+          if (!(params as JsonObject).cursor) {
+            return {
+              data: [{ turnId, item: agentMessage("note", "partial", "commentary") }],
+              nextCursor: "tail",
+            };
+          }
+          if (!ready) {
+            throw new Error("item page unavailable");
+          }
+          return {
+            data: [{ turnId, item: agentMessage("message", "recovered", "final_answer") }],
+          };
+        });
+        await registerDetachedChild(client, monitor);
+        await client.notify(nativeCompletionNotification({ result: null }));
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(client.request).toHaveBeenCalledWith(
+          "thread/items/list",
+          expect.objectContaining({ turnId: "turn-1", cursor: "tail" }),
+          expect.anything(),
+        );
+        expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+        ready = outcome === "recovered";
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
+        expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
+          expect.objectContaining(
+            ready
+              ? { result: "recovered" }
+              : {
+                  statusLabel: "completed_without_final_message",
+                  result: "Subagent completed without a final assistant message.",
+                },
+          ),
+        );
+      } finally {
+        client.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps a typed no-final fallback across completed history reads", async () => {
     vi.useFakeTimers();
     try {

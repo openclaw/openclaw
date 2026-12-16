@@ -456,10 +456,7 @@ export class CodexNativeSubagentSubmissionOwner {
     ) {
       return undefined;
     }
-    const turns = await history.turns(thread, [
-      receipt.predecessorNativeTurnId,
-      receipt.submissionId,
-    ]);
+    const turns = await history.turns(thread, [receipt.predecessorNativeTurnId]);
     const successor = findCodexNativeSuccessorTurn(
       turns,
       receipt.predecessorNativeTurnId,

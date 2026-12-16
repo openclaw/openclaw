@@ -578,6 +578,28 @@ it("stops observing opaque receipts when existing warm subscriptions expire", as
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
+it("leaves an absent receipt pending without reading older turns", async () => {
+  const { client, submit, submissionStore, runtime } = await createSubmissionFixture();
+  vi.useFakeTimers({ shouldClearNativeTimers: true });
+  const { thread } = threadRead({ threadStatus: "idle" });
+  client.setThreadRead("child-thread", {
+    thread: { ...thread, historyMode: "paginated", turns: [] },
+  });
+  client.setThreadTurns("child-thread", {
+    data: [{ id: "turn-a", status: "completed", items: [] }],
+    nextCursor: "older",
+  });
+  await submit("delayed");
+  await vi.advanceTimersByTimeAsync(5_000);
+  const pages = client.request.mock.calls.filter(([method]) => method === "thread/turns/list");
+  expect(pages.length).toBeGreaterThan(0);
+  for (const [, input] of pages) {
+    expect(input).not.toHaveProperty("cursor");
+  }
+  expect(await submissionStore.read()).toHaveLength(1);
+  expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+});
+
 it.each(["notification", "history"])(
   "admits a delayed exact start from %s and retains completion ownership",
   async (source) => {

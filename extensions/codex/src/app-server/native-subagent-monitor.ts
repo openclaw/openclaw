@@ -315,6 +315,7 @@ class Monitor {
         this.historyRecovery.read(
           { ...assignment, nativeTurnId: assignment.nativeTurnId },
           {
+            restoreParentThreadId: assignment.nativeParentThreadId,
             resumeInterrupted: assignment.recordedCompletion === undefined,
             predecessorNativeTurnId: assignment.submission?.predecessorNativeTurnId,
             recordedCompletion: assignment.recordedCompletion,

@@ -106,6 +106,64 @@ describe("native child history", () => {
     },
   );
 
+  it.each(["legacy", "paginated"])(
+    "recovers an unanchored recorded result from %s metadata",
+    async (historyMode) => {
+      const { owner, request } = recovery(async (method, params) => {
+        if (method !== "thread/read" || (params as { includeTurns: boolean }).includeTurns) {
+          throw new Error("unrelated history");
+        }
+        return {
+          thread: {
+            ...thread,
+            historyMode,
+            source: { subAgent: { thread_spawn: { agent_path: "/child" } } },
+          },
+        };
+      });
+      const recordedCompletion = {
+        childThreadId,
+        status: "succeeded" as const,
+        statusLabel: "recorded_task_result",
+        result: "recorded",
+      };
+      const result = await owner.read(
+        { ...assignment, nativeTurnId: undefined },
+        { resumeInterrupted: false, initialAssignment: true, recordedCompletion },
+      );
+      expect(result).toMatchObject({
+        parentThreadId: "parent",
+        agentPath: "/child",
+        completion: recordedCompletion,
+        threadState: "other",
+        resumable: false,
+        observedPendingTurns: [],
+      });
+      expect(result.nativeTurnId).toBeUndefined();
+      expect(result.nativeTurnState).toBeUndefined();
+      expect(result.fallbackCompletion).toBeUndefined();
+      expect(request).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("stops at the predecessor when the requested successor has not appeared", async () => {
+    const { owner, request } = recovery(async (method, params) => {
+      if (method === "thread/read") {
+        return { thread: { ...thread, historyMode: "paginated" } };
+      }
+      if ((params as { cursor?: string }).cursor) {
+        throw new Error("older than predecessor");
+      }
+      return { data: [{ ...second, id: "unrelated" }, first], nextCursor: "older" };
+    });
+    await expect(owner.read(assignment, options)).resolves.toEqual({
+      resumable: false,
+      threadState: "unavailable",
+      observedPendingTurns: [],
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("uses the legacy read for a peer without a history mode", async () => {
     const { owner, request } = recovery(async (_method, params) => ({
       thread: (params as { includeTurns: boolean }).includeTurns
