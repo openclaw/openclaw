@@ -44,7 +44,10 @@ suite.define(() => {
       expect(await gateway.getRequests(method)).toEqual([]);
       await captureUiProof(suite, page, "sidebar-regenerate-title.png");
       await regenerate.click();
-      expect((await gateway.waitForRequest(method)).params).toEqual({ key: row.key });
+      expect((await gateway.waitForRequest(method)).params).toEqual({
+        key: row.key,
+        agentId: "main",
+      });
       expect(await field.inputValue()).toBe(title);
       await captureUiProof(suite, page, "regenerate-title-draft.png");
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();

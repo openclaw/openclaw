@@ -373,10 +373,8 @@ export async function renameSession(
   if (!sessionId || !canRegenerateSessionTitle(scope.gateway.snapshot, session)) {
     return;
   }
-  const target = scope.sessions.observeRow(
-    { key, agentId: resolveUiSessionRowAgentId(session, scope.selectedAgentId) },
-    () => {},
-  );
+  const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
+  const target = scope.sessions.observeRow({ key, agentId }, () => {});
   const unchanged = () => {
     const row = target.row;
     return target.isCurrent() && row?.sessionId === sessionId && row.label === userLabel;
@@ -387,7 +385,7 @@ export async function renameSession(
     }
     const result = await scope.client.request<SessionsTitleRegenerateResult>(
       "sessions.title.regenerate",
-      { key },
+      { key, agentId },
     );
     if (
       signal.aborted ||

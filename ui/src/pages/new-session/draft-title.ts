@@ -1,4 +1,4 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { truncateSessionTitleInput } from "../../../../src/shared/session-title-input.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -97,7 +97,7 @@ export function createNewSessionTitle(
         "sessions.title.prepare",
         {
           agentId: preparing.agentId,
-          message: truncateUtf16Safe(preparing.message, 1_000),
+          message: truncateSessionTitleInput(preparing.message),
           ...(preparing.model ? { model: preparing.model } : {}),
         },
         { timeoutMs: 20_000 },

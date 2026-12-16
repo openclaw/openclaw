@@ -160,6 +160,14 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it("does not turn a clipped issue number into another issue", () => {
+    const link = "https://github.com/owner/project/issues/123";
+    const prefix = "a".repeat(999 - link.length) + " ";
+    const full = prefix + link;
+    expect(buildDashboardSessionTitleSource({ message: full + "45" })).toBe(prefix.trim());
+    expect(buildDashboardSessionTitleSource({ message: full })).toBe(full);
+    expect(buildDashboardSessionTitleSource({ message: full + " please" })).toBe(full);
+  });
   it("resolves a library-slug /skill command through the pinned session entry", async () => {
     const skillLibrarySelections = [
       {

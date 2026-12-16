@@ -131,6 +131,9 @@ it("discards the suggestion if a writer loses access during generation", () =>
 
 it("keeps the first visible user request when the tail contains only assistant replies", () =>
   withTitleTest(async (rpc) => {
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "Preserve leading zeros in CSV account IDs" },
+    });
     await appendTranscriptMessages(scope, {
       messages: Array.from({ length: 501 }, (_, index) => ({
         eventId: `reply-${index}`,
@@ -143,6 +146,10 @@ it("keeps the first visible user request when the tail contains only assistant r
     expect(await rpc()).toMatchObject([true, suggestion]);
     const messages = suggest.mock.calls[0]?.[0].messages;
     expect(messages[0]).toEqual({ role: "user", text: "Plan a garden" });
+    expect(messages.filter((message: { role: string }) => message.role === "user")).toEqual([
+      { role: "user", text: "Plan a garden" },
+      { role: "user", text: "Preserve leading zeros in CSV account IDs" },
+    ]);
     expect(messages.at(-1)).toEqual({ role: "assistant", text: "Update 500" });
     expect(JSON.stringify(messages)).not.toContain("private");
   }));
@@ -155,3 +162,45 @@ it("explains how to name an empty chat without invoking the model", () =>
     ]);
     expect(suggest).not.toHaveBeenCalled();
   }, true));
+
+it("uses the selected agent for a bare key shared by two agents", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = {
+        ...rolePolicyConfig(),
+        session: { scope: "per-sender" as const },
+        agents: { ownership: "explicit" as const, entries: { ops: {}, research: {} } },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      try {
+        const client = roleClient("write", "title-owner");
+        client.connId = "title-client";
+        for (const agentId of ["ops", "research"]) {
+          const target = { agentId, sessionKey: "global", sessionId: `global-${agentId}` };
+          await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+          await appendTranscriptMessage(target, {
+            message: { role: "user", content: `Request for ${agentId}` },
+          });
+        }
+        const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
+        suggest.mockReset().mockResolvedValue(suggestion);
+        expect(
+          await chatRpc(context, client, "sessions.title.regenerate", {
+            key: "global",
+            agentId: "research",
+          }),
+        ).toMatchObject([true, suggestion]);
+        expect(suggest).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            agentId: "research",
+            messages: [{ role: "user", text: "Request for research" }],
+          }),
+        );
+      } finally {
+        await disposeSessionReadContexts();
+      }
+    },
+  );
+});

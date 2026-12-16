@@ -27,6 +27,7 @@ import {
 } from "../sessions/session-title-source.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { truncateSessionTitleInput } from "../shared/session-title-input.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { ChatAttachment } from "./chat-attachments.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
@@ -107,12 +108,12 @@ export function buildDashboardSessionTitleSource(params: {
     if (!text) {
       continue;
     }
-    source += `${source ? "\n" : ""}${truncateUtf16Safe(text, remaining)}`;
+    source += `${source ? "\n" : ""}${truncateSessionTitleInput(text, remaining)}`;
   }
   if (!source && slashCommand) {
-    return truncateUtf16Safe(visibleMessage, SESSION_TITLE_SOURCE_MAX_CHARS);
+    return truncateSessionTitleInput(visibleMessage);
   }
-  return truncateUtf16Safe(source.trim(), SESSION_TITLE_SOURCE_MAX_CHARS);
+  return truncateSessionTitleInput(source.trim());
 }
 
 type SessionTitleParams = {

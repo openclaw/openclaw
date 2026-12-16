@@ -22,6 +22,7 @@ import { ModelAccountConnectAuthorityError } from "../model-account-connect-erro
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
+import { readChatHistoryMessageId, readChatHistoryMessageSeq } from "../session-history-tail.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import type { TitleMessage } from "../session-title-context.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
@@ -81,6 +82,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
         sessionMutationAuthorization,
         method: "sessions.title.regenerate",
         sessionKey: key,
+        agentIdOverride: options.params.agentId,
       });
       if (!selection) {
         return;
@@ -137,10 +139,14 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
           const count = Math.min(32, page.totalMessages);
           const opening = await readPage(count, page.totalMessages - count);
           assertCurrent();
-          const first = titleMessages(opening.messages).find((message) => message.role === "user");
-          if (first && first.text !== messages.find((message) => message.role === "user")?.text) {
-            messages.unshift(first);
-          }
+          const identity = (message: unknown) =>
+            readChatHistoryMessageId(message) ?? readChatHistoryMessageSeq(message);
+          const recent = new Set(history.messages.map(identity));
+          const earlier = opening.messages.filter((message) => {
+            const id = identity(message);
+            return id === undefined || !recent.has(id);
+          });
+          messages.unshift(...titleMessages(earlier).filter((message) => message.role === "user"));
         }
         if (!messages.some((message) => message.role === "user")) {
           respondError(

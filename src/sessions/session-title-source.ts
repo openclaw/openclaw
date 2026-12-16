@@ -1,10 +1,10 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
+import { truncateSessionTitleInput } from "../shared/session-title-input.js";
 import { resolveSkillCommandInvocation } from "../skills/discovery/chat-command-invocation.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 
-export const SESSION_TITLE_SOURCE_MAX_CHARS = 1_000;
+export { SESSION_TITLE_SOURCE_MAX_CHARS } from "../shared/session-title-input.js";
 
 export function resolveSessionTitleSource(
   message: string,
@@ -28,5 +28,5 @@ function boundedTitleSource(source: string | undefined): string | null {
   ) {
     return null;
   }
-  return truncateUtf16Safe(source, SESSION_TITLE_SOURCE_MAX_CHARS);
+  return truncateSessionTitleInput(source) || null;
 }

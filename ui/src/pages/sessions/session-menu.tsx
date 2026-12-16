@@ -31,7 +31,10 @@ import {
 import { pluginSessionMenuActions } from "../../plugins/control-ui-actions.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 
-type SessionsPageMenuAction = Exclude<SessionMenuAction, { kind: "snooze" | "wake" }>;
+type SessionsPageMenuAction = Exclude<
+  SessionMenuAction,
+  { kind: "snooze" | "wake" | "regenerate-title" }
+>;
 
 export type SessionsPageMenuProps = {
   context: ApplicationContext;
@@ -135,7 +138,11 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         pluginActions={state().pluginActions}
         onClose={() => props.onClose()}
         onAction={(action: SessionMenuAction) => {
-          if (action.kind !== "snooze" && action.kind !== "wake") {
+          if (
+            action.kind !== "snooze" &&
+            action.kind !== "wake" &&
+            action.kind !== "regenerate-title"
+          ) {
             void props.onAction(action);
           }
         }}
