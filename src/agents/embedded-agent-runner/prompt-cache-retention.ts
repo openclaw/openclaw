@@ -15,7 +15,7 @@ export function resolveExplicitCachedContent(extraParams: Record<string, unknown
   return raw?.trim() || undefined;
 }
 
-export function parseCacheRetention(value: unknown): CacheRetention | undefined {
+function parseCacheRetention(value: unknown): CacheRetention | undefined {
   return value === "none" || value === "short" || value === "long" ? value : undefined;
 }
 

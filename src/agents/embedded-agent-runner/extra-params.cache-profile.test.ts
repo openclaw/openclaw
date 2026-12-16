@@ -22,7 +22,7 @@ import type { PreparedModelProfile } from "../model-profile.types.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { applyExtraParamsToAgent, resolvePreparedExtraParams } from "./extra-params.js";
-import { parseCacheRetention } from "./prompt-cache-retention.js";
+import { resolvePromptCacheInputs } from "./prompt-cache-retention.js";
 
 const wire = vi.hoisted(() => ({
   outcomes: [] as Array<Error | SdkResponse>,
@@ -270,9 +270,8 @@ describe("post-review cache origin", () => {
     const context = { messages: [], systemPrompt: "Fixture system prompt" };
     const baseline = buildOpenAICompletionsParams(model, context, {});
     const projected = buildOpenAICompletionsParams(model, context, {
-      cacheRetention: parseCacheRetention(
-        prepare({ model, retention: "long" }).prepared.cacheRetention,
-      ),
+      cacheRetention: resolvePromptCacheInputs(prepare({ model, retention: "long" }).prepared)
+        .retention,
     });
     expect(baseline.messages).toEqual(expect.any(Array));
     expect(JSON.stringify(baseline.messages)).toContain('"type":"ephemeral"');
