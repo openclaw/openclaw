@@ -9,13 +9,21 @@ import {
   runPrompt,
   SCRIBE_SESSION_TARGET,
   scribeAutomationName,
+  scribeById,
+  setupPrompt,
   scribeDeclarationKey,
   scribeLabel,
   scribeSetup,
   setupIdempotencyKey,
   type ScribeSetup,
 } from "./scribes-catalog.js";
-import { jobConversationKey, type ScribeJob, type ScribeSnapshot } from "./scribes-state.js";
+import {
+  jobConversationKey,
+  pairScribe,
+  statusFromText,
+  type ScribeJob,
+  type ScribeSnapshot,
+} from "./scribes-state.js";
 
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
@@ -108,6 +116,59 @@ async function declareScribe(
   return isRecord(job) && typeof job.id === "string" ? (job as ScribeJob) : undefined;
 }
 
+export async function importAgentMemories(host: ScribeHost, base: Page["base"]) {
+  const incomplete = () => new ScribeActionError(t("knowledge.scribes.actionFailed"));
+  const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
+  if (!agents.length || agents.some((agent) => !agent.binding)) {
+    throw incomplete();
+  }
+  const scribe = scribeById("memory")!;
+  const setup = scribeSetup("memory", "once", defaultOptions("memory"));
+  const text = setupPrompt(setup);
+  for (const { id } of agents) {
+    const { session } = await pairScribe(host, id, scribe, []);
+    if (session?.activeRunIds?.length) {
+      throw incomplete();
+    }
+    const run = await startScribe(
+      host,
+      base,
+      { scribe, session, jobs: [], status: "available" },
+      id,
+      setup,
+      text,
+      crypto.randomUUID(),
+    );
+    if (!run?.runId) {
+      throw incomplete();
+    }
+    while (true) {
+      const result = await host.request<{
+        status: string;
+        endedAt?: number;
+        pendingError?: boolean;
+        terminalReply?: { text?: string };
+      }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
+      if (result.status === "pending" || result.pendingError) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 1000);
+        });
+        continue;
+      }
+      if (result.status === "timeout" && result.endedAt === undefined) {
+        continue;
+      }
+      if (
+        result.status !== "ok" ||
+        statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
+      ) {
+        throw incomplete();
+      }
+      break;
+    }
+  }
+}
+
 export async function startScribe(
   host: ScribeHost,
   base: Page["base"],
@@ -134,7 +195,7 @@ export async function startScribe(
       setup.scribe === "memory" && "sources" in setup.options
         ? { kind: "memory", sources: setup.options.sources }
         : setup.scribe;
-    await host.request("chat.send", {
+    return host.request<{ runId: string }>("chat.send", {
       sessionKey,
       agentId,
       message: text,
@@ -143,7 +204,6 @@ export async function startScribe(
         : {}),
       idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
     });
-    return;
   }
   const expr = "schedule" in setup.options ? setup.options.schedule : undefined;
   if (!expr) {
@@ -160,6 +220,7 @@ export async function startScribe(
       throw new ScribeActionError(t("knowledge.scribeDialog.firstRunFailed"));
     }
   }
+  return undefined;
 }
 
 function keptRunMessage(snapshot: ScribeSnapshot, job: ScribeJob) {

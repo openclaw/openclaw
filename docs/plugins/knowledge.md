@@ -56,11 +56,17 @@ If you use Memory Core, open **Settings → Memory → Overview** and select
 turns on Active Memory for the selected agent if available and keeps any
 existing enrollment or opt-out.
 
-[Learn from Memory](/plugins/knowledge/scribes) opens for that agent. Your
-model reads the agent's memory notes, including daily and reset notes, to save
-facts with sources. Saved LanceDB memories are copied directly. The original
-files stay in place. Check progress or retry under **Knowledge → Scribes**.
-Run **Learn from Memory** there for other agents or to include the Dreaming diary.
+Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
+runs for every agent. Each agent uses its own model to read its memory notes,
+including daily and reset notes. Saved LanceDB memories are copied directly.
+Each import goes to the agent's configured Knowledge store. If agents share a
+store, they can see memories copied into it.
+
+If an import fails, OpenClaw tries to restore Memory Core without overwriting
+newer settings. Original files and any facts already imported stay in place.
+Retry the switch to pick up unfinished work. If the browser closes or loses
+its connection, check each agent under **Knowledge → Scribes**. Run **Learn
+from Memory** there to finish an import or include the Dreaming diary.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 

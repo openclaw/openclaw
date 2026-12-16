@@ -2489,14 +2489,18 @@ const enSettings = {
       title: "Knowledge is available",
       check: "Check your memory import",
       enroll:
-        "Switch all agents to Knowledge to see where memories come from. OpenClaw will turn on Active Memory for {agent}, copy saved memories and use your model to read this agent’s notes. Your originals stay in place.",
-      keep: "Switch all agents to Knowledge to see where memories come from. OpenClaw will copy {agent}’s saved memories and use your model to read this agent’s notes. Your originals stay in place.",
+        "See where memories come from. OpenClaw will copy each agent’s saved memories and use each agent’s model to read its notes. Active Memory will turn on for {agent}. Your originals stay in place.",
+      keep: "See where memories come from. OpenClaw will copy each agent’s saved memories and use each agent’s model to read its notes. Your originals stay in place.",
+      pending:
+        "Keep this page open while each agent imports its memories. This can take a few minutes.",
+      restored:
+        "Memory Core is back on. Some memories couldn’t be imported. Check that each agent can read its notes and try again. Your originals are safe.",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:
         "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
       importFailed:
-        "Knowledge is on. We couldn’t confirm the import started. Open Knowledge → Scribes → Learn from Memory to check progress or try again. Your originals are safe.",
+        "We couldn’t confirm every import or restore the previous settings. Check each agent in Knowledge → Scribes → Learn from Memory. Your originals are safe.",
     },
     tabs: {
       overview: "Overview",

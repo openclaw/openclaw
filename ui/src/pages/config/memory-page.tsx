@@ -92,7 +92,6 @@ export type MemorySettingsPageProps = {
 };
 
 function upgradePatch(config: Record<string, unknown>, id: string, catalog: MemoryCatalog) {
-  // Knowledge store IDs must start with a letter. Agent IDs can also start with a digit.
   if (
     !/^[a-z]/.test(id) ||
     selectedEngineId(resolveMemoryEngineSelection(config)) !== "memory-core" ||
@@ -111,7 +110,10 @@ function upgradePatch(config: Record<string, unknown>, id: string, catalog: Memo
       pluginState(catalog, plugin) !== "unknown" &&
       asNullableRecord(entries?.[pluginId])?.enabled !== false &&
       !(Array.isArray(plugins?.deny) && plugins.deny.includes(pluginId)) &&
-      (!Array.isArray(plugins?.allow) || !plugins.allow.length || plugins.allow.includes(pluginId))
+      (pluginId === "knowledge" ||
+        !Array.isArray(plugins?.allow) ||
+        !plugins.allow.length ||
+        plugins.allow.includes(pluginId))
     );
   };
   const knowledge = asNullableRecord(asNullableRecord(entries?.knowledge)?.config);
@@ -123,12 +125,23 @@ function upgradePatch(config: Record<string, unknown>, id: string, catalog: Memo
     return null;
   }
   const defaults = knowledgeMemoryDefaults(id);
-  const activeConfig = asNullableRecord(asNullableRecord(entries?.["active-memory"])?.config);
-  return allowed("active-memory") &&
+  const activeEntry = asNullableRecord(entries?.["active-memory"]);
+  const activeConfig = asNullableRecord(activeEntry?.config);
+  const enroll =
+    allowed("active-memory") &&
     activeConfig?.enabled !== false &&
-    activeConfig?.agents === undefined
-    ? defaults
-    : { slots: defaults.slots, entries: undefined };
+    activeConfig?.agents === undefined;
+  const previous = activeEntry
+    ? { enabled: activeEntry.enabled ?? null, config: activeConfig ? { agents: null } : null }
+    : null;
+  return {
+    apply: enroll ? defaults : { slots: defaults.slots },
+    enroll,
+    restore: {
+      slots: { memory: asNullableRecord(plugins?.slots)?.memory ?? null },
+      ...(enroll ? { entries: { "active-memory": previous } } : {}),
+    },
+  };
 }
 
 export function MemorySettingsPage(props: MemorySettingsPageProps) {
@@ -195,7 +208,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     memoryAddonPresentations.map(({ id }) => [id, createMutation<boolean>()]),
   );
 
-  const [upgradeError, setUpgradeError] = createSignal<"switch" | "import">();
+  const [upgradeError, setUpgradeError] = createSignal<"switch" | "import" | "restored">();
   const [switching, setSwitching] = createSignal(false);
   let upgrade: AbortController | undefined;
   const [engineOutcome, setEngineOutcome] = createSignal<MemoryEngineOutcome | null>(null);
@@ -644,6 +657,24 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       : null;
   });
 
+  function upgradeDescription() {
+    if (switching()) {
+      return t("memoryPage.upgrade.pending");
+    }
+    switch (upgradeError()) {
+      case "import":
+        return t("memoryPage.upgrade.importFailed");
+      case "restored":
+        return t("memoryPage.upgrade.restored");
+      case "switch":
+        return t("memoryPage.upgrade.failed");
+      default:
+        return t(offer()?.enroll ? "memoryPage.upgrade.enroll" : "memoryPage.upgrade.keep", {
+          agent: agentLabel(),
+        });
+    }
+  }
+
   async function switchToKnowledge() {
     const connection = pageConnection;
     const id = agentId();
@@ -662,42 +693,56 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     setUpgradeError(undefined);
     const current = () =>
       upgrade === operation && application.settingsAgentSelection.state.selectedId === id;
-    let switched = false;
+    let failure: "switch" | "import" | "restored" = "switch";
     try {
-      await runPluginConfigMutation(
+      const { value } = await runPluginConfigMutation(
         application.runtimeConfig,
         connection.client,
-        (client) => {
+        async (client) => {
           const snapshot = application.runtimeConfig.state.configSnapshot;
           const config = resolveEditableSnapshotConfig(snapshot);
-          const plugins = config && upgradePatch(config, id, catalogState.value);
-          if (!plugins || !snapshot?.hash) {
+          const patch = config && upgradePatch(config, id, catalogState.value);
+          if (!patch || !snapshot?.hash) {
             throw new Error(t("memoryPage.upgrade.failed"));
           }
-          return client.request("config.patch", {
+          const { hash } = await client.request<{ hash: string }>("config.patch", {
             baseHash: snapshot.hash,
-            raw: JSON.stringify({ plugins }),
+            raw: JSON.stringify({ plugins: patch.apply }),
           });
+          return { hash, restore: patch.restore };
         },
         { canDispatch: () => current() && canDispatchPluginMutation(connection) },
       );
-      switched = true;
-      if (!current()) {
-        return;
+      failure = "import";
+      try {
+        await application.plugins.refresh();
+        await runControlUiPluginAction({
+          runtime: application.plugins,
+          id: "knowledge/import-memory",
+          placement: "memory",
+          agentId: id,
+          sessionKey: application.gateway.snapshot.sessionKey,
+          signal: operation.signal,
+          isCurrent: current,
+        });
+      } catch (error) {
+        if (value.hash) {
+          await runPluginConfigMutation(application.runtimeConfig, connection.client, (client) =>
+            client.request("config.patch", {
+              baseHash: value.hash,
+              raw: JSON.stringify({ plugins: value.restore }),
+              ...(value.restore.entries
+                ? { replacePaths: ["plugins.entries.active-memory.config.agents"] }
+                : {}),
+            }),
+          );
+          failure = "restored";
+        }
+        throw error;
       }
-      await application.plugins.refresh();
-      await runControlUiPluginAction({
-        runtime: application.plugins,
-        id: "knowledge/import-memory",
-        placement: "memory",
-        agentId: id,
-        sessionKey: application.gateway.snapshot.sessionKey,
-        signal: operation.signal,
-        isCurrent: current,
-      });
     } catch {
       if (current()) {
-        setUpgradeError(switched ? "import" : "switch");
+        setUpgradeError(failure);
       }
     } finally {
       operation.abort();
@@ -798,20 +843,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                         ? "memoryPage.upgrade.check"
                         : "memoryPage.upgrade.title",
                     )}
-                    description={
-                      upgradeError() === "import"
-                        ? t("memoryPage.upgrade.importFailed")
-                        : upgradeError() === "switch"
-                          ? t("memoryPage.upgrade.failed")
-                          : t(
-                              offer()?.entries
-                                ? "memoryPage.upgrade.enroll"
-                                : "memoryPage.upgrade.keep",
-                              {
-                                agent: agentLabel(),
-                              },
-                            )
-                    }
+                    description={upgradeDescription()}
                     role={upgradeError() ? "alert" : "status"}
                     control={
                       <Show when={offer() || switching()}>

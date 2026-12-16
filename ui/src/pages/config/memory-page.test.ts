@@ -70,11 +70,11 @@ function dreamingInput(element: HTMLElement) {
   return input;
 }
 
-it("switches once for the selected agent and starts the import only after saving", async () => {
+it("restores Memory Core at the switched revision if any import fails", async () => {
   const save = deferred<boolean>();
   const patches: unknown[] = [];
   const { context, element } = buildPage({
-    configObject: {},
+    configObject: { plugins: { allow: ["active-memory"] } },
     routeData: memoryTabRoute("overview"),
     agents: [{ id: "main" }, { id: "ember" }],
     selectedAgentId: "ember",
@@ -89,6 +89,7 @@ it("switches once for the selected agent and starts the import only after saving
         if (patches.length === 1 && !(await save.promise)) {
           throw new Error("Write failed");
         }
+        return { hash: "switched" };
       }
       return {};
     },
@@ -129,8 +130,12 @@ it("switches once for the selected agent and starts the import only after saving
     "hash-2",
   );
   button().click();
-  await waitText(element, "Learn from Memory");
+  await waitText(element, "Memory Core is back on");
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
+  expect(patches[2]).toEqual({
+    baseHash: "switched",
+    raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+  });
   expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
   element.configObject = { plugins: { slots } };
   await waitText(element, "Switch to Knowledge", false);

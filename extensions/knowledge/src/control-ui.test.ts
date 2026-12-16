@@ -50,6 +50,7 @@ function mount(
         : { ok: false, error: `${name} failed` };
     },
   );
+  const registerAction = vi.fn<UI.ControlUiHost["ui"]["registerAction"]>(() => () => {});
   const registerPage = vi.fn<(page: UI.ControlUiPage) => () => void>(() => () => {});
   const controller = new AbortController();
   const host = {
@@ -69,7 +70,7 @@ function mount(
     navigation: { openPage: vi.fn() },
     ui: {
       registerPage,
-      registerAction: () => () => {},
+      registerAction,
       registerNavigation: () => () => {},
       registerPanel: () => () => {},
     },
@@ -88,7 +89,7 @@ function mount(
     document.body.replaceChildren();
   });
   const release = (name: string) => gates.get(name)?.resolve();
-  return { calls, release, gates, request, roster };
+  return { calls, release, gates, request, roster, host, registerAction };
 }
 
 const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
@@ -101,6 +102,64 @@ const tab = (name: string) =>
   )!;
 const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
+
+it("imports into every agent’s own session and refuses a partial upgrade", async () => {
+  const { host, registerAction } = mountView({});
+  const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
+  const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
+  const sends: unknown[] = [];
+  let queued = true;
+  const request = async (method: string, params: Record<string, unknown>) => {
+    if (method === "plugins.sessionAction") {
+      return {
+        ok: true,
+        result:
+          params.actionId === "stores_snapshot"
+            ? { agents: ["ember", "birch"].map((id) => ({ id, binding: `agent:${id}` })) }
+            : { missing: [] },
+      };
+    }
+    if (method === "cron.list") {
+      return { jobs: [] };
+    }
+    if (method === "sessions.list") {
+      return { sessions: [] };
+    }
+    if (method === "chat.send") {
+      sends.push(params);
+      return { runId: params.agentId };
+    }
+    if (method === "agent.wait") {
+      if (queued) {
+        queued = false;
+        return { status: "pending" };
+      }
+      const state = params.runId === "ember" ? "done" : "needs attention";
+      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+    }
+    throw new Error(method);
+  };
+  const openPage = vi.fn();
+  const target = Object.assign({}, host, {
+    request,
+    navigation: { ...host.navigation, openPage },
+    connection: { ...host.connection, canWrite: true },
+    sessions: { ...host.sessions, create },
+  });
+  await expect(
+    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
+  ).rejects.toThrow();
+  expect(sends).toMatchObject(
+    ["ember", "birch"].map((agentId) => ({
+      agentId,
+      sessionKey: `agent:${agentId}:dock:new`,
+      toolBindings: {
+        knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
+      },
+    })),
+  );
+  expect(openPage).not.toHaveBeenCalled();
+});
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
   const finishedAt = "2026-12-04T03:30:00Z";
