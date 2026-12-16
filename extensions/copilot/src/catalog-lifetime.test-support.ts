@@ -91,7 +91,7 @@ export async function createCopilotFaultPeer() {
   const port = await listenOnLoopback(server);
   let client: CopilotClient | undefined;
   return {
-    sdkFactory({ mode }: CopilotClientOptions) {
+    sdkFactory: ({ mode }: CopilotClientOptions) => {
       client = new CopilotClient({ mode, runtime: RuntimeConnection.forTcp("127.0.0.1", port) });
       return client;
     },
