@@ -26,10 +26,14 @@ import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.ts
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
+import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 
-const RosterLoadMore = lazy(
-  () => retryControlUiImport(() => import("./app-sidebar-session-pagination.tsx")),
-  { export: "RosterLoadMore" },
+const LazyRosterLoadMore = lazy(() =>
+  retryControlUiImport(() =>
+    import("./app-sidebar-session-pagination.tsx").then(({ RosterLoadMore }) => ({
+      default: RosterLoadMore,
+    })),
+  ),
 );
 
 function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) {
@@ -100,11 +104,13 @@ export function renderSessionList(params: {
     <div ref={(element) => (list = element)} class="sidebar-recent-sessions" tabindex={-1}>
       {renderSessionListBody(params)}
       <Show when={params.nativeSessionsHaveMore}>
-        <RosterLoadMore
-          host={host()}
-          loading={params.nativeSessionsLoading}
-          focusList={() => list.focus({ preventScroll: true })}
-        />
+        <SidebarViewBoundary fallback={false}>
+          <LazyRosterLoadMore
+            host={host()}
+            loading={params.nativeSessionsLoading}
+            focusList={() => list.focus({ preventScroll: true })}
+          />
+        </SidebarViewBoundary>
       </Show>
       {renderPersonalSessionEmpty(
         host(),

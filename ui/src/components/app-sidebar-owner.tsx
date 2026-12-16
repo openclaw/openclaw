@@ -396,6 +396,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       ]);
     const initial = selection();
     const isCurrent = () =>
+      this.isConnected &&
       this.context.sessions === sessions &&
       sessions.isConnectionScopeCurrent(scope) &&
       selection() === initial;
