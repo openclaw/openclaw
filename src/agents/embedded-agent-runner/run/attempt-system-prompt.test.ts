@@ -832,11 +832,13 @@ describe("buildAttemptSystemPrompt", () => {
           hasBaselineTools: () => true,
           applyPromptBuildToolsAllow: (names) => {
             effectiveTools = fixture.effectiveTools.filter(
-              (tool) => !names || names.includes(tool.name),
+              (entry) => !names || names.includes(entry.name),
             );
             fixture.capabilityToolNames.clear();
-            for (const tool of effectiveTools) fixture.capabilityToolNames.add(tool.name);
-            return effectiveTools.map((tool) => tool.name);
+            for (const entry of effectiveTools) {
+              fixture.capabilityToolNames.add(entry.name);
+            }
+            return effectiveTools.map((entry) => entry.name);
           },
           registerSystemPromptTransform: fixture.prepared.registerSystemPromptTransform,
           prepareSystemPrompt: async (current) =>
