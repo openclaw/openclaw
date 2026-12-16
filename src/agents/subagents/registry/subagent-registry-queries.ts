@@ -153,9 +153,10 @@ export function listRunsForControllerFromRuns<T extends SubagentRunReadRecord>(
   }
   const keyOwner = parseAgentSessionKey(key)?.agentId;
   const ids = runs.readLookup?.selectControllers(new Set([key]));
-  const candidates = ids?.map((id) => runs.get(id)!) ?? [...runs.values()];
+  const candidates = ids?.map((id) => runs.get(id)) ?? [...runs.values()];
   return candidates.filter(
-    (entry) =>
+    (entry): entry is T =>
+      entry !== undefined &&
       resolveControllerSessionKey(entry) === key &&
       (!controllerAgentId || (keyOwner ?? entry.requesterAgentId) === controllerAgentId),
   );

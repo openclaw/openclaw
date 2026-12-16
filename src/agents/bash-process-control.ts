@@ -3,9 +3,12 @@ import {
   activeExecRequestOwners,
   cancelExecRequestOwners,
   execRequestMatches,
+  activeExecRequestTurns,
+  execRequestRunIds,
   readExecRequestOwners,
   type ExecRequestIdentity,
   type ExecRequestSelection,
+  type ExecRequestSource,
 } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -249,41 +252,78 @@ export async function stopSessionExecProcesses(
   );
 }
 
+function residualOwners(
+  sessions: ProcessSession[],
+  queued: ReturnType<typeof peekExecRequestSystemEventEntries>,
+  includeServices = false,
+) {
+  const owners = (s: ProcessSession) =>
+    includeServices && s.accessLossOwners
+      ? (readExecRequestOwners(s) ?? []).concat(s.accessLossOwners)
+      : (readExecRequestOwners(s) ?? []);
+  const serviceWakes = sessions.filter(
+    (session) => session.wakeOwners && (session.notifyOnExit || session.notifyOnExitRemoval),
+  );
+  const residual = [
+    ...sessions.flatMap((s) =>
+      (s.exited && !s.finalizing) || (s.adopted && !s.requestCancelled && !includeServices)
+        ? []
+        : owners(s),
+    ),
+    ...serviceWakes.flatMap((session) => session.wakeOwners ?? []),
+    ...queued.flatMap(({ events }) => events.flatMap((e) => readExecRequestOwners(e) ?? [])),
+  ];
+  return { owners, residual, serviceWakes };
+}
+
+export function captureExecRequestPresence() {
+  const { residual } = residualOwners(
+    listExecSessionsForCancellation(),
+    peekExecRequestSystemEventEntries({}),
+  );
+  if (!residual.length && !activeExecRequestTurns.size) {
+    return () => false;
+  }
+  const sources = new Set<ExecRequestSource>(residual);
+  for (const turn of activeExecRequestTurns) {
+    sources.add(turn);
+    for (const owner of turn.owners) {
+      sources.add(owner);
+    }
+  }
+  const byRun = new Map<string, ExecRequestSource[]>();
+  for (const source of sources) {
+    for (const id of execRequestRunIds(source)) {
+      const bucket = byRun.get(id) ?? [];
+      bucket.push(source);
+      byRun.set(id, bucket);
+    }
+  }
+  return (target: ExecRequestIdentity & { runId: string }) =>
+    byRun.get(target.runId)?.some((o) => execRequestMatches(o, target)) ?? false;
+}
+
 export function captureExecRequestCancellation(
   target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
 ) {
   const queued = peekExecRequestSystemEventEntries(target);
-  const initialSessions = listExecSessionsForCancellation();
-  const sessionOwners = (session: ProcessSession) => [
-    ...(readExecRequestOwners(session) ?? []),
-    ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
-  ];
-  const serviceWakes = initialSessions.filter(
-    (session) => session.wakeOwners && (session.notifyOnExit || session.notifyOnExitRemoval),
-  );
-  const residualOwners = [
-    ...initialSessions.flatMap((session) => {
-      if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
-        return [];
-      }
-      return !session.exited || session.finalizing ? sessionOwners(session) : [];
-    }),
-    ...serviceWakes.flatMap((session) => session.wakeOwners ?? []),
-    ...queued.flatMap(({ events }) =>
-      events.flatMap((event) => readExecRequestOwners(event) ?? []),
-    ),
-  ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
-  const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
-  const matching = (session: ProcessSession) =>
-    sessionOwners(session).some((owner) => owners.has(owner));
-  const capturedSessions = initialSessions.filter(matching);
+  const initial = listExecSessionsForCancellation();
+  const {
+    owners: sessionOwners,
+    residual,
+    serviceWakes,
+  } = residualOwners(initial, queued, options?.includeIndependentServices);
+  const selected = residual.filter((o) => execRequestMatches(o, target) && accept(o.identity));
+  const owners = new Set([...activeExecRequestOwners(target, accept), ...selected]);
+  const matching = (session: ProcessSession) => sessionOwners(session).some((o) => owners.has(o));
+  const capturedSessions = initial.filter(matching);
   let wakeSettlement: Promise<PromiseSettledResult<void>[]> | undefined;
   let cancelled = false;
   return {
     owners: [...owners],
-    requestRunIds: [...new Set([...owners].flatMap((owner) => Array.from(owner.turnRunIds)))],
+    requestRunIds: [...new Set([...owners].flatMap(execRequestRunIds))],
     cancel(select: (identity: ExecRequestIdentity) => boolean = () => true) {
       if (cancelled || owners.size === 0) {
         return false;
@@ -319,10 +359,11 @@ export function captureExecRequestCancellation(
       return newlyCancelled;
     },
     async settle() {
-      const stoppedOwners = new Set([...owners].filter((owner) => owner.signal.aborted));
-      if (stoppedOwners.size === 0) {
+      const stopped = [...owners].filter((owner) => owner.signal.aborted);
+      if (!stopped.length) {
         return;
       }
+      const stoppedOwners = new Set(stopped);
       const belongsToStop = (session: ProcessSession) =>
         sessionOwners(session).some((owner) => stoppedOwners.has(owner));
       const sessions = [
@@ -333,18 +374,12 @@ export function captureExecRequestCancellation(
           session.adopted ? session.adopted.stop() : waitForExecSession(session),
         ),
       );
-      const pending: Promise<void>[] = [];
-      for (const owner of stoppedOwners) {
-        for (const settlement of owner.pendingProcesses.keys()) {
-          pending.push(settlement);
-        }
-      }
-      await Promise.all(pending);
+      await Promise.all(stopped.flatMap((owner) => [...owner.pendingProcesses.keys()]));
       if (wakeSettlement) {
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }
       if (
-        [...stoppedOwners].some((owner) => owner.cleanupUncertain) ||
+        stopped.some((owner) => owner.cleanupUncertain) ||
         sessions.some((session) => session.finalizationFailed || session.cleanupUncertain) ||
         listExecSessionsForCancellation().some(
           (session) => session.adopted && session.cleanupUncertain && belongsToStop(session),

@@ -5,7 +5,12 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
-import { withExecRequestTurn } from "../../../infra/exec-request-context.js";
+import {
+  captureExecRequestOwners,
+  withExecRequestOwners,
+  withExecRequestTurn,
+} from "../../../infra/exec-request-context.js";
+import { enqueueSystemEventEntry, peekSystemEventEntries } from "../../../infra/system-events.js";
 import { getProcessSupervisor } from "../../../process/supervisor/index.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { isPidDefinitelyDead } from "../../../shared/pid-alive.js";
@@ -14,12 +19,15 @@ import { captureExecRequestCancellation } from "../../bash-process-control.js";
 import * as commandControl from "../../bash-process-control.js";
 import * as processIds from "../../bash-process-id.js";
 import {
+  addSession,
+  settleExecSessionFinalization,
   deleteSession,
   getFinishedSession,
   getSession,
   waitForExecSession,
   type ProcessSession,
 } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { createLazyExecTool } from "../../lazy-exec-tool.js";
 import { isAgentRunDirectAbortReason } from "../../run-termination.js";
 import {
@@ -117,6 +125,161 @@ const identity = (runId: string, sessionKey: string, sessionId: string) => ({
   sessionId,
   agentId: "main",
 });
+
+it("matches live cancellation across inherited turns and queued-only custody", async () => {
+  const origin = identity("origin", parentKey, "parent-session");
+  const child = identity("alias", "agent:main:subagent:alias", "child-session");
+  const alias = { ...origin, runId: child.runId };
+  const verify = (active: boolean, queued: boolean) => {
+    const hasOwner = commandControl.captureExecRequestPresence();
+    const targets = [
+      origin,
+      alias,
+      child,
+      { ...alias, sessionId: "rotated" },
+      { ...child, agentId: "other" },
+    ];
+    expect(targets.map(hasOwner)).toEqual([queued, queued, active, false, false]);
+    expect(targets.map(hasOwner)).toEqual(
+      targets.map((target) => captureExecRequestCancellation(target).owners.length > 0),
+    );
+  };
+  await withExecRequestTurn({ identity: origin }, async () => {
+    const owners = expectDefined(captureExecRequestOwners(origin), "origin custody");
+    await withExecRequestTurn({ identity: child, owners }, async () => {
+      verify(true, true);
+      expect(
+        enqueueSystemEventEntry(
+          "pending result",
+          withExecRequestOwners({ sessionKey: parentKey }, owners),
+        ),
+      ).not.toBeNull();
+    });
+  });
+  verify(false, true);
+  expect(captureExecRequestCancellation(alias).cancel()).toBe(true);
+  expect(peekSystemEventEntries(parentKey)).toEqual([]);
+  verify(false, false);
+});
+
+it.each(["event", "detached", "adopted", "cancelled adoption", "service wake"])(
+  "selects identity-only custody for %s after the turn exits",
+  async (source) => {
+    const target = identity("detached-origin", "agent:main:subagent:detached", "original");
+    const owner = await withExecRequestTurn({ identity: target }, async () =>
+      expectDefined(captureExecRequestOwners(target)?.[0], "detached exec owner"),
+    );
+    owner.turnRunIds.clear();
+    const service = source === "service wake";
+    const command = withExecRequestOwners(
+      createProcessSessionFixture({ id: "detached-child" }),
+      service ? undefined : [owner],
+    );
+    if (service) {
+      command.independentService = true;
+      command.wakeOwners = [owner];
+    }
+    const adopted = source === "adopted" || source === "cancelled adoption";
+    const stop = vi.fn(async () => ({ status: "stopped" as const }));
+    if (source === "event") {
+      expect(
+        enqueueSystemEventEntry(
+          "detached result",
+          withExecRequestOwners({ sessionKey: parentKey }, [owner]),
+        ),
+      ).not.toBeNull();
+    } else {
+      if (adopted) {
+        command.adopted = { stop };
+        command.requestCancelled = source === "cancelled adoption";
+      }
+      addSession(command);
+    }
+    try {
+      const has = commandControl.captureExecRequestPresence();
+      const plan = captureExecRequestCancellation(target);
+      const eligible = source !== "adopted";
+      expect.soft(has(target)).toBe(eligible);
+      expect.soft(plan.owners).toEqual(eligible ? [owner] : []);
+      expect.soft(plan.requestRunIds).toEqual(eligible ? [target.runId] : []);
+      expect(has({ ...target, sessionId: "replacement" })).toBe(false);
+      expect.soft(plan.cancel()).toBe(eligible);
+      expect.soft(owner.signal.aborted).toBe(eligible);
+      if (service) {
+        await plan.settle();
+        expect(command.wakeOwners).toBeUndefined();
+        expect(command.resumesYieldedRun).toBe(false);
+        expectServiceSurvives(command);
+        expect(commandControl.captureExecRequestPresence()(target)).toBe(false);
+      }
+      if (adopted) {
+        await plan.settle();
+        expect.soft(stop).toHaveBeenCalledTimes(eligible ? 1 : 0);
+      }
+      if (source === "event") {
+        expect(peekSystemEventEntries(parentKey)).toEqual([]);
+      }
+    } finally {
+      owner.controller.abort();
+      if (source !== "event") {
+        settleExecSessionFinalization(command);
+        deleteSession(command.id);
+      } else {
+        peekSystemEventEntries(parentKey);
+      }
+    }
+  },
+);
+
+it("stops a completed child's queued-only exec even without a turn alias", async () => {
+  const target = identity("queued-owner", "agent:main:subagent:queued-owner", "queued-session");
+  await writeCommandSession(target.sessionKey, target.sessionId);
+  const run = createSubagentRunRecord({
+    runId: target.runId,
+    childSessionKey: target.sessionKey,
+    childAgentId: target.agentId,
+    childSessionIdentity: {
+      sessionId: target.sessionId,
+      lifecycleRevision: target.sessionId + "-revision",
+    },
+    requesterSessionKey: parentKey,
+    controllerSessionKey: parentKey,
+    requesterAgentId: "main",
+    endedAt: Date.now(),
+    outcome: { status: "ok" },
+    expectsCompletionMessage: false,
+  });
+  await mutateSubagentRuns([run.runId], () => ({
+    value: undefined,
+    postimages: new Map([[run.runId, run]]),
+  }));
+  const owner = await withExecRequestTurn({ identity: target }, async () =>
+    expectDefined(captureExecRequestOwners(target)?.[0], "queue custody"),
+  );
+  owner.turnRunIds.clear();
+  try {
+    expect(
+      enqueueSystemEventEntry(
+        "late result",
+        withExecRequestOwners({ sessionKey: parentKey }, [owner]),
+      ),
+    ).not.toBeNull();
+    const stopped = await killAllControlledSubagentRuns({
+      cfg: getRuntimeConfig(),
+      controller: controllerFor(parentKey),
+      runs: [subagentRuns.get(run.runId)!],
+      deferInertRoots: true,
+      suppressTaskDelivery: true,
+    });
+    expect(stopped).toMatchObject({ status: "ok", killed: 0, execAborted: true });
+    expect(owner.signal.aborted).toBe(true);
+    expect(peekSystemEventEntries(parentKey)).toEqual([]);
+  } finally {
+    owner.controller.abort();
+    peekSystemEventEntries(parentKey);
+  }
+});
+
 function interceptPreparation(
   prepareRead: (original: () => Promise<void> | undefined) => Promise<void> | undefined,
 ) {
