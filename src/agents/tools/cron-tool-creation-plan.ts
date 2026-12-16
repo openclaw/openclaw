@@ -122,6 +122,10 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
             "Set position to the job's one-based position in your ordered names list.",
           );
         }
+      } else if (planId === undefined || slotId === undefined) {
+        throw new Error(
+          "Incomplete binding: pass both planId and slotId from your declaration, or drop them and use position alone for an ordered plan.",
+        );
       }
       const slots = typeof planId === "string" ? pending.get(planId) : undefined;
       if (typeof planId !== "string" || typeof slotId !== "string" || !slots?.delete(slotId)) {

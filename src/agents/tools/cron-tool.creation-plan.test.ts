@@ -52,6 +52,30 @@ it("binds out-of-order jobs by declared position, not their names or execution o
   expect(plan.details).toMatchObject({ slots: [{ slotId: "1" }, { slotId: "2" }] });
 });
 
+it("rejects an incomplete explicit binding with a precise message and keeps the plan usable", async () => {
+  const tool = createTestCronTool({ requireCreationPlan: true });
+  const job = structuredClone(brief);
+  const plan = (await tool.execute("declare", { action: "plan", names: [job.name] })).details as {
+    planId: string;
+  };
+  // planId without slotId (e.g. planId + position) must name the missing field, not the generic
+  // "unused position" error.
+  await expect(
+    tool.execute("planId-only", { action: "add", planId: plan.planId, position: 1, job }),
+  ).rejects.toThrow(/Incomplete binding.*planId and slotId.*position alone/);
+  await expect(tool.execute("slotId-only", { action: "add", slotId: "1", job })).rejects.toThrow(
+    /Incomplete binding/,
+  );
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  // The rejected binding must not consume the slot: a corrected position-only add still succeeds.
+  callGatewayMock.mockResolvedValueOnce({ ...job, enabled: true, id: "saved" });
+  expect(
+    (await tool.execute("corrected", { action: "add", position: 1, job })).details,
+  ).toMatchObject({
+    automationCreation: { planId: plan.planId, slotId: "1", status: "created", jobId: "saved" },
+  });
+});
+
 it("declares all slots without a scheduler call and resolves only newly saved jobs", async ({
   annotate,
 }) => {
