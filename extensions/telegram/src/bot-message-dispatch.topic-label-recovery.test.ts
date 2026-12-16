@@ -87,7 +87,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       createContext().turn.storePath,
       "alerts",
     );
-    await updateTopicMetadata(123, 777, { name: "New Thread", implicitName: true }, scope);
+    await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     const context = () => topicContext("Review an invoice", "New Thread", "alerts");
@@ -280,11 +280,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
       createContext().turn.storePath,
       "default",
     );
-    await updateTopicMetadata(123, 777, { name: "New Thread", implicitName: true }, scope);
+    await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const context = topicContext("Review an invoice", "New Thread");
     await dispatchWithContext({ context, bot, streamMode: "off" });
     await vi.waitFor(async () =>
-      expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ implicitName: false }),
+      expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ nameSource: "explicit" }),
     );
   });
 
@@ -308,7 +308,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         createContext().turn.storePath,
         "default",
       );
-      await updateTopicMetadata(123, 777, { name: "New Thread", implicitName: true }, scope);
+      await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
       const context = () => topicContext("Review an invoice", "New Thread");
       await dispatchWithContext({ context: context(), bot, streamMode: "off" });
       await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));

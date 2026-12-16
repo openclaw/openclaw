@@ -450,9 +450,10 @@ describe("Telegram recorded session destinations", () => {
   it.each([
     { implicit: true, title: "Review an i..." },
     { implicit: false, title: "New Thread" },
+    { implicit: false, title: "Releases", quoted: "Builds" },
   ])(
     "keeps the naming decision for $title across cache eviction and restart",
-    async ({ implicit, title }) => {
+    async ({ implicit, title, quoted }) => {
       cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
       const label = vi
         .spyOn(replyRuntime, "generateConversationLabel")
@@ -492,7 +493,17 @@ describe("Telegram recorded session destinations", () => {
       resetPluginStateStoreForTests();
       setTelegramPluginStateRuntimeForTests();
       const reopened = await createBot(false, true, cfg, true);
-      await receive(reopened, { ...commandMessage("Finish review"), chat, ...topic });
+      await receive(reopened, {
+        ...commandMessage("Finish review"),
+        chat,
+        ...topic,
+        ...(quoted ? { reply_to_message: { ...topicReply(quoted, 77), chat } } : {}),
+      });
+      if (quoted) {
+        expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
+        await receive(reopened, { ...commandMessage("One more"), chat, ...topic });
+        expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
+      }
       await vi.waitFor(() =>
         expect(entry(privateTopicKey)?.topicName).toBe(implicit ? "Invoice review" : title),
       );

@@ -182,7 +182,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ThreadHistoryBodyForReusedSession?: { sessionKey: string; body: string };
   IsFirstThreadTurn?: boolean;
   ThreadLabel?: string;
-  ThreadLabelSource?: "automatic" | "explicit";
+  ThreadLabelSource?: "automatic" | "explicit" | "quoted";
   /** @deprecated Use `media?.[0]?.path`. */
   MediaPath?: string;
   /** @deprecated Use `media?.[0]?.url`. */
