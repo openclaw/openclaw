@@ -1,5 +1,7 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveCronCurrentSessionTarget } from "../../cron/session-target.js";
 import type { CronJob } from "../../cron/types.js";
@@ -19,9 +21,11 @@ export function warnUnappliedDeclarationOptions(
     deleteAfterRun: boolean | undefined;
   },
 ): void {
-  // SAFETY: a keyed cron.add reply carries `created` and the saved job; both are checked below.
-  const { created, job } = (result ?? {}) as { created?: boolean; job?: CronJob };
-  if (created !== false || !job) {
+  if (!isRecord(result) || result.created !== false) {
+    return;
+  }
+  const job = result.job;
+  if (!isRecord(job) || typeof job.id !== "string" || !job.id.trim()) {
     return;
   }
   const passed = (option: string) => command.getOptionValueSource(option) === "cli";
@@ -35,8 +39,8 @@ export function warnUnappliedDeclarationOptions(
       job.wakeMode !== wakeMode &&
       (normalizeOptionalString(command.getOptionValue("wake")) ? "--wake" : "--wake now"),
     passed("session") &&
-      job.sessionTarget !== sessionTarget &&
       job.sessionTarget !== resolvedSession &&
+      (passed("sessionKey") || job.sessionTarget !== sessionTarget) &&
       (resolvedSession === sessionTarget ? "--session" : `--session ${resolvedSession}`),
     passed("sessionKey") &&
       (job.sessionKey ?? "") !== (sessionKey ?? "") &&
@@ -53,13 +57,14 @@ export function warnUnappliedDeclarationOptions(
   }
   const gatewayOptions = ["url", "port", "token", "password"].filter(passed).join(", ");
   const sameGateway = gatewayOptions && ` and the same Gateway ${gatewayOptions} you used here`;
+  const id = sanitizeTerminalText(job.id);
   const editCommand = formatCliCommand("openclaw automations edit");
-  const editTarget = /^[A-Za-z0-9][\w.:-]*$/.test(job.id)
-    ? `to: ${editCommand} ${job.id}`
-    : `to ${editCommand}, with the job id last, as one argument (after -- if it starts with a hyphen). Job id: ${job.id}`;
+  const editTarget = /^[A-Za-z0-9][\w.:-]*$/.test(id)
+    ? `to: ${editCommand} ${id}`
+    : `to ${editCommand}, with the job id last, as one argument (after -- if it starts with a hyphen). Job id: ${id}`;
   defaultRuntime.error(
     theme.warn(
-      `Not applied to the existing automation ${job.id}: ${unapplied.join(", ")}. ` +
+      `Not applied to the existing automation ${id}: ${unapplied.join(", ")}. ` +
         `To change them, pass those options${sameGateway} ${editTarget}`,
     ),
   );

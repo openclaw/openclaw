@@ -275,6 +275,34 @@ describe("automations add with an existing declaration key", () => {
     expect(warnings()).not.toContain(`automations edit ${id}`);
   });
 
+  it("names the isolated target when the session key is cleared on a current job", async () => {
+    reply({ created: false, updated: false, job: { ...stored, sessionTarget: "current" } });
+
+    await add([...keyed, "--name", "first", "--session", "current", "--session-key="]);
+
+    expect(warnings()).toContain("job-1: --session isolated, --clear-session-key.");
+  });
+
+  it.each([{ job: { name: "first" } }, { job: { ...stored, id: " " } }, { job: "job-1" }])(
+    "stays quiet when the reply has no usable job id (%j)",
+    async (result) => {
+      reply({ created: false, updated: true, ...result });
+
+      await add([...keyed, "--name", "second"]);
+
+      expect(warnings()).not.toContain("Not applied");
+    },
+  );
+
+  it("prints the job id without terminal control characters", async () => {
+    reply({ created: false, updated: false, job: { ...stored, id: "job-1\u001b[2J" } });
+
+    await add([...keyed, "--name", "second"]);
+
+    expect(warnings()).toContain("existing automation job-1: --name.");
+    expect(warnings()).not.toContain("\u001b[2J");
+  });
+
   it("stays quiet when the job is new", async () => {
     reply({ created: true, job: stored });
 
