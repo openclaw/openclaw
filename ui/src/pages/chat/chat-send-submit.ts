@@ -76,6 +76,7 @@ import {
   type ChatSubmitGuard,
 } from "./chat-submit-guard.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
+import { captureChatComposerReplacement } from "./composer-draft-storage.ts";
 import { recordNonTranscriptInputHistory } from "./input-history.ts";
 import {
   captureOutboxPayloadOwner,
@@ -605,6 +606,7 @@ export async function handleSendChat(
       return false;
     }
     if (audio) {
+      const ownsRecordingDraft = captureChatComposerReplacement(host, submittedSessionKey);
       let delivered = false;
       const scopeKey = storedChatOutboxScopeKey(submitGuardOptions.scope);
       host.chatSendingScopeKey = scopeKey;
@@ -651,7 +653,9 @@ export async function handleSendChat(
         }
       }
       if (delivered && submissionOwnerIsCurrent() && submittedConnectionIsCurrent()) {
-        clearComposer("none");
+        if (ownsRecordingDraft()) {
+          clearComposer("none");
+        }
         scheduleChatScroll(host, true, true, { source: "manual" });
       }
       return delivered;

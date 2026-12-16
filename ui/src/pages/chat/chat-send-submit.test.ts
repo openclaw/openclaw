@@ -33,6 +33,7 @@ import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-ac
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
+import { markChatComposerEdit } from "./composer-draft-storage.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -1069,6 +1070,25 @@ it("does not replay a dictated message as text after losing its acknowledgment",
   await resumeStoredChatOutboxes(host);
   expectRequestCounts(host.request, { "chat.send": 1 });
   expect(listStoredChatOutboxes(host)).toEqual([]);
+});
+
+it("keeps a replacement draft with the same words when a recording is acknowledged", async () => {
+  const reply = createDeferred<unknown>();
+  const host = makeChatHost({
+    chatMessage: "Voice draft",
+    requestHandlers: { "chat.send": () => reply.promise },
+  });
+  const sending = handleSendChat(host, undefined, { dictationAudio: "first take" });
+  await vi.waitFor(() =>
+    expect(findChatSendPayload(host)).toMatchObject({ dictationAudio: "first take" }),
+  );
+  host.chatMessage = "";
+  markChatComposerEdit(host);
+  host.chatMessage = "Voice draft";
+  markChatComposerEdit(host);
+  reply.resolve({ status: "started", runId: findChatSendPayload(host)?.idempotencyKey });
+  expect(await sending).toBe(true);
+  expect(host.chatMessage).toBe("Voice draft");
 });
 
 it("does not dispatch audio across a reconnect while loading delivery", async () => {
