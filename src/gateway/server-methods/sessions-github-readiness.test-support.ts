@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { Value } from "typebox/value";
 import { afterEach, expect, vi } from "vitest";
@@ -9,9 +8,7 @@ import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller
 import * as gatewayTransport from "../../agents/tools/gateway.js";
 import { createGitHubPublishTool } from "../../agents/tools/github-publish-tool.js";
 import { runGit } from "../../agents/worktrees/git.js";
-import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
-import { makeWorktreeRecord } from "../../agents/worktrees/service.test-support.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import * as oauth from "../github-oauth-lifecycle.js";
@@ -95,14 +92,13 @@ export async function bind(origin = githubOrigin) {
   if (origin) {
     await git(root, "remote", "add", "origin", origin);
   }
-  const repository = await managedWorktrees.resolveRepositoryIdentity(root);
-  const worktree = makeWorktreeRecord(repository.repoRoot, randomUUID(), {
-    path: root,
-    repoFingerprint: repository.fingerprint,
-    branch: "feature",
+  const worktree = await managedWorktrees.create({
+    repoRoot: root,
+    name: "readiness",
+    baseRef: "HEAD",
+    ownerKind: "session",
     ownerId: sessionKey,
   });
-  await insertRegistryWorktree(process.env, worktree);
   await upsertSessionEntryCore(
     { agentId: "main", sessionKey },
     {
