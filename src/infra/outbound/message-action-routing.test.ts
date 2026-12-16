@@ -1,5 +1,5 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type {
   ChannelMessageActionContext,
@@ -133,6 +133,32 @@ describe("runMessageAction plugin dispatch", () => {
     expect(accountFor?.("channel:" + parent)).toBe("team");
     expect(accountFor?.("channel:" + thread)).toBe("topic");
     expect(accountFor?.("channel:" + other)).toBe("shared");
+  });
+
+  it.each([
+    ["-10099:42", { forceCoreDelivery: true }],
+    ["-10099:topic:42", { requireQueuePersistence: true }],
+  ] as const)("keeps a scoped Telegram ID on core sends (%s)", async (threadId, delivery) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setTestPlugin(telegramPlugin, "telegram", "bundled");
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    const send = (target: string) =>
+      runPluginAction("telegram", {
+        cfg: { channels: { telegram: { botToken: "123456:fixture" } } },
+        action: "send",
+        ...delivery,
+        params: { target, threadId, message: "Builds" },
+      });
+    mocks.executeSendAction.mockResolvedValueOnce({ handledBy: "core", payload: { ok: true } });
+    await send("telegram:-10099");
+    expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: "42" }),
+    );
+    await expect(send("-10100")).rejects.toThrow("scoped to the selected chat");
+    expect(mocks.executeSendAction).toHaveBeenCalledOnce();
   });
 
   it("uses the effective topic to select the bound Telegram account before dispatch", async ({

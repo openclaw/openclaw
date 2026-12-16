@@ -90,19 +90,6 @@ export function normalizeMessageActionInput(params: {
     }
     delete normalizedArgs[alias];
   }
-  if (explicitThread || threadTarget === "delivery") {
-    const id = params.threading?.deliveryThreadIds?.[params.action]?.(normalizedArgs);
-    if (id !== undefined) {
-      normalizedArgs.threadId = id;
-    }
-  }
-  const threadId = normalizedArgs.threadId;
-  if ((explicitThread || threadTarget === "delivery") && typeof threadId === "number") {
-    if (!Number.isSafeInteger(threadId)) {
-      throw new Error("Pass threadId as a string or safe integer.");
-    }
-    normalizedArgs.threadId = String(threadId);
-  }
   const { action, toolContext } = params;
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";
   const inferredChannel =
@@ -204,5 +191,18 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
+  if (explicitThread || threadTarget === "delivery") {
+    const id = params.threading?.deliveryThreadIds?.[params.action]?.(normalizedArgs);
+    if (id !== undefined) {
+      normalizedArgs.threadId = id;
+    }
+  }
+  const threadId = normalizedArgs.threadId;
+  if ((explicitThread || threadTarget === "delivery") && typeof threadId === "number") {
+    if (!Number.isSafeInteger(threadId)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    normalizedArgs.threadId = String(threadId);
+  }
   return normalizedArgs;
 }
