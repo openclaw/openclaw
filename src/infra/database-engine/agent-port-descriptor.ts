@@ -59,6 +59,7 @@ import {
 import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentPostgresToolUsage,
@@ -383,6 +384,7 @@ export async function loadAgentPortDescriptor(
       {
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
+          SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
           ...metadata.sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
             [

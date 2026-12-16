@@ -37,6 +37,11 @@ export async function settleAgentFallbackCycle(params: {
   const fallbackExhausted = fallbackResult.outcome === "exhausted";
   const terminalMetadata = fallbackResult.terminal.metadata;
   const terminalOutcome = fallbackResult.terminal.outcome;
+  const { goalTokens, goalUsageUnavailable } = fallbackResult;
+  const goalUsage = {
+    ...(goalTokens !== undefined ? { goalTokens } : {}),
+    ...(goalUsageUnavailable ? { goalUsageUnavailable } : {}),
+  };
   const settledLifecycleTerminal =
     cycle.state.pendingLifecycleTerminal?.provider === fallbackProvider &&
     cycle.state.pendingLifecycleTerminal.model === fallbackModel
@@ -111,6 +116,7 @@ export async function settleAgentFallbackCycle(params: {
     turn.replyOperation?.fail("run_failed", embeddedError);
     return {
       kind: "final",
+      ...goalUsage,
       payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -134,6 +140,7 @@ export async function settleAgentFallbackCycle(params: {
         : PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE;
     return {
       kind: "final",
+      ...goalUsage,
       payload: markAgentRunFailureReplyPayload({ text }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -209,6 +216,7 @@ export async function settleAgentFallbackCycle(params: {
   }
   return {
     kind: "completed",
+    ...goalUsage,
     runResult,
     fallbackProvider,
     fallbackModel,

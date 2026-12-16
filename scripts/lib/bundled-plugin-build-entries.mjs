@@ -25,6 +25,14 @@ const TOP_LEVEL_PRIVATE_TEST_SURFACE_RE =
   /(?:^|[._-])(?:test|spec|test-support|test-helpers|test-fixtures|test-harness|mock-setup)(?:[._-]|$)/u;
 const toPosixPath = (value) => value.replaceAll(path.sep, "/");
 
+export function hasBundledPluginBuildSelection(env = process.env) {
+  return Boolean(
+    env[BUNDLED_PLUGIN_BUILD_IDS_ENV]?.trim() ||
+    env[DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV]?.trim() ||
+    env[OPTIONAL_BUNDLED_BUILD_ENV] === "0",
+  );
+}
+
 function parseBundledPluginBuildIdFilter(env = process.env) {
   const raw = env[BUNDLED_PLUGIN_BUILD_IDS_ENV];
   if (typeof raw !== "string" || raw.trim() === "") {
@@ -270,6 +278,7 @@ export function collectBundledPluginBuildEntries(params = {}) {
   const env = params.env ?? process.env;
   const extensionsRoot = path.join(cwd, BUNDLED_PLUGIN_ROOT_DIR);
   const dockerSelectedBuildIds = parseDockerSelectedPluginBuildIdFilter(env);
+  const selected = hasBundledPluginBuildSelection(env);
   const candidates =
     params.getCandidates?.() ?? collectBundledPluginCandidates(cwd, extensionsRoot);
   const entries = [];
@@ -312,6 +321,9 @@ export function collectBundledPluginBuildEntries(params = {}) {
     entries.push({
       id: dirName,
       hasManifest,
+      ...(selected && hasManifest
+        ? { manifestId: manifest.id, requiresPlugins: manifest.requiresPlugins }
+        : {}),
       hasPackageJson: packageJson !== null,
       packageJson,
       catalogSourceEntries: collectPluginCatalogSourceEntries(manifest),
@@ -356,7 +368,7 @@ export function collectSourceCheckoutPluginBuildEntries(params = {}) {
   const env = params.env ?? process.env;
   const dockerSelected = parseDockerSelectedPluginBuildIdFilter(env);
   const excluded = collectRootPackageExcludedExtensionDirs(params);
-  return collectBundledPluginBuildEntries({
+  const entries = collectBundledPluginBuildEntries({
     ...params,
     includeExternalSourceEntries: !dockerSelected,
   })
@@ -376,6 +388,27 @@ export function collectSourceCheckoutPluginBuildEntries(params = {}) {
         runtimeExtension: pluginRuntimeExtension(runtimeFormat),
       });
     });
+  if (hasBundledPluginBuildSelection(env)) {
+    const included = new Set(
+      entries.flatMap(({ manifestId }) =>
+        typeof manifestId === "string" ? [manifestId.trim().toLowerCase()] : [],
+      ),
+    );
+    for (const { id, requiresPlugins } of entries) {
+      if (!Array.isArray(requiresPlugins)) {
+        continue;
+      }
+      for (const required of requiresPlugins) {
+        const name = typeof required === "string" ? required.trim() : "";
+        if (name && !included.has(name.toLowerCase())) {
+          throw new Error(
+            `Plugin ${id} requires plugin ${name}. Include both in the build selection.`,
+          );
+        }
+      }
+    }
+  }
+  return entries;
 }
 
 export function collectRetainedDoctorBuildEntries(params = {}) {

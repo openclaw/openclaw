@@ -19,6 +19,7 @@ import {
   API_KEY_EXPIRED_USER_TEXT,
   ASSISTANT_REQUEST_FAILURE_COPY,
   ERROR_DETAILS_HINT,
+  ERROR_DETAILS_SEPARATOR,
   ITEM_CONFLICT_USER_TEXT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
@@ -27,14 +28,15 @@ import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
+import { isFailoverError } from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
-  isRejectedApiKeyMessage,
   isServerErrorMessage,
   isSessionTranscriptValidationErrorMessage,
   isUnsupportedReasoningEffortParameterError,
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -86,46 +88,11 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
 
-export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
-  "I couldn't start your request because the conversation changed. Please send your message again.";
+export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE = "This chat changed. Check recent messages.";
 
-export const CONTEXT_OVERFLOW_REPLY_CAUSE =
-  "Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.";
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
-
-export function classifySpecificProviderAccessFailure(facts: {
-  message?: string;
-  body?: string;
-  code?: string;
-  errorType?: string;
-  status?: number;
-}):
-  | typeof API_KEY_EXPIRED_ERROR_CODE
-  | "api_key_rejected"
-  | "free_tier_client_restricted"
-  | undefined {
-  const { message, body, code, errorType, status } = facts;
-  const response = parseApiErrorInfo(message);
-  const bodyInfo = parseApiErrorInfo(body);
-  const codes = [code, response?.code, bodyInfo?.code];
-  if (codes.includes(API_KEY_EXPIRED_ERROR_CODE)) {
-    return API_KEY_EXPIRED_ERROR_CODE;
-  }
-  if (status === 403 && [errorType, response?.type, bodyInfo?.type].includes("FreeTierError")) {
-    return "free_tier_client_restricted";
-  }
-  if (
-    (status === 401 || status === 403) &&
-    [...codes, response?.message ?? message, bodyInfo?.message].some(
-      (value) => value !== undefined && isRejectedApiKeyMessage(value),
-    )
-  ) {
-    return "api_key_rejected";
-  }
-  return undefined;
-}
 
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
@@ -135,6 +102,20 @@ export function renderSpecificProviderAccessFailureCopy(
     return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
   }
   return failure && renderClassifiedAssistantRequestFailureCopy({ code: failure });
+}
+
+function renderCompletedWorkGuidance(retryAt?: string): string {
+  return `Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`;
+}
+
+export function renderContextOverflowReplyCopy(params: {
+  checkWork?: boolean;
+  retryAt?: string;
+}): string {
+  const guidance = params.checkWork
+    ? renderCompletedWorkGuidance(params.retryAt)
+    : "If your message is long, try a shorter version.";
+  return `⚠️ This chat has more information than the model can accept at once. ${guidance}`;
 }
 
 export function renderSharedProviderFailureCopy(params: {
@@ -195,8 +176,7 @@ export function renderSharedProviderFailureCopy(params: {
         : "Someone with permission to reset this chat can start a new conversation with /new.";
       break;
     case "context_overflow":
-      cause = CONTEXT_OVERFLOW_REPLY_CAUSE;
-      break;
+      return renderContextOverflowReplyCopy({ checkWork, retryAt });
     case "timeout":
       if (!checkWork) {
         return undefined;
@@ -224,9 +204,7 @@ export function renderSharedProviderFailureCopy(params: {
     default:
       return undefined;
   }
-  const status = checkWork
-    ? ` Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`
-    : "";
+  const status = checkWork ? ` ${renderCompletedWorkGuidance(retryAt)}` : "";
   return `⚠️ ${cause}${status}${action ? ` ${action}` : ""}`;
 }
 
@@ -272,10 +250,11 @@ type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
 };
 
-export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
   const trimmed = raw.trim();
   const normalized =
-    extractErrorHttpStatus(trimmed)?.rest ?? trimmed.replace(ERROR_PREFIX_RE, "").trim();
+    extractErrorHttpStatus(trimmed)?.rest ??
+    (stripErrorPrefix ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
   for (let depth = 0; depth < 4; depth++) {
     candidate = (extractErrorHttpStatus(candidate)?.rest ?? candidate).replace(
@@ -288,6 +267,110 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     }
     candidate = parsedMessage;
   }
+  return candidate;
+}
+
+function sanitizeProviderErrorMessage(message: string): string {
+  const detail = redactSensitiveText(message, { mode: "tools" })
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .trim();
+  return detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
+}
+
+const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
+  undefined,
+  "unknown",
+  "unclassified",
+  "auth",
+  "auth_permanent",
+  "billing",
+  "rate_limit",
+  "overloaded",
+  "server_error",
+  "route_unavailable",
+]);
+
+const ECHOED_OUTPUT_PATTERN =
+  /```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]{24,}"|'[^']{24,}'|[{[][^{}[\]]*[}\]]/gu;
+
+const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
+  [/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]"],
+  [
+    /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\b[\da-f]{0,4}(?::[\da-f]{0,4}){2,7}:[\da-f]{1,4}\b/giu,
+    "[ip]",
+  ],
+  [/(?:\b[a-z]:\\|~\/|\.{0,2}\/)[^\s/\\]+(?:[/\\][^\s/\\]+)+/giu, "[path]"],
+  [/\b(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}\b/giu, "[host]"],
+  [
+    /\b(?:org|user|usr|acct|account|proj|project|sess|team|ws)[-_][\w-]{4,}|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b\d{10,}\b|\b(?=\w*\d)(?=\w*[a-z])\w{24,}\b/giu,
+    "[id]",
+  ],
+];
+
+function stripIdentifiers(detail: string): string {
+  return IDENTIFIER_PATTERNS.reduce(
+    (value, [pattern, label]) => value.replace(pattern, label),
+    detail,
+  );
+}
+
+function sanitizeSharedErrorMessage(message: string): string {
+  const sentence = sanitizeProviderErrorMessage(message.split(/\r?\n/u)[0] ?? "").split(
+    /(?<=[.!?])\s/u,
+  )[0];
+  const detail = stripIdentifiers((sentence ?? "").replace(ECHOED_OUTPUT_PATTERN, "[output]"));
+  return detail.length > 200 ? `${truncateUtf16Safe(detail, 200)}…` : detail;
+}
+
+export function appendProviderErrorDetail(
+  copy: string,
+  raw: unknown,
+  reason?: FailoverReason | null,
+  code?: string,
+  shared = false,
+): string {
+  if (
+    typeof raw !== "string" ||
+    !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
+    renderAssistantRequestFailureCopy({ code }) ||
+    classifySpecificProviderAccessFailure({
+      message: raw,
+      code,
+      status: extractErrorHttpStatus(raw)?.code,
+    }) ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    formatTransportErrorCopy(raw)
+  ) {
+    return copy;
+  }
+  const message = shared ? parseApiErrorInfo(raw)?.message : readProviderErrorMessage(raw, false);
+  const detail =
+    !message || /^[{[<]|\{"/u.test(message)
+      ? ""
+      : shared
+        ? sanitizeSharedErrorMessage(message)
+        : stripIdentifiers(sanitizeProviderErrorMessage(message));
+  return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
+    ? copy
+    : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
+}
+
+export function appendFailoverErrorDetail(text: string, error: unknown, shared = false): string {
+  if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
+    return text;
+  }
+  const { requested, attempts } = error;
+  const attempt = requested
+    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
+    : undefined;
+  return attempt?.errorIsProviderDiagnostic
+    ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code, shared)
+    : appendProviderErrorDetail(text, error.rawError, error.reason, error.code, shared);
+}
+
+export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+  const candidate = readProviderErrorMessage(raw);
   if (isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
@@ -319,14 +402,8 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     if (options?.includeRawFormatDetails === false) {
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
-    const detail = redactSensitiveText(candidate, { mode: "tools" })
-      .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-      .trim();
-    if (!detail) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    const bounded = detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
-    return formatProviderRejectionMarkdown(bounded);
+    const detail = sanitizeProviderErrorMessage(candidate);
+    return detail ? formatProviderRejectionMarkdown(detail) : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
   return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }

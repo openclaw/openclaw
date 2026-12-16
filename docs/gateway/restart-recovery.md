@@ -21,8 +21,11 @@ replay the old execution. For a captured interrupted turn, the shutdown marker
 retains its original requester's bounded authentication source. Startup revalidates
 that source and current session access before admitting the continuation; a shared
 session's owner or another participant cannot replace it. A revoked or unavailable
-source fails recovery rather than falling back to another person. Older markers
-without a captured source record a visible refusal and require a new message.
+source fails recovery rather than falling back to another person. If a subagent's
+restart marker omitted the source, the Gateway can use the requester recorded for
+that exact original child run. It checks the requester's current access before
+resuming. Runs without a recoverable source record a visible refusal and require
+a new message.
 
 If the Gateway stops while an agent is processing a subagent result, the agent
 can continue from the result already saved in its chat history.
@@ -786,6 +789,10 @@ of the surviving child delivers its completion through the ordinary requester
 handoff. Each parked session has one bounded startup log line with its agent,
 session key, and `yield-waiting` reason. The restart summary's `parked` count
 describes these retained waits, independently of conversation environment cleanup.
+
+When a child wakes the requester, that turn can finish while other children are
+still working. After a restart, those children can still wake the requester
+through their saved completion custody.
 
 A requester yielded for children that restart stopped keeps the ordinary root
 recovery path. Its single resume input reconciles the stopped children's work;

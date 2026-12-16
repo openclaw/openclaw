@@ -186,6 +186,13 @@ reason `agent_run_terminal_timeout` or `idle_timeout_circuit_breaker`. These are
 terminal stops, not provider failures or requests to try another model. The
 existing run deadline and cost limits still apply.
 
+For `caller_signal_aborted`, the same event includes `abortCause` when the
+existing cancellation category can be read safely, such as `user-stop`, `rpc`,
+`watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. This category does not include the
+private cancellation reason text and does not identify the original fault by
+itself. Correlate it with the run, session, and native-client diagnostics.
+Recording it does not change cancellation or permit another fallback attempt.
+
 Local session-coordination errors also stop fallback. For example, when prepared
 session capability metadata changes, or another write changes the session entry
 while a turn prepares its own write, OpenClaw surfaces that error without trying
@@ -531,7 +538,7 @@ The existing session setting `retry.provider.maxRetries` overrides OpenClaw's co
 
 While waiting, the Control UI shows one transient **Retrying… n/16** indicator for rate limits. Retried failures do not become persisted assistant messages. Terminal failure retains one error. History hides recovered empty or reasoning-only errors without rewriting stored transcripts.
 
-Visible failure messages preserve the provider's HTTP status independently of retry classification. A provider HTTP 500 remains a server error in the final reply, and recovery classifies it as `server_error` rather than grouping it with timeout-shaped failures. Raw provider response details stay out of that reply.
+Visible failure messages preserve the provider's HTTP status independently of retry classification. A provider HTTP 500 remains a server error in the final reply, and recovery classifies it as `server_error` rather than grouping it with timeout-shaped failures. Direct chats, the Control UI and cron add the provider's own error message as an `Error details:` line, with credentials redacted. Group and channel replies keep the generic copy unless `messages.groupChat.providerErrorDetails` is `true`; then they add only the first sentence of the provider message (up to 200 characters, with emails, IDs, URLs, hosts, IP addresses and file paths removed). Raw response bodies, timeouts and transport errors stay out of the reply.
 
 Gateway transcript-validation failures are local format errors. They do not rotate or cool down healthy credentials, and both assistant errors and thrown run failures identify the rejected session transcript entry with recovery guidance. Genuine provider-session expiry keeps its existing credential-health behavior.
 
@@ -676,6 +683,8 @@ When a direct API model (the embedded runner) takes over a conversation, by an e
 - The view adds no message to the transcript. The Control UI reads the record on the request's replies and labels that turn's model change or fallback divider **Context handoff** (previous model → new model); hovering it shows how many earlier messages were left out and that the full history is still saved. A switch that sent the whole history keeps the plain model-change or fallback wording. When the run has `sessions_history` or `sessions_search`, the model reads left-out messages itself; otherwise it may ask you for a detail it cannot retrieve.
 - A switch or fallback into Claude CLI, the Codex app-server or an ACP agent uses the same selection, without a model call, for the history a new native session is seeded with (Codex fits it to its remaining history allowance). A resumed Codex thread gets a view of only the messages it missed, sent whole when they fit; a resumed ACP session or Claude CLI session keeps its usual handling of missed messages. A native seed has no warm return of its own, because the native session keeps its own context. The reply to the seeded request records the view like a direct API reply, so a later new native session in the same run (a lost Claude CLI session or a replaced Codex thread) gets the same view, and a run that was served the whole history keeps its usual seed. ACP agents receive history as conversation text, so their view and any attachment text restored for it are sized by that text. Codex skips its fresh-thread compaction attempt for this seed.
 - Other CLI backends and custom context engines keep their own history handling. The Codex app-server and the direct API record the same route for the same provider and model, so changing only the runtime between them is not a switch.
+
+The same view serves a large session that returns to the same model after its prompt cache expired, when no idle summary can be applied. Its replies record the view as an idle handoff, and later turns keep it as they do after a switch. See [Idle summary](/reference/prompt-caching#idle-summary).
 
 The full transcript stays in the session.
 

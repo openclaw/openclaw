@@ -416,15 +416,20 @@ reuse, dispatch, and execution-plan jobs, always use `ubuntu-24.04`. Reusable
 live/E2E source admission and candidate evidence binding use the same label.
 Full Release Validation honors `OPENCLAW_RELEASE_RUNNER_GROUP`; the reusable
 workflow honors its `runner_group` input. Release Decision, Diagnostic Drain,
-and the nightly watcher keep their 720-minute budgets. The current reusable
-release watcher uses `blacksmith-2vcpu-ubuntu-2404` independently of backend and
-runner-group settings; it retains the `runner_label` input for caller compatibility.
-Both release callers pin the merged Blacksmith watcher definition and run
-without Boat provisioning or cleanup jobs. Historical immutable watcher pins
-retain their original routing. The nightly watcher is unchanged: when
-`OPENCLAW_CI_RUNNER_BACKEND=boat`, a short hosted job provisions its Boat VM
-and registers an ephemeral organization runner. Native Boat CI has a six-hour
-limit, so the nightly watcher uses a regular VM instead.
+and the nightly watcher keep their 720-minute budgets. The new reusable release
+watcher provisions a regular Boat VM, registers one ephemeral organization runner
+for its decision or drain job, and removes both after the job finishes or fails.
+It retains the `runner_label` input for caller compatibility. Native Boat CI has
+a six-hour limit, so these watchers use regular VMs instead.
+
+Both release callers still pin the earlier Blacksmith watcher definition and run
+without Boat provisioning or cleanup jobs. Activation requires advancing both
+caller pins together, passing the two Boat secrets, and setting `source_admitted`
+from successful target resolution after qualification. Provisioning requires the
+execution-plan artifact before any Boat allocation. Historical immutable
+watcher pins retain their original routing. The nightly watcher is unchanged:
+when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
+a short hosted job provisions its Boat VM and registers an ephemeral runner.
 
 This route requires the repository secrets `BOAT_API_KEY` and
 `BOAT_RUNNER_APP_PRIVATE_KEY`, plus the variables `BOAT_ORG`,
@@ -433,12 +438,40 @@ GitHub App with organization self-hosted runner write access and a dedicated
 runner group. `OPENCLAW_RELEASE_RUNNER_GROUP` continues to select the existing
 hosted runners. App token creation must succeed before a VM is provisioned;
 a missing app ID or private key stops provisioning.
-The Boat runner group must admit the nightly workflow on `main`; Release
-Decision and Diagnostic Drain no longer use that group. Full Release Validation
-pins the reviewed Blacksmith watcher definition from its immutable `release-ci/`
-refs; the watcher checks out the caller's pinned tooling and admitted verifier.
-When changing the watcher definition, update both caller pins together. Install
-a Crabbox release supporting
+The Boat runner group must admit the nightly workflow on `main` and the exact
+`openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@<commit-sha>`
+revision used by both callers. Update that allowlist entry together with both
+caller pins. The watcher checks out the caller's pinned tooling and admitted
+verifier.
+
+After a watcher fails, cleanup removes its runner. A selective Watch retry fails
+promptly on a hosted runner instead of queuing against that deleted allocation.
+Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
+recover earlier allocations before creating a replacement. GitHub reruns its
+Watch, startup watchdog, and cleanup dependents in the same attempt; do not rerun
+Watch separately afterward. If the watchdog cancelled the parent, inspect both
+watcher results and rerun the provisioning job for every interrupted role that
+lacks a valid result. Recovering only one role does not restore the other role’s
+missing decision or diagnostics. Recovery uses the same authenticated receipts as the nightly
+runner, including original job logs after full reruns remove artifacts. Missing or
+invalid allocation evidence still requires manual reconciliation.
+
+A hosted startup watchdog waits five minutes for the current watcher to start on
+its unique runner. Before cancelling the parent, it checks all attempts and waits for each role’s
+newest provisioning job to settle so cancellation cannot interrupt VM receipt creation.
+This settlement wait is bounded at 45 minutes. If GitHub cannot confirm settlement,
+the watchdog reports uncertainty instead of interrupting an unknown allocation.
+Settle both provisioning jobs or reconcile their VMs before manually cancelling. Cleanup waits for Watch to terminate before removing the runner and VM;
+it never deletes a VM while Watch is still running.
+
+An in-place provisioning retry resumes the same immutable execution plan and its
+existing child checks. Cancelling the parent does not cancel independent child
+runs. Before abandoning it and starting a replacement parent, use
+`pnpm frv cancel --run <parent-run-id>` to settle the authenticated owned tree;
+reused or borrowed checks remain untouched. If automatic cancellation fails, use
+that same controller and confirm **Remove Boat watcher** finishes before retrying.
+
+Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
 the backend. The provisioning preflight rejects older clients before creating
 a VM.
@@ -451,6 +484,36 @@ independently, including after failed provisioning. A hard interruption before
 outputs reach GitHub can prevent automated cleanup; the provider expiry limits
 compute lifetime, but does not prove data deletion. An unconfirmed deletion
 reports its operation ID for reconciliation with `boat deletion status`.
+
+Provisioning also saves these public cleanup receipts as separate 30-day
+artifacts named `boat-release-<run-id>-<attempt>-<role>-vm` and
+`boat-release-<run-id>-<attempt>-<role>-runner`. The VM receipt is uploaded before
+runner registration; a registration failure still uploads any validated runner
+receipt it produced. Download receipts from the original attempt when recovery
+needs its allocation identity. An interrupted or failed upload can leave no
+artifact, so artifact absence does not prove that no resource was created.
+Full workflow reruns remove the preceding attempt's artifacts. The provisioner
+also writes each authenticated receipt as a bounded machine-readable entry in
+its job log. Recovery reads that original job's log when an artifact is absent;
+it verifies the same signature and allocation identity before cleanup. If both
+VM receipt copies are missing or unavailable, recovery stops for manual reconciliation.
+The hosted provisioner authenticates each artifact receipt with an HMAC using
+the existing Boat API key and source SHA. Recovery verifies it before resource
+cleanup because other jobs in the run can upload artifacts. A missing or invalid
+signature, including after rotating the Boat key, requires manual reconciliation
+and a new workflow run. Same-run cleanup still uses the original job outputs.
+
+Before a watcher or nightly retry allocates another runner, its hosted recovery step checks
+all earlier attempts. An allocation step that never started needs no cleanup.
+Otherwise, recovery downloads the original public receipts and uses the existing
+cleanup helper with their original attempt, including when a previous cleanup
+partly succeeded. A missing runner receipt is accepted only after confirming that
+its unique runner name is no longer registered. A missing or expired VM receipt
+after provisioning started stops the retry for manual reconciliation; it never
+authorizes a replacement allocation. After manually reconciling a VM whose
+receipt cannot be recovered, start a new workflow run. The recovery step is
+separate from provisioning so a failed recovery does not make a later retry look
+like another partially created VM.
 
 Mantis Discord and web UI actor authorization, request resolution, ref validation,
 and ordinary proof orchestration use `ubuntu-24.04`. This preserves access for all

@@ -156,6 +156,20 @@ struct GatewayConnection: Equatable {
 }
 
 @MainActor
+final class OperatorDrafts {
+    private var sideChats: [OpenClawChatSessionTarget: ChatSideChatTranscript] = [:]
+    var automations: [AutomationFormDraft.Key: (original: AutomationFormDraft, draft: AutomationFormDraft)] = [:]
+
+    func openSideChat(_ target: OpenClawChatSessionTarget) -> ChatSideChatTranscript {
+        self.sideChats = self.sideChats.filter { _, transcript in transcript.isUnfinished }
+        let transcript = self.sideChats[target] ?? ChatSideChatTranscript()
+        transcript.refreshHistory()
+        self.sideChats[target] = transcript
+        return transcript
+    }
+}
+
+@MainActor
 @Observable
 final class NodeAppModel {
     struct AgentDeepLinkPrompt: Identifiable, Equatable {
@@ -178,6 +192,7 @@ final class NodeAppModel {
         fileprivate(set) var agentId: String?
         let expiresAtMs: Int64?
         fileprivate(set) var descriptionText: String?
+        fileprivate(set) var detailText: String?
         fileprivate(set) var pluginId: String?
         fileprivate(set) var toolName: String?
         fileprivate(set) var pluginSeverity: String?
@@ -444,6 +459,22 @@ final class NodeAppModel {
 
     /// Privileged requests must notice authority loss even if UI observation coalesces a reconnect.
     private(set) var operatorAuthorityGeneration: UInt64 = 0
+
+    @ObservationIgnored private var savedDrafts: (
+        gateway: GatewayStableIdentifier.Key,
+        profile: String?,
+        drafts: OperatorDrafts)?
+
+    var operatorDrafts: OperatorDrafts? {
+        guard let info = self.connection.operator.connectedInfo,
+              let owner = GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) else { return nil }
+        if let saved = self.savedDrafts, saved.gateway == owner, saved.profile == info.profileID {
+            return saved.drafts
+        }
+        let drafts = OperatorDrafts()
+        self.savedDrafts = (owner, info.profileID, drafts)
+        return drafts
+    }
 
     /// Each session's condition on the focused Gateway. Live transitions go through `apply`; only
     /// resume, connect and disconnect resets, and local fixtures assign it directly.
@@ -741,7 +772,19 @@ final class NodeAppModel {
     var talkPreparationWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     private var backgroundTalkKeptActive = false
     private var backgroundedAt: Date?
-    private var reconnectAfterBackgroundArmed = false
+
+    private struct ForegroundGatewayRecovery {
+        enum Step {
+            case probe(GatewayNodeSessionRoute?)
+            case reconnect
+        }
+
+        let routeGeneration: UInt64
+        var connectGeneration: UInt64
+        var step: Step
+    }
+
+    @ObservationIgnored private var pendingForegroundRecovery: ForegroundGatewayRecovery?
     private var backgroundGraceTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var backgroundGraceTaskTimer: Task<Void, Never>?
     var backgroundReconnectSuppressed = false
@@ -1189,6 +1232,7 @@ final class NodeAppModel {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               let clientDatabases
         else { return false }
+        if self.savedDrafts?.gateway == gatewayKey { self.savedDrafts = nil }
         defer { self.activeChatOfflineRemovals.withLock { _ = $0.remove(gatewayKey) } }
         do {
             try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing) {
@@ -1304,6 +1348,7 @@ final class NodeAppModel {
 
     private func closeClientDatabases() throws {
         defer {
+            self.savedDrafts = nil
             self.clientDatabases = nil
             self.clientDatabasePreparation = nil
             self.hasPreparedClientDatabases = false
@@ -1425,7 +1470,10 @@ final class NodeAppModel {
             case let (previous?, current?): previous.hasSameConnectionInputs(as: current)
             default: false
             }
-            if !sameConnection { self.invalidateChatSessionRoutingRestore() }
+            if !sameConnection {
+                self.pendingForegroundRecovery = nil
+                self.invalidateChatSessionRoutingRestore()
+            }
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
                 self.chatPresentation.viewModel?.resetSessionPullRequests()
                 self.sidebarProfileID = nil
@@ -1642,7 +1690,6 @@ final class NodeAppModel {
             }
             self.gatewayHealthMonitor.stop()
             self.backgroundedAt = Date()
-            self.reconnectAfterBackgroundArmed = true
             self.beginBackgroundConnectionGracePeriod()
             if self.voiceNoteRecorder.isRecording || self.voiceNoteRecorder.isRequestingPermission {
                 // Cancel first: releasing the voice-note suppression reason can
@@ -1676,7 +1723,6 @@ final class NodeAppModel {
             }
             self.endBackgroundConnectionGracePeriod(reason: "scene_foreground")
             self.clearBackgroundReconnectSuppression(reason: "scene_foreground")
-            var shouldStartGatewayHealthMonitor = self.operatorConnected
             self.voiceWake.setSuppressed(false, reason: .background)
             let keptActive = self.backgroundTalkKeptActive
             self.backgroundTalkKeptActive = false
@@ -1684,70 +1730,80 @@ final class NodeAppModel {
             Task { [weak self] in
                 await self?.resumePendingForegroundNodeActionsIfNeeded(trigger: "scene_active")
             }
-            if self.reconnectAfterBackgroundArmed {
-                self.reconnectAfterBackgroundArmed = false
-                let backgroundedFor = self.backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
-                self.backgroundedAt = nil
-                // iOS may suspend network sockets in background without a clean close.
-                // On foreground, force a fresh handshake to avoid "connected but dead" states.
-                if backgroundedFor >= 3.0 {
-                    shouldStartGatewayHealthMonitor = false
-                    self.foregroundGatewayResumeGeneration &+= 1
-                    let generation = self.foregroundGatewayResumeGeneration
-                    self.foregroundGatewayResumeCheckTask?.cancel()
-                    self.foregroundGatewayResumeCheckTask = Task { @MainActor [weak self] in
-                        guard let self,
-                              self.foregroundGatewayResumeGeneration == generation,
-                              !self.isBackgrounded,
-                              !Task.isCancelled
-                        else { return }
-                        defer {
-                            if self.foregroundGatewayResumeGeneration == generation {
-                                self.foregroundGatewayResumeCheckTask = nil
-                            }
-                        }
-                        if self.operatorConnected {
-                            let probeRoute = await self.operatorGateway.currentRoute()
-                            guard self.foregroundGatewayResumeGeneration == generation,
-                                  !self.isBackgrounded,
-                                  !Task.isCancelled
-                            else { return }
-                            let response = try? await self.operatorGateway.request(
-                                method: "health",
-                                paramsJSON: nil,
-                                timeoutSeconds: Self.foregroundResumeHealthTimeoutSeconds,
-                                ifCurrentRoute: probeRoute)
-                            let replacementRoute = if response == nil, probeRoute != nil {
-                                await self.operatorGateway.currentRoute()
-                            } else {
-                                nil as GatewayNodeSessionRoute?
-                            }
-                            guard self.foregroundGatewayResumeGeneration == generation,
-                                  !self.isBackgrounded,
-                                  !Task.isCancelled
-                            else { return }
-                            if let response {
-                                self.startGatewayHealthMonitor(
-                                    reusingHealthyProbeFor: Self.gatewayHealthPayloadIsOK(response) ? probeRoute : nil)
-                                return
-                            }
-                            if let replacementRoute, replacementRoute != probeRoute, self.operatorConnected {
-                                self.startGatewayHealthMonitor()
-                                return
-                            }
-                        }
-
-                        await self.restartGatewaySessionsAfterForegroundStaleConnection()
-                    }
-                }
-            }
-            if shouldStartGatewayHealthMonitor {
-                self.startGatewayHealthMonitor()
-            }
+            self.resumeForegroundGatewayIfNeeded()
         @unknown default:
             self.isBackgrounded = false
             self.endBackgroundConnectionGracePeriod(reason: "scene_unknown")
             self.clearBackgroundReconnectSuppression(reason: "scene_unknown")
+        }
+    }
+
+    private var currentForegroundRecovery: ForegroundGatewayRecovery.Step? {
+        guard let recovery = self.pendingForegroundRecovery,
+              recovery.routeGeneration == self.gatewayRouteGeneration,
+              recovery.connectGeneration == self.gatewayConnectGeneration
+        else { return nil }
+        return recovery.step
+    }
+
+    private func resumeForegroundGatewayIfNeeded() {
+        guard self.foregroundGatewayResumeCheckTask == nil else { return }
+        if let backgroundedAt {
+            self.backgroundedAt = nil
+            if self.currentForegroundRecovery == nil, Date().timeIntervalSince(backgroundedAt) >= 3.0 {
+                self.pendingForegroundRecovery = ForegroundGatewayRecovery(
+                    routeGeneration: self.gatewayRouteGeneration,
+                    connectGeneration: self.gatewayConnectGeneration,
+                    step: .probe(nil))
+            }
+        }
+        guard let step = self.currentForegroundRecovery else {
+            self.pendingForegroundRecovery = nil
+            if self.operatorConnected { self.startGatewayHealthMonitor() }
+            return
+        }
+        self.foregroundGatewayResumeGeneration &+= 1
+        let generation = self.foregroundGatewayResumeGeneration
+        self.foregroundGatewayResumeCheckTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            @MainActor func isCurrent() -> Bool {
+                self.foregroundGatewayResumeGeneration == generation && !self.isBackgrounded &&
+                    !Task.isCancelled && self.currentForegroundRecovery != nil
+            }
+            var healthyRoute: GatewayNodeSessionRoute?
+            defer {
+                if self.foregroundGatewayResumeGeneration == generation {
+                    if let recovery = self.pendingForegroundRecovery, case .probe = recovery.step,
+                       recovery.routeGeneration == self.gatewayRouteGeneration, self.operatorConnected
+                    {
+                        self.startGatewayHealthMonitor(reusingHealthyProbeFor: healthyRoute)
+                    }
+                    self.pendingForegroundRecovery = nil
+                    self.foregroundGatewayResumeCheckTask = nil
+                }
+            }
+            guard isCurrent() else { return }
+            if case let .probe(previousRoute) = step, self.operatorConnected {
+                let probeRoute = await self.operatorGateway.currentRoute() ?? previousRoute
+                guard isCurrent() else { return }
+                if let previousRoute, previousRoute != probeRoute { return }
+                self.pendingForegroundRecovery?.step = .probe(probeRoute)
+                let response = try? await self.operatorGateway.request(
+                    method: "health",
+                    paramsJSON: nil,
+                    timeoutSeconds: Self.foregroundResumeHealthTimeoutSeconds,
+                    ifCurrentRoute: probeRoute)
+                if let response {
+                    if Self.gatewayHealthPayloadIsOK(response) { healthyRoute = probeRoute }
+                    return
+                }
+            }
+            guard isCurrent() else { return }
+            if case let .probe(route) = self.currentForegroundRecovery {
+                let replacement = await self.operatorGateway.currentRoute()
+                guard isCurrent(), replacement == nil || replacement == route else { return }
+            }
+            await self.restartGatewaySessionsAfterForegroundStaleConnection()
         }
     }
 
@@ -3790,11 +3846,12 @@ extension NodeAppModel {
     func chatAgentDisplayName(for agentID: String) -> String {
         // A cold start can draw the main chat before its routing identity has restored.
         let agentID = agentID.trimmedNonEmpty ?? self.cachedAgentIdentities.defaultAgentID ?? agentID
-        if let identityName = self.agentIdentityName(for: agentID) { return identityName }
-        if let rosterName = self.displayAgents.first(where: { $0.id == agentID })?.name?.trimmedNonEmpty {
-            return rosterName
-        }
-        return self.agentDisplayName(for: agentID)
+        return self.chatAgentKnownName(for: agentID) ?? self.agentDisplayName(for: agentID)
+    }
+
+    func chatAgentKnownName(for agentID: String) -> String? {
+        self.agentIdentityName(for: agentID) ?? self.displayAgents.first(where: { $0.id == agentID })?.name?
+            .trimmedNonEmpty
     }
 
     var chatAgentAvatarURL: String? {
@@ -3890,6 +3947,9 @@ extension NodeAppModel {
            !self.connection.isPaused,
            !forceReconnect
         {
+            if case .probe = self.pendingForegroundRecovery?.step {
+                self.pendingForegroundRecovery?.connectGeneration = self.gatewayConnectGeneration
+            }
             return
         }
 
@@ -4044,11 +4104,21 @@ extension NodeAppModel {
         else { return }
         let generation = self.gatewayConnectGeneration
         let foregroundGeneration = self.foregroundGatewayResumeGeneration
-        await self.resetGatewaySessionsForForcedReconnect()
+        if case .reconnect = self.currentForegroundRecovery {
+            await self.waitForGatewaySessionResetIfNeeded()
+        } else {
+            guard !self.hasGatewaySessionResetInFlight else { return }
+            let reset = self.beginGatewaySessionReset()
+            self.pendingForegroundRecovery = ForegroundGatewayRecovery(
+                routeGeneration: self.gatewayRouteGeneration,
+                connectGeneration: generation,
+                step: .reconnect)
+            await reset.value
+        }
         guard foregroundGeneration == self.foregroundGatewayResumeGeneration,
               !self.isBackgrounded,
               !Task.isCancelled,
-              generation == self.gatewayConnectGeneration,
+              case .reconnect = self.currentForegroundRecovery,
               self.canAutoReconnect,
               self.activeGatewayConnectConfig?.hasSameConnectionInputs(as: cfg) == true,
               self.nodeGatewayTask == nil,
@@ -5486,6 +5556,8 @@ extension NodeAppModel {
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         if let current {
+            if case .probe = self.pendingForegroundRecovery?.step { self.pendingForegroundRecovery = nil }
+            if self.savedDrafts?.profile != current.profileID { self.savedDrafts = nil }
             if let previousProfile = self.sidebarProfileID, previousProfile != current.profileID {
                 self.chatPresentation.viewModel?.resetSessionPullRequests(resubscribe: true)
             }
@@ -8836,6 +8908,7 @@ extension NodeAppModel {
                 agentId: self.approvalPresentationString(presentation.agentid),
                 expiresAtMs: Int64(snapshot.expiresatms),
                 descriptionText: presentation.description,
+                detailText: presentation.detail,
                 pluginId: self.approvalPresentationString(presentation.pluginid),
                 toolName: self.approvalPresentationString(presentation.toolname),
                 pluginSeverity: presentation.severity.rawValue,

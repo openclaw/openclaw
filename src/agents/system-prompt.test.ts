@@ -625,10 +625,10 @@ describe("buildAgentSystemPrompt", () => {
     const msg = renderPrompt({ toolNames: ["message", "sessions_send"] });
     const spawn = renderPrompt({ toolNames: ["sessions_spawn"] });
     expect(msg).not.toContain(
-      "use `sessions_spawn` only when asked or for independent parallel work",
+      "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool",
     );
     expect(spawn).toContain(
-      "use `sessions_spawn` only when asked or for independent parallel work",
+      "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool",
     );
   });
 
@@ -643,6 +643,20 @@ describe("buildAgentSystemPrompt", () => {
     expect(withSend).toContain("follow up via `sessions_send`");
     expect(withoutSend).not.toContain("follow up via `sessions_send`");
     expect(minimal).not.toContain("## Delegation");
+  });
+
+  it("lets a prefer session without exec delegate work it cannot run", () => {
+    const prompt = renderPrompt({
+      toolNames: ["sessions_spawn"],
+      subagentDelegationMode: "prefer",
+    });
+    const delegation = prompt.split("## Delegation\n")[1]?.split("\n## ")[0];
+    expect(prompt).not.toContain("- exec:");
+    expect(delegation).toContain(
+      "Only delegate via `sessions_spawn` when asked, for independent parallel work, or if you lack the tool;",
+    );
+    expect(delegation).toContain("Otherwise run your own builds, tests, and sequential work;");
+    expect(delegation).not.toContain("Run your own builds and tests;");
   });
 
   it("requires in-turn child collection for isolated automation with sessions_yield", () => {
@@ -978,16 +992,13 @@ describe("system prompt memory and runtime cache boundary", () => {
       },
       { proactiveSubagentOrchestration: true },
       [["## Execution Bias"], ["## Proactive Sub-Agent Orchestration"]],
-      [
-        ["## Care", "## Delegation", "Work directly; use `sessions_spawn` only when asked"],
-        ["Ultra active"],
-      ],
+      [["## Care", "## Delegation", "Use `sessions_spawn` only when asked"], ["Ultra active"]],
       [
         [
           "## Care",
           "## Proactive Sub-Agent Orchestration",
           "Ultra active",
-          "Work directly; use `sessions_spawn` only when asked",
+          "Use `sessions_spawn` only when asked",
         ],
         ["## Delegation"],
       ],

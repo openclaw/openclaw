@@ -106,8 +106,8 @@ extensions/codex/src/app-server/event-projector.ts	1
 extensions/codex/src/app-server/image-payload-sanitizer.ts	3
 extensions/codex/src/app-server/native-mcp-app.ts	9
 extensions/codex/src/app-server/plugin-activation.ts	1
-extensions/codex/src/app-server/plugin-inventory.ts	6
-extensions/codex/src/app-server/plugin-metadata-cache.ts	5
+extensions/codex/src/app-server/plugin-inventory.ts	4
+extensions/codex/src/app-server/plugin-metadata-cache.ts	4
 extensions/codex/src/app-server/run-attempt-resources.ts	9
 extensions/codex/src/app-server/run-attempt-runtime.ts	1
 extensions/codex/src/app-server/run-attempt-server-requests.ts	2
@@ -918,7 +918,7 @@ packages/ai/src/transports/openai-responses-replay-internal.ts	5
 packages/ai/src/transports/openai-responses-replay-messages-internal.ts	6
 packages/ai/src/transports/openai-responses-stream-observer-internal.ts	1
 packages/ai/src/transports/openai-responses-stream-slots-internal.ts	2
-packages/ai/src/transports/openai-responses-websocket.ts	3
+packages/ai/src/transports/openai-responses-websocket.ts	2
 packages/ai/src/transports/openai-transport-params.ts	2
 packages/ai/src/transports/openai-transport-shared.ts	2
 packages/ai/src/transports/provider-transport-stream.ts	2
@@ -1025,7 +1025,6 @@ src/agents/bash-tools.exec-request-preparation.ts	6
 src/agents/bash-tools.exec-run.ts	1
 src/agents/bash-tools.process.ts	5
 src/agents/bootstrap-files.ts	1
-src/agents/btw-transcript.ts	5
 src/agents/cache-trace.ts	3
 src/agents/cli-credentials.ts	7
 src/agents/cli-executable-identity.ts	3
@@ -1709,7 +1708,7 @@ src/gateway/server-methods/session-create-initial-turn.ts	2
 src/gateway/server-methods/sessions-create.ts	1
 src/gateway/server-methods/sessions-patch-engine.ts	1
 src/gateway/server-methods/system-agent-chat-params.ts	2
-src/gateway/server-methods/system-changes.ts	9
+src/gateway/server-methods/system-changes.ts	4
 src/gateway/server-methods/web.ts	1
 src/gateway/server-node-events.ts	1
 src/gateway/server-plugin-in-process-dispatch.ts	3
@@ -2298,7 +2297,6 @@ ui/src/pages/chat/components/chat-message-attachment-availability.ts	1
 ui/src/pages/chat/components/chat-thread-interactions.ts	1
 ui/src/pages/chat/components/widget-export.ts	1
 ui/src/pages/chat/connect-error.ts	1
-ui/src/pages/chat/input-history.ts	1
 ui/src/pages/chat/run-lifecycle.ts	1
 ui/src/pages/chat/scroll.ts	1
 ui/src/pages/chat/session-cache.ts	2
