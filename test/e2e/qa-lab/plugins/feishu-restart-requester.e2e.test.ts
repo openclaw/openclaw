@@ -15,7 +15,10 @@ import {
   PROXY_FIXTURE_CERTIFICATE,
   PROXY_FIXTURE_KEY,
 } from "../../../../src/test-helpers/proxy-tls-fixture.js";
-import { writeOpenAiResponsesSse } from "../../../helpers/openai-responses-sse.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../../helpers/openai-responses-sse.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
@@ -66,6 +69,7 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
   cleanups.push(() => mock.stop());
   let providerCalls = 0;
   let ownerToolOutput: unknown;
+  let resumedInput: unknown;
   const bridge = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -80,6 +84,7 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
           input: Array<{ type?: string; output?: unknown }>;
         };
         if (providerCalls === 2) {
+          resumedInput = body.input;
           writeOpenAiResponsesSse(
             res,
             buildScenarioToolCallEvents(body, "terminal", { action: "list" }),
@@ -89,6 +94,12 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
         ownerToolOutput = body.input.findLast((item) =>
           ["function_call_output", "custom_tool_call_output"].includes(item.type ?? ""),
         )?.output;
+        writeOpenAiResponsesText(res, {
+          text: marker,
+          messageId: "msg_restart_completed",
+          responseId: "resp_restart_completed",
+        });
+        return;
       }
       const upstream = requestHttp(
         new URL(req.url ?? "/", mock.baseUrl),
@@ -244,6 +255,7 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
       }),
     ]),
   });
+  expect(JSON.stringify(resumedInput)).toContain(marker);
   expect(JSON.stringify(ownerToolOutput)?.replaceAll("\\", "")).toMatch(/"sessions"\s*:\s*\[\]/);
   expect(events.filter((event) => stage(event) === "inbound.admitted")).toHaveLength(1);
   expect(providerCalls).toBeGreaterThanOrEqual(2);
