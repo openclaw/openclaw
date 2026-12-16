@@ -237,6 +237,7 @@ describe("embedded attempt tool catalog", () => {
         clientTools: [],
       });
       expect(result.capabilityToolNames.has("skills_read")).toBe(dispatchCallable);
+      expect(result.catalogCallable).toBe(dispatchCallable);
     },
   );
 

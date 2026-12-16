@@ -370,6 +370,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       liveAllowedToolNames,
       capabilityToolNames,
       hasCallableTools,
+      catalogCallable,
     };
     const emptyExplicitToolAllowlistError = (() => {
       const toolsIntentionallyDisabled =
@@ -455,6 +456,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.deferredDirectoryToolsCallable = next.deferredDirectoryToolsCallable;
     current.emptyExplicitToolAllowlistError = next.emptyExplicitToolAllowlistError;
     current.toolSearchRunPlan.hasCallableTools = next.toolSearchRunPlan.hasCallableTools;
+    current.toolSearchRunPlan.catalogCallable = next.toolSearchRunPlan.catalogCallable;
   };
   return Object.assign(current, {
     installToolListingPin: async (
