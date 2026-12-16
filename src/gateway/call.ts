@@ -603,6 +603,22 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         opts.sharedStateMode,
       )),
   });
+  const readGranted =
+    preferRead &&
+    (deviceIdentity
+      ? !token &&
+        !password &&
+        operatorScopeSatisfied(
+          READ_SCOPE,
+          (
+            await loadStoredOperatorDeviceAuthToken(
+              deviceIdentity,
+              deviceAuthScope,
+              opts.sharedStateMode,
+            )
+          )?.scopes ?? [],
+        )
+      : omitDeviceIdentity);
   const effectiveScopes: OperatorScope[] | undefined =
     requestedStoredDeviceAuth && hasExplicitAuth && opts.requiredStoredDeviceAuthScopes
       ? opts.requiredStoredDeviceAuthScopes
@@ -610,18 +626,14 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         ? undefined
         : localCliAbort && omitDeviceIdentity && !deviceIdentity
           ? [ADMIN_SCOPE]
-          : preferRead && omitDeviceIdentity
+          : readGranted
             ? [READ_SCOPE]
             : requestScopes;
-  const readGrant = preferRead
-    ? await loadStoredOperatorDeviceAuthToken(deviceIdentity, deviceAuthScope, opts.sharedStateMode)
-    : null;
   const surfaceGatewayClientRequestErrors =
     useStoredDeviceAuth ||
     opts.requireLocalBackendSharedAuth === true ||
     Boolean(opts.agentRuntimeIdentityToken);
-  let readAgain = false;
-  const firstResult = await new Promise<T>((resolve, reject) => {
+  return await new Promise<T>((resolve, reject) => {
     if (opts.signal?.aborted) {
       reject(createGatewayRequestAbortError(opts.method));
       return;
@@ -748,15 +760,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
               return;
             }
             opts.assertDispatchCurrent?.();
-            if (
-              readGrant &&
-              readGrant.token === hello.auth.deviceToken &&
-              operatorScopeSatisfied(READ_SCOPE, readGrant.scopes)
-            ) {
-              readAgain = true;
-              stop();
-              return;
-            }
             primaryRequestStarted = true;
             const result = await client.request<T>(opts.method, opts.params, {
               expectFinal: opts.expectFinal,
@@ -863,7 +866,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         stop(err instanceof Error ? err : new Error(String(err)));
       });
   });
-  return readAgain ? await callGatewayWithScopes<T>(input, [READ_SCOPE]) : firstResult;
 }
 
 export async function buildGatewayProbeConnectionDetails(

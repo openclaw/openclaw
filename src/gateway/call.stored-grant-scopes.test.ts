@@ -6,9 +6,6 @@ const state = vi.hoisted(() => ({
   grant: null as DeviceAuthEntry | null,
   clientOptions: null as GatewayClientOptions | null,
   connectErrors: [] as Error[],
-  helloDeviceToken: undefined as string | undefined,
-  openConnections: 0,
-  openConnectionsAtStart: [] as number[],
   requestedScopes: [] as Array<string[] | undefined>,
   sharedStateModes: [] as Array<string | undefined>,
 }));
@@ -47,7 +44,6 @@ vi.mock("./client.js", async (importOriginal) => ({
       return { ok: true };
     }
     start() {
-      state.openConnectionsAtStart.push(state.openConnections++);
       state.requestedScopes.push(state.clientOptions?.scopes);
       state.sharedStateModes.push(state.clientOptions?.sharedStateMode);
       const connectError = state.connectErrors.shift();
@@ -61,9 +57,6 @@ vi.mock("./client.js", async (importOriginal) => ({
         });
         return;
       }
-      if (state.grant && state.clientOptions?.token) {
-        state.grant = { ...state.grant, scopes: state.clientOptions.scopes ?? [] };
-      }
       state.clientOptions?.onHelloOk?.({
         type: "hello-ok",
         protocol: 1,
@@ -75,14 +68,12 @@ vi.mock("./client.js", async (importOriginal) => ({
           stateVersion: { presence: 0, health: 0 },
           uptimeMs: 0,
         },
-        auth: { role: "operator", scopes: [], deviceToken: state.helloDeviceToken },
+        auth: { role: "operator", scopes: [] },
         policy: { maxPayload: 1, maxBufferedBytes: 1, tickIntervalMs: 1 },
       });
     }
     stop() {}
-    async stopAndWait() {
-      state.openConnections -= 1;
-    }
+    async stopAndWait() {}
   },
 }));
 
@@ -94,9 +85,6 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
   state.clientOptions = null;
   state.connectErrors = [];
-  state.helloDeviceToken = undefined;
-  state.openConnections = 0;
-  state.openConnectionsAtStart = [];
   state.requestedScopes = [];
   state.sharedStateModes = [];
 });
@@ -161,25 +149,19 @@ it("does not retry when the approved grant cannot serve the method", async () =>
 });
 
 it.each([
-  ["a confirmed read grant", ["operator.read"], "device-token", true],
-  ["a confirmed admin grant", ["operator.admin"], "device-token", true],
-  ["a session-only grant", ["operator.sessions.read"], "device-token", false],
-  ["a read grant whose token was replaced", ["operator.read"], "narrower-token", false],
-  ["a read grant the Gateway does not confirm", ["operator.read"], undefined, false],
-])("asks for full presence only with %s", async (_name, scopes, helloDeviceToken, full) => {
+  ["a stored read grant", ["operator.read"], undefined, "operator.read"],
+  ["a stored admin grant", ["operator.admin"], undefined, "operator.read"],
+  ["a stored session-only grant", ["operator.sessions.read"], undefined, "operator.sessions.read"],
+  ["a passed token beside a read grant", ["operator.read"], "passed", "operator.sessions.read"],
+])("requests presence once with %s", async (_name, scopes, token, expected) => {
   state.grant = { token: "device-token", role: "operator", scopes, updatedAtMs: 1 };
-  state.helloDeviceToken = helloDeviceToken;
 
-  await callGatewayCli({ method: "system-presence", token: "passed-token" });
+  await callGatewayCli({ method: "system-presence", token });
 
-  expect(state.requestedScopes).toEqual([
-    ["operator.sessions.read"],
-    ...(full ? [["operator.read"]] : []),
-  ]);
-  expect(state.openConnectionsAtStart).toEqual(full ? [0, 0] : [0]);
+  expect(state.requestedScopes).toEqual([[expected]]);
 });
 
-it("asks for full presence at once when a local shared sign-in sends no device", async () => {
+it("requests full presence when a local shared sign-in sends no device", async () => {
   state.grant = null;
 
   await callGatewayCli({
