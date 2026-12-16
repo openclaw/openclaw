@@ -189,6 +189,7 @@ it("keeps the failed candidate's reply when no fallback model is configured", as
 function safetyRefusal(category: string) {
   return (params: EmbeddedAttemptParams) =>
     makeEmbeddedRunnerAttempt({
+      agentHarnessId: "openclaw",
       lastAssistant: buildEmbeddedRunnerAssistant({
         provider: params.provider,
         model: params.modelId,
