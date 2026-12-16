@@ -20,6 +20,34 @@ import { addSessionMember, removeSessionMember } from "./session-sharing-store.j
 afterEach(() => closeOpenClawAgentDatabasesForTest());
 
 describe("session recipient authority", () => {
+  it("revokes a captured recipient when a lifecycle assignment replaces the owner", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await captureRuntimeConfigAsyncReader()();
+      const { applySessionEntryLifecycleMutation } = await import("./session-accessor.js");
+      const scope = { agentId: "main", env: state.env, sessionKey: "agent:main:lifecycle-owner" };
+      const storePath = openOpenClawAgentDatabase(scope).path;
+      const entry = { sessionId: "same-session", lifecycleRevision: "same-revision", updatedAt: 1 };
+      const setOwner = (id: string) =>
+        applySessionEntryLifecycleMutation({
+          agentId: scope.agentId,
+          storePath,
+          upserts: [{ sessionKey: scope.sessionKey, entry }],
+          creation: {
+            ownerAssignment: {
+              sessionKey: scope.sessionKey,
+              owner: { actor: { type: "human", id }, assignedAt: 1 },
+            },
+          },
+          skipMaintenance: true,
+        });
+      await setOwner("original");
+      const captured = await captureSessionRecipientAuthority(scope);
+      await setOwner("replacement");
+      await setOwner("original");
+      expect(await isSessionRecipientAuthorityCurrentInWorker(scope, captured)).toBe(false);
+    });
+  });
+
   it("preserves one logical mailbox across rollover, fallback, compaction, and reopen", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       await captureRuntimeConfigAsyncReader()();
