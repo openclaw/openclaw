@@ -30,7 +30,6 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
-  // Acknowledgement only advances a prior display claim. A premature call must not suppress the FYI.
   if (pending && pending !== true) {
     await progress.register(key, true);
   }

@@ -221,6 +221,47 @@ describe("runGatewayConversationList", () => {
     },
   );
 
+  it.each([true, false])("keeps the session when discovery finds a second address for one topic (session first %s)", async (sessionFirst) => {
+    const fixture = directoryFixture("reef", {
+      prepareThreadListing: async ({ parent }) => ({
+        parent,
+        entries: [],
+        resolve: ({ target, threadId }) =>
+          (target === parent && threadId === "77") || target === parent + "/77"
+            ? { target: parent + "/77", threadId: "77" }
+            : undefined,
+      }),
+    }, async ({ target }) => outboundRoute("reef", target));
+    const saved = {
+      channel: "reef",
+      accountId: "default",
+      kind: "direct" as const,
+      peerId: "chat",
+      target: "chat",
+      conversationRef: "conv_" + "1".repeat(32),
+      threadId: "77",
+      label: "Invoices",
+      observedFromSession: true as const,
+      firstSeenAt: 10,
+      lastSeenAt: 20,
+    };
+    const newer = {
+      ...saved,
+      peerId: "chat/77",
+      target: "chat/77",
+      conversationRef: "conv_" + "2".repeat(32),
+      label: undefined,
+      observedFromSession: undefined,
+      lastSeenAt: 100,
+    };
+    vi.mocked(listConversations).mockResolvedValue(sessionFirst ? [saved, newer] : [newer, saved]);
+    const page = await fixture.run({threads: {accountId:"default", parent:"chat"}});
+    expect(page.conversations).toMatchObject([{
+      conversationRef: saved.conversationRef, target: "chat/77", label: "Invoices",
+      lastSeenAt: 20, thread: { source: "session", observedAt: 20 },
+    }]);
+  });
+
   it("filters by parent and account before paging, verifies the cursor and separates notice acknowledgement", async () => {
     const listPeers = vi.fn(async () => []);
     const notice = vi.fn(async () => "Partial catalogue");
