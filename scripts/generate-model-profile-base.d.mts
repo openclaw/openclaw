@@ -2,7 +2,7 @@ export type ProfileSource = readonly [
   exportStem: string,
   source: string,
   defaults?:
-    | { provider: string; model: string | readonly string[] }
+    | { provider: string; model: string | readonly string[]; scope?: "catalog" }
     | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
     | {
         provider: string;

@@ -14,6 +14,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     providerCatalogEntry: "./provider-discovery.ts",
     provider: "deepseek",
     model: "deepseek-v4-pro",
+    scope: "catalog",
     defaultThinkingLevel: "high",
   },
 ] as const;
