@@ -87,6 +87,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeDerivedTitles",
     "includeLastMessage",
     "includeOwnerSessionCounts",
+    "unreadAgentsOnly",
     "ownerFirst",
     "involvingMe",
     "searchTitlesOnly",

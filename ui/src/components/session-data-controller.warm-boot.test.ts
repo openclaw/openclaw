@@ -137,6 +137,9 @@ it.each([
     const responses = [firstList, reconnectList];
     const request = vi.fn((method: string, params?: unknown) => {
       if (method === "sessions.list") {
+        if (params && typeof params === "object" && "unreadAgentsOnly" in params) {
+          return { ...sessionsResult([]), unreadAgentIds: [] };
+        }
         if (params && typeof params === "object" && "archived" in params) {
           return archived;
         }

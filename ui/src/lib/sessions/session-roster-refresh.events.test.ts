@@ -45,6 +45,24 @@ function fixture(request: Parameters<typeof createTestGatewayClient>[0]) {
 
 describe("session roster event traffic", () => {
   beforeEach(() => vi.useFakeTimers());
+  it("refreshes the unread summary for a changed dot but not a rename", async () => {
+    const query = { source: "agent-roster", unreadAgentsOnly: true, backgroundOnly: true } as const;
+    const reads = vi.fn(() => ({ ...sessionsResult([]), unreadAgentIds: [] as string[] }));
+    const { sessions, watch, emit } = fixture(async (_method, params) =>
+      Reflect.get(params ?? {}, "unreadAgentsOnly") ? reads() : sessionsResult([]),
+    );
+    watch(query);
+    await sessions.refreshList(query);
+    const row = makeRow("other", 10, { archived: false, unread: false, label: "Renamed" });
+    emit(snapshot(row));
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    reads.mockReturnValue({ ...sessionsResult([]), unreadAgentIds: ["main"] });
+    emit(snapshot({ ...row, unread: true, updatedAt: 20 }));
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(sessions.listSnapshot(query).result?.unreadAgentIds).toEqual(["main"]);
+  });
   it("batches uncertain parent links into one filtered read without flashing archived children", async () => {
     const parent = makeRow("parent", 10, { childSessions: ["agent:main:active"] });
     const confirmed = [...parent.childSessions!, "agent:main:new"];

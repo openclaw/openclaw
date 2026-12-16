@@ -63,6 +63,7 @@ export type SessionsListResultBase<TDefaults, TRow> = {
   hasMore?: boolean;
   owners?: SessionOwnerFacetIdentity[];
   ownerSessionCounts?: SessionOwnerSessionCount[];
+  unreadAgentIds?: string[];
   people?: SessionPerson[];
   peopleIncomplete?: boolean;
   peopleSessionCount?: number;

@@ -233,9 +233,10 @@ describe("filtered sidebar session event refresh", () => {
   it("only wakes unread chips when their inputs change", async () => {
     const { controller, context, chipRows, notify } = createFilteredSessionController("active");
     let unread = false;
-    chipRows.mockImplementation(() =>
-      sessionsResult([{ key: "agent:research:item", kind: "direct", sessionId: "item", unread }]),
-    );
+    chipRows.mockImplementation(() => ({
+      ...sessionsResult([]),
+      unreadAgentIds: unread ? ["research"] : [],
+    }));
     const listen = vi.spyOn(context.sessions, "subscribeList");
     controller.connect();
     await controller.refreshSidebarSessions();
@@ -248,7 +249,7 @@ describe("filtered sidebar session event refresh", () => {
     unread = true;
     await refresh();
     expect(notify).toHaveBeenCalledOnce();
-    expect(controller.chipUnreadRows?.[0]?.unread).toBe(true);
+    expect(controller.chipUnreadAgentIds).toEqual(["research"]);
   });
 
   it.each(["active", "all"] as const)(

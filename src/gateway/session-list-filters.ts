@@ -24,6 +24,7 @@ import {
   normalizeSessionSearchTitleFromLiteral,
 } from "../shared/session-search-text.js";
 import type { SessionActivityPulse, SessionOwnerFacetIdentity } from "../shared/session-types.js";
+import { deriveSessionUnread } from "../shared/session-unread.js";
 import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
 import {
   projectSessionOwner,
@@ -69,6 +70,7 @@ export type SessionListFilteredEntries = {
   totalCount: number;
   ownerFacet: SessionOwnerFacetIdentity[];
   ownerSessionCounts?: SessionOwnerSessionCount[];
+  unreadAgentIds?: string[];
   ownerSessionProfiles?: ReadonlyMap<string, string>;
   people?: SessionsListResult["people"];
   peopleCandidates?: ReadonlyMap<string, NonNullable<SessionsListResult["people"]>[number]>;
@@ -244,6 +246,7 @@ export function filterSessionEntries(
   let totalCount = 0;
   const ownerEntries: SessionEntryPair[] = [];
   const ownerFacet = new Map<string, SessionOwnerFacetIdentity>();
+  const unread = opts.unreadAgentsOnly ? new Set<string>() : undefined;
   const ownerSessionCounts = opts.includeOwnerSessionCounts
     ? new Map<string, SessionOwnerSessionCount>()
     : undefined;
@@ -647,7 +650,11 @@ export function filterSessionEntries(
       continue;
     }
     const effectiveOwner =
-      !params.pageOnly || ownerId || profileRelation?.relationship === "owned"
+      (!params.pageOnly && !unread) ||
+      ownerId ||
+      profileRelation?.relationship === "owned" ||
+      opts.includePeople ||
+      opts.involvingProfileId
         ? projectOwner(entry, identities, cfg, configuredAgentIds)?.actor
         : undefined;
     if (
@@ -657,7 +664,7 @@ export function filterSessionEntries(
     ) {
       continue;
     }
-    if (!params.pageOnly && !profileRows && effectiveOwner) {
+    if (!unread && !params.pageOnly && !profileRows && effectiveOwner) {
       addSessionOwnerFacetIdentity(ownerFacet, effectiveOwner);
     }
     if (creatorId && resolveSessionCreatorActor(entry.createdActor)?.id !== creatorId) {
@@ -701,6 +708,12 @@ export function filterSessionEntries(
       }
     }
     if (facetsOnly) {
+      continue;
+    }
+    if (unread) {
+      if (entry.archivedAt === undefined && deriveSessionUnread(entry)) {
+        unread.add(target.agentId);
+      }
       continue;
     }
     if (
@@ -769,6 +782,7 @@ export function filterSessionEntries(
     ownerEntries,
     totalCount,
     ownerFacet: sortSessionOwnerFacet(ownerFacet),
+    ...(unread ? { unreadAgentIds: [...unread].toSorted() } : {}),
     ...(ownerSessionCounts
       ? {
           ownerSessionProfiles,
