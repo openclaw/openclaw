@@ -10,6 +10,7 @@ import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-di
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   initSessionState,
   writeSessionStore as writeSessionStoreFast,
@@ -36,6 +37,56 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
+});
+
+it.each([
+  { owner: "alerts", body: "/new" },
+  { owner: "alerts", body: "Continue" },
+  { owner: undefined, body: "/new" },
+  { owner: "work", body: "/new" },
+])("keeps a legacy title with its original account ($owner, $body)", async ({ owner, body }) => {
+  const stateDir = tempDirs.make("openclaw-private-topic-reset-");
+  const storePath = path.join(stateDir, "sessions.json");
+  const sessionKey = "agent:main:main:thread:42001:77";
+  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId: "shared-topic",
+        updatedAt: Date.now(),
+        topicName: "Budget",
+        displayName: "Budget",
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", accountId: owner, to: "telegram:42001", threadId: "77" },
+        }),
+      },
+    });
+    const state = await initSessionState({
+      ctx: {
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "direct",
+        From: "telegram:direct:42001",
+        To: "telegram:42001",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "telegram:42001",
+        AccountId: "work",
+        MessageThreadId: "77",
+        SessionKey: sessionKey,
+        Body: body,
+        RawBody: body,
+      },
+      cfg: { session: { store: storePath } },
+    });
+    expect(state.resetTriggered).toBe(body === "/new");
+    expect(state.sessionEntry.lastAccountId).toBe("work");
+    const expected = owner === "work" ? "Budget" : undefined;
+    const saved = loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" });
+    expect(saved).toBeDefined();
+    for (const entry of [state.sessionEntry, saved]) {
+      expect(entry?.topicName).toBe(expected);
+      expect(entry?.displayName).toBe(expected);
+    }
+  });
 });
 
 it.each([undefined, "New Chat"])(
