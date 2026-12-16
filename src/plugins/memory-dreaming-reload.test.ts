@@ -57,7 +57,7 @@ it("keeps successor sweeps and diary publication owned after another registratio
   const instances: PluginInstance[] = [];
   const stops: Array<() => Promise<void>> = [];
   const completion = createDeferredCore<{ text: string }>();
-  const completionStarted = createDeferredCore<void>();
+  const completionStarted = createDeferredCore();
   let sweepSequence = 0;
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const config: OpenClawConfig = {
