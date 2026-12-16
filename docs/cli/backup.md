@@ -157,7 +157,8 @@ and checked for role and owner. They include the shared database, the quarantine
 store, every agent database (from config, the agent registry, or the default
 path, including removed agents), plugin `backupResources` with
 `disposition: "include"`, and activated Codex databases in each agent's
-`codex-home`. Referenced cold transcripts are embedded; a missing or corrupt one
+`codex-home` (not a custom Codex `sqlite_home`). SQLite headers identify
+databases named `.db`, `.sqlite3`, or with no extension. Referenced cold transcripts are embedded; a missing or corrupt one
 fails creation ([cold transcripts](/install/backups#cold-transcript-backups)).
 
 Other SQLite files are copied as raw bytes with an `opaque` warning; use their
@@ -373,12 +374,19 @@ Restore refuses sidecars; search and memory indexes rebuild after restore. Run
   Git history is durable. Without `--exclude-secrets`, snapshots include
   credential material and any pushed remote must be private.
 
-`--exclude-secrets` omits credential-bearing shared-state tables (device identities
-and tokens, pairing, OAuth, push, audit and config revision keys, secret store, and
-others), `config_machine_state` keys starting `authProfiles.`,
+`--exclude-secrets` omits these shared-state tables: `audit_identity_keys`,
+`apns_registrations`, `channel_ingress_events`, `channel_pairing_requests`,
+`clawhub_promotion_claims`, `config_revision_keys`, `device_auth_tokens`,
+`device_bootstrap_tokens`, `device_identities`, `device_pairing_browser_requests`,
+`device_pairing_join_codes`, `device_pairing_paired`,
+`gateway_origin_device_tokens`, `mcp_oauth_pending_authorizations`,
+`mcp_oauth_stores`, `native_hook_relay_bridges`, `secret_store_entries`,
+`web_push_approval_deliveries`, `web_push_subscriptions`, and
+`worker_environment_credentials`. It also omits `config_machine_state` keys starting `authProfiles.`,
 `nodeHost.`, or `webPush.vapidKeys`, agent `auth_profile_state`,
 `auth_profile_store`, and `session_suggestions`, model catalog API keys, and
-bundled plugin credentials. Custom plugin data is not scanned. The manifest
+bundled plugin credential scopes (`STATE_SECRET_PLUGIN_SCOPES`). Custom plugin
+data is not scanned; an unclassified plugin's `credentials` namespace stays included. The manifest
 records `excludedTables` and `excludedConfigStateKeyPrefixes`. After restoring,
 sign in again and recreate hosted media links.
 </Warning>
@@ -415,7 +423,7 @@ budget. Both commands need a local Gateway; for a remote one use
 
 Each non-dry-run create records its outcome in the shared state database.
 `openclaw status` shows the newest offsite result. `openclaw doctor` hints when
-the last success is older than 14 days, or when an offsite schedule's last run
+no success is recorded or the last one is older than 14 days, or when an offsite schedule's last run
 failed or is older than three intervals. Gateway RPC `backup.status` and
 **Settings → Agent Defaults → Session → Backups** in the Control UI show the
 same history. Recording failures only print a warning.
@@ -433,7 +441,9 @@ openclaw backup record --status failed --target host-restic --error "Backup dest
 | `--bytes <n>`       | Nonnegative decimal byte count.     |
 | `--error <text>`    | Failure details.                    |
 
-It records the outcome only; it does not run or verify the job.
+It records a `kind: "external"` outcome only; it does not run or verify the job.
+Use a stable target label and run it against the Gateway's state directory so
+outcomes appear together.
 
 ## Invalid config behavior
 
@@ -445,9 +455,10 @@ file elsewhere (the `$include` file if named, not the config after
 ## Size and performance
 
 Verification and restore allow at most **64 GiB** of uncompressed SQLite images;
-PostgreSQL exports also count toward a separate 64 GiB PostgreSQL limit. Low temporary space needs room for the
-snapshots plus **256 MiB**; set `TMPDIR` to a private directory outside the
-sources. Archive writes stalled for five minutes fail. The destination must
+PostgreSQL exports also count toward a separate 64 GiB PostgreSQL limit. If
+verification reports insufficient temporary space, use a temporary directory
+with room for the snapshots plus **256 MiB**; on Linux and macOS, set `TMPDIR`
+to a private directory outside the sources. Archive writes stalled for five minutes fail. The destination must
 support no-overwrite hard links. Workspaces dominate size; use
 `--no-include-workspace` or `--only-config` for smaller archives.
 
