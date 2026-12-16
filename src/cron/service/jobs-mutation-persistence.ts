@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { prepareKeyedStoreOptions } from "../../plugin-state/plugin-state-store.validation.js";
 import {
   noteActiveCronJobMessageSourceAuthorityMutation,
   noteActiveCronJobScheduleMutation,
@@ -9,6 +10,7 @@ import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronJobMutation, CronJobMutationSnapshot } from "../store/job-mutations.types.js";
+import { CRON_DEFERRED_NOTICE_OWNER, cronDeferredNoticeKey } from "../store/paths.js";
 import {
   resolveCronAuthenticatedCallerOrigin,
   resolveCronAuthenticatedChannelRequester,
@@ -31,7 +33,12 @@ import {
   type CronAddOptions,
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
+
+function hasRepeatingChecks(job: CronStoredJob) {
+  return isJobEnabled(job) && isRecurringTimeSchedule(job.schedule) && job.trigger?.once !== true;
+}
 
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
@@ -76,22 +83,28 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
+  const wasEnabled = isJobEnabled(previousJob);
   const disabling =
-    params.jobMutation.kind === "update"
-      ? params.jobMutation.patch.enabled === false
-      : isJobEnabled(previousJob) && !isJobEnabled(nextJob);
-  const keepOverflowForJobCreatedAtMs =
-    !ownerChanged &&
-    !disabling &&
-    !isJobEnabled(previousJob) &&
-    (!isJobEnabled(nextJob) ||
-      (isRecurringTimeSchedule(nextJob.schedule) && !nextJob.trigger?.once))
-      ? previousJob.createdAtMs
+    (params.jobMutation.kind === "update" && params.jobMutation.patch.enabled === false) ||
+    (wasEnabled && !isJobEnabled(nextJob));
+  const resumesRepeating = !hasRepeatingChecks(previousJob) && hasRepeatingChecks(nextJob);
+  const touchesReceiver =
+    canReceiveDeferredSessionEvents(previousJob) || canReceiveDeferredSessionEvents(nextJob);
+  const discardAll =
+    disabling ||
+    ownerChanged ||
+    (!wasEnabled && isJobEnabled(nextJob) && (!touchesReceiver || !resumesRepeating));
+  const noticeContextChanged =
+    scheduleChanged ||
+    previousJob.agentId !== nextJob.agentId ||
+    previousJob.sessionTarget !== nextJob.sessionTarget ||
+    previousJob.state.lastRunAtMs !== nextJob.state.lastRunAtMs ||
+    previousJob.state.lastError !== nextJob.state.lastError;
+  const pending =
+    !discardAll && (!wasEnabled || resumesRepeating) && touchesReceiver && noticeContextChanged
+      ? await state.deps.planDeferredSessionEventEdit?.(previousJob)
       : undefined;
-  const recovered =
-    !isJobEnabled(previousJob) && isJobEnabled(nextJob)
-      ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowForJobCreatedAtMs)
-      : undefined;
+  const recover = resumesRepeating ? pending?.overflow : undefined;
   const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
@@ -114,6 +127,17 @@ export async function persistUpdatedJob(params: {
     suppressScheduledJobId: nextJob.id,
     receiptMutation: {
       jobId: nextJob.id,
+      deferredNotices:
+        discardAll || pending?.discardOnEdit.length || recover?.size
+          ? {
+              ...prepareKeyedStoreOptions(CRON_DEFERRED_NOTICE_OWNER, {
+                namespace: cronDeferredNoticeKey(state.deps.storeKey, nextJob.id),
+                retention: "retained",
+              }),
+              discard: discardAll ? "all" : (pending?.discardOnEdit ?? []),
+              recover,
+            }
+          : undefined,
       triggerStateChanged,
       scheduleChanged: scheduleChanged || ownerChanged,
     },
@@ -173,11 +197,11 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
-  if (ownerChanged || !isJobEnabled(committedJob)) {
-    await discardCommittedJobNotices(state, committedJob.id, keepOverflowForJobCreatedAtMs);
-  } else if (recovered?.size && toMs !== undefined) {
-    await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, recovered, toMs);
+  if (discardAll || (!wasEnabled && pending)) {
+    await discardCommittedJobNotices(state, committedJob.id, "live");
   } else if (
+    touchesReceiver &&
+    wasEnabled &&
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
     (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
