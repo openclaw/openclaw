@@ -490,7 +490,14 @@ runtime in the image. Source checkouts also compile first-party plugins
 published separately with
 `openclaw.build.bundledDist: false`; that marker still preserves the plugin's
 external npm or ClawHub ownership and does not change either artifact contract.
-Unknown, invalid, or ambiguous ids fail the image build.
+Unknown, invalid, or ambiguous ids fail the image build. If a selected plugin
+declares `requiresPlugins`, include each required plugin that the image does
+not already bundle. For example, use
+`OPENCLAW_EXTENSIONS=diffs,diffs-language-pack` to build the language pack
+with its viewer. The build fails if a required plugin is missing. The Control UI
+build uses the same selection, even when an earlier build left plugin assets
+in the output directory.
+
 Custom package builds using `scripts/package-openclaw-for-docker.mjs --bundle-plugin`
 retain each selected plugin's declared npm bundles from its own installation,
 including their installed runtime dependencies and local patches. Packaging does

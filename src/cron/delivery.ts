@@ -175,6 +175,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     labelCronDeliveryPayloads(
       prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
       { id: params.jobId, name: params.jobName },
+      params.cfg,
     ),
     params.inspectionUrl,
     channelId,

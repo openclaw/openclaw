@@ -8,4 +8,12 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     model: "deepseek-v4-flash",
     defaultThinkingLevel: "high",
   },
+  {
+    profileId: "openclaw/deepseek-v4-pro",
+    pluginId: "deepseek",
+    providerCatalogEntry: "./provider-discovery.ts",
+    provider: "deepseek",
+    model: "deepseek-v4-pro",
+    defaultThinkingLevel: "high",
+  },
 ] as const;

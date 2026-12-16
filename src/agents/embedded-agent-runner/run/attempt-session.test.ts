@@ -246,13 +246,15 @@ function createSystemUpdateInput() {
   const promptStateLease = retainEmbeddedSessionPromptState("permission-system-updates");
   onTestFinished(() => promptStateLease[Symbol.dispose]());
   const state = promptStateLease.state;
-  const prepareSystemPromptUpdate = vi.fn((systemPrompt: string, _freshlyRendered?: boolean) =>
-    prepareSessionSystemPrompt({
-      state,
-      routeKey: "anthropic/claude-opus-5/anthropic-messages",
-      systemPrompt,
-      entries: [],
-    }),
+  const prepareSystemPromptUpdate = vi.fn(
+    (systemPrompt: string, _freshlyRendered?: boolean, permissionNotice?: string) =>
+      prepareSessionSystemPrompt({
+        state,
+        routeKey: "anthropic/claude-opus-5/anthropic-messages",
+        systemPrompt,
+        permissionNotice,
+        entries: [],
+      }),
   );
   prepareSystemPromptUpdate(pinnedPrompt).commit();
   prepareSystemPromptUpdate.mockClear();
@@ -604,16 +606,21 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     const signal = new AbortController().signal;
     await prepareNextRequest(signal);
     expect(steer).not.toHaveBeenCalled();
-    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(pinnedPrompt, false);
+    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(pinnedPrompt, false, undefined);
 
-    currentPrompt =
-      "## Tools\nread\n\n<!-- openclaw:attempt:PERMISSION -->\n## Permission change\nThe operator changed workspace permissions to read-only.\n<!-- /openclaw:attempt:PERMISSION -->";
+    currentPrompt = "## Tools\nread";
+    const permissionNotice =
+      "## Permission change\nThe operator changed workspace permissions to read-only.";
     prepared.setPermissionPromptPreparation(async () =>
-      Object.assign(() => currentPrompt, { freshlyRendered: true }),
+      Object.assign(() => currentPrompt, { freshlyRendered: true, permissionNotice }),
     );
     await prepareNextRequest(signal);
     expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
-    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(currentPrompt, true);
+    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(
+      currentPrompt,
+      true,
+      permissionNotice,
+    );
     expect(steer).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         role: "custom",

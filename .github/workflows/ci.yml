@@ -740,7 +740,13 @@ jobs:
                               start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
                               stderr.seek(start)
                               tail = stderr.read(16384)
-                              retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                              tail = tail if start else b"\n" + tail
+                              # Exclude a potentially clipped first line from the paired diagnostic.
+                              lines = tail.splitlines()[1:]
+                              retryable = b"\nerror: RPC failed; curl 56 " in tail or (
+                                  b"fatal: early EOF" in lines
+                                  and b"fatal: fetch-pack: invalid index-pack output" in lines
+                              )
                           if not retryable:
                               raise
                       finally:
@@ -2495,6 +2501,8 @@ jobs:
           dependency-cache: *trusted_dependency_cache
 
       - name: Check Control UI performance
+        env:
+          OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0"
         shell: bash
         run: |
           set -euo pipefail
@@ -5347,7 +5355,15 @@ jobs:
             --disable-index-store -Xswiftc -gline-tables-only
           )
           if [[ "$OPENCLAWKIT_TEST_EXECUTION" == "parallel" ]]; then
-            openclawkit_test_args+=(--parallel)
+            logical_cpu="$(sysctl -n hw.logicalcpu)"
+            if [[ ! "$logical_cpu" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Invalid macOS logical CPU count: $logical_cpu" >&2
+              exit 1
+            fi
+            # Match the app suite's bound on concurrently active Swift Testing cases.
+            swift_test_width=$(( logical_cpu < 12 ? logical_cpu : 12 ))
+            echo "[openclawkit] Swift Testing parallelization width: $swift_test_width"
+            openclawkit_test_args+=(--experimental-maximum-parallelization-width "$swift_test_width")
           else
             openclawkit_test_args+=(--no-parallel)
           fi
@@ -6612,7 +6628,7 @@ jobs:
           test -c /dev/kvm
           /usr/bin/sudo /usr/bin/setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-          sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --install emulator "$SYSTEM_IMAGE"
+          bash .ci-harness/.github/actions/setup-android-toolchain/install-packages.sh emulator "$SYSTEM_IMAGE"
           acceleration="$(/usr/bin/timeout --signal=TERM --kill-after=2s 15s emulator -accel-check 2>&1)"
           printf '%s\n' "$acceleration"
           grep -Eiq '\bKVM\b.*\b(available|usable)\b' <<<"$acceleration"

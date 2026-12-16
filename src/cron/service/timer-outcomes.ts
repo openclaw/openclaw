@@ -87,7 +87,8 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
+  result: CronJobRunResult &
+    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
@@ -565,6 +566,7 @@ export function applyJobResult(
     } else if (
       isJobEnabled(job) &&
       result.status === "ok" &&
+      !result.onceDisarmBlocked &&
       job.pacing !== undefined &&
       result.nextCheck !== undefined
     ) {
@@ -750,9 +752,10 @@ export function applyOutcomeToAuthoritativeJob(
   }
 
   const ownsOnceDisarm =
-    scheduleOwnership === "current" ||
-    (result.onceIntervalChangeId !== undefined &&
-      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
+    !result.onceDisarmBlocked &&
+    (scheduleOwnership === "current" ||
+      (result.onceIntervalChangeId !== undefined &&
+        result.onceIntervalChangeId === job.state.runningScheduleChangeId));
   const shouldDelete = applyJobResult(state, job, result, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,

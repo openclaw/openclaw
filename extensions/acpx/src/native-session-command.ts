@@ -1,7 +1,4 @@
-import {
-  resolveActiveEmbeddedRunSessionId,
-  resolveUserPath,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AcpAgentSessionInfo, AcpAgentSessionPage } from "acpx/runtime";
 import type {
   OpenClawPluginCommandDefinition,
   PluginCommandContext,
@@ -11,6 +8,7 @@ import {
   escapeChatDisplayText,
   sanitizeChatDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
 
@@ -91,19 +89,42 @@ export function createAcpxNativeSessionCommand(params: {
       return resolved;
     }
     const { agent, chat, rest, agentFlag } = resolved;
-    const page = await agent.controls.list(chat, AbortSignal.timeout(120_000));
+    const signal = AbortSignal.timeout(120_000);
     const needle = rest.join(" ").trim().toLowerCase();
-    const sessions = page.sessions
-      .filter(
-        (session) =>
+    const sessions: AcpAgentSessionInfo[] = [];
+    let cursor: string | undefined;
+    let incomplete = false;
+    do {
+      let page: AcpAgentSessionPage;
+      try {
+        signal.throwIfAborted();
+        page = await agent.controls.list(chat, signal, cursor);
+      } catch (error) {
+        if (sessions.length === 0) {
+          throw error;
+        }
+        incomplete = true;
+        break;
+      }
+      for (const session of page.sessions) {
+        if (
           !needle ||
           session.title?.toLowerCase().includes(needle) ||
-          session.sessionId.toLowerCase().includes(needle),
-      )
-      .slice(0, LIST_LIMIT);
-    const note = agent.containedTurns
-      ? `\nRestricted turns run ${agent.label} in a private session store and do not continue these sessions.`
-      : "";
+          session.sessionId.toLowerCase().includes(needle)
+        ) {
+          sessions.push(session);
+          if (sessions.length === LIST_LIMIT) {
+            break;
+          }
+        }
+      }
+      cursor = page.nextCursor;
+    } while (cursor && sessions.length < LIST_LIMIT);
+    const note =
+      (agent.containedTurns
+        ? `\nRestricted turns run ${agent.label} in a private session store and do not continue these sessions.`
+        : "") +
+      (incomplete ? "\nThe search did not finish. More sessions may match; try again." : "");
     if (sessions.length === 0) {
       return `No ${agent.label} sessions returned for this chat's directory.${note}`;
     }
@@ -127,6 +148,8 @@ export function createAcpxNativeSessionCommand(params: {
   }
 
   async function resumeSession(ctx: PluginCommandContext, args: string[]): Promise<string> {
+    const { resolveActiveEmbeddedRunSessionId } =
+      await import("openclaw/plugin-sdk/agent-harness-runtime");
     const resolved = await resolveChat(ctx, args);
     if (typeof resolved === "string") {
       return resolved;

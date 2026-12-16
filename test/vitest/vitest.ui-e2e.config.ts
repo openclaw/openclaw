@@ -13,12 +13,12 @@ import { UiE2eSequencer } from "./vitest.ui-e2e.sequencer.ts";
 import {
   controlUiE2eTestGlobs,
   resolveUiTypeScriptPath,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
 } from "./vitest.ui-paths.mjs";
 
 const uiE2eIncludePatterns = [
   ...controlUiE2eTestGlobs,
-  ...uiE2eRealGatewayTestFiles.filter(
+  ...getUiE2eRealGatewayTestFiles().filter(
     (file) => !controlUiE2eTestGlobs.some((pattern) => matchesVitestGlob(file, pattern)),
   ),
 ];
@@ -165,7 +165,7 @@ const uiE2eStandaloneTestFiles = [
 export const uiE2eSerialTestFiles = [
   ...new Set([
     ...uiE2ePrivateServerTestFiles.filter((file) => !uiE2eStandaloneTestFiles.includes(file)),
-    ...uiE2eRealGatewayTestFiles,
+    ...getUiE2eRealGatewayTestFiles(),
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-reading-position.e2e.test.ts"),
@@ -189,7 +189,7 @@ export function createUiE2eVitestConfig(
   const maxWorkers = Math.min(2, baseTest.maxWorkers);
   const baseSequence = (baseTest as { sequence?: object }).sequence;
   const realGatewayExclude =
-    env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1" ? uiE2eRealGatewayTestFiles : [];
+    env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1" ? getUiE2eRealGatewayTestFiles() : [];
   const exclude = [
     ...(baseTest.exclude ?? []).filter((pattern) => pattern !== vitestE2eTestGlob),
     ...realGatewayExclude,

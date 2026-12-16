@@ -2,10 +2,11 @@ import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TelegramTurnAdoptionLifecycle } from "./bot-handlers.types.js";
 import {
   holdTelegramMediaTimeouts,
   resolveFlushTimerForDelay,
@@ -30,7 +31,7 @@ const downstreamTurns = vi.hoisted(() =>
     async (
       _ctx: MsgContext,
       _abortSignal?: AbortSignal,
-      _turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"],
+      _turnAdoptionLifecycle?: TelegramTurnAdoptionLifecycle,
     ) => ({
       queuedFinal: false,
       counts: { block: 0, final: 0, tool: 0 },
@@ -402,6 +403,42 @@ describe("Telegram durable ingress coalescing", () => {
     } finally {
       finishBlocker.resolve();
       await blocker;
+      await monitor.stop();
+    }
+  });
+
+  it("applies the latest same-second DM caption edit only to the original photo", async ({
+    signal,
+  }) => {
+    const { monitor } = await createMonitor();
+    const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
+    const original = photoUpdate({ updateId: 801, messageId: 1, caption: "Old" });
+    const message = { ...original.message, media_group_id: undefined };
+    const edit = (update_id: number, caption: string, photo = message.photo) => ({
+      update_id,
+      edited_message: { ...message, edit_date: message.date, caption, photo },
+    });
+    monitor.start();
+    try {
+      await monitor.admit({ update_id: original.update_id, message });
+      await withinTest(headDispatched.promise, signal);
+      await monitor.admit(edit(803, "Latest"));
+      await monitor.waitForIdle();
+      await monitor.admit(edit(802, "Earlier"));
+      await monitor.waitForIdle();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
+      expect(turn.RawBody).toBe("Old");
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
+      const replacement = photoUpdate({ updateId: 804, messageId: 2 }).message.photo;
+      await monitor.admit(edit(804, "Replacement", replacement));
+      await monitor.waitForIdle();
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Old");
+      releaseHead.resolve();
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      await tombstones(801, 802, 803, 804);
+    } finally {
+      releaseHead.resolve();
       await monitor.stop();
     }
   });

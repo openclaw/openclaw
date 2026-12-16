@@ -5,13 +5,12 @@ describe("runCommandWithTimeout no-output timer", () => {
   it("resets no-output timeout while the child emits stdout", async () => {
     const script = [
       "let count = 0",
-      "let timer",
       "const emit = () => {",
       "  process.stdout.write('.')",
-      "  if (++count === 21) { clearInterval(timer); process.exit(0) }",
+      "  if (++count === 21) { process.exit(0) }",
       "}",
       "emit()",
-      "timer = setInterval(emit, 100)",
+      "setInterval(emit, 100)",
     ].join(";");
     const result = await runCommandWithTimeout([process.execPath, "-e", script], {
       timeoutMs: 10_000,

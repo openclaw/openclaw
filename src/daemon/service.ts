@@ -471,9 +471,9 @@ function withGatewayServiceMutationGuards(
       async (args: GatewayServiceManageArgs & { assertCurrent?: () => void }) => {
         const scope = { kind, env: { ...args.env } };
         const expected = readDaemonRuntimePinForInstall(scope, null, true);
-        await service.uninstall(args);
+        const result = await service.uninstall(args);
         if (!expected.stored) {
-          return;
+          return result;
         }
         const command = await service.readCommand(args.env);
         args.assertCurrent?.();
@@ -481,6 +481,7 @@ function withGatewayServiceMutationGuards(
           throw new Error("Service definition remains after uninstall; runtime pin retained.");
         }
         commitDaemonRuntimePin(scope, { expected }, null);
+        return result;
       },
     ),
     start: guardGatewayServiceMutation(kind, `start the ${kind} service`, false, service.start),

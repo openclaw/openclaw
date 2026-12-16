@@ -430,22 +430,27 @@ extension OpenClawChatComposer {
         // The phone opens the effort bar over the composer (ChatEffortBar). The chip always opens it; while
         // the bar's controls are locked it says why. A model with nothing to choose has no chip.
         ChatComposerPanelButton(panel: .effort, isFocused: self.isFocused) {
-            HStack(spacing: 3) {
-                CleanChatEffortGauge(
-                    angle: self.viewModel.composerInlineEffortAngle,
-                    speedBolt: ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection),
-                    accentProgress: self.viewModel.thinkingLevel == "ultra",
-                    width: CleanChatComposerMetrics.effortGaugeWidth,
-                    ink: CleanChatComposerMetrics.footerInk,
-                    needleInk: CleanChatComposerMetrics.footerStrongInk)
-                self.cleanPhoneMenuChevron
+            ChatComposerSection {
+                let ink = self.composerPanels?.panel == .effort
+                    ? CleanChatComposerMetrics.footerStrongInk
+                    : CleanChatComposerMetrics.footerInk
+                HStack(spacing: 3) {
+                    CleanChatEffortGauge(
+                        angle: self.viewModel.composerInlineEffortAngle,
+                        speedBolt: ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection),
+                        accentProgress: self.viewModel.thinkingLevel == "ultra",
+                        width: CleanChatComposerMetrics.effortGaugeWidth,
+                        ink: ink,
+                        needleInk: CleanChatComposerMetrics.footerStrongInk)
+                    self.cleanPhoneMenuChevron
+                }
+                .foregroundStyle(ink)
+                .padding(.leading, 7)
+                // Keep the glyphs trailing, but give the gauge its own full hit target before the mic.
+                .frame(minWidth: CleanChatComposerMetrics.controlTouchSize, alignment: .trailing)
+                .frame(height: self.cleanControlHeight)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(CleanChatComposerMetrics.footerInk)
-            .padding(.leading, 7)
-            // Keep the glyphs trailing, but give the gauge its own full hit target before the mic.
-            .frame(minWidth: CleanChatComposerMetrics.controlTouchSize, alignment: .trailing)
-            .frame(height: self.cleanControlHeight)
-            .contentShape(Rectangle())
         }
         // A model with speed options and no levels: the bar shows only Speed, and so does the chip.
         .accessibilityLabel(self.viewModel.showsThinkingPicker ? "Effort" : "Speed")
