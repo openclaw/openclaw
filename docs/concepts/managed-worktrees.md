@@ -81,7 +81,7 @@ Eviction prefers branches merged into the default branch, then squash-landed bra
 - Eviction never removes source repositories or Git storage other worktrees need, including `git clone --shared` donors.
 - Lowering the setting evicts existing worktrees. Raising it does not bypass [disk-space checks](#capacity-and-disk-space). See [`worktreeMaxCount`](/gateway/config-runtime#worktreemaxcount).
 
-Creation waits up to 30 minutes in total for capacity, a busy registered project, or another clone of the same GitHub repository. The request stays pending and cancellable, then continues without a resend. After that, it reports the inspection and cleanup commands. If a creator crashes, the next allocation or `openclaw worktrees gc` frees its slot but keeps the unfinished checkout and reports its path for manual recovery.
+Creation shares one 30-minute contention budget for capacity and a busy registered project, and separately waits up to 30 minutes for another clone of the same GitHub repository. The request stays pending and cancellable, then continues without a resend. After that, it reports the inspection and cleanup commands. If a creator crashes, the next allocation or `openclaw worktrees gc` frees its slot but keeps the unfinished checkout and reports its path for manual recovery.
 
 ## Filesystem acceleration
 
@@ -165,7 +165,7 @@ After the [count check](#capacity-and-eviction), OpenClaw checks free space on t
 
 - A 4 GiB reserve per volume, plus twice the estimated checkout and provisioned-file size. A reusable accelerated template needs only clone metadata space.
 - An executable setup script needs extra room: the larger of 4 GiB or the estimated checkout plus provisioned-file size.
-- Snapshot removal needs 128 MiB plus the snapshot size. If it cannot fit, the checkout is kept.
+- Snapshot removal needs 128 MiB plus the estimated snapshot writes. If it cannot fit, the checkout is kept.
 - An unavailable capacity reading stops allocation with an actionable error.
 
 These are estimates, not a quota. Worktrees created directly with Git are outside the managed lifecycle.
@@ -323,7 +323,7 @@ If the recorded branch has commits HEAD lacks, is checked out elsewhere, or is b
 - **Retention:** snapshots stay restorable for 30 days.
 - **Locks:** foreign Git worktree locks and nested user repositories are kept.
 
-Cleanup runs after startup, then hourly and when a session is archived. It removes at most one worktree per minute and pauses under Linux I/O pressure. It skips checkouts a process is still using. Changing the worktree root, capacity, agent workspaces, session storage, or sandbox mode cancels the current job; start a new one.
+Cleanup runs after startup, then hourly and when a session is archived. Idle cleanup starts at most one removal attempt per minute and pauses under Linux I/O pressure. It skips checkouts a process is still using. Changing the worktree root, capacity, agent workspaces, session storage, or sandbox mode cancels the current job; start a new one.
 
 ### Preserved worktrees
 
