@@ -28,6 +28,7 @@ export type DiscordSendResult = {
   messageId: string;
   channelId: string;
   receipt: MessageReceipt;
+  meta?: { discordDmUserId: string; discordDmChannelId: string };
 };
 
 export type DiscordRuntimeAccountContext = {

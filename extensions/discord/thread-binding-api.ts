@@ -1,1 +1,5 @@
-export { defaultTopLevelPlacement } from "./src/thread-binding-api.js";
+export {
+  captureTransportContext,
+  defaultTopLevelPlacement,
+  resolveDeliveryPlacement,
+} from "./src/thread-binding-api.js";

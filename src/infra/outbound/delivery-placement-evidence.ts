@@ -29,7 +29,7 @@ type PlacementApi = {
     intended: PlacementContext;
     reported: DeliveryPlacementEvidence;
     contexts: readonly TransportContext[];
-  }) => PlacementProof | undefined;
+  }) => PlacementProof | "default" | undefined;
 };
 function placementApi(channel: string): PlacementApi | undefined {
   return loadOptionalBundledChannelPublicArtifact({
@@ -63,11 +63,14 @@ export function resolveDeliveryPlacementEvidence(
       : context;
   const api = placementApi(context.channel);
   if (api?.resolveDeliveryPlacement) {
-    return api.resolveDeliveryPlacement({
+    const proof = api.resolveDeliveryPlacement({
       intended,
       reported: placement,
       contexts: recorded.transportContexts ?? [],
     });
+    if (proof !== "default") {
+      return proof;
+    }
   }
   const targets = placement.targets.length ? placement.targets : [intended.to];
   const threads = placement.threads.length ? placement.threads : [intended.threadId];
