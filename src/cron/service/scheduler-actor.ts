@@ -21,6 +21,7 @@ import type {
   CronSchedulerOperations,
   CronSchedulerResult,
 } from "../store/scheduler-actor.types.js";
+import { isJobEnabled, isRecurringTimeSchedule } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { watchCronProviderPushback } from "./provider-backoff.js";
 import { registerCronSchedulerRefresh } from "./run-queue-wake.js";
@@ -35,6 +36,7 @@ import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import { runCronSchedulerMaintenance } from "./scheduler-maintenance.js";
 import { emit, type CronServiceState } from "./state.js";
 import { noteLoadedCronStoreCommit, runPostPersistCronNotifications } from "./store.js";
+import { rescheduleDeferredNotices } from "./wake.js";
 
 type ActorConnection = {
   assertCurrent: () => void;
@@ -48,20 +50,35 @@ type ActorConnection = {
   releaseRefresh: () => void;
   pending: Promise<void>;
   refreshAfter?: Promise<unknown>;
+  noticeUserTimezone?: string | null;
   nativeLost?: boolean;
 };
 
 const connections = new WeakMap<CronServiceState, ActorConnection>();
 const recoveries = new WeakSet<CronServiceState>();
 
-function executeScheduler(
+async function executeScheduler(
   state: CronServiceState,
   connection: ActorConnection,
   command: {
-    type: "cron.schedulerStart" | "cron.schedulerRefresh";
+    type: "cron.schedulerStart" | "cron.schedulerTick" | "cron.schedulerRefresh";
     input: CronSchedulerOperations["cron.schedulerStart"]["input"];
   },
 ): Promise<CronSchedulerResult> {
+  const userTimezone = command.input.snapshot.config.userTimezone ?? null;
+  if (connection.noticeUserTimezone !== userTimezone) {
+    for (const job of state.store?.jobs ?? []) {
+      if (
+        isJobEnabled(job) &&
+        isRecurringTimeSchedule(job.schedule) &&
+        job.activeHours &&
+        (job.activeHours.timezone ?? "user") === "user"
+      ) {
+        await rescheduleDeferredNotices(state, job, job);
+      }
+    }
+    connection.noticeUserTimezone = userTimezone;
+  }
   if (connection.lease) {
     return connection.lease.execute(command);
   }
@@ -356,7 +373,7 @@ async function runCronSchedulerTick(
       }
       await runCronSchedulerMaintenance(state);
       const observedRevision = getCronJobsStoreRevision(state.deps.storeKey);
-      const result = await lease.execute({
+      const result = await executeScheduler(state, connection, {
         type: "cron.schedulerTick",
         input: {
           storeKey: state.deps.storeKey,
