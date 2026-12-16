@@ -163,17 +163,18 @@ export function applyAgentToolSurfaceCatalog({
   const directToolNames = codeModeControlsEnabled
     ? ["message", "ask_user"]
     : ["message", "ask_user", "progress_card"];
-  const implicitSearch = catalogParams.config?.tools?.toolSearch === undefined;
   // Policy can admit search without dispatch. Don't hide direct tools behind
   // a compact profile when the model would have no way to invoke them.
   const deferOptional =
     toolSearchConfig.include &&
-    (!implicitSearch ||
-      toolSearchConfig.mode === "directory" ||
+    (toolSearchConfig.mode === "directory" ||
       catalogParams.tools.some(
         (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME && isAgentToolExecutionAvailable(tool),
       ));
-  if (!codeModeControlsEnabled && !deferOptional && implicitSearch) {
+  const keepLocalDefaults = toolSearchConfig.include
+    ? !deferOptional
+    : catalogParams.config?.tools?.toolSearch === undefined;
+  if (!codeModeControlsEnabled && keepLocalDefaults) {
     if (
       catalogParams.tools.some(
         (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),

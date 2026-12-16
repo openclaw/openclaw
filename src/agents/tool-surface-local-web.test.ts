@@ -164,9 +164,9 @@ it("defers optional direct schemas for small models on the host and worker", () 
   }
 });
 
-it.each([false, true])(
-  "keeps direct tools reachable without dispatch (prepared=%s)",
-  (prepared) => {
+it.each(["host", "worker", "worker with config"])(
+  "keeps direct tools reachable without dispatch on the %s",
+  (target) => {
     const runtimePlan = smallModelPlan();
     const presentation = prepareAgentToolSurfacePresentation({
       runtimePlan,
@@ -175,14 +175,22 @@ it.each([false, true])(
       forceDirectMessageTool: false,
       isRawModelRun: false,
     });
-    const runtime = createRuntime(prepared ? { presentation, config: {} } : { runtimePlan });
+    const runtime = createRuntime(
+      target === "host"
+        ? { runtimePlan }
+        : { presentation, config: target === "worker" ? undefined : {} },
+    );
     const controls = createToolSearchTools({ catalogRef: runtime.toolSearchCatalogRef });
-    const admitted = filterToolsByPolicy([...controls, ...localTools.map(createStubTool)], {
-      deny: ["dispatch_action"],
-    });
+    const plugin = createStubTool("ranked_plugin");
+    setPluginToolMeta(plugin, { pluginId: "fixture", optional: true, alwaysLoadedRank: 1 });
+    const admitted = filterToolsByPolicy(
+      [...controls, ...localTools.map(createStubTool), plugin, createStubTool("unavailable")],
+      { deny: ["dispatch_action", "unavailable"] },
+    );
     const names = runtime.compactTools(admitted).tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(localTools));
+    expect(names).toEqual(expect.arrayContaining([...localTools, "ranked_plugin"]));
     expect(names).not.toContain("dispatch_action");
+    expect(names).not.toContain("unavailable");
   },
 );
 
