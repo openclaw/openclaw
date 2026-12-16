@@ -4,6 +4,10 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { root } from "@openclaw/fs-safe/root";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import {
+  legacyMemoryHostEventParser,
+  memoryHostGenerationKey,
+} from "./doctor-host-event-sources.js";
 import { retiredMemoryEvents } from "./retired-memory-events.js";
 
 export type WorkspaceRoot = Awaited<ReturnType<typeof root>>;
@@ -26,9 +30,8 @@ export type RetiredFile = {
   corpus?: { day: string; lines: string[] };
 };
 const sources =
-  /^(daily-ingestion|session-ingestion|short-term-recall|phase-signals)\.json(?:\.migrated(?:\.\d+)?)?$/u;
-const events =
-  /^(?:events\.jsonl(?:\.migrated(?:\.\d+)?)?|\.events\.jsonl\.doctor-importing(?:\.\d+)?)$/u;
+  /^(daily-ingestion|session-ingestion|short-term-recall|phase-signals)\.json(?:\.migrated(?:\.(?:[2-9]|[1-9]\d+))?)?$/u;
+const parseEvent = legacyMemoryHostEventParser("events.jsonl");
 const corpus = /^(\d{4}-\d{2}-\d{2})\.txt$/u;
 export const corpusLine =
   /^\[([a-z0-9_-]+\/sessions\/[^\]\r\n]+)#L([1-9]\d*)\] ((?:User|Assistant): .+)$/iu;
@@ -63,12 +66,15 @@ export async function retiredMemoryFiles(
     });
     for (const entry of entries) {
       const name = entry.name;
-      const day = dir.endsWith("session-corpus") ? corpus.exec(name)?.[1] : undefined;
+      const inCorpus = dir.endsWith("session-corpus");
+      const day = inCorpus ? corpus.exec(name)?.[1] : undefined;
+      const eventSource = inCorpus ? undefined : parseEvent(name);
+      const source = inCorpus ? undefined : sources.exec(name)?.[1];
       if (
         !entry.isFile ||
         entry.isSymbolicLink ||
         entry.nlink !== 1 ||
-        (dir.endsWith("session-corpus") ? !day : !sources.test(name) && !events.test(name))
+        (!day && !source && !eventSource)
       ) {
         continue;
       }
@@ -120,7 +126,7 @@ export async function retiredMemoryFiles(
             continue;
           }
           file.corpus = { day, lines };
-        } else if (events.test(name)) {
+        } else if (eventSource) {
           const records = text
             .split(/\r?\n/u)
             .filter(Boolean)
@@ -137,13 +143,11 @@ export async function retiredMemoryFiles(
             continue;
           }
           file.events = records;
-          const archive = /^events\.jsonl\.migrated(?:\.([2-9]|[1-9]\d+))?$/u.exec(name);
-          if (archive) {
-            file.archive = { generation: (archive[1] ?? "1").padStart(20, "0"), hash };
+          if (eventSource.storage === "archive") {
+            file.archive = { generation: memoryHostGenerationKey(eventSource.generation), hash };
           }
         } else {
           const { recognizedJson } = await import("./retired-memory-json.js");
-          const source = sources.exec(name)?.[1];
           if (!source || !recognizedJson(source, JSON.parse(text))) {
             continue;
           }

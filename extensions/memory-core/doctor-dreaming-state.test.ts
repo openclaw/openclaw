@@ -276,6 +276,41 @@ it("leaves the source and earlier attribution intact when lineage storage is ful
   await expect(fs.stat(source)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("retires only canonical generations beside identical user copies", async () => {
+  const event = JSON.stringify({
+    type: "memory.dream.completed",
+    timestamp: "2026-01-01T00:00:00Z",
+    phase: "light",
+    outcome: "completed",
+    lineCount: 0,
+    storageMode: "separate",
+  });
+  const json = JSON.stringify({ version: 1, files: {} });
+  const copies = new Map([
+    ["events.jsonl.migrated.1", event],
+    ["events.jsonl.migrated.01", event],
+    [".events.jsonl.doctor-importing.0", event],
+    ["daily-ingestion.json.migrated.02", json],
+  ]);
+  for (const [name, content] of copies) {
+    await fs.writeFile(filename(name), content);
+  }
+  for (const name of [
+    "events.jsonl",
+    "events.jsonl.migrated",
+    ".events.jsonl.doctor-importing.2",
+  ]) {
+    await fs.writeFile(filename(name), event);
+  }
+  await fs.writeFile(filename("daily-ingestion.json.migrated.10"), json);
+  await migrate();
+  expect(new Set(await fs.readdir(filename(".")))).toEqual(new Set(copies.keys()));
+  for (const [name, content] of copies) {
+    expect(await fs.readFile(filename(name), "utf8")).toBe(content);
+  }
+  expect(await detect()).toBeNull();
+});
+
 it("retires complete released rows but preserves unknown nested fields byte for byte", async () => {
   const key = "memory:claim:123456789abc";
   const day = "2026-01-01";
