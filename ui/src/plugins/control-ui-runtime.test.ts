@@ -222,6 +222,42 @@ it("retries a confirmed view after a failed first recovery catalog request", asy
   expect(runtime.selectedReplacement("workspace")?.key).toBe("review/personal");
 });
 
+it.each([true, false])(
+  "drops a recovered choice across duplicate delivery sources (bundled first: %s)",
+  async (bundledFirst) => {
+    const { runtime, client, request, sync } = startRecoveryRuntime();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+    runtime.selectReplacement("workspace", "review/personal");
+    const gateway = pluginDescriptor("two");
+    const bundled = {
+      ...gateway,
+      bundledDistribution: { packageName: "@openclaw/review", packageVersion: "1.0.0" },
+    };
+    packaged.push({ ...bundled, entry: "/assets/review.js", imports: [] });
+    request.mockResolvedValueOnce(catalog([gateway, bundled]));
+    const pending = createDeferred();
+    onTestFinished(() => pending.resolve());
+    initializeWith(async (host, owner) => {
+      if (Boolean(owner.descriptor.bundledDistribution) !== bundledFirst) {
+        await pending.promise;
+      }
+      host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+      host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
+      host.ui.selectReplacement("workspace", "custom");
+    });
+    client.recoveryScopeReady = true;
+    sync();
+    await vi.waitFor(() =>
+      expect(runtime.selectedReplacement("workspace")?.key).toBe(
+        bundledFirst ? "review/custom" : "review/personal",
+      ),
+    );
+    pending.resolve();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+  },
+);
+
 it.each(["absent", "withdrawn", "failed"])(
   "allows a fallback when the chosen workspace is %s during recovery",
   async (outcome) => {
@@ -229,10 +265,16 @@ it.each(["absent", "withdrawn", "failed"])(
     await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
     runtime.selectReplacement("workspace", "review/personal");
     const peer = { ...pluginDescriptor(), pluginId: "peer" };
+    const slow = { ...pluginDescriptor(), pluginId: "slow" };
+    const pending = createDeferred();
+    onTestFinished(() => pending.resolve());
     request.mockResolvedValueOnce(
-      catalog(outcome === "absent" ? [peer] : [peer, pluginDescriptor("two")]),
+      catalog(outcome === "absent" ? [peer, slow] : [peer, slow, pluginDescriptor("two")]),
     );
     initializeWith((host, owner) => {
+      if (owner.descriptor.pluginId === "slow") {
+        return pending.promise;
+      }
       if (owner.descriptor.revision === "two") {
         if (outcome === "failed") {
           throw new Error("Activation failed");
@@ -248,6 +290,9 @@ it.each(["absent", "withdrawn", "failed"])(
     await vi.waitFor(() =>
       expect(runtime.selectedReplacement("workspace")?.key).toBe("peer/custom"),
     );
+    expect(runtime.isLoading("slow")).toBe(true);
+    pending.resolve();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
     await runtime.refresh();
     expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
   },

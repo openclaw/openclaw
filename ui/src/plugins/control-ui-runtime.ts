@@ -507,7 +507,10 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             continue;
           }
           const replacement = complete.contributions.replacements.get(id);
-          if (replacement?.value.surface === surface) {
+          if (
+            previous.deliveryIdentity === complete.deliveryIdentity &&
+            replacement?.value.surface === surface
+          ) {
             this.selected.set(surface, { ...selection, signal: replacement.signal });
           } else {
             this.selected.delete(surface);
@@ -519,6 +522,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           continue;
         }
         this.recoveringChoices.delete(surface);
+        if (choice.deliveryIdentity !== complete.deliveryIdentity) {
+          continue;
+        }
         const id = choice.key.slice(descriptor.pluginId.length + 1);
         const replacement = complete.contributions.replacements.get(id);
         if (replacement?.value.surface === surface) {
@@ -551,6 +557,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.loadingOwners.delete(owner);
       this.disposeOwner(owner);
       if (current()) {
+        for (const [surface, choice] of this.recoveringChoices) {
+          if (choice.pluginId === descriptor.pluginId) {
+            this.recoveringChoices.delete(surface);
+          }
+        }
         this.reportError(descriptor.pluginId, error);
         this.publish();
         return {
