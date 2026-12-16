@@ -67,6 +67,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "GOOGLE_REALTIME_CONVERSATION",
+    "extensions/google/model-profiles/realtime-conversation.yml",
+    {
+      provider: "google",
+      task: "realtime",
+      classId: "openclaw:google-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
@@ -77,6 +87,16 @@ const profileSources = /** @type {const} */ ([
     { provider: "gradium", task: "speech-synthesis", target: "host" },
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
+  [
+    "OPENAI_GPT_LIVE_SUBSCRIPTION",
+    "extensions/openai/model-profiles/gpt-live-subscription.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-subscription",
+      mode: "delegation",
+    },
+  ],
   [
     "OPENAI_REALTIME_CONVERSATION",
     "extensions/openai/model-profiles/realtime-conversation.yml",
@@ -202,6 +222,15 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
+    "BASETEN_DEEPSEEK_V41_FLASH",
+    "extensions/baseten/model-profiles/deepseek-v4-1-flash.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-deepseek-v4-1-flash",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
@@ -215,6 +244,16 @@ const profileSources = /** @type {const} */ ([
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
+  ],
+  [
+    "DEEPGRAM_REALTIME_TRANSCRIPTION",
+    "extensions/deepgram/model-profiles/realtime-transcription.yml",
+    {
+      provider: "deepgram",
+      task: "transcription",
+      classId: "openclaw:deepgram-realtime-transcription",
+      segmentation: "endpointing",
+    },
   ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
@@ -252,6 +291,11 @@ const profileSources = /** @type {const} */ ([
     "DEEPSEEK_FLASH",
     "extensions/deepseek/model-profiles/flash.yml",
     { provider: "deepseek", model: "deepseek-flash", scope: "catalog" },
+  ],
+  [
+    "PARTICLE_1",
+    "extensions/particle/model-profiles/particle-1.yml",
+    { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
@@ -337,6 +381,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "CLAWROUTER_OPENAI_SPEECH",
+    "extensions/clawrouter/model-profiles/openai-speech.yml",
+    {
+      provider: "clawrouter",
+      task: "speech-synthesis",
+      classId: "openclaw:clawrouter-openai-speech",
+    },
+  ],
+  [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
     { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
@@ -417,6 +470,13 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or out-of-range speech speed for ${association.provider}`);
     }
     return { section: "synthesis", defaults: { ...defaults, speed } };
+  }
+  if (association.task === "realtime" && association.mode === "delegation") {
+    const voice = behavior?.realtime?.voice;
+    if (!voice || voice.trim() !== voice) {
+      throw new Error(`Missing or invalid delegation voice for ${association.provider}`);
+    }
+    return { section: "realtime", mode: association.mode, defaults: { voice } };
   }
   if (association.task === "realtime" && association.mode === "conversation") {
     if (association.audio !== undefined) {
