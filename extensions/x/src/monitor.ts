@@ -302,9 +302,9 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         publicationSnapshot && publicThread
           ? {
               audience: "public" as const,
-              ...(publicationConfig.roboClawWorkOrders && publicHandle
+              ...(publicHandle
                 ? {
-                    workOrder: {
+                    xRequest: {
                       postId: post.id,
                       authorHandle: publicHandle,
                       requestTitle: publicXRequestTitle(post.text),

@@ -9,7 +9,6 @@ const XAccountSchema = z.object({
   enabled: z.boolean().optional(),
   configWrites: z.boolean().optional(),
   autoPublishWorkSessions: z.boolean().optional(),
-  roboClawWorkOrders: z.boolean().optional(),
   userId: z.string().regex(/^\d+$/).optional(),
   username: z
     .string()

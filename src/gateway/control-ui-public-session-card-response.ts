@@ -52,7 +52,7 @@ export async function servePublicSessionCardRepresentation(params: {
       if (!session) {
         return null;
       }
-      const quote = session.workOrder
+      const quote = session.publicCard
         ? undefined
         : session.messages
             .map((message) => {
@@ -62,7 +62,8 @@ export async function servePublicSessionCardRepresentation(params: {
             .find((text) => text);
       return card.render({
         ...session.cardFacts,
-        ...(session.workOrder ? { workOrder: session.workOrder } : {}),
+        publicCard: session.publicCard,
+        xRequest: session.xRequest,
         title: publicSessionTitle(session.title),
         quote,
         messageCount: session.totalMessages,

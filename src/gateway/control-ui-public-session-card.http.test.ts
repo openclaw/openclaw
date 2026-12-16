@@ -54,6 +54,7 @@ const FALLBACK = Buffer.from(
 const slug = "x-2119233044204929269-boat-support";
 const cases = [
   { branded: false, label: slug, expectedTitle: slug },
+  { branded: true, label: "Release notes", expectedTitle: "Release notes", manual: true },
   { branded: true, label: slug, expectedTitle: "Boat support" },
   { branded: true, label: "Work session", expectedTitle: "Please add support for Boat" },
   { branded: true, label: undefined, expectedTitle: "Please add support for Boat" },
@@ -62,14 +63,25 @@ it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx
   const { branded, label, expectedTitle } = scenario;
   const { signal } = ctx;
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const workOrder = branded
+    const xRequest =
+      branded && !scenario.manual
+        ? {
+            postId: "2119233044204929269",
+            authorHandle: "requester",
+            requestTitle: "Please add support for Boat",
+          }
+        : undefined;
+    const publicCard = branded
       ? {
-          postId: "2119233044204929269",
-          authorHandle: "requester",
-          requestTitle: "Please add support for Boat",
+          backgroundColor: "#134256",
+          artwork: `data:image/png;base64,${FALLBACK.toString("base64")}`,
         }
       : undefined;
-    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    const cfg: OpenClawConfig = {
+      agents: {
+        entries: { main: { identity: { name: "Scout", avatar: "private.png" }, publicCard } },
+      },
+    };
     setRuntimeConfigSnapshot(cfg);
     const targets = ["published", "private", "unpublished", "replaced", "pending"] as const;
     const codec = await loadPublicSessionShareTokenCodec();
@@ -94,7 +106,7 @@ it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx
                   id: shareId,
                   sessionId: locator.sessionId,
                   createdAt: 1,
-                  workOrder,
+                  xRequest,
                 },
               }),
         });
@@ -187,14 +199,16 @@ it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx
       expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
       expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
       expect(png).not.toEqual(FALLBACK);
-      if (workOrder) {
+      if (publicCard) {
         const { renderPublicSessionCardPng } =
           await import("./control-ui-public-session-card-render.js");
         expect(
           png.equals(
             renderPublicSessionCardPng({
               title: expectedTitle,
-              workOrder,
+              agentName: "Scout",
+              publicCard,
+              xRequest,
               messageCount: 2,
               host: "example.test",
             }),

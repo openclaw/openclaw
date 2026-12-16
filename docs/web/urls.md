@@ -358,6 +358,44 @@ Cards preserve included text without secret masking and never fetch Git or GitHu
 data; missing facts are omitted. Unavailable sessions use the generic OpenClaw card.
 Preview images may remain cached by a recipient for five minutes after revocation.
 
+### Custom public session cards
+
+Set `agents.entries.<agentId>.publicCard` to customize that agent's public
+session previews. This does not publish a session or change private links,
+generic preview links, or the work receipt shown for recorded code changes.
+
+```json5
+{
+  agents: {
+    entries: {
+      research: {
+        identity: { name: "Scout" },
+        publicCard: { backgroundColor: "#173452" },
+      },
+    },
+  },
+}
+```
+
+The card shows `identity.name` (or OpenClaw), the title, message count and
+recorded status instead of quoting conversation text. New public work sessions
+from X can show [verified requester credit](/channels/x#public-request-attribution)
+in place of the count. The text switches between black and white for contrast.
+Use a six-digit `#RRGGBB` color. Remove `publicCard` for the standard layout.
+
+To add artwork, set `publicCard.artwork` to a PNG data URI. This field is
+**public**. Choose an image intended for everyone, up to 256 KiB and 2048 pixels
+per side. The renderer fits it in the lower right without cropping. It does not
+read `identity.avatar`, local paths or external URLs. For example, copy the output
+of this command into the `artwork` string in your configuration.
+
+```sh
+node -e 'console.log("data:image/png;base64," + require("node:fs").readFileSync("card.png", "base64"))'
+```
+
+If a platform still shows an earlier card, check the public page's `og:image`
+URL directly. Social platforms can keep their own cached copy.
+
 Public reads wait for current sharing facts when a session changes during the
 request. If the page changes while it is being prepared, the reader can return a
 temporary-unavailable response; retrying reads the current publication.

@@ -483,7 +483,7 @@ export type SessionScheduledMemoryParent = {
   senderIsOwner: boolean;
 };
 
-export type PublicWorkOrder = Readonly<{
+export type PublicXRequest = Readonly<{
   postId: string;
   authorHandle: string;
   requestTitle?: string;
@@ -514,7 +514,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   };
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
-  publicShare?: { id: string; sessionId: string; createdAt: number; workOrder?: PublicWorkOrder };
+  publicShare?: { id: string; sessionId: string; createdAt: number; xRequest?: PublicXRequest };
   lifecycleRunId?: string;
   lifecycleRestartScope?: string;
   lastRunId?: string;

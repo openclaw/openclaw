@@ -465,6 +465,29 @@ const AgentToolsSchema = z
   )
   .optional();
 
+const PublicCardArtworkSchema = z
+  .string()
+  .max(349550)
+  .refine((value) => {
+    const prefix = "data:image/png;base64,";
+    if (!value.startsWith(prefix) || value.length > 349550) {
+      return false;
+    }
+    const encoded = value.slice(prefix.length);
+    const image = Buffer.from(encoded, "base64");
+    if (
+      image.length < 45 ||
+      image.length > 256 * 1024 ||
+      image.toString("base64") !== encoded ||
+      image.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452"
+    ) {
+      return false;
+    }
+    const width = image.readUInt32BE(16);
+    const height = image.readUInt32BE(20);
+    return width > 0 && height > 0 && width <= 2048 && height <= 2048;
+  }, "Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side.");
+
 export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   nativeRuntimeConsent: z.array(z.string().trim().min(1)).optional(),
   memory: z
@@ -478,6 +501,12 @@ export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   skillsLimits: AgentSkillsLimitsSchema,
   contextLimits: AgentContextLimitsSchema,
   identity: IdentitySchema,
+  publicCard: z
+    .strictObject({
+      backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+      artwork: PublicCardArtworkSchema.optional(),
+    })
+    .optional(),
   groupChat: GroupChatSchema.unwrap()
     .omit({ visibleReplies: true, providerErrorDetails: true })
     .optional(),

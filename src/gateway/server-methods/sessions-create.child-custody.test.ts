@@ -35,7 +35,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { resolveSessionPublicShare } from "../../config/sessions/session-public-share.js";
-import type { PublicWorkOrder, SessionEntry } from "../../config/sessions/types.js";
+import type { PublicXRequest, SessionEntry } from "../../config/sessions/types.js";
 import { initializeGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/types.js";
@@ -352,7 +352,7 @@ async function createHostedChildFixture({
     parent.close();
   };
   return {
-    enablePublicIngress: (workOrder?: PublicWorkOrder) => {
+    enablePublicIngress: (xRequest?: PublicXRequest) => {
       const ingressContext = {};
       bindChildSessionPublication(
         ingressContext,
@@ -364,7 +364,7 @@ async function createHostedChildFixture({
         },
         undefined,
         true,
-        workOrder,
+        xRequest,
       );
       admitChildSessionPublication(ingressContext, admitted.operationalRunInstance, () =>
         caller.receiptAuthority?.(),
@@ -450,13 +450,23 @@ describe("hosted creation transfers accepted child input", () => {
     "initializes the immediate public child before its first turn with %s",
     async (_name, gateway, url) => {
       await using fixture = await createHostedChildFixture({ system: true });
-      const workOrder = {
+      const xRequest = {
         postId: "501",
         authorHandle: "requester",
         requestTitle: "Please add support for Boat",
       };
-      fixture.enablePublicIngress(workOrder);
-      setRuntimeConfigSnapshot({ ...getRuntimeConfig(), gateway });
+      fixture.enablePublicIngress(xRequest);
+      const cfg = getRuntimeConfig();
+      const main = cfg.agents?.entries?.main;
+      const publicCard = url ? { backgroundColor: "#312950" } : undefined;
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        gateway,
+        agents: {
+          ...cfg.agents,
+          entries: { ...cfg.agents?.entries, main: { ...main, publicCard } },
+        },
+      });
       const reportEntered = createDeferred();
       const releaseReport = createDeferred();
       const report = vi.fn(async () => {
@@ -488,8 +498,8 @@ describe("hosted creation transfers accepted child input", () => {
           expect(resolveSessionPublicShare(loadSessionEntry(fixture.scope()))?.sessionId).toBe(
             child.sessionId,
           );
-          expect(resolveSessionPublicShare(loadSessionEntry(fixture.scope()))?.workOrder).toEqual(
-            workOrder,
+          expect(resolveSessionPublicShare(loadSessionEntry(fixture.scope()))?.xRequest).toEqual(
+            publicCard ? xRequest : undefined,
           );
           expect(loadSessionEntry(fixture.parentScope)?.publicShare).toBeUndefined();
           await fixture.finish();

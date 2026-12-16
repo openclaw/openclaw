@@ -11,8 +11,7 @@ export function createPublicSessionCardAssetsPlugin(
     path.resolve(rootDir, "src/gateway/control-ui-public-session-card-render.ts"),
   );
   const assetDirectory = path.resolve(rootDir, "src/gateway/assets/session-card");
-  const assets = [
-    "roboclaw.jpg",
+  const fonts = [
     "Lato-Regular.ttf",
     "Lato-Bold.ttf",
     "InstrumentSerif-Regular.ttf",
@@ -27,21 +26,21 @@ export function createPublicSessionCardAssetsPlugin(
           return undefined;
         }
         let transformed = code;
-        for (const file of assets) {
+        for (const font of fonts) {
           const reference = new RegExp(
-            `new URL\\(\\s*["']\\./assets/session-card/${file.replaceAll(".", "\\.")}["']\\s*,\\s*import\\.meta\\.url\\s*\\)`,
+            `new URL\\(\\s*["']\\./assets/session-card/${font.replaceAll(".", "\\.")}["']\\s*,\\s*import\\.meta\\.url\\s*\\)`,
             "u",
           );
           if (!reference.test(transformed)) {
-            this.error(`Session card asset reference changed: ${file}`);
+            this.error(`Session card font reference changed: ${font}`);
           }
-          const assetPath = path.join(assetDirectory, file);
-          recordInput?.(assetPath);
-          this.addWatchFile(assetPath);
+          const fontPath = path.join(assetDirectory, font);
+          recordInput?.(fontPath);
+          this.addWatchFile(fontPath);
           const asset = this.emitFile({
             type: "asset",
-            fileName: `assets/session-card/${file}`,
-            source: fs.readFileSync(assetPath),
+            fileName: `assets/session-card/${font}`,
+            source: fs.readFileSync(fontPath),
           });
           transformed = transformed.replace(
             reference,

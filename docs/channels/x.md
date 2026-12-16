@@ -129,21 +129,19 @@ it does not downgrade to a transport that loses the invocation's authority.
 Manual publication remains governed by the existing creator/administrator
 sharing controls. No X identity is promoted to a Team profile or administrator.
 
-### RoboClaw link previews
+### Public request attribution
 
-For a RoboClaw account, set `channels.x.accounts.<accountId>.roboClawWorkOrders: true`
-alongside `autoPublishWorkSessions` to brand new public work-session links. This
-setting does not publish sessions on its own or change existing shares. Leave it
-off for the standard OpenClaw preview.
+If the agent that owns a new automatically published work session has a
+[custom public card](/web/urls#custom-public-session-cards), the share also saves
+the verified public author handle, post ID and up to 100 characters of the
+triggering mention. Leading mentions are removed from the excerpt. The public
+page uses it when the session has a generic or missing title. A matching
+`x-<postId>-` label prefix is hidden on the public page, not renamed internally.
 
-The public preview credits the triggering post's public `@handle` and shows the
-last six digits of its ID as a short reference, not a unique or sequential ticket
-number. Until revocation, the share stores the handle, post ID and up to 100
-characters from the verified public mention. The excerpt replaces a missing or
-generic title such as `Work session`. Missing or invalid attribution falls back
-to the standard preview. The status reflects the
-session or recorded pull request when the image was rendered. X may cache it;
-open the session for current progress.
+The card shows the requester and the last six digits of the post ID as a short
+reference, not a unique ticket number. Removing the card setting hides this
+attribution. Revoking the share removes it from that share. Existing shares
+are not backfilled. A card setting does not enable automatic publication.
 
 ## Work sessions and replies
 
@@ -700,7 +698,6 @@ These fields work at `channels.x` and on individual account entries unless noted
 | `clientSecret`                      | Required                | Application secret; supports SecretRef.                                           |
 | `refreshToken`                      | Required                | Bot's user-context OAuth2 refresh token; supports SecretRef.                      |
 | `bearerToken`                       | Unset                   | App-only bearer for Activity and public-context verification; supports SecretRef. |
-| `roboClawWorkOrders`                | `false`                 | Show the RoboClaw preview on new automatically published links.                   |
 | `autoPublishWorkSessions`           | `false`                 | Publish fresh visible work sessions for verified-public maintainer mentions.      |
 | `events.mode`                       | `auto`                  | `auto`, `stream`, or `poll`.                                                      |
 | `events.pollSeconds`                | `60`                    | Mentions polling interval, minimum 15 seconds.                                    |

@@ -75,6 +75,12 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional agent purpose shown on the Control UI chat welcome screen.",
   "agents.entries.*.recommendedPrompts":
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
+  "agents.entries.*.publicCard":
+    "Customize previews for this agent’s public session links, including attribution for new verified public X requests. Does not publish sessions or use private avatars.",
+  "agents.entries.*.publicCard.backgroundColor":
+    "Background color for the public card in #RRGGBB format. Text switches between light and dark for contrast.",
+  "agents.entries.*.publicCard.artwork":
+    "Public artwork for the right side of the card. Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side, not a path or URL.",
   "agents.entries.*.identity.avatar":
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
   "agents.entries.*.nativeRuntimeConsent":

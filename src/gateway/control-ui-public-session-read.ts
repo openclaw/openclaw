@@ -1,12 +1,13 @@
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { listAgentIds } from "../agents/agent-scope-config.js";
+import { listAgentIds, resolveAgentEntry } from "../agents/agent-scope-config.js";
 import {
   resolveSessionPublicShare,
   type SessionPublicShareGrant,
 } from "../config/sessions/session-public-share.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
+import type { AgentConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
@@ -43,7 +44,8 @@ type PublicSessionShareReadResult = {
   truncated: boolean;
   olderOffset?: number;
   cardFacts?: PublicSessionCardFacts;
-  workOrder?: SessionPublicShareGrant["workOrder"];
+  publicCard?: AgentConfig["publicCard"];
+  xRequest?: SessionPublicShareGrant["xRequest"];
 };
 
 const PUBLIC_SESSION_MAX_MESSAGES = 100;
@@ -232,7 +234,7 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
 
 function publicWorkTitle(
   title: string,
-  order: NonNullable<SessionPublicShareGrant["workOrder"]>,
+  order: NonNullable<SessionPublicShareGrant["xRequest"]>,
 ): string {
   const prefix = `x-${order.postId}-`;
   const slug = title.startsWith(prefix)
@@ -295,7 +297,7 @@ function readAuthorizedTarget(
     `file:${source.databaseIdentity}`,
     source.databaseBirthtime,
   );
-  return { target, source, workOrder: share.workOrder };
+  return { target, source, xRequest: share.xRequest };
 }
 
 export function isPublicSessionShareActive(
@@ -358,11 +360,13 @@ export async function readPublicSessionShare(
       current.target.entry.displayName ||
       "Shared session"
     ).trim();
-    const { workOrder } = current;
+    const publicCard = resolveAgentEntry(cfg, locator.agentId)?.publicCard;
+    const xRequest = publicCard ? current.xRequest : undefined;
     const record = options.card ? read.describe(queries()[0]!) : undefined;
     return {
-      title: workOrder ? publicWorkTitle(title, workOrder) : title || "Shared session",
-      ...(workOrder ? { workOrder } : {}),
+      title: xRequest ? publicWorkTitle(title, xRequest) : title || "Shared session",
+      ...(options.card && publicCard ? { publicCard } : {}),
+      ...(options.card && xRequest ? { xRequest } : {}),
       messages: history.messages,
       totalMessages: history.totalMessages,
       truncated: "truncated" in history ? history.truncated : history.omittedOversized === true,

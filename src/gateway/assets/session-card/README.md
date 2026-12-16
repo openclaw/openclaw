@@ -1,8 +1,4 @@
-# Session preview assets
-
-`roboclaw.jpg` is a cropped and mirrored background derived from Vyctor Brzezowski’s OpenClaw Discord hoodie artwork. It is used only for RoboClaw work orders.
-
-## Fonts
+# Session preview fonts
 
 These unmodified TrueType fonts are bundled for deterministic server-side preview rendering and text measurement. Their accompanying SIL Open Font License 1.1 notices apply.
 

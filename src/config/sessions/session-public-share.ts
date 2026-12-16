@@ -1,9 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { InternalSessionEntry, PublicWorkOrder } from "./types.js";
+import type { InternalSessionEntry, PublicXRequest } from "./types.js";
 
 export type SessionPublicShareGrant = NonNullable<InternalSessionEntry["publicShare"]>;
 
-export function resolvePublicWorkOrder(value: unknown): PublicWorkOrder | undefined {
+export function resolvePublicXRequest(value: unknown): PublicXRequest | undefined {
   if (
     !isRecord(value) ||
     typeof value.postId !== "string" ||
@@ -46,11 +46,11 @@ export function resolveSessionPublicShare(
   ) {
     return undefined;
   }
-  const workOrder = resolvePublicWorkOrder(share.workOrder);
+  const xRequest = resolvePublicXRequest(share.xRequest);
   return {
     id: share.id,
     sessionId: share.sessionId,
     createdAt: share.createdAt,
-    ...(workOrder ? { workOrder } : {}),
+    ...(xRequest ? { xRequest } : {}),
   };
 }

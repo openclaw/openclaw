@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
-import type { PublicWorkOrder } from "../config/sessions/types.js";
+import type { PublicXRequest } from "../config/sessions/types.js";
+import type { AgentConfig } from "../config/types.agents.js";
 import { escapeHtml } from "../shared/html-escape.js";
 
 export type PublicSessionCard = {
   title: string;
   quote?: string;
-  workOrder?: PublicWorkOrder;
+  publicCard?: AgentConfig["publicCard"];
+  xRequest?: PublicXRequest;
   agentName?: string;
   messageCount: number;
   status?: "Done" | "Running" | "Failed";
@@ -348,41 +350,65 @@ function receipt(
   return svg;
 }
 
-let workOrderArt: string | undefined;
+function cardForeground(background: string): string {
+  const linear = (start: number) => {
+    const value = Number.parseInt(background.slice(start, start + 2), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+  return luminance > 0.179 ? "#000000" : "#ffffff";
+}
 
-function workOrderCard(card: PublicSessionCard, order: PublicWorkOrder): string {
+function customHeadline(
+  card: PublicSessionCard,
+  style: NonNullable<AgentConfig["publicCard"]>,
+): string {
   const { regular, bold, mono } = cardFonts();
-  workOrderArt ??= readFileSync(
-    new URL("./assets/session-card/roboclaw.jpg", import.meta.url),
-  ).toString("base64");
+  const { backgroundColor, artwork } = style;
+  const color = cardForeground(backgroundColor);
+  const strong = { bold: true, color };
+  const width = artwork ? 550 : 1072;
   const title = cappedText(card.title, 200);
-  const size = bold.measure(title, 86) <= 1080 ? 86 : 60;
-  const rows = lines(title, bold, size, 568, 3);
-  const white = { bold: true, color: "#ffffff" };
-  const state = card.worktree?.prState;
+  let size = 86;
+  let rows = lines(title, bold, size, width, 3);
+  while (size > 50 && (rows.length > 2 || rows.join(" ") !== title)) {
+    size -= 4;
+    rows = lines(title, bold, size, width, 3);
+  }
+  const last = rows.at(-1);
+  if (last?.endsWith("…") && last.includes(" ") && rows.join(" ") !== title) {
+    rows[rows.length - 1] = last.slice(0, last.lastIndexOf(" ")) + "…";
+  }
+  const firstBaseline = 293 - (rows.length - 1) * size * 0.55;
+  const name = cappedText(card.agentName ?? "", 80) || "OpenClaw";
+  const request = card.xRequest;
+  const reference = request ? `#${request.postId.slice(-6)}` : "Public session";
+  const byline = request
+    ? `Requested by @${request.authorHandle}`
+    : `${integer(card.messageCount)} ${card.messageCount === 1 ? "message" : "messages"}`;
+  const bylineSize = Math.min(32, Math.floor((width * 32) / regular.measure(byline, 32)));
+  const pr = card.worktree?.prState;
   const status =
-    state === "Merged"
+    pr === "Merged"
       ? "Merged"
       : card.status === "Failed"
         ? "Failed"
-        : state
-          ? `PR ${state.toLowerCase()}`
-          : (card.status ?? "Picked up");
-  const width = bold.measure(status, 30) + 78;
-  const start = 296 - (rows.length - 1) * size * 0.51;
-  const requester = `@${order.authorHandle}`;
-  const bylineWidth = regular.measure("Requested by ", 33) + bold.measure(requester, 33);
-  const bylineSize = Math.min(33, Math.floor((568 * 33) / bylineWidth));
-  return `<image width="1200" height="630" xlink:href="data:image/jpeg;base64,${workOrderArt}"/>
-    ${textLine("RoboClaw", 64, 87, bold, 39, white)}
-    ${textLine(`#${order.postId.slice(-6)}`, 1136, 83, mono, 27, { anchor: "end", color: "#ffe1dd" })}
-    <path d="M64 122H1136" stroke="#fff" stroke-opacity=".32" stroke-width="2"/>
-    ${rows.map((line, index) => textLine(line, 62, start + index * size * 1.02, bold, size, white)).join(" ")}
-    ${textLine("Requested by", 65, 436, regular, bylineSize, { color: "#ffd3cd" })}
-    ${textLine(requester, 65 + regular.measure("Requested by ", bylineSize), 436, bold, bylineSize, white)}
-    <rect x="65" y="510" width="${width}" height="62" rx="31" fill="#fff3e7"/>
-    <circle cx="97" cy="541" r="8" fill="#892018"/>
-    ${textLine(status, 119, 551, bold, 30, { bold: true, color: "#892018" })}`;
+        : pr
+          ? `PR ${pr.toLowerCase()}`
+          : card.status;
+  const badge = status
+    ? `<rect x="64" y="506" width="${bold.measure(status, 29) + 76}" height="62" rx="31" fill="${color}"/>
+    <circle cx="94" cy="537" r="7" fill="${escapeHtml(backgroundColor)}"/>
+    ${textLine(status, 116, 547, bold, 29, { bold: true, color: escapeHtml(backgroundColor) })}`
+    : "";
+  return `<rect width="1200" height="630" fill="${escapeHtml(backgroundColor)}"/>
+    ${artwork ? `<image x="632" y="122" width="568" height="508" preserveAspectRatio="xMaxYMax meet" xlink:href="${escapeHtml(artwork)}"/>` : ""}
+    ${textBlock(name, 64, 84, bold, 38, 790, 1, 40, strong)}
+    ${textLine(reference, 1136, 82, mono, 26, { anchor: "end", color })}
+    <path d="M64 120H1136" stroke="${color}" stroke-opacity=".32" stroke-width="2"/>
+    ${rows.map((line, index) => textLine(line, 62, firstBaseline + index * size * 1.1, bold, size, strong)).join(" ")}
+    ${textLine(byline, 65, 437, regular, bylineSize, { color })}
+    ${badge}`;
 }
 
 function renderPublicSessionCardSvg(card: PublicSessionCard): string {
@@ -392,10 +418,10 @@ function renderPublicSessionCardSvg(card: PublicSessionCard): string {
     [worktree.additions, worktree.deletions, worktree.files].some(
       (value) => value !== undefined && value > 0,
     );
-  const content = card.workOrder
-    ? workOrderCard(card, card.workOrder)
-    : hasChanges
-      ? receipt(card, worktree)
+  const content = hasChanges
+    ? receipt(card, worktree)
+    : card.publicCard
+      ? customHeadline(card, card.publicCard)
       : headline(card);
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="${COLORS.background}"/><g font-kerning="none">${content}</g></svg>`;
 }
