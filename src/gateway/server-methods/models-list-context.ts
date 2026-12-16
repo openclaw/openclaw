@@ -42,7 +42,6 @@ export type BuildModelsListResultParams = {
     agentId: string;
     config: OpenClawConfig;
     snapshot: ModelCatalogSnapshot;
-    settingsTransport?: ResolvedPublishedModelCatalogOwner["settingsTransport"];
   };
   catalogProjector?: ReturnType<typeof createModelCatalogDecisions>;
   preloadedOnly?: boolean;

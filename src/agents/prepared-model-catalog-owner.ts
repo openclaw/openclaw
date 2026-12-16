@@ -53,7 +53,6 @@ export function resolvePublishedModelCatalogOwner(
   }
   return Object.freeze({
     catalogOwner,
-    settingsTransport: snapshot.settingsTransport,
     agentId,
     agentDir: snapshot.agentDir,
     workspaceDir,

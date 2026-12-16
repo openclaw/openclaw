@@ -21,6 +21,7 @@ import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { createOpenAIResponsesClient as createClient } from "../providers/openai-provider-client.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { bindModelInputMessage, modelDictationRecording } from "./dictation.js";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   responsesPromptObserver,
@@ -51,6 +52,7 @@ const transport = vi.hoisted(() => ({
   responseBatches: [] as StreamMessage[][],
   sdkOutcomes: [] as Array<Error | SdkResponse>,
   sdkRequests: [] as Array<Record<string, unknown>>,
+  requestBodies: [] as Uint8Array<ArrayBuffer>[],
   closeCount: 0,
   wsClients: [] as Array<{ apiKey?: string; baseURL?: string }>,
   wsOptions: [] as Array<{ headers?: Record<string, string> }>,
@@ -62,6 +64,7 @@ vi.mock("openai", async () => {
   return createResponsesSdkMock({
     outcomes: transport.sdkOutcomes,
     requests: transport.sdkRequests,
+    requestBodies: transport.requestBodies,
   });
 });
 
@@ -944,6 +947,36 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     expectCounts(2, 1, 2);
     expect(transport.wsRequests[1]).not.toHaveProperty("previous_response_id");
   });
+
+  it.each(["auto", "websocket", "websocket-cached"] as const)(
+    "delivers dictation over managed HTTP but not an unguarded %s socket",
+    async (mode) => {
+      const source = user("dictated", 1);
+      const selected: Model<"openai-responses"> = { ...model, catalogInput: ["text", "audio"] };
+      const options = { model: selected, transport: mode };
+      const take = vi.fn(() => "YQ==");
+      modelDictationRecording.set(options, {
+        matchesInput: bindModelInputMessage(source),
+        take,
+        onCompleted() {},
+      });
+      const blocked = await run(history(source), options);
+      expect(blocked.errorMessage).toContain("standard HTTP Responses turn");
+      expect(take).not.toHaveBeenCalled();
+      expectCounts(0, 0, 0);
+      configureAiTransportHost({
+        ...getAiTransportHost(),
+        requiresManagedTransport: (_, scope) => scope === "fetch",
+      });
+      transport.sdkOutcomes.push(sdkCompletion("resp_dictation"));
+      expect((await run(history(source), options)).stopReason).toBe("stop");
+      expect(take).toHaveBeenCalledOnce();
+      expectCounts(0, 1, 0);
+      expect(new TextDecoder().decode(transport.requestBodies[0])).toContain(
+        "data:audio/wav;base64,YQ==",
+      );
+    },
+  );
 
   it.each(["custom endpoint", "host-managed proxy and TLS"])(
     "keeps %s on guarded SSE",

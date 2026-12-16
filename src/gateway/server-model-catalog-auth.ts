@@ -8,7 +8,6 @@ import type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.j
 export type PreparedGatewayModelCatalogSnapshot = GatewayModelCatalogSnapshot &
   Pick<
     ResolvedPublishedModelCatalogOwner,
-    | "settingsTransport"
     | "authModes"
     | "authStore"
     | "metadataSnapshot"

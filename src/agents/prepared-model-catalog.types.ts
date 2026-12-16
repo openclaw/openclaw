@@ -4,11 +4,9 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { PreparedAgentCredentialModes } from "./agent-auth-credential-modes.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import type { AgentRuntimeTransport } from "./runtime-plan/types.js";
 
 export type PublishedModelCatalogOwnerCandidate = Readonly<{
   catalogOwner: Readonly<{ agentId: string; workspaceDir: string }> | undefined;
-  settingsTransport?: AgentRuntimeTransport;
   agentId?: string;
   agentDir: string;
   workspaceDir?: string;

@@ -10,10 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import {
-  loadAgentSettings,
-  prepareAgentProviderRetryCount,
-} from "./agent-project-settings-prepared.js";
+import { prepareAgentProviderRetryCount } from "./agent-project-settings-prepared.js";
 import {
   buildEmbeddedAgentSettingsSnapshot,
   resolveEmbeddedAgentProjectSettingsPolicy,
@@ -60,21 +57,6 @@ async function createSettingsWorkspace() {
 
 it("defaults project settings policy to sanitize", () => {
   expect(resolveEmbeddedAgentProjectSettingsPolicy()).toBe("sanitize");
-});
-
-it("projects the same explicit transport as the embedded runner", async () => {
-  await using params = await createSettingsWorkspace();
-  await writeJson(params.globalPath, { transport: "websocket" });
-  await writeJson(params.projectPath, { transport: "sse" });
-  for (const projectSettingsPolicy of ["ignore", "sanitize"] as const) {
-    const input = {
-      ...params,
-      cfg: { agents: { defaults: { embeddedAgent: { projectSettingsPolicy } } } },
-    };
-    const expected = projectSettingsPolicy === "ignore" ? "websocket" : "sse";
-    expect(loadAgentSettings(input).settingsTransport).toBe(expected);
-    expect(prepare(input).getTransport()).toBe(expected);
-  }
 });
 
 it("applies admitted plugin settings before project settings", () => {

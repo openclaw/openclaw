@@ -13,7 +13,6 @@ import {
   resolveEmbeddedAgentProjectSettingsPolicy,
   type AgentSettingsSnapshot,
 } from "./agent-project-settings-snapshot.js";
-import { resolveSupportedTransport } from "./model-extra-params.js";
 import { CONFIG_DIR_NAME } from "./package-metadata.js";
 import { readSettingsScope } from "./sessions/settings-storage.js";
 
@@ -50,35 +49,6 @@ export function clearPreparedEmbeddedAgentSettings(sessionIds: Iterable<string |
   }
 }
 
-export function loadAgentSettings(params: Omit<PreparedSettingsParams, "sessionId">) {
-  const globalSettings = readSettingsScope(join(params.agentDir, "settings.json"));
-  const projectSettings = readSettingsScope(join(params.cwd, CONFIG_DIR_NAME, "settings.json"));
-  const metadata =
-    params.pluginMetadataSnapshot ??
-    loadPluginMetadataSnapshot({ workspaceDir: params.cwd, config: params.cfg ?? {} });
-  const pluginSettings = loadEnabledBundleAgentSettingsSnapshot({
-    ...params,
-    pluginMetadataSnapshot: metadata,
-  });
-  const effective = buildEmbeddedAgentSettingsSnapshot({
-    globalSettings,
-    pluginSettings,
-    projectSettings,
-    policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
-  });
-  return {
-    cwd: params.cwd,
-    agentDir: params.agentDir,
-    pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-    metadata,
-    globalSettings,
-    projectSettings,
-    pluginSettings,
-    providerRetryCount: effective.retry?.provider?.maxRetries,
-    settingsTransport: resolveSupportedTransport(effective.transport),
-  };
-}
-
 export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): PreparedSettings {
   const configKey = params.cfg ? resolveRuntimeConfigCacheKey(params.cfg) : undefined;
   let prepared = preparedSessionSettings.get(params.sessionId);
@@ -89,7 +59,31 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
     prepared.configKey !== configKey ||
     prepared.pluginMetadataSnapshot !== params.pluginMetadataSnapshot
   ) {
-    prepared = { ...loadAgentSettings(params), configKey };
+    const globalSettings = readSettingsScope(join(params.agentDir, "settings.json"));
+    const projectSettings = readSettingsScope(join(params.cwd, CONFIG_DIR_NAME, "settings.json"));
+    const metadata =
+      params.pluginMetadataSnapshot ??
+      loadPluginMetadataSnapshot({ workspaceDir: params.cwd, config: params.cfg ?? {} });
+    const pluginSettings = loadEnabledBundleAgentSettingsSnapshot({
+      ...params,
+      pluginMetadataSnapshot: metadata,
+    });
+    prepared = {
+      cwd: params.cwd,
+      agentDir: params.agentDir,
+      configKey,
+      pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+      metadata,
+      globalSettings,
+      projectSettings,
+      pluginSettings,
+      providerRetryCount: buildEmbeddedAgentSettingsSnapshot({
+        globalSettings,
+        pluginSettings,
+        projectSettings,
+        policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
+      }).retry?.provider?.maxRetries,
+    };
   }
   preparedSessionSettings.delete(params.sessionId);
   preparedSessionSettings.set(params.sessionId, prepared);

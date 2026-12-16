@@ -158,7 +158,6 @@ export async function prepareChatMetadataModelProjection(params: {
       agentId: params.facts.agentId,
       params: { view: "configured", includeDefaultModels: false },
       preloadedCatalog: {
-        settingsTransport: params.facts.owner.settingsTransport,
         agentId: params.facts.agentId,
         config,
         snapshot,

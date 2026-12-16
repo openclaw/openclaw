@@ -473,68 +473,32 @@ it.each([
   },
 );
 
-it.each([
-  { settingsTransport: "websocket" as const, supported: false },
-  { settingsTransport: "websocket" as const, transport: "sse", supported: false },
-  { settingsTransport: "sse" as const, transport: "websocket", supported: true },
-  { transport: "websocket", supported: false },
-  { transport: "websocket-cached", supported: false },
-  { transport: "auto", supported: false },
-  { transport: "auto", override: "sse", supported: true },
-  { transport: "sse", override: "auto", supported: false },
-  { override: "auto", agent: "sse", supported: true },
-  { transport: "auto", baseUrl: "https://router.example/v1", supported: true },
-  { transport: "auto", proxy: true, supported: true },
-  { catalogTransport: "websocket", supported: false },
-  { providerTransport: "auto", supported: false },
-  { supported: true },
-])("projects Responses dictation using the selected transport: %j", async (test) => {
-  const key = `openai/${openaiModel.id}`;
-  const baseUrl = test.baseUrl ?? openaiModel.baseUrl;
-  const config: OpenClawConfig = {
-    models: {
-      providers: {
-        openai: {
-          baseUrl,
-          models: [],
-          ...(test.proxy ? { request: { proxy: { mode: "env-proxy" } } } : {}),
-          ...(test.providerTransport ? { params: { transport: test.providerTransport } } : {}),
-        },
-      },
-    },
-    agents: {
-      defaults: {
-        models: {
-          [key]: {
-            agentRuntime: { id: "openclaw" },
-            ...(test.transport ? { params: { transport: test.transport } } : {}),
+it.each(["auto", "websocket", "websocket-cached"] as const)(
+  "offers audio for an embedded Responses turn whose request guard requires HTTP despite %s",
+  async (transport) => {
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          models: {
+            [`openai/${openaiModel.id}`]: {
+              agentRuntime: { id: "openclaw" },
+              params: { transport },
+            },
           },
         },
       },
-      entries: {
-        main: {
-          ...(test.override ? { models: { [key]: { params: { transport: test.override } } } } : {}),
-          ...(test.agent ? { params: { transport: test.agent } } : {}),
-        },
-      },
-    },
-  };
-  const entry: ModelCatalogEntry = {
-    ...openaiModel,
-    baseUrl,
-    input: ["text", "audio"],
-    ...(test.catalogTransport ? { params: { transport: test.catalogTransport } } : {}),
-  };
-  const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
-  const projector = decisions(snapshot, emptyAuthStore, config);
-  const available = { availability: true, routeResolution: null } as const;
-  vi.spyOn(projector, "evaluateEntry").mockReturnValue(available);
-  vi.spyOn(projector, "evaluateNative").mockReturnValue(available);
-  const request = preloaded(config, snapshot, projector);
-  const { models } = await buildModelsListResult({
-    ...request,
-    preloadedCatalog: { ...request.preloadedCatalog, settingsTransport: test.settingsTransport },
-  });
-  expect(models[0]).toMatchObject({ available: true, agentRuntime: { id: "openclaw" } });
-  expect(models[0]?.dictationAudio).toBe(test.supported || undefined);
-});
+    };
+    const entry: ModelCatalogEntry = { ...openaiModel, input: ["text", "audio"] };
+    const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
+    const projector = decisions(snapshot, emptyAuthStore, config);
+    const available = { availability: true, routeResolution: null } as const;
+    vi.spyOn(projector, "evaluateEntry").mockReturnValue(available);
+    vi.spyOn(projector, "evaluateNative").mockReturnValue(available);
+    const { models } = await buildModelsListResult(preloaded(config, snapshot, projector));
+    expect(models[0]).toMatchObject({
+      available: true,
+      agentRuntime: { id: "openclaw" },
+      dictationAudio: true,
+    });
+  },
+);

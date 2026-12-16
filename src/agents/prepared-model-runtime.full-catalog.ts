@@ -6,7 +6,6 @@ import { prepareModelCatalogThinkingPolicies } from "../plugins/provider-thinkin
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { discoverModelsAsync } from "./agent-model-discovery.js";
-import { loadAgentSettings } from "./agent-project-settings-prepared.js";
 import { getPreparedRuntimeAuthMaterializations } from "./auth-profiles/runtime-materializations.js";
 import {
   buildInlineProviderModels,
@@ -385,21 +384,8 @@ export function createPreparedModelRuntimeSnapshot(
     metadataSnapshot: pluginMetadataSnapshot,
     pluginRegistry,
   });
-  const hasResponsesAudio = (row: ModelCatalogSnapshot["entries"][number]) =>
-    row.api === "openai-responses" && row.input?.includes("audio");
   const snapshot: PreparedModelRuntimeSnapshot = Object.freeze({
     catalogOwner,
-    settingsTransport:
-      catalogOwner &&
-      (modelCatalog.entries.some(hasResponsesAudio) ||
-        modelCatalog.routeVariants.some(hasResponsesAudio))
-        ? loadAgentSettings({
-            cwd: catalogOwner.workspaceDir,
-            agentDir: input.agentDir,
-            cfg: input.config,
-            pluginMetadataSnapshot,
-          }).settingsTransport
-        : undefined,
     ...(input.agentId ? { agentId: input.agentId } : {}),
     agentDir: input.agentDir,
     activeProjectKeys: [],

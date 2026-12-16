@@ -6,16 +6,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { modelKey } from "../shared/model-key.js";
 import { resolveAgentEntry } from "./agent-scope-config.js";
-import type { AgentRuntimeTransport } from "./runtime-plan/types.js";
-
-export function resolveSupportedTransport(value: unknown): AgentRuntimeTransport | undefined {
-  return value === "sse" ||
-    value === "websocket" ||
-    value === "websocket-cached" ||
-    value === "auto"
-    ? value
-    : undefined;
-}
 
 const FAST_MODE_CUTOFF_MODEL_PARAM_KEYS = new Set([
   "fastAutoOnSeconds",

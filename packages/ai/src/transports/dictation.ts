@@ -1,33 +1,16 @@
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-
-export function supportsDictationAudio(
-  model: {
-    api?: string;
-    provider?: string;
-    baseUrl?: string;
-    input?: readonly string[];
-    catalogInput?: readonly string[];
-  },
-  policy?: { transport?: unknown; persistent?: boolean },
-): boolean {
+export function supportsDictationAudio(model: {
+  api?: string;
+  input?: readonly string[];
+  catalogInput?: readonly string[];
+}): boolean {
   const input = model.catalogInput ?? model.input;
-  if (!Array.isArray(input) || !input.includes("text") || !input.includes("audio")) {
-    return false;
-  }
-  if (model.api !== "openai-responses") {
-    return model.api === "openai-completions" || model.api === "google-generative-ai";
-  }
-  if (policy?.persistent) {
-    return false;
-  }
-  const transport = policy?.transport;
   return (
-    (transport !== "websocket" && transport !== "websocket-cached" && transport !== "auto") ||
-    !supportsNativeOpenAIResponsesEndpoint({
-      provider: model.provider ?? "",
-      api: model.api,
-      baseUrl: model.baseUrl,
-    })
+    (model.api === "openai-responses" ||
+      model.api === "openai-completions" ||
+      model.api === "google-generative-ai") &&
+    Array.isArray(input) &&
+    input.includes("text") &&
+    input.includes("audio")
   );
 }
 

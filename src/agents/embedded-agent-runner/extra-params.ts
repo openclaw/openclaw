@@ -42,7 +42,6 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import type { ProviderPrepareExtraParamsContext } from "../../plugins/provider-runtime.types.js";
 import {
   resolveAliasedParamValue,
-  resolveSupportedTransport,
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
@@ -123,6 +122,14 @@ type CacheRetentionStreamOptions = SimpleStreamOptions & {
   presencePenalty?: number;
   seed?: number;
 };
+function resolveSupportedTransport(value: unknown): AgentRuntimeTransport | undefined {
+  return value === "sse" ||
+    value === "websocket" ||
+    value === "websocket-cached" ||
+    value === "auto"
+    ? value
+    : undefined;
+}
 
 export function resolvePreparedExtraParams(params: {
   cfg: OpenClawConfig | undefined;
