@@ -114,6 +114,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_REALTIME_TRANSCRIPTION",
+    "extensions/mistral/model-profiles/realtime-transcription.yml",
+    {
+      provider: "mistral",
+      task: "transcription",
+      classId: "openclaw:mistral-realtime-transcription",
+      segmentation: "provider",
+    },
+  ],
+  [
     "AMAZON_BEDROCK_CLAUDE",
     "extensions/amazon-bedrock/model-profiles/claude.yml",
     {
