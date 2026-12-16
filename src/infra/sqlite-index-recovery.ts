@@ -87,7 +87,10 @@ export async function backupDoctorSqliteRepair(
   });
 }
 
-function backupDoctorSqliteRepairSync(pathname: string): string {
+export function backupDoctorSqliteRepairSync(
+  pathname: string,
+  repair: Parameters<typeof backupDoctorSqliteRepair>[1] = "index",
+): string {
   const prepared = prepareSqliteReadOnlyLocationSync(pathname);
   try {
     const snapshot = openNodeSqliteDatabase(prepared.location);
@@ -98,14 +101,14 @@ function backupDoctorSqliteRepairSync(pathname: string): string {
     }
     const directory = createPrivateSqliteTempDirectorySync(
       path.dirname(pathname),
-      "openclaw-index-recovery-",
+      `openclaw-${repair}-recovery-`,
     );
     const backupPath = path.join(directory, "database.sqlite");
     const expected = flushAndHashFileSync(prepared.location);
     fs.copyFileSync(prepared.location, backupPath, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(backupPath, 0o600);
     if (JSON.stringify(flushAndHashFileSync(backupPath)) !== JSON.stringify(expected)) {
-      throw new Error(`SQLite index recovery backup verification failed: ${backupPath}`);
+      throw new Error(`SQLite ${repair} recovery backup verification failed: ${backupPath}`);
     }
     requireDirectorySync(syncDirectorySync(directory), "SQLite recovery directory");
     requireDirectorySync(syncDirectorySync(path.dirname(directory)), "SQLite recovery parent");

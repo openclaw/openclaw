@@ -117,6 +117,11 @@ import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
+import {
+  hasSessionWindowOrphans,
+  repairSessionWindowOrphans,
+  sessionWindowOrphansBlockMigration,
+} from "./openclaw-agent-session-window-repair.js";
 import { migrateAgentStorageInTransaction } from "./openclaw-agent-storage-migration.js";
 import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
 import {
@@ -156,6 +161,27 @@ function ensureAgentSchema(
 ): void {
   const warnings: string[] = [];
   const schemaSql = getOpenClawAgentMigrationSchema(targetVersion);
+  if (
+    sessionWindowOrphansBlockMigration({
+      foundVersion: readSqliteUserVersion(db),
+      supportedVersion: targetVersion,
+      versionMigrationOnly,
+    }) &&
+    hasSessionWindowOrphans(db)
+  ) {
+    // The migration validates session_windows; orphans move to a backup instead of blocking it.
+    warnings.push(
+      ...repairSessionWindowOrphans(
+        db,
+        pathname,
+        () => {
+          maintenanceLease.assertAgentDatabaseMaintenanceAuthority();
+          assertExistingAgentSchemaOwner(readExistingAgentSchemaMeta(db), agentId, pathname);
+        },
+        integrityCheck !== undefined,
+      ),
+    );
+  }
   db.exec("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = OFF;");
   let created = false;
   try {
