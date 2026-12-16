@@ -866,49 +866,66 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it("restores an earlier run before a newer active run on the same worker", async () => {
-    const f = await fixture();
-    for (const turnId of ["first-turn", "second-turn"]) {
-      await f.record({
+  it.each(["unchanged", "recorded again", "canonical locator", "bound during backoff"])(
+    "restores an earlier run before a newer active run on the same worker (%s)",
+    async (change) => {
+      const f = await fixture();
+      const saved = (turnId: string) => ({
         runId: `codex-thread:child-thread:turn:${turnId}`,
         childThreadId: "child-thread",
         nativeTurnId: turnId,
         nativeParentThreadId: "parent-thread",
         owner: f.historyOwner(),
       });
-    }
-    const client = createClient();
-    const latest = prependHistory(
-      threadRead({ turnId: "second-turn", status: "inProgress", threadStatus: "active" }),
-      finalHistory("first-turn", "First result"),
-    );
-    let unavailable = true;
-    client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
-      if (unavailable) {
-        if (includeTurns === false) {
-          unavailable = false;
+      const first = saved("first-turn");
+      await f.record(
+        change === "bound during backoff"
+          ? { ...first, runId: "codex-thread:child-thread", nativeTurnId: undefined }
+          : change === "canonical locator"
+            ? { ...first, runId: "codex-thread:child-thread" }
+            : first,
+      );
+      await f.record(saved("second-turn"));
+      const client = createClient();
+      const latest = prependHistory(
+        threadRead({ turnId: "second-turn", status: "inProgress", threadStatus: "active" }),
+        finalHistory("first-turn", "First result"),
+      );
+      let unavailable = true;
+      client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+        if (unavailable) {
+          if (includeTurns === false) {
+            unavailable = false;
+          }
+          throw new Error("one failed lookup");
         }
-        throw new Error("one failed lookup");
+        return latest;
+      });
+      const recovered = await f.register(client);
+      try {
+        await recovered.ready;
+        const pending = recovered.listPendingChildren().length;
+        unavailable = false;
+        if (change === "bound during backoff") {
+          await f.record({ ...first, runId: "codex-thread:child-thread" });
+        }
+        if (change !== "unchanged") {
+          await f.record(first);
+        }
+        await vi.advanceTimersByTimeAsync(2_000);
+        await completeChild(client, "Second result", "second-turn");
+        await recovered.unregister();
+        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual([
+          "First result",
+          "Second result",
+        ]);
+        expect(pending).toBe(0);
+        expect(await f.assignments()).toEqual([]);
+      } finally {
+        await closeAssignment(recovered, client);
       }
-      return latest;
-    });
-    const recovered = await f.register(client);
-    try {
-      await recovered.ready;
-      const pending = recovered.listPendingChildren().length;
-      await vi.advanceTimersByTimeAsync(2_000);
-      await completeChild(client, "Second result", "second-turn");
-      await recovered.unregister();
-      expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual([
-        "First result",
-        "Second result",
-      ]);
-      expect(pending).toBe(0);
-      expect(await f.assignments()).toEqual([]);
-    } finally {
-      await closeAssignment(recovered, client);
-    }
-  });
+    },
+  );
 
   it("restores aliases once across clients while delivering distinct child turns", async () => {
     const f = await fixture();

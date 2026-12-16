@@ -64,8 +64,6 @@ export class CodexNativeSubagentHistoryRecovery {
     const { childThreadId } = assignment;
     const { recordedCompletion } = options;
     const response = await this.requestThreadRead(childThreadId, true).catch((error: unknown) => {
-      // Metadata alone cannot identify the first turn or prove a submitted successor.
-      // Registering an unbound child would let a later notification claim this result.
       if (
         options.predecessorNativeTurnId ||
         (options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion)
@@ -88,8 +86,6 @@ export class CodexNativeSubagentHistoryRecovery {
           assignment.nativeTurnId,
         )
       ) {
-        // The receipt can precede the submitted turn in a successful history read.
-        // Only an absent successor is pending. Never admit a conflicting sequence.
         const missing = !turns.some((turn) => readString(turn, "id") === assignment.nativeTurnId);
         return {
           ...(missing

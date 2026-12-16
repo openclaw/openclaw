@@ -19,9 +19,33 @@ import type { CodexNativeSubagentSubmission } from "./native-subagent-submission
 type Restoration = {
   custody: AgentHarnessCompletionCustody;
   attempt: number;
-  failed?: Map<string, Set<string>>;
+  failed?: Map<string, CodexNativeSubagentPendingAssignment[]>;
   timer?: NodeJS.Timeout;
 };
+
+function findPendingAssignment(
+  pending: readonly CodexNativeSubagentPendingAssignment[],
+  assignment: CodexNativeSubagentPendingAssignment,
+  recovery?: ThreadRecovery,
+) {
+  const sameWorker = (entry: CodexNativeSubagentPendingAssignment) =>
+    entry.childThreadId === assignment.childThreadId &&
+    entry.nativeParentThreadId === assignment.nativeParentThreadId &&
+    matchesNativeAssignmentLifecycle(entry.owner, assignment.owner);
+  const surviving = pending.find(
+    (entry) =>
+      sameWorker(entry) &&
+      ((entry.nativeTurnId === assignment.nativeTurnId &&
+        (entry.nativeTurnId !== undefined || entry.runId === assignment.runId)) ||
+        (recovery?.nativeTurnId !== undefined &&
+          entry.nativeTurnId === recovery.nativeTurnId &&
+          (assignment.nativeTurnId === undefined || entry.runId === assignment.runId))),
+  );
+  if (!recovery && !surviving && !assignment.nativeTurnId && pending.some(sameWorker)) {
+    return assignment;
+  }
+  return surviving;
+}
 
 export class CodexNativeSubagentAssignmentInventory {
   private readonly restorations = new Map<ParentState, Restoration>();
@@ -244,7 +268,6 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return;
     }
-    // Registration takes a fresh snapshot. Cancel the old poll before replacing its custody.
     const batch: Restoration = { custody: owner.completionCustody.retain(), attempt: 0 };
     this.retire(state);
     this.restorations.set(state, batch);
@@ -282,32 +305,33 @@ export class CodexNativeSubagentAssignmentInventory {
         return;
       }
       const assignments = await store.read();
-      const failed = new Map<string, Set<string>>();
-      for (const assignment of assignments) {
+      const queue = batch.failed ? [...batch.failed.values()].flat() : assignments;
+      const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
+      for (const saved of queue) {
         if (!active()) {
           return;
         }
-        const { runId, childThreadId } = assignment;
+        const { childThreadId } = saved;
         if (
-          !matchesNativeAssignmentLifecycle(assignment.owner, current) ||
-          (batch.failed &&
-            (!batch.failed.get(childThreadId)?.has(runId) ||
-              !this.canObserve(state, childThreadId)))
+          !matchesNativeAssignmentLifecycle(saved.owner, current) ||
+          (batch.failed && !this.canObserve(state, childThreadId))
         ) {
           continue;
         }
-        // A worker has one current turn. Installing an older run after a later one
-        // redirects live notifications, so preserve order within that worker only.
+        const assignment = batch.failed ? findPendingAssignment(assignments, saved) : saved;
+        if (!assignment) {
+          continue;
+        }
         const earlier = failed.get(childThreadId);
         if (earlier) {
-          earlier.add(runId);
+          earlier.push(assignment);
           continue;
         }
         let recovery: ThreadRecovery | undefined;
         try {
           recovery = await this.dependencies.readHistory(assignment);
         } catch (error) {
-          failed.set(childThreadId, new Set([runId]));
+          failed.set(childThreadId, [assignment]);
           embeddedAgentLog.warn("Native assignment history unavailable", {
             error: formatErrorMessage(error),
           });
@@ -327,20 +351,10 @@ export class CodexNativeSubagentAssignmentInventory {
           continue;
         }
         if (recovery.awaitingTurn) {
-          failed.set(childThreadId, new Set([runId]));
+          failed.set(childThreadId, [assignment]);
           continue;
         }
-        const surviving = pending.find(
-          (entry) =>
-            entry.childThreadId === assignment.childThreadId &&
-            entry.nativeParentThreadId === assignment.nativeParentThreadId &&
-            matchesNativeAssignmentLifecycle(entry.owner, assignment.owner) &&
-            ((entry.nativeTurnId === assignment.nativeTurnId &&
-              (entry.nativeTurnId !== undefined || entry.runId === assignment.runId)) ||
-              (recovery.nativeTurnId !== undefined &&
-                entry.nativeTurnId === recovery.nativeTurnId &&
-                (assignment.nativeTurnId === undefined || entry.runId === assignment.runId))),
-        );
+        const surviving = findPendingAssignment(pending, assignment, recovery);
         if (surviving) {
           await this.dependencies.restore(state, surviving, recovery, custody);
           await this.drain(state);
