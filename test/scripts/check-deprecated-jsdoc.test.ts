@@ -1,4 +1,6 @@
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import * as nativeTypeScript from "../../scripts/lib/native-typescript.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
@@ -41,8 +43,30 @@ it("reports declaration comments across source roots while ignoring tagged and s
   }
   const previousExitCode = process.exitCode;
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const parsedFiles: string[] = [];
+  const createParser = nativeTypeScript.createNativeTypeScriptParser;
+  const create = vi
+    .spyOn(nativeTypeScript, "createNativeTypeScriptParser")
+    .mockImplementation((options) => {
+      const parser = createParser(options);
+      const parse = parser.parseSourceFiles;
+      parser.parseSourceFiles = (sources) => {
+        for (const source of sources) {
+          parsedFiles.push(path.relative(fixture.root, source.fileName).split(path.sep).join("/"));
+        }
+        return parse(sources);
+      };
+      return parser;
+    });
   try {
     await import("../../scripts/check-deprecated-jsdoc.mts");
+    expect(parsedFiles.toSorted((left, right) => left.localeCompare(right))).toEqual([
+      "extensions/demo/index.ts",
+      "packages/demo/index.ts",
+      "src/a.ts",
+      "src/plain.ts",
+      "src/view.tsx",
+    ]);
     const lines = error.mock.calls.map(([line]) => String(line));
     expect(lines[0]).toBe("Deprecated JSDoc guard failed:");
     expect(lines.slice(1, -1).toSorted((left, right) => left.localeCompare(right))).toEqual([
@@ -58,6 +82,7 @@ it("reports declaration comments across source roots while ignoring tagged and s
     expect(process.exitCode).toBe(1);
   } finally {
     process.exitCode = previousExitCode;
+    create.mockRestore();
     error.mockRestore();
   }
 });
