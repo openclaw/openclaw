@@ -653,7 +653,16 @@ export async function handleSendChat(
         ? current
         : undefined;
     };
+    const recordingOwnerIsCurrent = () =>
+      submissionOwnerIsCurrent() &&
+      submittedConnectionIsCurrent() &&
+      host.connected &&
+      host.currentSessionId === submittedSessionId;
     const rejectRecording = () => {
+      if (submissionOwnerIsCurrent() && host.currentSessionId !== submittedSessionId) {
+        outbox.change(host, queued.id);
+        return false;
+      }
       const guidance = t("chat.sendErrors.dictationResend");
       if (!submissionOwnerIsCurrent() || !restoreRejectedChatDelivery(host, queued, recovery)) {
         outbox.change(
@@ -684,6 +693,7 @@ export async function handleSendChat(
       !pendingSettings &&
       uploadsEnabled(host.uploadConfig);
     if (checkRecording) {
+      queued.sessionId = submittedSessionId ?? undefined;
       outbox.admissions.hold(admission.scope, [queued.id]);
     }
     try {
@@ -702,16 +712,11 @@ export async function handleSendChat(
           return false;
         }
         const interrupted = current.sendState === "waiting-reconnect";
-        if (
-          interrupted ||
-          !host.connected ||
-          !submissionOwnerIsCurrent() ||
-          !submittedConnectionIsCurrent()
-        ) {
+        if (interrupted || !recordingOwnerIsCurrent()) {
           return rejectRecording();
         }
         if (supported && opts.dictationAudio && canSendRecording() && !hasDirectSessionRun(host)) {
-          dictationAudio = { clip: opts.dictationAudio };
+          dictationAudio = { clip: opts.dictationAudio, isCurrent: recordingOwnerIsCurrent };
         }
       }
       const admissionResult = dictationAudio
@@ -779,7 +784,7 @@ export async function handleSendChat(
           }),
       );
       if (dictationAudio && sendResult !== "sent") {
-        if (dictationAudio.request === "audio") {
+        if (dictationAudio.request === "audio" || dictationAudio.request === "interrupted") {
           return rejectRecording();
         }
         if (!dictationAudio.request && sendResult === "pending") {

@@ -15,6 +15,7 @@ export function createComposerDictationOptions(
   return {
     client: props.gatewayClient ?? null,
     sessionKey: props.sessionKey,
+    sessionId: props.currentSessionId || props.selectedSession?.sessionId,
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,

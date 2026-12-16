@@ -300,6 +300,9 @@ export async function sendPreparedChatQueueItem(
           dictationAudio: recording?.clip,
           onRequestStart: (withAudio) => {
             if (recording) {
+              if (!recording.isCurrent()) {
+                throw new Error(INTERRUPTED_SETTINGS_WAIT_ERROR);
+              }
               recording.request = withAudio ? "audio" : "text";
             }
             if (withAudio) {
@@ -474,6 +477,14 @@ export async function sendPreparedChatQueueItem(
         }
         return "sent";
       } catch (err) {
+        if (
+          options?.dictationAudio &&
+          !options.dictationAudio.request &&
+          !options.dictationAudio.isCurrent()
+        ) {
+          options.dictationAudio.request = "interrupted";
+          return "failed";
+        }
         if (settleDictation) {
           settleDictation();
           return "failed";

@@ -43,6 +43,7 @@ type ComposerDictationOwnerOptions = {
   realtimeTalkActive: boolean;
   recovery?: ComposerDictationRecoveryTarget;
   idleForAudio?: boolean;
+  sessionId?: string;
   readDraft?: () => string;
   canRestore?: () => boolean;
   onRecovered?: () => void;
@@ -179,6 +180,9 @@ export class ComposerDictationOwner extends EventTarget {
         this.commits?.markGatewayDisconnected();
       }
       this.cancel(true);
+    }
+    if (this.options.sessionId !== options.sessionId) {
+      this.discardClip();
     }
     const disconnected = this.options.connected && !options.connected;
     this.options = options;
@@ -327,6 +331,7 @@ export class ComposerDictationOwner extends EventTarget {
       return;
     }
     this.discardClip();
+    const sessionId = this.options.sessionId;
     const consent =
       this.options.idleForAudio && this.options.readDraft?.() === "" && !this.transcribing
         ? dictationAudioConsent()
@@ -375,6 +380,7 @@ export class ComposerDictationOwner extends EventTarget {
       this.clip =
         consent &&
         !consent.aborted &&
+        sessionId === this.options.sessionId &&
         this.options.idleForAudio &&
         this.options.readDraft?.() === ""
           ? new DictationClip(consent)

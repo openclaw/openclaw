@@ -210,6 +210,28 @@ it.each(["blank", "new draft", "other session"])(
   },
 );
 
+it.each(["support", "handoff"])(
+  "never sends a recording into a replacement session during %s",
+  async (phase) => {
+    const replace = (host: ChatHost) => {
+      host.currentSessionId = "replacement";
+      host.chatDisplayedLeafEntryId = null;
+      host.chatMessage = "Replacement draft";
+    };
+    const { host, send, release } = await holdDictationPreflight(
+      phase === "handoff" ? replace : undefined,
+    );
+    if (phase === "support") {
+      replace(host);
+    }
+    await release(true);
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(host.chatMessage).toBe("Replacement draft");
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
 it.each([false, true])(
   "does not drain an interrupted audio handoff after reconnect (new draft %s)",
   async (newDraft) => {
