@@ -529,8 +529,9 @@ async function collectKyselyGuardrails() {
         return false;
       }
       const content = readFileSync(filePath, "utf8");
-      // Escapes can hide module specifiers, constructor names, and binding properties.
-      return !["kysely", "sqlite", "DatabaseSync", "\\"].some((text) => content.includes(text));
+      return !["kysely", "sqlite", "openclaw-state-db.js", "DatabaseSync", "\\"].some((text) =>
+        content.includes(text),
+      );
     },
     findViolations: (_content, filePath, sourceFile) => {
       const relativePath = path.relative(repoRoot, filePath).split(path.sep).join("/");

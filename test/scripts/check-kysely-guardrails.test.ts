@@ -28,6 +28,12 @@ it("preserves SQL guard diagnostics across forward aliases and context-free cons
       'db.exec("SELECT 1");',
     ].join("\n"),
     "src/persisted.sqlite.ts": "const value = row.status as RecordStatus;",
+    "src/shared-state.ts": [
+      'import { openOpenClawStateDatabase } from "./openclaw-state-db.js";',
+      "const { db } = openOpenClawStateDatabase();",
+      'db.exec("SELECT 1");',
+      'db.prepare("SELECT 1");',
+    ].join("\n"),
     "src/escaped-import.ts": ['import { sql } from "kys\\x65ly";', "sql<number>`SELECT 1`;"].join(
       "\n",
     ),
@@ -82,6 +88,7 @@ it("preserves SQL guard diagnostics across forward aliases and context-free cons
     "src/escaped-import.ts": [2],
     "src/persisted.sqlite.ts": [1],
     "src/queries.ts": [2, 3, 4, 5, 7],
+    "src/shared-state.ts": [3, 4],
     "src/constructors.ts": [1, 2, 4, 5],
     "src/escaped-constructor.ts": [2],
     "extensions/sample/escaped.ts": [1],
@@ -89,7 +96,7 @@ it("preserves SQL guard diagnostics across forward aliases and context-free cons
     "packages/sample/raw.ts": [1],
   });
   expect(
-    diagnostics.slice(8).every((line) => line.endsWith("must use openNodeSqliteDatabase")),
+    diagnostics.slice(10).every((line) => line.endsWith("must use openNodeSqliteDatabase")),
   ).toBe(true);
   for (const file of Object.keys(violations)) {
     write(file, "export {};\n");
