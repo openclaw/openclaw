@@ -16,31 +16,35 @@ export async function resolveStartupInstallStatus(
   signal: AbortSignal,
   discovered?: StartupInstallStatus,
 ): Promise<StartupInstallStatus> {
-  const [root, installReceipt] = await Promise.all([
-    resolveOpenClawPackageRoot({
-      moduleUrl: import.meta.url,
-      argv1: process.argv[1],
-      cwd: process.cwd(),
-    }),
-    readVerifiedGitUpdateReceipt(),
-  ]);
+  const root = await resolveOpenClawPackageRoot({
+    moduleUrl: import.meta.url,
+    argv1: process.argv[1],
+    cwd: process.cwd(),
+  });
+  let receipt: Promise<VerifiedGitUpdateReceipt | null> | undefined;
   const timeoutMs = resolveGatewayStartupTiming().deadlineMs;
   const git = discovered?.status.git;
-  const gitSourceHint =
+  const discoveredHint =
     discovered?.root && !discovered.status.error && git?.fetchOk === true && git.sha && git.upstream
       ? { root: discovered.root, sha: git.sha, upstreamRef: git.upstream }
-      : installReceipt;
+      : undefined;
   const options = {
     root,
     signal,
     ...(fetchRemoteGit ? {} : { timeoutMs }),
     fetchGit: fetchRemoteGit,
     includeRegistry: false,
-    ...(gitSourceHint ? { gitSourceHint } : {}),
+    resolveGitSourceHint: async () => {
+      // A Git probe can retry. Keep the same receipt for both its upstream hint and install time.
+      receipt ??= readVerifiedGitUpdateReceipt();
+      const stored = await receipt;
+      return discoveredHint ?? stored;
+    },
     useDetachedDevUpstream: true,
   };
+  let status: UpdateCheckResult | undefined;
   for (let attempt = 0; ; attempt++) {
-    let status: UpdateCheckResult | undefined;
+    status = undefined;
     let timedOut = false;
     let failure: unknown;
     try {
@@ -56,7 +60,7 @@ export async function resolveStartupInstallStatus(
       });
       signal.throwIfAborted();
       if (!timedOut) {
-        return { root, status, installReceipt };
+        break;
       }
     } catch (error) {
       if (!timedOut) {
@@ -77,8 +81,13 @@ export async function resolveStartupInstallStatus(
       ...(status?.git ? { git: { ...status.git, error: message } } : {}),
       error: { status: "failed", message, timeoutMs },
     };
-    return { root, status, installReceipt };
+    break;
   }
+  return {
+    root,
+    status,
+    installReceipt: status.installKind === "git" ? ((await receipt) ?? null) : null,
+  };
 }
 
 export async function prepareStartupUpdateInstall(
