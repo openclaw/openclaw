@@ -26,6 +26,8 @@ function mount(
     actions: Record<string, unknown>;
     page?: { sessions: unknown[]; hasMore: boolean };
     roster?: unknown[];
+    admin?: boolean;
+    jobs?: unknown[];
   },
 ) {
   const calls: string[] = [];
@@ -39,8 +41,11 @@ function mount(
       await gates.get(name)?.promise;
       gates.delete(name);
       if (method !== "plugins.sessionAction") {
+        if (method === "sessions.create") {
+          return { key: "agent:main:dock:review" };
+        }
         return method === "cron.list"
-          ? { jobs: [] }
+          ? { jobs: fixture?.jobs ?? [] }
           : method === "sessions.list" && !params?.search && fixture
             ? (fixture.page ?? { sessions: [], hasMore: false })
             : { sessions: [] };
@@ -55,7 +60,12 @@ function mount(
   const host = {
     pluginId: "knowledge",
     signal: controller.signal,
-    connection: { connected: true, canRead: true, canWrite: false },
+    connection: {
+      connected: true,
+      canRead: true,
+      canWrite: fixture?.admin ?? false,
+      canAdmin: fixture?.admin ?? false,
+    },
     redact: (text: string) => text,
     request,
     onEvent: () => () => {},
@@ -96,6 +106,61 @@ const tab = (name: string) =>
   )!;
 const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
+
+it("schedules only weekly consolidation for a new writable store without running it at setup", async () => {
+  const { request, calls } = mount(
+    [],
+    [],
+    {},
+    {
+      admin: true,
+      actions: {
+        status: { agent: "main", writesEnabled: true, store: "unprovisioned", vault: "" },
+        scribe_preflight: { missing: [] },
+      },
+    },
+  );
+  await vi.waitFor(() => expect(calls).toContain("cron.add"));
+  expect(request).toHaveBeenCalledWith(
+    "cron.add",
+    expect.objectContaining({
+      agentId: "main",
+      sessionKey: "agent:main:dock:review",
+      sessionTarget: "current",
+      enabled: true,
+      declarationKey: "knowledge:scribe:claim-consolidation",
+      schedule: expect.objectContaining({ expr: "45 3 * * 0" }),
+      payload: expect.objectContaining({ message: expect.stringContaining("review 6 pages") }),
+    }),
+  );
+  expect(calls.filter((name) => name.startsWith("cron."))).toEqual(["cron.add"]);
+});
+
+it("leaves a disabled consolidation schedule alone on reconnect", async () => {
+  const { calls } = mount(
+    [],
+    [],
+    {},
+    {
+      admin: true,
+      actions: {
+        status: { agent: "main", writesEnabled: true, store: "ready", vault: "vault-1" },
+        scribe_preflight: { missing: [] },
+      },
+      jobs: [
+        {
+          id: "paused",
+          declarationKey: "knowledge:scribe:claim-consolidation",
+          enabled: false,
+          state: {},
+        },
+      ],
+    },
+  );
+  await shows("No recent activity");
+  expect(calls).not.toContain("sessions.create");
+  expect(calls.some((name) => name.startsWith("cron."))).toBe(false);
+});
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
   const finishedAt = "2026-12-04T03:30:00Z";

@@ -1,6 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
   defaultOptions,
@@ -8,13 +9,19 @@ import {
   runPrompt,
   SCRIBE_SESSION_TARGET,
   scribeAutomationName,
+  scribeById,
   scribeDeclarationKey,
   scribeLabel,
   scribeSetup,
   setupIdempotencyKey,
   type ScribeSetup,
 } from "./scribes-catalog.js";
-import { jobConversationKey, type ScribeJob, type ScribeSnapshot } from "./scribes-state.js";
+import {
+  hasScribeSetup,
+  jobConversationKey,
+  type ScribeJob,
+  type ScribeSnapshot,
+} from "./scribes-state.js";
 
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
@@ -105,6 +112,45 @@ async function declareScribe(
   const job = isRecord(result) && isRecord(result.job) ? result.job : result;
   // SAFETY: both answer with the written job.
   return isRecord(job) && typeof job.id === "string" ? (job as ScribeJob) : undefined;
+}
+
+export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Page["base"]) {
+  if (!host.connection.canAdmin) {
+    return;
+  }
+  const id = "claim-consolidation";
+  const scribe = scribeById(id)!;
+  const defaultId = host.agents.defaultId;
+  if (defaultId && (await hasScribeSetup(host, defaultId, scribe))) {
+    return;
+  }
+  const { agent, writesEnabled } = await base.invoke("status", {});
+  if (!writesEnabled || (agent !== defaultId && (await hasScribeSetup(host, agent, scribe)))) {
+    return;
+  }
+  const { missing } = await base.invoke("scribe_preflight", { agent, scribe: id });
+  if (missing.length) {
+    return;
+  }
+  const displayName = scribeLabel(scribe);
+  const { key } = await host.request<{ key: string }>("sessions.create", {
+    agentId: agent,
+    displayName,
+    surface: "plugin-dock",
+    idempotencyKey: `${scribeDeclarationKey(id)}:default:${agent}`,
+  });
+  const options = defaultOptions(id);
+  const setup = scribeSetup(id, "ongoing", options);
+  await declareScribe(
+    host,
+    { scribe, status: "available", jobs: [], session: { key, displayName } },
+    agent,
+    {
+      schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
+      runMessage: runPrompt(setup),
+      saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
+    },
+  );
 }
 
 export async function startScribe(

@@ -14,6 +14,7 @@ import { createPageState, type RecentCursor } from "./page-state.js";
 import { captureReadingState } from "./reading-state.js";
 import { recent } from "./recent-view.js";
 import { showDetail } from "./record-view.js";
+import { scheduleDefaultConsolidation } from "./scribes-actions.js";
 import { scribes } from "./scribes-view.js";
 import { temporalFilterForm, type TemporalSelection } from "./search-date-filters.js";
 import { searchForm, searchResults } from "./search-view.js";
@@ -29,6 +30,12 @@ export default defineControlUiPlugin({
   id: browserContract.pluginId,
   activate(host) {
     bindLocale(host);
+    const base = createFeatureClient<FullOutputContract>(browserContract, host);
+    const defaults = scheduleDefaultConsolidation(host, base).catch((error: unknown) => {
+      if (!host.signal.aborted) {
+        console.warn("Knowledge consolidation setup failed", host.redact(String(error)));
+      }
+    });
     const removeSessionPanel = registerSessionPanel(host);
     const removeNavigation = host.ui.registerNavigation({
       id: "knowledge",
@@ -41,7 +48,6 @@ export default defineControlUiPlugin({
       label: t("knowledge.common.knowledge"),
       mount(container, initialContext) {
         const s = createPageState(initialContext, readLocation(initialContext.props));
-        const base = createFeatureClient<FullOutputContract>(browserContract, s.context.host);
         const feature = viewingClient(base, () => ({
           agent: s.viewing,
           defaultAgent: s.storesSnapshot?.defaultAgent,
@@ -659,7 +665,7 @@ export default defineControlUiPlugin({
         renderToolbar();
         renderAgentCopy();
         prepareLoading(ui, s.generation);
-        void refresh();
+        void defaults.then(() => refresh());
         return {
           update(next) {
             s.context = next;
