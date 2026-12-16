@@ -143,10 +143,18 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   protected displayedParentSession(row: GatewaySessionRow | undefined) {
     const parent = this.observedParentSessionRow();
     if (row?.workflowContinuation) {
-      return resolveChatPaneParentSession(
-        parent ?? undefined,
-        this.state?.sessionsResult?.sessions ?? [],
-      );
+      const sessions = this.state?.sessionsResult?.sessions ?? [];
+      let origin = parent ?? undefined;
+      const seen = new Set([row.key]);
+      while (origin?.workflowContinuation && !seen.has(origin.key)) {
+        seen.add(origin.key);
+        const source = origin.forkSource;
+        origin = sessions.find(
+          (candidate) =>
+            candidate.key === source?.sessionKey && candidate.sessionId === source.sessionId,
+        );
+      }
+      return resolveChatPaneParentSession(origin, sessions);
     }
     const current = resolveChatPaneParentSession(row, parent ? [parent] : []);
     if (current || this.parentSessionObservation?.observation?.hasObserved) {

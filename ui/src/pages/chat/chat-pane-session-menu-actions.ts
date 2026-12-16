@@ -35,6 +35,7 @@ import type {
   HeaderMenuAction,
   HeaderSessionOperation,
 } from "./chat-pane-session-menu-contract.ts";
+import { carryChatDraft } from "./chat-pane-session-operations.runtime.ts";
 import { runHeaderSessionOperation } from "./chat-pane-session-operations.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -419,10 +420,14 @@ export async function runHeaderSessionMutation(
           );
           scope.context.navigation.update({ sidebarEntries });
         },
-        selectSession: (key) =>
-          action.kind === "fork" && action.backgroundRunId
-            ? owner.onPaneSessionChange?.(owner.paneId, key, { replace: true })
-            : owner.onPaneSessionChange?.(owner.paneId, key),
+        selectSession: (key) => {
+          if (action.kind !== "fork" || !action.backgroundRunId || !fork) {
+            return owner.onPaneSessionChange?.(owner.paneId, key);
+          }
+          if (owner.onPaneSessionChange?.(owner.paneId, key, { replace: true }) !== false) {
+            carryChatDraft(owner.context, owner.paneId, key, fork.state);
+          }
+        },
         sidebarSessionStatusFilter: () => "active",
         knownSessionGroups: () =>
           collectKnownSessionGroups(

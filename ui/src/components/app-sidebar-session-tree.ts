@@ -128,26 +128,23 @@ export function projectSessionTree(params: {
     ancestors.add(row.key);
     const navigationChildKeys: string[] = [];
     const childLoadParentKeys = new Set<string>([row.key]);
-    const continuationKey = childSessionKeys.find((key) => {
-      const child = rowsByKey.get(key);
-      return (
-        child?.workflowContinuation &&
-        child.forkSource?.sessionKey === row.key &&
-        child.forkSource.sessionId === row.sessionId &&
-        !ancestors.has(key)
-      );
-    });
-    const continuation = continuationKey ? rowsByKey.get(continuationKey) : undefined;
+    let continuation: GatewaySessionRow | undefined;
     const descendants: SidebarRecentSession[] = [];
     if (background) {
       descendants.push(background);
       navigationChildKeys.push(background.key);
     }
     for (const key of childSessionKeys) {
-      if (key === continuation?.key) {
+      const child = rowsByKey.get(key);
+      if (
+        child?.workflowContinuation &&
+        child.forkSource?.sessionKey === row.key &&
+        child.forkSource.sessionId === row.sessionId &&
+        !ancestors.has(key)
+      ) {
+        continuation = child;
         continue;
       }
-      const child = rowsByKey.get(key);
       const projectedChild = child && !ancestors.has(key) ? build(child, true, ancestors) : null;
       navigationChildKeys.push(
         ...(isSubagentSessionKey(key)
