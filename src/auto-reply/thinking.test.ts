@@ -140,6 +140,7 @@ describe("profile-owned catalog defaults", () => {
     model: string,
     defaultThinkingLevel: "off" | "high" | "max",
     selection?: ModelProfileSelection,
+    scope?: "catalog",
   ) {
     const modelProfile = resolveBuiltInModelProfile(
       {
@@ -154,7 +155,7 @@ describe("profile-owned catalog defaults", () => {
     const profileId = modelProfile.resolved.profileId;
     const compat = { defaultThinkingLevel };
     restoreProfileDefaultBindings(
-      [{ provider, model, profileId, pluginId: provider, defaultThinkingLevel }],
+      [{ provider, model, profileId, pluginId: provider, defaultThinkingLevel, scope }],
       [{ target: compat, sourceIndex: 0 }],
     );
     const thinkingLevelMap = { [defaultThinkingLevel]: null };
@@ -236,6 +237,56 @@ describe("profile-owned catalog defaults", () => {
     ).toStrictEqual({
       requestedLevel: "max",
       level: "max",
+      supported: true,
+      requestedProfileDefault: true,
+    });
+    expect(mocks.profile).not.toHaveBeenCalled();
+  });
+
+  it("keeps supported catalog requests when excluding the default leaves the same effective effort", () => {
+    const automatic = (selection?: ModelProfileSelection) => {
+      const marked = markedDefault("xai", "grok-4.5", "high", selection, "catalog");
+      const row = marked.catalog[0]!;
+      const compat = { ...row.compat, thinkingLevels: ["low", "medium", "high"] };
+      return { ...marked, catalog: [{ ...row, compat }] };
+    };
+    const params = automatic();
+    const { profileId } = params.preparedModelProfile.modelProfile.resolved;
+    expect(profileId).toBe("openclaw/xai-grok-frontier");
+    const fallback = { requestedLevel: "medium", level: "medium", supported: true };
+    expect(
+      resolveThinkingSelectionForModel({ ...params, catalog: structuredClone(params.catalog) }),
+    ).toStrictEqual(fallback);
+    expect(resolveThinkingSelectionForModel(params)).toStrictEqual(fallback);
+    expect(resolveThinkingDefaultForModel(params)).toBe("medium");
+    expect(
+      resolveThinkingSelectionForModel(automatic({ defaults: profileId, agent: "auto" })),
+    ).toStrictEqual(fallback);
+    const clamped = { requestedLevel: "high", level: "medium", supported: false };
+    expect(resolveThinkingSelectionForModel({ ...params, level: "high" })).toStrictEqual(clamped);
+    const row = params.catalog[0]!;
+    for (const compat of [
+      { ...row.compat, thinkingRequired: true },
+      { ...row.compat, thinkingLevels: [] },
+    ]) {
+      expect(
+        resolveThinkingSelectionForModel({ ...params, catalog: [{ ...row, compat }] }),
+      ).toStrictEqual({ ...clamped, requestedProfileDefault: true });
+    }
+    for (const named of [{ agent: profileId }, { defaults: profileId }]) {
+      expect(resolveThinkingSelectionForModel(automatic(named))).toStrictEqual({
+        ...clamped,
+        requestedProfileDefault: true,
+      });
+    }
+    expect(
+      resolveThinkingSelectionForModel({
+        ...params,
+        catalog: [{ ...params.catalog[0]!, thinkingLevelMap: {} }],
+      }),
+    ).toStrictEqual({
+      requestedLevel: "high",
+      level: "high",
       supported: true,
       requestedProfileDefault: true,
     });
