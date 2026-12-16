@@ -69,7 +69,7 @@ struct OnboardingAIPickerTests {
         ])
     }
 
-    @Test func `Llama stays in the local picker and loses its download when detected`() throws {
+    @Test func `detected Llama stays directly selectable alongside other local models`() throws {
         let candidates: [Model.Candidate] = try Self.decode("""
         [
           {"kind":"ollama-auto","label":"Ollama","detail":"local","modelRef":"ollama/model"},
@@ -93,12 +93,30 @@ struct OnboardingAIPickerTests {
             candidates: candidates, authOptions: options, manualProviders: [], prepareOptions: [],
             recommendedInstalls: installs)
 
-        #expect(picker.rows.map(\.id) == [.localModel])
-        #expect(picker.localCandidates.map(\.kind) == ["provider-auto:llama-app", "ollama-auto"])
+        #expect(picker.rows.map(\.id) == [.found("provider-auto:llama-app"), .localModel])
+        #expect(picker.rows.first?.action == .candidate("provider-auto:llama-app"))
+        #expect(picker.rows.first?.detected == true)
+        #expect(picker.localCandidates.map(\.kind) == ["ollama-auto"])
         #expect(picker.localAuthOptions.map(\.id) == ["llama-app", "llama-cpp-existing-server"])
         #expect(picker.moreAuthOptions.isEmpty)
         #expect(picker.localInstalls.map(\.id) == ["lmstudio"])
         #expect(picker.otherInstalls.isEmpty)
+    }
+
+    @Test func `detected Llama alone keeps its direct action without a fallback download`() throws {
+        let candidates: [Model.Candidate] = try Self.decode("""
+        [{"kind":"provider-auto:llama-app","label":"Llama","detail":"local",
+          "modelRef":"llama-app/ggml-org/gemma-4-E4B-it-GGUF:Q8_0"}]
+        """)
+        let prepareOptions: [Model.PrepareOption] = try Self.decode("""
+        [{"id":"llama-app","label":"Llama","website":"https://llama.app/"}]
+        """)
+        let picker = OnboardingAIPicker(
+            candidates: candidates, authOptions: [], manualProviders: [], prepareOptions: prepareOptions)
+
+        #expect(picker.rows.first?.action == .candidate("provider-auto:llama-app"))
+        #expect(picker.localCandidates.isEmpty)
+        #expect(picker.localInstalls.isEmpty)
     }
 
     @Test func `local downloads sit on the local model card until the app has a model`() throws {

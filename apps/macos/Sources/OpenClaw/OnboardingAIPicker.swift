@@ -52,7 +52,9 @@ struct OnboardingAIPicker {
         recommendedInstalls: [Model.RecommendedInstall] = [])
     {
         let usable = candidates.filter { $0.credentials != false }
-        let local = usable.filter { Self.isLocalModelRef($0.modelRef) }
+        let detectedLocal = usable.filter { Self.isLocalModelRef($0.modelRef) }
+        // Leave Llama unclaimed so its detected model stays directly selectable on the first screen.
+        let local = detectedLocal.filter { Self.modelProvider($0.modelRef) != "llama-app" }
         let localOptions = authOptions.filter { Self.isLocalProvider($0.brandId ?? $0.id) }
         var claimed = Set(local.map(\.kind))
         var usedOptions = Set(localOptions.map(\.id))
@@ -86,7 +88,7 @@ struct OnboardingAIPicker {
         if !manualProviders.isEmpty {
             rows.append(Row(id: .apiKey, action: .apiKey(nil), detected: false))
         }
-        var coveredProviders = Set(local.map { Self.modelProvider($0.modelRef) })
+        var coveredProviders = Set(detectedLocal.map { Self.modelProvider($0.modelRef) })
         var localInstalls = recommendedInstalls.filter {
             let id = ($0.brandId ?? $0.id).lowercased()
             return Self.isLocalProvider(id) && coveredProviders.insert(id).inserted
@@ -113,7 +115,7 @@ struct OnboardingAIPicker {
             Row(id: .found($0.kind), action: .candidate($0.kind), detected: true, candidate: $0)
         }
         self.rows = found + rows
-        self.localCandidates = Self.llamaFirst(local) { Self.modelProvider($0.modelRef) }
+        self.localCandidates = local
         self.localPrepareOptions = Self.llamaFirst(prepareOptions) { $0.brandId ?? $0.id }
         self.localAuthOptions = Self.llamaFirst(localOptions) { $0.brandId ?? $0.id }
         self.moreAuthOptions = authOptions.filter { !usedOptions.contains($0.id) }
