@@ -47,6 +47,7 @@ export type ScribeJob = {
   id: string;
   declarationKey?: string;
   agentId?: string;
+  effectiveAgentId?: string | null;
   enabled: boolean;
   configRevision?: string;
   sessionTarget?: string;
@@ -378,7 +379,7 @@ async function pairScribe(
   return { session, job };
 }
 
-async function findJobs(host: ScribeReader, agentId: string) {
+async function findJobs(host: ScribeReader, agentId?: string) {
   const jobs = new Map<string, ScribeJob[]>();
   let offset: number | null = 0;
   for (let page = 0; offset !== null && page < 10; page++) {
@@ -404,11 +405,16 @@ export async function hasScribeSetup(
   host: ScribeReader,
   agentId: string,
   scribe: ScribeDefinition,
+  members: readonly string[],
 ) {
-  const { jobs, complete } = await findJobs(host, agentId);
+  const shared = members.length > 1;
+  const { jobs, complete } = await findJobs(host, shared ? undefined : agentId);
+  const existing = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
   return (
     !complete ||
-    jobs.has(scribeDeclarationKey(scribe.id)) ||
+    existing.some(
+      (job) => !shared || (job.effectiveAgentId && members.includes(job.effectiveAgentId)),
+    ) ||
     (await findSessions(host, agentId, scribe)).length > 0
   );
 }

@@ -27,7 +27,7 @@ function mount(
     page?: { sessions: unknown[]; hasMore: boolean };
     roster?: unknown[];
     admin?: boolean;
-    jobs?: unknown[];
+    jobs?: { id: string; effectiveAgentId: string; declarationKey: string; enabled: boolean }[];
   },
 ) {
   const calls: string[] = [];
@@ -35,7 +35,16 @@ function mount(
   const roster = vi.fn(() => fixture?.roster ?? []);
   const gates = new Map(held.map((name) => [name, Promise.withResolvers<void>()]));
   const request = vi.fn(
-    async (method: string, params?: { actionId?: string; payload?: unknown; search?: string }) => {
+    async (
+      method: string,
+      params?: {
+        actionId?: string;
+        payload?: unknown;
+        search?: string;
+        agentId?: string;
+        includeDisabled?: boolean;
+      },
+    ) => {
       const name = method === "cron.list" ? "scribes" : (params?.actionId ?? method);
       calls.push(name);
       await gates.get(name)?.promise;
@@ -45,7 +54,13 @@ function mount(
           return { key: "agent:main:dock:review" };
         }
         return method === "cron.list"
-          ? { jobs: fixture?.jobs ?? [] }
+          ? {
+              jobs: (fixture?.jobs ?? []).filter(
+                (job) =>
+                  (!params?.agentId || params.agentId === job.effectiveAgentId) &&
+                  (job.enabled || params?.includeDisabled),
+              ),
+            }
           : method === "sessions.list" && !params?.search && fixture
             ? (fixture.page ?? { sessions: [], hasMore: false })
             : { sessions: [] };
@@ -75,7 +90,7 @@ function mount(
         return roster();
       },
     },
-    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main" },
+    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main", defaultId: "main" },
     navigation: { openPage: vi.fn() },
     ui: { registerPage, registerNavigation: () => () => {}, registerPanel: () => () => {} },
   } as unknown as UI.ControlUiHost;
@@ -115,6 +130,19 @@ it("schedules only weekly consolidation for a new writable store without running
     {
       admin: true,
       actions: {
+        stores_snapshot: {
+          defaultAgent: "main",
+          agents: [{ id: "main", name: "Main", supported: true, binding: "agent:main" }],
+          stores: [
+            {
+              binding: "agent:main",
+              kind: "isolated",
+              owner: "main",
+              members: ["main"],
+              state: "unprovisioned",
+            },
+          ],
+        },
         status: { agent: "main", writesEnabled: true, store: "unprovisioned", vault: "" },
         scribe_preflight: { missing: [] },
       },
@@ -136,31 +164,45 @@ it("schedules only weekly consolidation for a new writable store without running
   expect(calls.filter((name) => name.startsWith("cron."))).toEqual(["cron.add"]);
 });
 
-it("leaves a disabled consolidation schedule alone on reconnect", async () => {
-  const { calls } = mount(
-    [],
-    [],
-    {},
-    {
-      admin: true,
-      actions: {
-        status: { agent: "main", writesEnabled: true, store: "ready", vault: "vault-1" },
-        scribe_preflight: { missing: [] },
-      },
-      jobs: [
-        {
-          id: "paused",
-          declarationKey: "knowledge:scribe:claim-consolidation",
-          enabled: false,
-          state: {},
+it.each([
+  { owner: "main", enabled: false },
+  { owner: "research", enabled: true },
+])(
+  "keeps the shared store's consolidation under $owner on reconnect",
+  async ({ owner, enabled }) => {
+    const members = ["main", "research"];
+    const { calls } = mount(
+      [],
+      [],
+      {},
+      {
+        admin: true,
+        actions: {
+          stores_snapshot: {
+            defaultAgent: "main",
+            agents: members.map((id) => ({ id, binding: "named:team", name: id, supported: true })),
+            stores: [
+              { binding: "named:team", kind: "named", label: "Team", members, state: "ready" },
+            ],
+          },
+          status: { agent: "main", writesEnabled: true, store: "ready", vault: "vault-1" },
+          scribe_preflight: { missing: [] },
         },
-      ],
-    },
-  );
-  await shows("No recent activity");
-  expect(calls).not.toContain("sessions.create");
-  expect(calls.some((name) => name.startsWith("cron."))).toBe(false);
-});
+        jobs: [
+          {
+            id: "review",
+            effectiveAgentId: owner,
+            declarationKey: "knowledge:scribe:claim-consolidation",
+            enabled,
+          },
+        ],
+      },
+    );
+    await shows("No recent activity");
+    expect(calls.filter((name) => name.startsWith("cron."))).toEqual([]);
+    expect(calls).not.toContain("sessions.create");
+  },
+);
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
   const finishedAt = "2026-12-04T03:30:00Z";

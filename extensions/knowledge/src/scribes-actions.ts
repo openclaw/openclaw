@@ -22,6 +22,7 @@ import {
   type ScribeJob,
   type ScribeSnapshot,
 } from "./scribes-state.js";
+import { storeOf } from "./store-entries.js";
 
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
@@ -120,12 +121,17 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
   }
   const id = "claim-consolidation";
   const scribe = scribeById(id)!;
-  const defaultId = host.agents.defaultId;
-  if (defaultId && (await hasScribeSetup(host, defaultId, scribe))) {
+  const snapshot = await base.invoke("stores_snapshot", { includeRecordCounts: false });
+  const agent = snapshot.defaultAgent;
+  if (!agent) {
     return;
   }
-  const { agent, writesEnabled } = await base.invoke("status", {});
-  if (!writesEnabled || (agent !== defaultId && (await hasScribeSetup(host, agent, scribe)))) {
+  const store = storeOf(snapshot, agent);
+  if (!store || (await hasScribeSetup(host, agent, scribe, store.members))) {
+    return;
+  }
+  const status = await base.invoke("status", {});
+  if (!status.writesEnabled || status.agent !== agent) {
     return;
   }
   const { missing } = await base.invoke("scribe_preflight", { agent, scribe: id });
