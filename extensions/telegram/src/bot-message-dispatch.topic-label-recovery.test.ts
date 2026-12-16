@@ -221,15 +221,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
         threadId: 777,
       });
       expect(topic.topicName).toBe(source === "explicit" || persisted ? name : undefined);
+      const noSessionTitle = source === "quoted creation only" || source === "cache only";
       mockDefaultSessionEntry({
         sessionId: "s1",
-        systemSent: source !== "quoted creation only" && source !== "cache only",
-        topicName:
-          source === "quoted creation only" || source === "cache only"
-            ? undefined
-            : source === "renamed session"
-              ? "Family"
-              : name,
+        systemSent: !noSessionTitle,
+        topicName: noSessionTitle ? undefined : source === "renamed session" ? "Family" : name,
       });
       replyWith("Done");
       generateTopicLabel.mockResolvedValue("Invoice review");
@@ -253,7 +249,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       } else {
         expect(generateTopicLabel).not.toHaveBeenCalled();
       }
-      if (delayedCreation || source === "cache only") {
+      if (persisted) {
         expect(topic.nameSource).toBeUndefined();
       }
     },
