@@ -183,41 +183,66 @@ export function isClaudeAcpCommand(command: AcpxAgentCommand | undefined): boole
  * from an OpenClaw-owned prefix instead; the agent process still starts in the
  * workspace, and user and environment npm config still apply. Built-in
  * commands that acpx replaces with an installed binary are left unchanged.
+ * A command that already carries this prefix is recomputed from its logical
+ * form, so saved sessions follow an agent being installed or removed.
  */
 export function withNpmPackagePrefix(command: AcpxAgentCommand, prefix: string): AcpxAgentCommand {
+  const prefixArg = `--prefix=${prefix}`;
   const parts = splitCommandParts(command);
-  const program = unwrapEnvCommand(parts.slice(parts.indexOf(RUN_CONFIGURED_COMMAND_SENTINEL) + 1));
+  const sentinel = parts.indexOf(RUN_CONFIGURED_COMMAND_SENTINEL) + 1;
+  // npm takes options anywhere before its subcommand, so the prefix goes right after the program.
+  const insertAt = parts.length - unwrapEnvCommand(parts.slice(sentinel)).length + 1;
+  const logical =
+    parts[insertAt] === prefixArg
+      ? [...parts.slice(0, insertAt), ...parts.slice(insertAt + 1)]
+      : parts;
+  const program = logical.slice(insertAt - 1);
   const name = basename(program[0] ?? "")
     .toLowerCase()
     .replace(/\.(?:cmd|exe)$/, "");
-  // npm takes options anywhere before its subcommand, so the prefix goes right after the program.
-  const insertAt = parts.length - program.length + 1;
-  if (
-    !(name === "npx" || (name === "npm" && isNpmExec(program.slice(1)))) ||
-    parts[insertAt]?.startsWith("--prefix=") ||
-    hasInstalledLaunch(program)
-  ) {
+  if (!(name === "npx" || (name === "npm" && isNpmExec(program.slice(1))))) {
     return command;
   }
-  return [...parts.slice(0, insertAt), `--prefix=${prefix}`, ...parts.slice(insertAt)];
+  // acpx swaps only a top-level built-in default for its installed binary.
+  const result =
+    logical[insertAt]?.startsWith("--prefix=") || (insertAt === 1 && hasInstalledLaunch(program))
+      ? logical
+      : [...logical.slice(0, insertAt), prefixArg, ...logical.slice(insertAt)];
+  return result.length === parts.length && result.every((part, index) => part === parts[index])
+    ? command
+    : result;
 }
 
+// npm options that take a separate value when written before the subcommand.
+const NPM_VALUE_OPTIONS = new Set([
+  "--cache",
+  "--call",
+  "--globalconfig",
+  "--loglevel",
+  "--node-options",
+  "--otp",
+  "--package",
+  "--prefix",
+  "--registry",
+  "--script-shell",
+  "--userconfig",
+  "--workspace",
+  "-C",
+  "-c",
+  "-w",
+]);
+
 function isNpmExec(args: string[]): boolean {
-  for (const [index, part] of args.entries()) {
+  for (let index = 0; index < args.length; index += 1) {
+    const part = args[index] ?? "";
     if (part === "--") {
       return false;
     }
     if (part.startsWith("-")) {
+      index += NPM_VALUE_OPTIONS.has(part) ? 1 : 0;
       continue;
     }
-    if (part === "exec" || part === "x") {
-      return true;
-    }
-    // A bare word right after `--name` may be that option's value; otherwise it is the subcommand.
-    const previous = args[index - 1];
-    if (!previous?.startsWith("--") || previous.includes("=")) {
-      return false;
-    }
+    return part === "exec" || part === "x";
   }
   return false;
 }

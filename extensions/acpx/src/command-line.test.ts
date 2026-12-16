@@ -49,6 +49,8 @@ it.each([
   ],
   ["npx --prefix=/state/acpx pkg", "npx --prefix=/state/acpx pkg"],
   ["npm run exec", "npm run exec"],
+  ["npm --silent run exec", "npm --silent run exec"],
+  ["npm --prefix=/state/acpx run serve", "npm --prefix=/state/acpx run serve"],
   ["npm install pkg", "npm install pkg"],
   ["codex-acp --flag", "codex-acp --flag"],
 ])("resolves npm launches of %j from the OpenClaw prefix", (command, expected) => {
@@ -59,13 +61,18 @@ it("keeps a built-in default that acpx launches from the installed binary", () =
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-acpx-bin-"));
   const opencode = [...(AGENT_ARGV_REGISTRY.opencode ?? [])];
   vi.stubEnv("PATH", path.join(bin, "missing"));
-  expect(withNpmPackagePrefix(opencode, "/state/acpx")).toEqual([
+  const prefixed = withNpmPackagePrefix(opencode, "/state/acpx");
+  expect(prefixed).toEqual(["npx", "--prefix=/state/acpx", ...opencode.slice(1)]);
+  fs.writeFileSync(path.join(bin, "opencode"), "#!/bin/sh\n", { mode: 0o755 });
+  vi.stubEnv("PATH", bin);
+  expect(withNpmPackagePrefix(opencode, "/state/acpx")).toBe(opencode);
+  expect(withNpmPackagePrefix(prefixed, "/state/acpx")).toEqual(opencode);
+  expect(withNpmPackagePrefix(["env", "A=1", ...opencode], "/state/acpx")).toEqual([
+    "env",
+    "A=1",
     "npx",
     "--prefix=/state/acpx",
     ...opencode.slice(1),
   ]);
-  fs.writeFileSync(path.join(bin, "opencode"), "#!/bin/sh\n", { mode: 0o755 });
-  vi.stubEnv("PATH", bin);
-  expect(withNpmPackagePrefix(opencode, "/state/acpx")).toBe(opencode);
   fs.rmSync(bin, { recursive: true, force: true });
 });

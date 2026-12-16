@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { AGENT_ARGV_REGISTRY } from "acpx/agent-registry";
 import { createAgentRegistry, decodeAcpxRuntimeHandleState } from "acpx/runtime";
 import {
   getAcpSessionManager,
@@ -12,7 +13,7 @@ import {
 } from "openclaw/plugin-sdk/acp-runtime";
 import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeAll, expect, it, type TestContext } from "vitest";
+import { afterEach, beforeAll, expect, it, vi, type TestContext } from "vitest";
 import {
   mcpServers,
   ownerAgentScript,
@@ -318,6 +319,31 @@ function npxLaunchedOwner() {
   };
 }
 
+// The opencode default starts through npx (prefixed) while opencode is absent, then the
+// restarted runtime finds it installed and must still continue that conversation.
+function opencodeInstalledOwner() {
+  let launches = 0;
+  return async (state: OpenClawTestState): Promise<OwnerRuntimeOptions> => {
+    const bin = path.join(state.root, "bin");
+    const wrapperRoot = path.join(state.root, "acpx");
+    const agent = [process.execPath, ownerAgentScript, path.join(state.root, "peer")];
+    await fs.mkdir(bin, { recursive: true });
+    await fs.mkdir(wrapperRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(bin, launches++ === 0 ? "npx" : "opencode"),
+      `#!/bin/sh\nexec ${agent.map((part) => JSON.stringify(part)).join(" ")}\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", bin);
+    return {
+      openclawWrapperRoot: wrapperRoot,
+      agentRegistry: createAgentRegistry({
+        overrides: { [harness]: [...(AGENT_ARGV_REGISTRY.opencode ?? [])] },
+      }),
+    };
+  };
+}
+
 async function npxOwnerOptions(state: OpenClawTestState): Promise<OwnerRuntimeOptions> {
   const pkg = path.join(state.root, "npx-fixture");
   const wrapperRoot = path.join(state.root, "acpx");
@@ -356,6 +382,7 @@ async function npxOwnerOptions(state: OpenClawTestState): Promise<OwnerRuntimeOp
 it.for([
   ["a direct launch", undefined],
   ["an npx launch saved before the prefix", npxLaunchedOwner],
+  ["opencode installed after an npx launch", opencodeInstalledOwner],
 ] as const)(
   "continues a completed oneshot in the same conversation after restart with %s",
   async ([, options], context) => {
