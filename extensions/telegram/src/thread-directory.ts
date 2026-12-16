@@ -21,6 +21,22 @@ type PrepareListing = NonNullable<ChannelDirectoryAdapter["prepareThreadListing"
 
 const NOTICE_DISPLAY_WINDOW_MS = 60_000;
 
+function noticeKey(accountId: string, chatId: string, operatorId: string) {
+  return sha256Hex(`partial.v1\0${accountId}\0${chatId}\0${operatorId}`);
+}
+
+export const acknowledgeTelegramThreadNotice: NonNullable<
+  ChannelDirectoryAdapter["acknowledgeThreadNotice"]
+> = async ({ accountId, parent, operatorId, assertCurrent }) => {
+  const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
+  const progress = openTelegramTopicProgress(assertCurrent);
+  const pending = await progress.lookup(key);
+  // Acknowledgement only advances a prior display claim. A premature call must not suppress the FYI.
+  if (pending && pending !== true) {
+    await progress.register(key, true);
+  }
+};
+
 export const prepareTelegramThreadListing: PrepareListing = async ({
   cfg,
   agentId,
@@ -40,7 +56,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     throw new Error("Select a Telegram forum or a private chat with topics.");
   }
   const inbox = kind === "direct-messages";
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, direct });
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
   const progress = openTelegramTopicProgress(assertCurrent);
   const deleted = inbox
     ? new Set<number>()
@@ -83,7 +99,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     }
   }
   for (const [id, topic] of snapshot ?? []) {
-    if (allowed(id) && (topic.observedBy?.[accountId] || (direct && !backfilled))) {
+    if (allowed(id) && (topic.observedAt || (direct && !backfilled))) {
       sources.set(id, "observed");
     }
   }
@@ -117,18 +133,14 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         threadId: String(id),
         name: topic?.name,
         source: sources.get(id),
-        observedAt: topic?.observedBy?.[accountId],
+        observedAt: topic?.observedAt,
         closed: topic?.closed,
         hidden: topic?.hidden,
       };
     },
     onRegistered: backfilled ? undefined : () => progress.register(backfillKey, true),
-    async notice({ operatorId, acknowledge }) {
-      const key = sha256Hex(`partial.v1\0${scopeKey}\0${operatorId}`);
-      if (acknowledge) {
-        await progress.register(key, true);
-        return undefined;
-      }
+    async notice({ operatorId }) {
+      const key = noticeKey(accountId, chatId, operatorId);
       const { value, comparison } = await progress.observe(key);
       const now = Date.now();
       if (value === true || (value && value.displayUntil > now)) {

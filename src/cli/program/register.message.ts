@@ -618,7 +618,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--guild-id <id>", "Guild id (Discord)")
     .option("--page-token <token>", "Continue a known thread listing")
     .hook("preAction", (command) => {
-      const { target, guildId } = command.opts();
+      const { target, guildId, pageToken, channelId, includeArchived, before } = command.opts();
       if (!target && !guildId) {
         command.error("Provide --target for a conversation or --guild-id for a Discord server.", {
           code: "commander.missingMandatoryOptionValue",
@@ -626,6 +626,15 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       }
       if (target && guildId) {
         command.error("Choose either --target or --guild-id.");
+      }
+      if (guildId && pageToken !== undefined) {
+        command.error("Use --page-token with --target. For archived guild threads, use --before.");
+      }
+      if (target && (channelId !== undefined || includeArchived || before !== undefined)) {
+        command.error("Use --channel-id, --include-archived and --before with --guild-id.");
+      }
+      if (before !== undefined && !includeArchived) {
+        command.error("Use --before with --include-archived.");
       }
     })
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")
