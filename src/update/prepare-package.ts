@@ -22,6 +22,7 @@ export async function preparePackage(params: {
   node: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
+  inheritIgnoreScripts?: boolean;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
@@ -198,7 +199,7 @@ export async function preparePackage(params: {
           "--omit=dev",
           "--no-fund",
           "--no-audit",
-          "--ignore-scripts=false",
+          ...(params.inheritIgnoreScripts ? [] : ["--ignore-scripts=false"]),
         ],
         prefix,
         Object.fromEntries(
@@ -218,10 +219,6 @@ export async function preparePackage(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    return {
-      ok: false,
-      reason,
-      stderrTail: formatErrorMessage(error).slice(-8192),
-    };
+    return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   }
 }

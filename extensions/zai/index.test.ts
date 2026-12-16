@@ -8,6 +8,7 @@ import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { buildZaiCatalogModels, ZAI_CODING_GLOBAL_BASE_URL } from "./model-definitions.js";
+import { ZAI_GLM_52_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-2.generated.js";
 import { ZAI_GLM_53_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-3.generated.js";
 
 function expectFields(model: unknown, fields: Record<string, unknown>) {
@@ -123,6 +124,28 @@ describe("zai provider plugin", () => {
       ],
       defaultLevel: "off",
     });
+  });
+
+  it("keeps the GLM-5.2 direct default separate from requests and family variants", async () => {
+    const levels = ZAI_GLM_52_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "max" : undefined));
+    try {
+      const modelId = "glm-5.2";
+      const direct = await createStreamCapture({ modelId }, true);
+      expect(direct().reasoning_effort).toBe("max");
+      expect(direct(undefined, { reasoning: "low" }).reasoning_effort).toBe("high");
+      expect(direct(undefined, { reasoning: "off" }).thinking).toEqual({ type: "disabled" });
+      const managed = await createStreamCapture({ modelId });
+      expect(managed()).not.toHaveProperty("reasoning_effort");
+      for (const sibling of ["glm-5.2-flash", "glm-5.2-preview", "glm-5.1"]) {
+        const capture = await createStreamCapture({ modelId: sibling }, true);
+        expect(capture().thinking).toEqual({ type: "disabled" });
+      }
+    } finally {
+      fallback.mockRestore();
+    }
   });
 
   it("uses a changed GLM-5.3 profile for direct omission only on its exact IDs", async () => {

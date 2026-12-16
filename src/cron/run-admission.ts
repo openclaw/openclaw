@@ -1,6 +1,7 @@
 import {
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
+  type ExecutionGrant,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
@@ -60,6 +61,7 @@ export function prepareCronRunAdmission(params: {
   ingressBoundary?: "cron.isolated-agent" | "cron.session-agent" | "cron.script";
   onAdmitted?: (context: AdmittedRunContext) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  executionGrant?: ExecutionGrant;
   resolveGatewayContext?: GatewayContextResolver;
   scheduledExecution: MintedScheduledExecution;
 }) {
@@ -83,6 +85,7 @@ export function prepareCronRunAdmission(params: {
     admissionSource: params.admissionSource,
     assertSourceCurrent: params.assertSourceCurrent,
     operatorAuthority: params.operatorAuthority,
+    executionGrant: params.executionGrant,
     cfg: params.cfg,
     facts: {
       runId,
