@@ -1,79 +1,11 @@
-import { createMemo, createSignal, onSettled, useContext } from "solid-js";
+import { createMemo, onSettled, useContext } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
-import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
 } from "./app-sidebar-session-render-types.ts";
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
-
-export function RosterLoadMore(props: {
-  host: SidebarSessionListHost;
-  loading: boolean;
-  focusList: () => void;
-}) {
-  const [button, setButton] = createSignal<HTMLButtonElement>();
-  const label = () =>
-    t(
-      props.loading
-        ? "common.loading"
-        : props.host.effectiveSessionsGrouping() === "none"
-          ? "chat.selectors.loadMoreSessions"
-          : "chat.selectors.loadMoreRosterSessions",
-    );
-  createIntersectionObserver(
-    () => {
-      const target = button();
-      return target ? [target] : [];
-    },
-    (entries) => {
-      const host = props.host;
-      if (
-        host.effectiveSessionsGrouping() === "none" &&
-        host.effectiveSessionSortMode() !== "people" &&
-        entries.some((entry) => entry.isIntersecting)
-      ) {
-        void host.loadMoreSidebarSessions();
-      }
-    },
-  );
-  return (
-    <div class="sidebar-session-pagination sidebar-session-pagination--roster">
-      <button
-        ref={setButton}
-        type="button"
-        class="sidebar-session-pagination__button"
-        aria-label={label()}
-        disabled={props.loading}
-        aria-busy={props.loading ? "true" : "false"}
-        onClick={(event) => {
-          const trigger = event.currentTarget;
-          const document = trigger.ownerDocument;
-          const hadFocus = document.activeElement === trigger;
-          const focusList = props.focusList;
-          void props.host.loadMoreSidebarSessions().then(() => {
-            if (!hadFocus) {
-              return;
-            }
-            document.defaultView?.requestAnimationFrame(() => {
-              if (document.activeElement === document.body) {
-                if (trigger.isConnected) {
-                  trigger.focus({ preventScroll: true });
-                } else {
-                  focusList();
-                }
-              }
-            });
-          });
-        }}
-      >
-        {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
-        {label()}
-      </button>
-    </div>
-  );
-}
 
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
