@@ -1041,11 +1041,20 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
       );
       await fs.writeFile(path.join(projection, "guest-ignored/data"), bytes);
       const sql = observeLocalWorkspaceStoreSql();
+      const gitWorker = await import("../../infra/git-worker.js");
+      const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
       try {
         sql.calibrate();
         expect((await service.gc()).snapshotsPruned).toBe(1);
         sql.expectIdle();
+        expect(
+          operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
+        ).toHaveLength(mode === "retention" ? 0 : 1);
+        expect(
+          operations.mock.calls.some(([command]) => command.type === "workspace.manifest.document"),
+        ).toBe(true);
       } finally {
+        operations.mockRestore();
         sql.restore();
       }
       expect(await readProjection()).toBeUndefined();
