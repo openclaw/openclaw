@@ -264,8 +264,19 @@ it.for([false, true])(
       handoffs.push(countPolicyHandoffs(input));
       const body = captures.at(-1)!;
       expect(body.model).toBe("gpt-5.6-luna");
-      expect(Array.isArray(body.tools)).toBe(true);
-      tools.push(JSON.stringify(body.tools));
+      // Responses Lite puts tools in the request prefix. Include its content-derived
+      // ID in the comparison so a cold resume cannot silently change the tool item.
+      expect(body).not.toHaveProperty("tools");
+      const toolItem = Array.isArray(input) ? input[0] : undefined;
+      if (
+        !isJsonObject(toolItem) ||
+        toolItem.type !== "additional_tools" ||
+        !Array.isArray(toolItem.tools)
+      ) {
+        throw new Error("Missing native tool prefix");
+      }
+      expect(toolItem.tools.length).toBeGreaterThan(0);
+      tools.push(JSON.stringify(toolItem));
       const marker = authored ? fileInstructions : "## Codex Runtime";
       const items = Array.isArray(input)
         ? input.filter(
