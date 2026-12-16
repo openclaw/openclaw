@@ -5,6 +5,7 @@ import type {
   ChannelMessageUnknownSendReconciliationResult,
 } from "../../channels/message/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { claimActiveContinuationEffect } from "../../state/continuation-turn-context.js";
 import { sleep } from "../../utils/sleep.js";
 import {
   captureDeliveryQueueStateContext,
@@ -804,6 +805,11 @@ async function drainQueuedEntry(
       onPlatformSendDispatch: async () => {
         await deliveryParams.onPlatformSendDispatch?.();
         generation?.assertCurrent();
+        claimActiveContinuationEffect({
+          effectKind: "channel_egress",
+          conflictScopeKey: `queue-recovery:${entry.channel}:${entry.to}`,
+          payload: { entryId: entry.id, channel: entry.channel, to: entry.to },
+        });
         if (dispatchAdmitted) {
           return;
         }

@@ -25,6 +25,7 @@ import type { Message } from "../../llm/types.js";
 import { readOwnNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
 import type { PreparedModelPromptProjection } from "../../sessions/user-turn-transcript.types.js";
+import { assertActiveContinuationTurnNotFenced } from "../../state/continuation-turn-context.js";
 import { withLateSubagentBracketStateFence } from "../../state/late-subagent-bracket-fence.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
@@ -642,6 +643,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       viewWasSuperseded?: true;
     }
   > {
+    assertActiveContinuationTurnNotFenced();
     if (message.role === "assistant") {
       applyAssistantDeliveryDirectives(message);
     }

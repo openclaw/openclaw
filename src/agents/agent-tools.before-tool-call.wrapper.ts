@@ -3,10 +3,6 @@ import {
   getInternalToolExecutionPreparer,
   getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
-/**
- * Owns tool preparation/finalization, adjusted-param replay state, terminal
- * results, diagnostics around execution, and wrapper metadata.
- */
 import {
   emitTrustedDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
@@ -24,6 +20,15 @@ import {
   getPluginValueInstance,
 } from "../plugins/plugin-instance-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+/**
+ * Owns tool preparation/finalization, adjusted-param replay state, terminal
+ * results, diagnostics around execution, and wrapper metadata.
+ */
+import { isProvenReadOnlyTool } from "../state/continuation-effect-ledger.js";
+import {
+  claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
+} from "../state/continuation-turn-context.js";
 import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
   captureAgentToolExecutionBudget,
@@ -640,9 +645,17 @@ export function wrapToolWithBeforeToolCallHook(
   };
   const executeWithHooks = wrappedTool.execute;
   const prepareExecution = createInternalExecutionPreparer(async (params, control) => {
+    const toolName = tool.name || "tool";
+    const continuationClaim = isProvenReadOnlyTool(toolName)
+      ? undefined
+      : claimActiveContinuationEffect({
+          effectKind: "tool",
+          conflictScopeKey: `tool:${toolName}`,
+          payload: { toolName, args: params.args },
+        });
     recordToolExecutionTracked(params.toolCallId, inputContext?.runId);
     try {
-      return (await Reflect.apply(executeWithHooks, wrappedTool, [
+      const result = (await Reflect.apply(executeWithHooks, wrappedTool, [
         params.toolCallId,
         params.args,
         params.signal,
@@ -650,6 +663,8 @@ export function wrapToolWithBeforeToolCallHook(
         ...(params.executionArgs ?? []),
         control,
       ])) as Awaited<ReturnType<AnyAgentTool["execute"]>>;
+      completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
+      return result;
     } finally {
       // Timeout observers may consume this while the call is still pending.
       clearTrackedToolExecution(params.toolCallId, inputContext?.runId);

@@ -35,6 +35,7 @@ import { isIncognitoSessionKey, normalizeOptionalAgentId } from "../../../routin
 import { recordSessionCreated } from "../../../sessions/session-created.js";
 import { waitForSessionParticipantRecording } from "../../../sessions/session-participant-recording.js";
 import { recordSubagentSpawned } from "../../../sessions/session-state-events.js";
+import { claimActiveContinuationEffect } from "../../../state/continuation-turn-context.js";
 import { resolveConfiguredAcpSubagentTargetIds } from "../../agent-roster.js";
 import { resolveSessionAgentId } from "../../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
@@ -508,6 +509,17 @@ export async function spawnAcpDirect(
           }
         : {};
       ctx.assertActive?.();
+      claimActiveContinuationEffect({
+        effectKind: "child_spawn",
+        conflictScopeKey: `acp:${sessionKey}`,
+        payload: {
+          sessionKey,
+          ownerAgentId,
+          targetAgentId,
+          spawnMode,
+          task: params.task,
+        },
+      });
       childCreationEntry =
         (await upsertSessionEntryCore(
           { storePath, sessionKey, agentId: ownerAgentId },

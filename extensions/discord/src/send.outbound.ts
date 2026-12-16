@@ -117,7 +117,10 @@ export async function sendMessageDiscord(
       { cfg, accountId: accountInfo.accountId },
       { defaultKind: "channel" },
     );
-    const { channelId } = await resolveChannelId(rest, recipient, request);
+    const { channelId } = await resolveChannelId(rest, recipient, request, {
+      onPlatformSendDispatch: opts.onPlatformSendDispatch,
+      assertPlatformSendAuthorized: opts.assertPlatformSendAuthorized,
+    });
 
     // Forum/Media channels reject POST /messages; auto-create a thread post instead.
     const channel = await resolveDiscordChannel(rest, channelId);
@@ -336,7 +339,10 @@ async function sendDiscordStructuredMessage(
       { cfg, accountId: account.accountId },
       { defaultKind: "channel" },
     );
-    const { channelId } = await resolveChannelId(rest, recipient, request);
+    const { channelId } = await resolveChannelId(rest, recipient, request, {
+      onPlatformSendDispatch: opts.onPlatformSendDispatch,
+      assertPlatformSendAuthorized: opts.assertPlatformSendAuthorized,
+    });
     const content = opts.content?.trim()
       ? rewriteDiscordKnownMentions(opts.content, {
           accountId: account.accountId,

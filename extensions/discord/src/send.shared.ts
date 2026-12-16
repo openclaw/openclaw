@@ -191,13 +191,25 @@ async function resolveChannelId(
   rest: RequestClient,
   recipient: Pick<DiscordTarget, "kind" | "id">,
   request: DiscordRequest,
+  opts?: {
+    onPlatformSendDispatch?: () => Promise<void> | void;
+    assertPlatformSendAuthorized?: () => void;
+  },
 ): Promise<{ channelId: string; dm?: boolean }> {
   if (recipient.kind === "channel") {
     return { channelId: recipient.id };
   }
-  const dmChannel = await request(() => createUserDmChannel(rest, recipient.id), "dm-channel", {
-    allowDmOpenThrottleRetry: true,
-  });
+  const dmChannel = await request(
+    async () => {
+      await opts?.onPlatformSendDispatch?.();
+      opts?.assertPlatformSendAuthorized?.();
+      return createUserDmChannel(rest, recipient.id);
+    },
+    "dm-channel",
+    {
+      allowDmOpenThrottleRetry: true,
+    },
+  );
   if (!dmChannel?.id) {
     throw new Error("Failed to create Discord DM channel");
   }
