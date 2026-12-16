@@ -163,14 +163,22 @@ async function publish(
   return publishedRevision;
 }
 
+function schedulerGenerationIsLive(state: CronServiceState, generation: number) {
+  return (
+    state.lifecycleGeneration === generation &&
+    !state.stopped &&
+    !state.schedulerScope.signal.aborted
+  );
+}
+
 export async function startCronScheduler(
   state: CronServiceState,
   skipJobIds: ReadonlySet<string>,
   waitForStartupRuns = true,
   resumeDormant = false,
-): Promise<void> {
+): Promise<boolean> {
   if (connections.has(state)) {
-    return;
+    return false;
   }
   const channelName = `openclaw.cron.${randomUUID()}`;
   const generation = state.lifecycleGeneration;
@@ -246,6 +254,8 @@ export async function startCronScheduler(
     stopConfigWatch();
     stopPushbackWatch();
   };
+  const current = () =>
+    connections.get(state) === connection && schedulerGenerationIsLive(state, generation);
   let started = false;
   try {
     await connection.lease?.ready;
@@ -265,6 +275,9 @@ export async function startCronScheduler(
         requests: getCronRunQueueRequests(state),
       },
     });
+    if (!current()) {
+      return false;
+    }
     const requests = adoptCronRunRequests(
       state,
       result.accepted,
@@ -275,9 +288,13 @@ export async function startCronScheduler(
     started = true;
     state.schedulerStarted = true;
     const publishedRevision = await publish(state, result, observedRevision);
-    await locked(state, () => launchCronRunQueueResult(state, result, context, publishedRevision));
+    await locked(state, async () => {
+      if (current()) {
+        await launchCronRunQueueResult(state, result, context, publishedRevision);
+      }
+    });
     if (!waitForStartupRuns) {
-      return;
+      return true;
     }
     const preparingReceiptIds = new Set(
       result.preparing.map(({ runReceipt }) => runReceipt.receiptId),
@@ -291,9 +308,10 @@ export async function startCronScheduler(
     if (failed?.status === "rejected") {
       throw failed.reason;
     }
+    return true;
   } catch (error) {
-    if (!started) {
-      await stopCronScheduler(state);
+    if (!started && connections.get(state) === connection) {
+      await closeConnection(state, connection, false);
     }
     throw error;
   }
@@ -311,10 +329,8 @@ function recoverCronScheduler(state: CronServiceState): void {
       const current = () =>
         lost?.nativeLost === true &&
         connections.get(state) === lost &&
-        !state.stopped &&
         !state.schedulingPaused &&
-        !state.schedulerScope.signal.aborted &&
-        state.lifecycleGeneration === generation;
+        schedulerGenerationIsLive(state, generation);
       if (!lost || !current()) {
         return;
       }
@@ -330,15 +346,18 @@ function recoverCronScheduler(state: CronServiceState): void {
         lost.assertCurrent();
         connections.delete(state);
         try {
-          await startCronScheduler(state, new Set(), false, !lost.lease);
+          if (await startCronScheduler(state, new Set(), false, !lost.lease)) {
+            state.deps.log.info({}, "cron: scheduler reconnected after native worker loss");
+          }
         } catch (error) {
+          if (!schedulerGenerationIsLive(state, generation)) {
+            return;
+          }
           if (!connections.has(state)) {
             connections.set(state, lost);
           }
           state.deps.log.warn({ err: String(error) }, "cron: worker recovery failed");
-          return;
         }
-        state.deps.log.info({}, "cron: scheduler reconnected after native worker loss");
       };
       await (state.deps.runSchedulerOwned ? state.deps.runSchedulerOwned(run) : run());
       if (current()) {
