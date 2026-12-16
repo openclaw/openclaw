@@ -232,7 +232,7 @@ export async function acquireUpdateLock(
       retainOnExit: true,
     });
     // Only the lock holder stages, so any staging tree left now belongs to a run that died.
-    for (const name of await fs.readdir(path.dirname(file))) {
+    for (const name of await fs.readdir(path.dirname(file)).catch(() => [])) {
       if (name.startsWith(".staging-")) {
         const orphan = path.join(path.dirname(file), name);
         await fs.rm(orphan, { recursive: true, force: true }).catch(() => undefined);
