@@ -14,7 +14,7 @@ function authoredField<T extends object>(value: T | undefined): T | undefined {
   }
   return projectRuntimeChangesOntoSource(seed.authored, seed.materialized, value, {
     pruneUnauthoredDeletions: true,
-  }) as T | undefined;
+  }) as T | undefined; // SAFETY: The seed and edits come from the same typed field, including across clones.
 }
 
 export function authoredModelThinking(row: ModelThinking): ModelThinking {
