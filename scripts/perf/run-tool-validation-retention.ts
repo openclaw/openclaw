@@ -3,12 +3,12 @@ import { AsyncResource } from "node:async_hooks";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { performance } from "node:perf_hooks";
-import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import {
   runWithToolExecutionValidation,
   validateToolExecutionParams,
 } from "../../src/agents/agent-tools.execution-validation.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -26,10 +26,7 @@ const validators: WeakRef<object>[] = [];
 
 async function collect() {
   const control = new WeakRef({});
-  for (let pass = 0; pass < 4; pass++) {
-    await setImmediate();
-    globalThis.gc!();
-  }
+  await collectGarbage(4);
   assert.equal(control.deref(), undefined, "Unowned control must collect");
 }
 
