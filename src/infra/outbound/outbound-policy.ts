@@ -136,7 +136,7 @@ export function resolveThreadContextTarget(
 
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
-  plugin?: ChannelPlugin;
+  plugin?: Pick<ChannelPlugin, "threading">;
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
