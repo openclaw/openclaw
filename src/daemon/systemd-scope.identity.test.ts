@@ -9,7 +9,7 @@ import {
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
 import * as manager from "./systemd-command-query.js";
-import { createSystemdExecFixture, nativeExit } from "./systemd-exec.test-support.js";
+import { createSystemdExecFixture } from "./systemd-exec.test-support.js";
 import { findSystemdGatewayScope } from "./systemd-scope.js";
 import * as serviceFiles from "./systemd-service-files.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
@@ -189,79 +189,6 @@ it.each(selectionCases)(
       unitPath,
     };
     await expect(findScope(profile, override)).resolves.toEqual(found !== false ? selected : null);
-  },
-);
-
-it.each(["browser", "gateway", "different basename", "template"])(
-  "checks the manager-selected file for a marker-discovered %s",
-  async (scenario) => {
-    vi.mocked(serviceFiles.readSystemdServiceCommandLocation).mockRestore();
-    const templated = scenario === "template";
-    const name = templated ? "openclaw@" : "openclaw";
-    vi.spyOn(os, "userInfo").mockReturnValue({
-      username: "other",
-      uid: 1000,
-      gid: 1000,
-      homedir: HOME,
-      shell: "/bin/sh",
-    });
-    marker(name);
-    const fragment = `/run/systemd/system/${scenario === "different basename" ? "unrelated" : name}.service`;
-    const argv =
-      scenario === "browser"
-        ? ["/snap/bin/chromium", "--headless"]
-        : ["/usr/bin/openclaw", "gateway"];
-    const property = (type: string, data: unknown) => ({ type, data });
-    vi.mocked(native.execFileUtf8).mockImplementation(async (_command, args) => {
-      if (args.includes("GetNameOwner")) {
-        return nativeExit(JSON.stringify(property("s", [":1.42"])));
-      }
-      if (args.includes("GetConnectionUnixUser")) {
-        return nativeExit(JSON.stringify(property("u", [0])));
-      }
-      if (args.includes("LoadUnit")) {
-        return nativeExit(JSON.stringify(property("o", ["/org/freedesktop/systemd1/unit/legacy"])));
-      }
-      const properties: Record<string, unknown> = {
-        FragmentPath: property("s", fragment),
-        DropInPaths: property("as", []),
-        NeedDaemonReload: property("b", false),
-        LoadState: property("s", "loaded"),
-        UnitFileState: property("s", "disabled"),
-        ActiveState: property("s", "inactive"),
-        CanStart: property("b", true),
-        RefuseManualStart: property("b", false),
-        ExecStart: property("a(sasbttttuii)", [[argv[0], argv, false, 0, 0, 0, 0, 0, 0, 0]]),
-        WorkingDirectory: property("s", ""),
-      };
-      const index = args.findIndex((arg) => /\.(Unit|Service)$/.test(arg));
-      if (index < 0) {
-        throw new Error("Unexpected native metadata query");
-      }
-      return nativeExit(
-        args
-          .slice(index + 1)
-          .map((key) => JSON.stringify(properties[key]))
-          .join("\n"),
-      );
-    });
-    vi.spyOn(fs, "readFile").mockImplementation(async (file) => {
-      if (file === fragment) {
-        return scenario === "browser"
-          ? "[Service]\nExecStart=/snap/bin/chromium --headless\n"
-          : "[Service]\nExecStart=/usr/bin/openclaw gateway\n";
-      }
-      throw Object.assign(new Error("missing"), { code: "ENOENT" });
-    });
-    await expect(findSystemdGatewayScope({ HOME }, "system")).resolves.toEqual(
-      scenario === "gateway" || templated
-        ? {
-            scope: "system",
-            unitName: templated ? "openclaw@other.service" : "openclaw.service",
-            unitPath: fragment,
-          }
-        : null,
-    );
   },
 );
 

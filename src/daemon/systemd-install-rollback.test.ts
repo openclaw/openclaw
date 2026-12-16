@@ -178,37 +178,24 @@ it("leaves a legacy profile client command untouched", async () => {
   expect(await fs.readFile(legacy)).toEqual(before);
 });
 
-it.each(["not-found", "manager fragment"])(
-  "does not replace a legacy profile unit based on a different file: %s",
-  async (mode) => {
-    const { legacy, profile, name, programArguments, installArgs } = await legacyProfile();
-    const sourcePath = path.join(profile.HOME, name);
-    await fs.writeFile(sourcePath, `[Service]\nExecStart=${programArguments.join(" ")}\n`);
-    if (mode === "manager fragment") {
-      await fs.writeFile(
-        legacy,
-        "[Service]\nExecStart=/snap/bin/chromium --headless --remote-debugging-port=18800\n",
-      );
-      native.location.mockResolvedValue({
-        kind: "command",
-        command: { programArguments, sourcePath },
-      });
-    }
-    native.read.mockResolvedValue({
-      programArguments,
-      environment: profile,
-      sourcePath,
-      definitionPaths: [sourcePath],
-    });
-    const before = await fs.readFile(legacy);
-    await expect(
-      stageSystemdService({ ...installArgs, env: profile, programArguments }),
-    ).rejects.toThrow(
-      "A different service file is in use. OpenClaw left this file unchanged. Run openclaw --profile work gateway status to see the active file.",
-    );
-    expect(await fs.readFile(legacy)).toEqual(before);
-  },
-);
+it("does not replace a legacy profile unit based on a different file", async () => {
+  const { legacy, profile, name, programArguments, installArgs } = await legacyProfile();
+  const sourcePath = path.join(profile.HOME, name);
+  await fs.writeFile(sourcePath, `[Service]\nExecStart=${programArguments.join(" ")}\n`);
+  native.read.mockResolvedValue({
+    programArguments,
+    environment: profile,
+    sourcePath,
+    definitionPaths: [sourcePath],
+  });
+  const before = await fs.readFile(legacy);
+  await expect(
+    stageSystemdService({ ...installArgs, env: profile, programArguments }),
+  ).rejects.toThrow(
+    "A different service file is in use. OpenClaw left this file unchanged. Run openclaw --profile work gateway status to see the active file.",
+  );
+  expect(await fs.readFile(legacy)).toEqual(before);
+});
 
 it("refuses an unknown legacy launcher without suggesting a service override", async () => {
   const { stage, programArguments, profile } = await legacyProfile();

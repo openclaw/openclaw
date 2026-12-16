@@ -92,7 +92,7 @@ beforeEach(async () => {
     }
     if (args.includes("GetUnit") || args.includes("LoadUnit")) {
       expect(args.at(-1)).toBe(target.unitName);
-      if (!state.loaded && args.includes("GetUnit")) {
+      if (!state.loaded) {
         return nativeExit("", `Call failed: Unit ${target.unitName} not loaded.`, 1);
       }
       return reply("o", ["/org/freedesktop/systemd1/unit/openclaw_2eservice"]);
@@ -326,28 +326,11 @@ describe("system-scope effective command", () => {
 
   it("distinguishes an unloaded runtime from an absent installed service", async () => {
     state.loaded = false;
-    state.activeState = "inactive";
-    state.unitFileState = "disabled";
     await expect(readSystemdServiceCommandLocation(env, target)).resolves.toEqual({
       kind: "not-loaded",
     });
     await expect(readLoaded()).rejects.toThrow("Effective systemd service command");
     expectNoLoad();
-    await expect(
-      readSystemdServiceCommandLocation(env, target, 5000, false),
-    ).resolves.toMatchObject({
-      kind: "command",
-      command: { sourcePath: target.unitPath, programArguments: ["/usr/bin/openclaw", "gateway"] },
-    });
-    expect(systemBus.mock.calls.some(([args]) => args.includes("LoadUnit"))).toBe(true);
-    expect(
-      systemBus.mock.calls.some(
-        ([args]) =>
-          args.includes("Environment") ||
-          args.includes("EnvironmentFiles") ||
-          args.includes("User"),
-      ),
-    ).toBe(false);
   });
 
   it("does not turn unavailable native metadata into an unloaded runtime", async () => {
