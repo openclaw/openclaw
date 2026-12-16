@@ -614,8 +614,6 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     ...(runtimeContextMessageForCurrentTurn ? { runtimeContextMessageForCurrentTurn } : {}),
     runtimeContextFragments: contextFragments,
-    runtimeContextForHistory: (history: readonly unknown[]) =>
-      contextFragmentsFor(omitCarriedSnapshots(history)),
     systemPromptForHook,
   };
 }
