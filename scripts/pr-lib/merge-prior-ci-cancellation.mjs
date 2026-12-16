@@ -286,16 +286,12 @@ function qualifyFailedStep(context, entry, job, checkRunId) {
           : "${{ matrix.check_name || 'checks-node-core-test-nondist-shard' }}") &&
       Array.isArray(owner.needs) &&
       owner.needs.includes("preflight") &&
-      (realGateway
-        ? owner.strategy?.matrix ===
-          "${{ fromJson(needs.preflight.outputs.ui_real_gateway_matrix) }}"
-        : productionTypes
-          ? owner.strategy?.matrix ===
-            "${{ fromJSON((needs.preflight.outputs.run_check_plan == 'true' && needs.check-plan.outputs.check_matrix || needs.preflight.outputs.check_matrix)) }}"
-          : [
-              "${{ fromJson(needs.preflight.outputs.checks_node_core_nondist_matrix) }}",
-              "${{ fromJson(needs.preflight.outputs.node_independent_matrix) }}",
-            ].includes(owner.strategy?.matrix)) &&
+      owner.strategy?.matrix ===
+        (realGateway
+          ? "${{ fromJson(needs.preflight.outputs.ui_real_gateway_matrix) }}"
+          : productionTypes
+            ? "${{ fromJSON((needs.preflight.outputs.run_check_plan == 'true' && needs.check-plan.outputs.check_matrix || needs.preflight.outputs.check_matrix)) }}"
+            : "${{ fromJson(needs.preflight.outputs.checks_node_core_nondist_matrix) }}") &&
       (!productionTypes ||
         (owner.needs.includes("check-plan") &&
           owner.strategy["fail-fast"] === false &&

@@ -77,26 +77,23 @@ const workflowVariants: Record<string, string> = {
 };
 
 describePosix("attributed test failure in a cancelled job", () => {
-  it.each(["checks_node_core_nondist_matrix", "node_independent_matrix"])(
-    "retains a cancelled Node test root separately from unrun collateral (%s)",
-    (matrix) => {
-      const f = cancelledRootCandidate(workflow.replace("checks_node_core_nondist_matrix", matrix));
-      expectExit(f.adminPriorCi(f.path), 0);
-      expect(f.state().mutations).toBe(1);
-      expect(f.record()).toMatchObject({
-        priorCiAdmin: {
-          failures: [
-            {
-              jobId: 601,
-              failedStep: { checkRunId: 601, conclusion: "cancelled", number: 18, workflowJob },
-            },
-          ],
-          cancelledJobIds: [604],
-        },
-      });
-      expect(f.record().priorCiAdmin.failures[0].deadline).toBeUndefined();
-    },
-  );
+  it("retains a cancelled Node test root separately from unrun collateral", () => {
+    const f = cancelledRootCandidate();
+    expectExit(f.adminPriorCi(f.path), 0);
+    expect(f.state().mutations).toBe(1);
+    expect(f.record()).toMatchObject({
+      priorCiAdmin: {
+        failures: [
+          {
+            jobId: 601,
+            failedStep: { checkRunId: 601, conclusion: "cancelled", number: 18, workflowJob },
+          },
+        ],
+        cancelledJobIds: [604],
+      },
+    });
+    expect(f.record().priorCiAdmin.failures[0].deadline).toBeUndefined();
+  });
 
   it("rechecks the live cancelled root after a main advance", () => {
     const f = cancelledRootCandidate();

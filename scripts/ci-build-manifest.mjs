@@ -2011,10 +2011,6 @@ const manifest = {
   docs_changed: docsChanged,
   run_node: runNode,
   run_node_worker_seed: runNodeWorkerSeed,
-  run_node_independent: nodeTestNonDistMatrix.include.some((row) => !row.shared_worker_seed),
-  node_independent_matrix: {
-    include: nodeTestNonDistMatrix.include.filter((row) => !row.shared_worker_seed),
-  },
   node_shared_matrix: {
     include: nodeTestNonDistMatrix.include.filter((row) => row.shared_worker_seed),
   },
@@ -2077,8 +2073,12 @@ const manifest = {
   channel_contracts_matrix: createContractMatrix(channelContractShards, "contracts-channels"),
   run_checks: runNodeFull,
   source_channel_test_env_json: JSON.stringify(sourceChannelTestEnv),
-  run_checks_node_core_nondist: nodeTestNonDistShards.length > 0,
-  checks_node_core_nondist_matrix: nodeTestNonDistMatrix,
+  run_checks_node_core_nondist: nodeTestNonDistMatrix.include.some(
+    (row) => !row.shared_worker_seed,
+  ),
+  checks_node_core_nondist_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => !row.shared_worker_seed),
+  },
   node_test_group_pools_json: JSON.stringify(nodeTestGroupPools),
   run_checks_node_core_dist: runNodeCoreDist,
   run_check: runCheck,

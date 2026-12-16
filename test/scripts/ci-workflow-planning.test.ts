@@ -8948,7 +8948,7 @@ describe("ci workflow guards", () => {
               cancelled,
               preflightOutputs: {
                 run_baseline_ratchets: selected,
-                run_node_independent: nodeSelected,
+                run_checks_node_core_nondist: nodeSelected,
               },
               jobResults: { "checks-baseline-ratchets": result },
             });
@@ -8959,7 +8959,7 @@ describe("ci workflow guards", () => {
     }
     expect(
       evaluateWorkflow(nodeJob.if, {
-        preflightOutputs: { run_baseline_ratchets: "true", run_node_independent: "true" },
+        preflightOutputs: { run_baseline_ratchets: "true", run_checks_node_core_nondist: "true" },
         jobResults: { preflight: "failure" },
       }),
     ).toBe(false);

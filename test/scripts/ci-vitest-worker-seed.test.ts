@@ -77,9 +77,10 @@ it.each([11, 12])(
   (count) => {
     const result = plan(Array.from({ length: count }, (_, index) => fullRow(index)));
     expect(result.run_node_worker_seed).toBe(String(count >= 12));
-    const rows = JSON.parse(
-      expectDefined(result.checks_node_core_nondist_matrix, "Node matrix"),
-    ).include;
+    const rows = [
+      ...JSON.parse(expectDefined(result.checks_node_core_nondist_matrix, "Node matrix")).include,
+      ...JSON.parse(expectDefined(result.node_shared_matrix, "Shared Node matrix")).include,
+    ];
     expect(rows).toHaveLength(count);
     for (const row of rows) {
       const groups = decodeNodeTestGroups(row.groups_gzip_base64);
@@ -162,14 +163,18 @@ it("starts non-consuming rows independently and preserves the complete matrix", 
       groups: [{ configs: ["test/vitest/vitest.boundary.config.ts"], shard_name: "tooling" }],
     }),
   ]);
-  const all: { check_name: string }[] = JSON.parse(result.checks_node_core_nondist_matrix!).include;
-  const independent = JSON.parse(result.node_independent_matrix!).include;
-  const shared = JSON.parse(result.node_shared_matrix!).include;
+  const independent: { check_name: string; shared_worker_seed?: boolean }[] = JSON.parse(
+    result.checks_node_core_nondist_matrix!,
+  ).include;
+  const shared: { check_name: string; shared_worker_seed?: boolean }[] = JSON.parse(
+    result.node_shared_matrix!,
+  ).include;
   expect(independent).toHaveLength(1);
   expect(shared).toHaveLength(12);
-  expect(
-    [...independent, ...shared].toSorted((a, b) => a.check_name.localeCompare(b.check_name)),
-  ).toEqual(all.toSorted((a, b) => a.check_name.localeCompare(b.check_name)));
+  expect(new Set([...independent, ...shared].map((row) => row.check_name)).size).toBe(13);
+  expect(shared.every((row) => row.shared_worker_seed === true)).toBe(true);
+  expect(independent.every((row) => !row.shared_worker_seed)).toBe(true);
+  expect(result).not.toHaveProperty("node_independent_matrix");
   const workflow = readCiWorkflow();
   expect(workflow.jobs["checks-node-core-test-nondist-shard"].needs).toEqual(["preflight"]);
   expect(workflow.jobs["checks-node-core-test-shared-shard"].steps).toEqual(
@@ -353,6 +358,9 @@ it("keeps archive writes outside the global cache and binds downloads to the att
   const workflow = readCiWorkflow();
   const producer = workflow.jobs["node-worker-seed"];
   expect(producer.permissions).toEqual({ contents: "read" });
+  expect(
+    requiredWorkflowStep(producer.steps, "Setup Node environment").with?.["vitest-worker-cache"],
+  ).toBe("true");
   for (const runAttempt of [1, 2]) {
     expect(
       evaluateWorkflow(producer.if, {
