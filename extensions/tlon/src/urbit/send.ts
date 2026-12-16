@@ -3,6 +3,7 @@ import {
   createMessageReceiptFromOutboundResults,
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { normalizeTlonPostId } from "../targets.js";
 import type { UrbitSSEClient } from "./sse-client.js";
 import { markdownToStory, createImageBlock, isImageUrl, type Story } from "./story.js";
 
@@ -17,6 +18,7 @@ type SendStoryParams = {
 function createTlonSendReceipt(params: {
   messageId: string;
   conversationId: string;
+  root?:string;
   kind: MessageReceiptPartKind;
 }) {
   return createMessageReceiptFromOutboundResults({
@@ -27,7 +29,8 @@ function createTlonSendReceipt(params: {
         conversationId: params.conversationId,
       },
     ],
-    threadId: params.conversationId,
+    threadId: params.root,
+    replyToId:params.root,
     kind: params.kind,
   });
 }
@@ -124,10 +127,11 @@ export async function sendGroupMessageWithStory({
 }: SendGroupStoryParams) {
   const sentAt = Date.now();
 
-  let formattedReplyId = replyToId;
-  if (replyToId && /^\d+$/.test(replyToId)) {
-    formattedReplyId = scot("ud", BigInt(replyToId));
+  const root=replyToId == null ? undefined : normalizeTlonPostId(replyToId);
+  if (replyToId != null && !root) {
+    throw new Error("Use a numeric Tlon root post ID.");
   }
+  const formattedReplyId=root ? scot("ud",BigInt(root)) : undefined;
 
   const memo = { content: story, author: fromShip, sent: sentAt };
   const action = {
@@ -154,6 +158,7 @@ export async function sendGroupMessageWithStory({
     receipt: createTlonSendReceipt({
       messageId,
       conversationId: `${hostShip}/${channelName}`,
+      root,
       kind,
     }),
   };

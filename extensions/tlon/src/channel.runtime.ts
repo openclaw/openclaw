@@ -6,7 +6,7 @@ import type {
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
-import { formatTargetHint, normalizeShip, parseTlonTarget } from "./targets.js";
+import { formatTargetHint, normalizeShip, parseTlonTarget, resolveTlonThreadRoot } from "./targets.js";
 import { resolveTlonAccount } from "./types.js";
 import { authenticate } from "./urbit/auth.js";
 import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "./urbit/context.js";
@@ -28,10 +28,6 @@ type ConfiguredTlonAccount = ResolvedTlonAccount & {
   url: string;
   code: string;
 };
-
-function resolveReplyId(replyToId?: string | null, threadId?: string | number | null) {
-  return (replyToId ?? threadId) ? String(replyToId ?? threadId) : undefined;
-}
 
 async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "media") {
   const { cfg, to, text, accountId, replyToId, threadId, assertDirectAdapterHandoff } = params;
@@ -56,6 +52,7 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
   if (!parsed) {
     throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
   }
+  const root=resolveTlonThreadRoot(parsed,threadId,replyToId);
   const account = resolvedAccount as ConfiguredTlonAccount;
 
   let uploadedUrl: string | undefined;
@@ -118,7 +115,7 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
     hostShip: parsed.hostShip,
     channelName: parsed.channelName,
     story,
-    replyToId: resolveReplyId(replyToId, threadId),
+    replyToId: root,
     kind,
   });
 }

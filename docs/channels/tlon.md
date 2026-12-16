@@ -187,6 +187,15 @@ Automatic group responses stay at the channel top level for a top-level message,
 or reply to the existing root for a thread message. They do not nest a reply under
 another reply. Explicit reply directives and direct messages keep their own targets.
 
+To reply to a group post, address its channel and pass the numeric root post ID.
+Tlon accepts plain digits or the dotted Urbit `@ud` form. A channel name,
+child reply ID or local send timestamp cannot stand in for the root post.
+
+```bash
+openclaw message thread reply --channel tlon --target chat/~nec/general \
+  --thread-id 1.700.000.000.000 --message "ready to review"
+```
+
 Set `channels.tlon.implicitMentions.threadParticipation: false` to require a new explicit mention
 for those follow-ups. Account overrides use `channels.tlon.accounts.<id>.implicitMentions`. Tlon
 does not currently produce `replyToBot` or `quotedBot` facts, so those flags have no effect here.
