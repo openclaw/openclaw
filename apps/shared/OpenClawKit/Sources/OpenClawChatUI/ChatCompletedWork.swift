@@ -337,7 +337,8 @@ extension ChatTranscriptRow {
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // Launches and permission refusals stay beside the answers: a reader must see what started or is blocked.
+            // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
+            // started, is blocked or was reviewed.
             if canFold, cursor != finalIndex, source.foldsAsWork,
                !source.standsAlone
             {
@@ -434,18 +435,22 @@ extension ChatTranscriptRow {
         let parts = (start...end).flatMap { cursor -> [(row: Self, kind: ChatWorkPartKind)] in
             let row = turn[cursor]
             guard let source = row.workMessage else { return [(row, .visible)] }
-            guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity),
-                  !source.standsAlone else { return [(row, .visible)] }
+            guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity) else {
+                return [(row, .visible)]
+            }
+            let standsAlone = source.standsAlone
             if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
                !source.content.contains(where: \.isWorkContent) { return [] }
-            if let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
+            if !standsAlone, let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
                source.hasWorkReplyContent, source.foldsAsWork
             {
                 return [(row, .work)]
             }
             let canFold = (finalIndex.map { cursor < $0 } ?? true) || !source.hasUnresolvedWork
+            // A standalone operation keeps its content position: narration around it still reads in order.
             return source.workPresentationParts.map { message in
-                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork ? .work : .visible
+                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork &&
+                    !(standsAlone && message.standsAlone) ? .work : .visible
                 return (.message(message), kind)
             }
         }

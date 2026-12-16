@@ -761,6 +761,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     // Transient projection fields; deliberately absent from CodingKeys.
+    var presentationHasLiveReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
     var presentationCompletedReply: Bool?
@@ -1703,6 +1704,7 @@ public struct OpenClawChatPendingToolCall: Identifiable, Hashable, Sendable {
     public internal(set) var isError: Bool?
     var diffStat: ChatToolDiffStat?
     var result: AnyCodable?
+    var approvalReviews: [ChatToolReview] = []
     var activity: OpenClawAgentActivityItem?
     var isComplete: Bool = false
     var runID: String?
