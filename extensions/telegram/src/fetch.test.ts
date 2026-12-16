@@ -660,6 +660,38 @@ describe("resolveTelegramFetch", () => {
     },
   );
 
+  it("keeps getFile reset fallback non-sticky across mixed fallback errors", async () => {
+    undiciFetch
+      .mockRejectedValueOnce(buildFetchFallbackError("ECONNRESET"))
+      .mockRejectedValueOnce(buildFetchFallbackError("ETIMEDOUT"))
+      .mockResolvedValueOnce({ ok: true } as Response)
+      .mockResolvedValueOnce({ ok: true } as Response);
+
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      await expect(transport.fetch("https://api.telegram.org/botx/getFile")).resolves.toEqual({
+        ok: true,
+      });
+      await expect(transport.fetch("https://api.telegram.org/botx/getMe")).resolves.toEqual({
+        ok: true,
+      });
+
+      expect(undiciFetch).toHaveBeenCalledTimes(4);
+      const primaryDispatcher = getDispatcherFromUndiciCall(1);
+      const ipv4Dispatcher = getDispatcherFromUndiciCall(2);
+      const pinnedIpDispatcher = getDispatcherFromUndiciCall(3);
+      expectStickyAutoSelectDispatcher(primaryDispatcher);
+      expect(ipv4Dispatcher.options?.connect).toMatchObject({
+        family: 4,
+        autoSelectFamily: false,
+      });
+      expect(pinnedIpDispatcher).not.toBe(ipv4Dispatcher);
+      expect(getDispatcherFromUndiciCall(4)).toBe(primaryDispatcher);
+    } finally {
+      await transport.close();
+    }
+  });
+
   it("wraps getFile reset fallback from the last sticky route without changing sticky selection", async () => {
     undiciFetch
       .mockRejectedValueOnce(buildFetchFallbackError("EHOSTUNREACH"))

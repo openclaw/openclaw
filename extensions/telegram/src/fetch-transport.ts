@@ -688,16 +688,22 @@ export function createTelegramTransport(
           );
         }
         err = caught;
-        recordAttemptFailure(attemptIndex, err);
-        const promoteFallback = shouldRetryRequest(err);
-        const readOnlyResetFallback = !promoteFallback && shouldRetryReadOnlyResetFallback(err);
+        if (!usedReadOnlyResetFallback) {
+          recordAttemptFailure(attemptIndex, err);
+        }
+        const retryableTransportFallback = shouldRetryRequest(err);
+        const promoteFallback = !usedReadOnlyResetFallback && retryableTransportFallback;
+        const readOnlyResetFallback =
+          !promoteFallback &&
+          (shouldRetryReadOnlyResetFallback(err) ||
+            (usedReadOnlyResetFallback && retryableTransportFallback));
         if (!promoteFallback && !readOnlyResetFallback) {
           throw err;
         }
         if (readOnlyResetFallback) {
           usedReadOnlyResetFallback = true;
         }
-        if (attemptIndex === transportAttempts.length - 1 && !readOnlyResetFallback) {
+        if (attemptIndex === transportAttempts.length - 1 && !usedReadOnlyResetFallback) {
           throw err;
         }
         shouldPromoteNextAttempt = promoteFallback;

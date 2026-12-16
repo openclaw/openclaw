@@ -76,6 +76,29 @@ function isRetryableGetFileError(err: unknown): boolean {
   );
 }
 
+function isAbortLikeError(err: unknown): boolean {
+  let current: unknown = err;
+  const seen = new Set<unknown>();
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const name = "name" in current && typeof current.name === "string" ? current.name : undefined;
+    const code = "code" in current && typeof current.code === "string" ? current.code : undefined;
+    if (name === "AbortError" || code === "ABORT_ERR") {
+      return true;
+    }
+    current = "cause" in current ? current.cause : "error" in current ? current.error : undefined;
+  }
+  return false;
+}
+
+function canReuseResolvedFileAfterRefreshError(err: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted || err instanceof TelegramBotApiFileTooLargeError || isAbortLikeError(err)) {
+    return false;
+  }
+  const cause = err instanceof MediaFetchError ? err.cause : err;
+  return isRetryableGetFileError(cause);
+}
+
 function resolveMediaMetadata(msg: TelegramMediaContext["message"]) {
   return {
     fileRef:
@@ -275,10 +298,22 @@ export async function resolveMedia(params: {
     async (): Promise<Awaited<ReturnType<typeof saveRemoteMedia>>> => {
       signal.throwIfAborted();
       downloadFailed = false;
-      const file =
-        lastResolvedFile && lookupBudget.remaining <= 0
-          ? lastResolvedFile
-          : await resolveTelegramFileWithRetry(ctx, signal, lookupBudget);
+      let file: { file_path?: string };
+      if (lastResolvedFile && lookupBudget.remaining <= 0) {
+        file = lastResolvedFile;
+      } else {
+        try {
+          file = await resolveTelegramFileWithRetry(ctx, signal, lookupBudget);
+        } catch (err) {
+          if (!lastResolvedFile || !canReuseResolvedFileAfterRefreshError(err, signal)) {
+            throw err;
+          }
+          logVerbose(
+            `telegram: getFile refresh failed transiently (${formatErrorMessage(err)}); reusing last valid file_path`,
+          );
+          file = lastResolvedFile;
+        }
+      }
       if (!file.file_path) {
         throw new Error(`Telegram getFile returned no file_path${sticker ? " for sticker" : ""}`);
       }

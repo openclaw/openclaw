@@ -1,6 +1,6 @@
 import type * as Dns from "node:dns/promises";
 import { readFile, writeFile } from "node:fs/promises";
-import { Bot, Context } from "grammy";
+import { Bot, Context, GrammyError } from "grammy";
 import type { Api } from "grammy";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -406,6 +406,143 @@ describe("Telegram media acquisition through grammY and the media store", () => 
     expect(usedRoutes).toEqual(["primary", "fallback"]);
     expect(await readFile(media!.path)).toEqual(bytes);
   });
+
+  it("reuses the last valid file path when a post-reset getFile refresh fails transiently", async () => {
+    const bytes = await readFile(fixture.photoPath);
+    const usedRoutes: string[] = [];
+    const downloadUrls: string[] = [];
+    const routeAttempt = (label: string) => ({
+      dispatcherPolicy: {
+        mode: "direct" as const,
+        get connect() {
+          usedRoutes.push(label);
+          return {};
+        },
+      },
+    });
+    let getFileCalls = 0;
+    const ctx: TelegramContext = {
+      message: context().message,
+      getFile: async () => {
+        getFileCalls += 1;
+        if (getFileCalls === 1) {
+          return {
+            file_id: "photo-1",
+            file_unique_id: "photo-1",
+            file_path: "photos/original-valid.png",
+          };
+        }
+        throw new GrammyError(
+          "Internal Server Error",
+          { ok: false, error_code: 500, description: "Internal Server Error" },
+          "getFile",
+          {},
+        );
+      },
+    };
+    let downloads = 0;
+    const sourceFetch: typeof fetch = async (input) => {
+      downloads += 1;
+      downloadUrls.push(String(input));
+      if (downloads === 1) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes.subarray(0, 4));
+              controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+            },
+          }),
+          { headers: { "content-type": "image/png" } },
+        );
+      }
+      return new Response(bytes, { headers: { "content-type": "image/png" } });
+    };
+    const media = await resolveMedia({
+      budget: new AbortController().signal,
+      ctx,
+      token: "fixture",
+      apiRoot: fixture.cfg.channels.telegram.apiRoot,
+      maxBytes: 1024,
+      transport: {
+        fetch: sourceFetch,
+        sourceFetch,
+        dispatcherAttempts: [routeAttempt("primary"), routeAttempt("fallback")],
+        close: async () => {},
+      },
+    });
+    expect(getFileCalls).toBe(3);
+    expect(downloads).toBe(2);
+    expect(downloadUrls).toEqual([
+      `${fixture.cfg.channels.telegram.apiRoot}/file/botfixture/photos/original-valid.png`,
+      `${fixture.cfg.channels.telegram.apiRoot}/file/botfixture/photos/original-valid.png`,
+    ]);
+    expect(usedRoutes).toEqual(["primary", "fallback"]);
+    expect(await readFile(media!.path)).toEqual(bytes);
+  });
+
+  it.each(["permanent", "abort"] as const)(
+    "does not swallow %s post-reset getFile refresh failures",
+    async (mode) => {
+      const bytes = await readFile(fixture.photoPath);
+      const abort = new AbortController();
+      let getFileCalls = 0;
+      const ctx: TelegramContext = {
+        message: context().message,
+        getFile: async () => {
+          getFileCalls += 1;
+          if (getFileCalls === 1) {
+            return {
+              file_id: "photo-1",
+              file_unique_id: "photo-1",
+              file_path: "photos/original-valid.png",
+            };
+          }
+          if (mode === "permanent") {
+            throw new GrammyError(
+              "Bad Request: invalid file_id",
+              { ok: false, error_code: 400, description: "Bad Request: invalid file_id" },
+              "getFile",
+              {},
+            );
+          }
+          abort.abort(new DOMException("Aborted", "AbortError"));
+          throw new DOMException("Aborted", "AbortError");
+        },
+      };
+      let downloads = 0;
+      const sourceFetch: typeof fetch = async () => {
+        downloads += 1;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes.subarray(0, 4));
+              controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+            },
+          }),
+          { headers: { "content-type": "image/png" } },
+        );
+      };
+      const result = await resolveMedia({
+        budget: new AbortController().signal,
+        abortSignal: abort.signal,
+        ctx,
+        token: "fixture",
+        apiRoot: fixture.cfg.channels.telegram.apiRoot,
+        maxBytes: 1024,
+        transport: { fetch: sourceFetch, sourceFetch, close: async () => {} },
+      }).then(
+        (media) => ({ media }),
+        (error: unknown) => ({ error }),
+      );
+      if (mode === "permanent") {
+        expect(result).toMatchObject({ error: { code: "http_error", status: 400 } });
+      } else {
+        expect(result).toMatchObject({ error: { code: "fetch_failed" } });
+      }
+      expect(getFileCalls).toBe(2);
+      expect(downloads).toBe(1);
+    },
+  );
 
   it("does not multiply getFile retries when getFile itself resets", async () => {
     let getFileCalls = 0;
