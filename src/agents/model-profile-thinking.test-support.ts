@@ -20,10 +20,10 @@ export function prepareProfileOwnedThinkingRow(
   restoreProfileDefaultBindings([source], [{ target: compat, sourceIndex: 0 }]);
   return {
     id: source.model,
-    provider: source.provider,
-    name: "Fixture model",
     reasoning: true,
     compat,
+    provider: source.provider,
+    name: "Fixture model",
     ...overrides,
   };
 }
