@@ -20,7 +20,10 @@ function failure(text: string, description: string): Notice {
 
 export function automationAlert(text: string, jobId?: unknown): Notice {
   const first = text.split("\n", 1)[0]?.replace(/^⚠️\s*/u, "") ?? "";
-  const match = /^Automation ["“](.+)["”] (.+)$/u.exec(first);
+  const match =
+    /^Automation ["“](.+?)["”] ((?:failed|skipped|couldn’t complete|was auto-disabled|is paused|finished|delivery failed|did not start|could not run)\b.*)$/u.exec(
+      first,
+    );
   if (!match) {
     return { text };
   }
@@ -220,6 +223,7 @@ export function eventNotice(
   switch (source ?? "") {
     case "cron":
       return /^script job .+ completed$/u.test(text) ? undefined : { text };
+    case "cron_failure_repair":
     case "plugin-command-schedule":
       return undefined;
     case "restart-sentinel":
@@ -252,7 +256,7 @@ export function eventNotice(
     }
     case "plugin":
       if (
-        /^(?:Slack (?:presence event|interaction):|Discord online-presence event:|PR preparation result:|\{)/u.test(
+        /^(?:Slack (?:presence event|interaction):|Discord online-presence event:|PR preparation result:)/u.test(
           text,
         ) ||
         text.endsWith(" finished syncing its schedule.")

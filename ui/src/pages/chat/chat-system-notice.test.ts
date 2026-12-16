@@ -258,7 +258,7 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
   const missed = {
     ...completion,
     content:
-      'Automation "Inventory check" did not start: private reason. Check automation history, resolve the cause, then run it again.',
+      'Automation "Inventory check" did not start: model "local" was not found. Check automation history, resolve the cause, then run it again.',
   };
   expect(render([missed], [])).toMatchObject([
     { kind: "notice", failure: true, text: "“Inventory check” couldn’t start" },

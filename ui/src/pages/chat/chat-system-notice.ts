@@ -326,7 +326,7 @@ export function projectChatSystemNotice(
     return [item, ...pendingItems];
   }
   const sourceTool = typeof provenance.sourceTool === "string" ? provenance.sourceTool : undefined;
-  if (sourceTool === "restart" || sourceTool === "cron_failure_repair") {
+  if (sourceTool === "restart") {
     return [];
   }
   const text =

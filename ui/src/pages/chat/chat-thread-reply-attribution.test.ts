@@ -101,6 +101,10 @@ it.each([
     role: "user",
     provenance: { kind: "internal_system", sourceTool: "hook" },
   }),
+  boundary("Automation repair request", false, {
+    role: "user",
+    provenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
+  }),
   boundary("[System] Scheduled report", false, {
     role: "user",
     provenance: { kind: "internal_system", sourceTool: "cron" },
