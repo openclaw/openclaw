@@ -90,8 +90,12 @@ suite.define(() => {
       await widthInput.fill("960px");
       await widthInput.press("Tab");
       await browserExpect.poll(storedWidth).toBe("960px");
+      await widthInput.fill("calc(100%-2rem)");
+      await widthInput.press("Tab");
+      await browserExpect(widthInput).toHaveJSProperty("validationMessage", rejected.message);
       await reset.click();
       await browserExpect(widthInput).toHaveValue("");
+      await browserExpect(widthInput).toHaveJSProperty("validationMessage", "");
       await browserExpect.poll(storedWidth).toBeUndefined();
       await expectRequestCounts(gateway, {
         "config.patch": 0,
