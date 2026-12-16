@@ -32,6 +32,7 @@ async function main() {
     kind: "simulator-capabilities",
     targetSha,
     status: "failed",
+    complete: false,
     capabilities: ["network-path-and-loopback", "notification-center-provisional-delivery-removal"],
     limitations: [
       "no-alert-or-sound-parity",
@@ -65,7 +66,7 @@ async function main() {
     });
     cleanup = native.cleanup;
     const result = await runSimulatorCapabilities(native.dependencies);
-    Object.assign(proof, result);
+    proof.trials = result.trials;
     await native.assertCurrentSource();
     proof.status = result.complete ? "passed" : "failed";
   } catch (error) {
@@ -82,6 +83,7 @@ async function main() {
     if (deadline) clearTimeout(deadline);
     process.removeListener("SIGINT", cancel);
     process.removeListener("SIGTERM", cancel);
+    proof.complete = proof.status === "passed";
     await writeProof();
   }
   process.exitCode = proof.status === "passed" ? 0 : 1;

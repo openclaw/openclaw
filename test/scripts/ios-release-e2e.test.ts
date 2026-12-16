@@ -11,6 +11,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
@@ -1184,6 +1185,83 @@ it.each([
     expect(proof).toMatchObject({ status: "failed", trials: [], errors: [`native-test:${code}`] });
     expect(proof.nativeBuildMs).toBeUndefined();
     expect(proof.xcode).toBeUndefined();
+  },
+);
+
+it.each(["none", "source", "cleanup"] as const)(
+  "finalizes capability completion after %s failure",
+  (failure) => {
+    const root = tempDirs.make("ios-capability-finalization-");
+    const output = path.join(root, "proof.json");
+    const hook = path.join(root, "native-hook.mjs");
+    const nativeUrl = pathToFileURL(path.resolve("scripts/lib/ios-release-e2e-native.ts")).href;
+    const nativeSource = `
+      export async function createNativeDependencies(options) {
+        return {
+          dependencies: {
+            signal: options.signal,
+            create: async () => ({
+              prepare: async () => {},
+              testCapabilities: async () => ({ testNodes: [{
+                nodeType: "UI test bundle",
+                name: "OpenClawUITests",
+                children: ["testNetworkPathAndLoopback", "testNotificationCenterDeliveryAndRemoval"]
+                  .map(name => ({ nodeType: "Test Case",
+                    nodeIdentifier: "SimulatorCapabilityFidelityUITests/" + name + "()",
+                    result: "Passed" }))
+              }] }),
+              cleanup: async () => {}
+            })
+          },
+          assertCurrentSource: async () => {
+            if (${JSON.stringify(failure)} === "source") throw new Error("source changed");
+          },
+          cleanup: async () => {
+            if (${JSON.stringify(failure)} === "cleanup") throw new Error("cleanup failed");
+          }
+        };
+      }
+    `;
+    writeFileSync(
+      hook,
+      `import { registerHooks } from "node:module";
+       registerHooks({ load(url, context, nextLoad) {
+         return url === ${JSON.stringify(nativeUrl)}
+           ? { format: "module", source: ${JSON.stringify(nativeSource)}, shortCircuit: true }
+           : nextLoad(url, context);
+       }});`,
+    );
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "--import",
+        hook,
+        "scripts/ios-simulator-capabilities.ts",
+        "--target-sha",
+        "0".repeat(40),
+        "--output",
+        output,
+      ],
+      { encoding: "utf8", timeout: 15_000 },
+    );
+    const passed = failure === "none";
+    expect([child.error, child.signal, child.status], child.stderr).toEqual([
+      undefined,
+      null,
+      passed ? 0 : 1,
+    ]);
+    const proof = JSON.parse(readFileSync(output, "utf8"));
+    expect(proof).toMatchObject({
+      status: passed ? "passed" : "failed",
+      complete: passed,
+      trials: [
+        { arm: "stock", status: "passed", cleanup: "passed" },
+        { arm: "simslim", status: "passed", cleanup: "passed" },
+      ],
+    });
+    expect(proof.errors).toHaveLength(passed ? 0 : 1);
   },
 );
 
