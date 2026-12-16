@@ -50,6 +50,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -63,6 +64,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -645,15 +647,21 @@ class InitialOnboardingLayoutTest {
     }
   }
 
+  private fun connectApprovalGateway(gateway: OnboardingApprovalGateway) {
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Set up manually").performClick()
+    composeRule.onNode(hasSetTextAction() and hasText("Host")).performScrollTo().performTextReplacement("127.0.0.1")
+    composeRule.onNode(hasSetTextAction() and hasText("18789")).performScrollTo().performTextReplacement(gateway.port.toString())
+    composeRule.onNodeWithText("Test connection").performClick()
+    composeRule.onNodeWithText("http://127.0.0.1:${gateway.port}").assertIsDisplayed()
+    composeRule.onNodeWithText("Connect").performClick()
+  }
+
   @Test
   fun nativeNodeApprovalWaitsForCameraButNotPolicyBlockedCaptureCommands() =
     withApprovalGateway(nativeApproval = true) { runtime, viewModel, gateway ->
       gateway.cameraCommandsFiltered = true
-      composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("Host")).performScrollTo().performTextReplacement("127.0.0.1")
-      composeRule.onNode(hasSetTextAction() and hasText("18789")).performScrollTo().performTextReplacement(gateway.port.toString())
-      composeRule.onNodeWithText("Test connection").performClick()
+      connectApprovalGateway(gateway)
       drainWithMainLooper { withTimeout(10_000) { gateway.nodeConnectReceived.await() } }
       runtime.refreshNodesDevices()
       drainWithMainLooper {
@@ -684,6 +692,7 @@ class InitialOnboardingLayoutTest {
       drainWithMainLooper { withTimeout(10_000) { gateway.heldNodeListReceived.await() } }
       composeRule.mainClock.advanceTimeByFrame()
       composeRule.onNodeWithText("openclaw nodes approve self-request").performScrollTo().assertIsDisplayed()
+      composeRule.onAllNodesWithContentDescription("Copy approval command").assertCountEquals(2)
       gateway.releaseNodeLists()
       drainWithMainLooper { withTimeout(10_000) { viewModel.nodesDevicesRefreshing.first { !it } } }
       composeRule.mainClock.advanceTimeByFrame()
@@ -722,6 +731,61 @@ class InitialOnboardingLayoutTest {
     }
 
   @Test
+  fun unapprovedPhoneRetriesFailedPollAndContinuesAfterHostApproval() =
+    withApprovalGateway { runtime, viewModel, gateway ->
+      connectApprovalGateway(gateway)
+      drainWithMainLooper {
+        withTimeout(10_000) {
+          viewModel.nodeCapabilityApproval.first { it == GatewayNodeCapabilityApproval.Unapproved }
+          viewModel.nodesDevicesRefreshing.first { !it }
+        }
+      }
+      composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
+      composeRule.mainClock.autoAdvance = false
+      composeRule.mainClock.advanceTimeByFrame()
+
+      fun awaitPoll() {
+        gateway.holdNodeLists()
+        composeRule.mainClock.advanceTimeBy(2_000)
+        drainWithMainLooper {
+          withTimeout(10_000) {
+            gateway.heldNodeListReceived.await()
+            viewModel.nodesDevicesRefreshing.first { it }
+          }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+      }
+
+      awaitPoll()
+      gateway.releaseNodeLists(reject = true)
+      drainWithMainLooper {
+        withTimeout(10_000) {
+          runtime.nodesDevicesErrorText.first { it != null }
+          viewModel.nodesDevicesRefreshing.first { !it }
+        }
+      }
+      composeRule.mainClock.advanceTimeByFrame()
+      assertEquals(GatewayNodeCapabilityApproval.Unapproved, viewModel.nodeCapabilityApproval.value)
+      composeRule.onNodeWithText("I have approved").assertIsDisplayed()
+
+      // Only the screen's polling coroutine can initiate the next read.
+      awaitPoll()
+      gateway.approvedByHost = true
+      gateway.releaseNodeLists()
+      drainWithMainLooper {
+        withTimeout(10_000) {
+          viewModel.nodeCapabilityApproval.first { it == GatewayNodeCapabilityApproval.Approved }
+          viewModel.isNodeConnected.first { it }
+          viewModel.nodesDevicesRefreshing.first { !it }
+        }
+      }
+      composeRule.mainClock.advanceTimeByFrame()
+      composeRule.mainClock.advanceTimeByFrame()
+      composeRule.onNodeWithText("Capture photos and clips from this phone").assertIsDisplayed()
+      assertFalse(gateway.approvedRequest.isCompleted)
+    }
+
+  @Test
   fun dismissedNodeApprovalDialogStaysClosedAcrossBackgroundRefreshes() =
     withApprovalGateway { runtime, viewModel, gateway ->
       fun awaitUnapprovedRefreshCompletion() {
@@ -740,14 +804,10 @@ class InitialOnboardingLayoutTest {
       fun assertManualApprovalGuidance() {
         composeRule.onNodeWithText("openclaw nodes approve REQUEST_ID").assertIsDisplayed()
         composeRule.onNodeWithText("Use the requestId from the pending command in the approve command.").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Copy approval command").assertIsDisplayed()
+        composeRule.onAllNodesWithContentDescription("Copy approval command").assertCountEquals(1)
       }
 
-      composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("Host")).performScrollTo().performTextReplacement("127.0.0.1")
-      composeRule.onNode(hasSetTextAction() and hasText("18789")).performScrollTo().performTextReplacement(gateway.port.toString())
-      composeRule.onNodeWithText("Test connection").performClick()
+      connectApprovalGateway(gateway)
       awaitUnapprovedRefreshCompletion()
       composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
       // Socket I/O uses wall time; do not spend the UI observation timeout while waiting for it.
@@ -1118,6 +1178,8 @@ private class OnboardingApprovalGateway(
 
   @Volatile var cameraEffective = false
 
+  @Volatile var approvedByHost = false
+
   @Volatile var cameraCommandsFiltered = false
 
   @Volatile var rejectNextApproval = false
@@ -1150,13 +1212,19 @@ private class OnboardingApprovalGateway(
     }
   }
 
-  fun releaseNodeLists() {
+  fun releaseNodeLists(reject: Boolean = false) {
     val responses =
       synchronized(nodeListLock) {
         holdNodeListResponses = false
         heldNodeLists.toList().also { heldNodeLists.clear() }
       }
-    responses.forEach { (socket, id) -> reply(socket, id, nodeList()) }
+    responses.forEach { (socket, id) ->
+      if (reject) {
+        reply(socket, id, Json.parseToJsonElement("""{"code":"UNAVAILABLE","message":"retry"}"""), ok = false)
+      } else {
+        reply(socket, id, nodeList())
+      }
+    }
   }
 
   private fun nodeList() =
@@ -1167,11 +1235,11 @@ private class OnboardingApprovalGateway(
           add(
             buildJsonObject {
               put("nodeId", selfNodeId)
-              put("paired", nativeApproval || approvedRequest.isCompleted)
-              put("connected", nativeApproval || approvedRequest.isCompleted)
+              put("paired", nativeApproval || approvedByHost || approvedRequest.isCompleted)
+              put("connected", nativeApproval || approvedByHost || approvedRequest.isCompleted)
               put(
                 "approvalState",
-                if (approvedRequest.isCompleted) {
+                if (approvedByHost || approvedRequest.isCompleted) {
                   "approved"
                 } else if (nativeApproval) {
                   "pending-reapproval"

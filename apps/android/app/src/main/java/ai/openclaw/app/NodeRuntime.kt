@@ -1284,6 +1284,7 @@ class NodeRuntime internal constructor(
   val devicePairingMutation: StateFlow<GatewayDevicePairingMutation?> = _devicePairingMutation.asStateFlow()
   private val devicePairingMutationLock = Any()
   private val nodeApprovalRefreshGuard = LatestGatewayRefreshGuard()
+  private val nodeApprovalCommandGuard = LatestGatewayRefreshGuard()
   private val mutableExecApprovalInbox = MutableStateFlow(GatewayExecApprovalInboxState())
   internal val execApprovalInbox: StateFlow<GatewayExecApprovalInboxState> = mutableExecApprovalInbox.asStateFlow()
   private val execApprovalsRefreshSeq = AtomicLong(0)
@@ -7546,12 +7547,18 @@ class NodeRuntime internal constructor(
         _nodesDevicesRefreshing.value = true
         _nodesDevicesErrorText.value = null
         _nodesDevicesNoticeText.value = null
-        // Keep the last snapshot visible while fetching its replacement; failures and
-        // connection invalidation retire exact request IDs below.
+        // A pending command stays usable during a short read. A previous grant must
+        // never advance setup while this check is still waiting for the Gateway.
+        when (_nodeCapabilityApproval.value) {
+          GatewayNodeCapabilityApproval.Approved, GatewayNodeCapabilityApproval.Unsupported ->
+            _nodeCapabilityApproval.value = GatewayNodeCapabilityApproval.Loading
+          else -> Unit
+        }
       }
     if (!refreshStarted) return
     if (!operatorConnected) {
       nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
+        nodeApprovalCommandGuard.invalidate()
         _nodeCapabilityApproval.value = GatewayNodeCapabilityApproval.Loading
         _nodesDevicesSummary.value = emptyNodesDevicesSummary
         _nodesDevicesRefreshing.value = false
@@ -7571,19 +7578,18 @@ class NodeRuntime internal constructor(
       val approvalPublished =
         nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
           _nodeCapabilityApproval.value = approval
+          _nodesDevicesSummary.value = _nodesDevicesSummary.value.copy(nodes = nodes)
+          scheduleNodeApprovalCommandRefresh(gatewayScope, nodes)
+          if (selfNodeConnected && !_nodeConnected.value) {
+            updateStatus {
+              nodeConnectionProblem = null
+              _nodeConnected.value = true
+              nodeStatusText = "Connected"
+            }
+          }
         }
       if (!approvalPublished) return
       if (approvalContext != null && nodesRoot != null) nodeApproval.refresh(approvalContext, nodesRoot)
-      publishGatewayData(gatewayScope) {
-        if (selfNodeConnected && !_nodeConnected.value) {
-          updateStatus {
-            nodeConnectionProblem = null
-            _nodeConnected.value = true
-            nodeStatusText = "Connected"
-          }
-        }
-      }
-      scheduleNodeApprovalCommandRefresh(gatewayScope, refreshGeneration, approval)
       val devicesRoot =
         if (_devicePairingCapabilities.value.canList) {
           try {
@@ -7596,8 +7602,7 @@ class NodeRuntime internal constructor(
         }
       nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
         _nodesDevicesSummary.value =
-          GatewayNodesDevicesSummary(
-            nodes = nodes,
+          _nodesDevicesSummary.value.copy(
             pendingDevices = parsePendingDevices(devicesRoot?.get("pending") as? JsonArray),
             pairedDevices = parsePairedDevices(devicesRoot?.get("paired") as? JsonArray),
             devicePairingAvailable = devicesRoot != null,
@@ -7606,13 +7611,8 @@ class NodeRuntime internal constructor(
     } catch (_: Throwable) {
       nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
         _nodesDevicesErrorText.value = nativeText("Could not load nodes and devices.")
-        _nodeCapabilityApproval.value =
-          when (val approval = _nodeCapabilityApproval.value) {
-            is GatewayNodeCapabilityApproval.PendingApproval -> approval.copy(requestId = null)
-            is GatewayNodeCapabilityApproval.PendingReapproval -> approval.copy(requestId = null)
-            else -> GatewayNodeCapabilityApproval.Loading
-          }
-        _nodesDevicesSummary.value = _nodesDevicesSummary.value.withoutExactApprovalRequestIds()
+        nodeApprovalCommandGuard.invalidate()
+        clearNodeApprovalCommands()
       }
     } finally {
       nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
@@ -7621,24 +7621,23 @@ class NodeRuntime internal constructor(
     }
   }
 
+  private fun clearNodeApprovalCommands() {
+    _nodeCapabilityApproval.value.withoutExactRequestId()?.let { _nodeCapabilityApproval.value = it }
+    _nodesDevicesSummary.value = _nodesDevicesSummary.value.withoutExactApprovalRequestIds()
+  }
+
   private fun scheduleNodeApprovalCommandRefresh(
     gatewayScope: GatewayDataScope,
-    refreshGeneration: Long,
-    approval: GatewayNodeCapabilityApproval,
+    nodes: List<GatewayNodeSummary>,
   ) {
-    val fallback = approval.withoutExactRequestId() ?: return
+    // A slow or superseded read must not extend the last confirmed request ID's
+    // lifetime. Only a new snapshot replaces its deadline.
+    val snapshot = nodeApprovalCommandGuard.begin()
+    if (nodes.none { it.approvalState.withoutExactRequestId() != null }) return
     scope.launch {
       delay(NODE_APPROVAL_COMMAND_FRESH_MS)
-      val current = nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {}
-      if (!current) return@launch
-      if (operatorConnected) {
-        refreshNodesDevicesFromGateway()
-      } else {
-        nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
-          _nodeCapabilityApproval.value = fallback
-          _nodesDevicesSummary.value = _nodesDevicesSummary.value.withoutExactApprovalRequestIds()
-        }
-      }
+      val expired = nodeApprovalCommandGuard.publishGatewayRefresh(gatewayScope, snapshot) { clearNodeApprovalCommands() }
+      if (expired && operatorConnected && !_nodesDevicesRefreshing.value) refreshNodesDevicesFromGateway()
     }
   }
 
@@ -8289,6 +8288,7 @@ class NodeRuntime internal constructor(
     nodeApproval.invalidate()
     val refreshGeneration = nodeApprovalRefreshGuard.begin()
     nodeApprovalRefreshGuard.publishIfCurrent(refreshGeneration) {
+      nodeApprovalCommandGuard.invalidate()
       _nodeCapabilityApproval.value = GatewayNodeCapabilityApproval.Loading
       _nodesDevicesSummary.value = _nodesDevicesSummary.value.withoutExactApprovalRequestIds()
       _nodesDevicesRefreshing.value = false

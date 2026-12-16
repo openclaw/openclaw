@@ -10,6 +10,7 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.SensitiveFeatureConfig
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
+import ai.openclaw.app.gateway.normalizeGatewayApprovalRequestId
 import ai.openclaw.app.gatewayConnectionStatusForDisplay
 import ai.openclaw.app.hasPermission
 import ai.openclaw.app.hasPhotoReadPermission
@@ -524,6 +525,7 @@ fun OnboardingFlow(
         step == OnboardingStep.NodeApproval &&
         nodeApprovalCheckCanContinue(
           checkRequested = nodeApprovalCheckRequested,
+          refreshStarted = nodeApprovalCheckRefreshStarted,
           nodesDevicesRefreshing = nodesDevicesRefreshing,
           ready = ready,
         )
@@ -2797,10 +2799,7 @@ private fun recoveryGatewayApprovalCommand(gatewayConnectionProblem: GatewayConn
   }
 }
 
-internal fun recoveryNodeApprovalCommand(pendingRequestId: String?): String? {
-  val requestId = pendingRequestId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-  return "openclaw nodes approve $requestId"
-}
+internal fun recoveryNodeApprovalCommand(pendingRequestId: String?): String? = normalizeGatewayApprovalRequestId(pendingRequestId)?.let { "openclaw nodes approve $it" }
 
 internal fun approvalRequestId(approval: GatewayNodeCapabilityApproval): String? =
   when (approval) {
@@ -2843,9 +2842,14 @@ internal fun nodeApprovalCheckShouldClearUnobservedRefresh(
 
 internal fun nodeApprovalCheckCanContinue(
   checkRequested: Boolean,
+  refreshStarted: Boolean,
   nodesDevicesRefreshing: Boolean,
   ready: Boolean,
-): Boolean = checkRequested && !nodesDevicesRefreshing && ready
+): Boolean =
+  checkRequested &&
+    refreshStarted &&
+    !nodesDevicesRefreshing &&
+    ready
 
 internal fun nodeApprovalShouldAutoContinue(
   step: OnboardingStep,
