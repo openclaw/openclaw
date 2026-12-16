@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withReleasableExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
 import {
   closeDiagnosticEmbeddedRunOwner,
   createDiagnosticEmbeddedRunOwner,
 } from "../logging/diagnostic-run-activity.js";
+import { enqueueCommandInLane, getCommandLaneSnapshot } from "../process/command-queue.js";
 import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runBeforeAgentReplyForTurn } from "./before-agent-reply.js";
@@ -113,7 +115,7 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
     }
   });
 
-  it("rejects a timed-out handler's late progress while its sibling is stalled", async () => {
+  it("reacquires capacity after timeout and rejects late progress while the sibling stalls", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const firstGate = createDeferredCore();
@@ -162,7 +164,7 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
         },
       ]),
     );
-    const dispatch = runBeforeAgentReplyForTurn({
+    const params = {
       runId: "run-handler-timeout",
       trigger: "cron",
       watchdog,
@@ -174,10 +176,21 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
       },
       event: { cleanedBody: "run the scheduled sweep" },
       context: { runId: "run-handler-timeout", sessionId: "session-handler-timeout" },
-    });
-    const settled = Promise.allSettled([dispatch, firstWork]);
+    };
+    const lane = "reply-hook-timeout";
+    const releaseLane = createDeferredCore();
+    const dispatch = withReleasableExecutionCapacity(
+      (ticket) => enqueueCommandInLane(lane, ticket),
+      () => runBeforeAgentReplyForTurn(params),
+    );
+    const otherRun = enqueueCommandInLane(lane, () => releaseLane.promise);
+    const settled = Promise.allSettled([dispatch, firstWork, otherRun]);
     try {
       await vi.advanceTimersByTimeAsync(5);
+      expect(getCommandLaneSnapshot(lane)).toMatchObject({ activeCount: 1, queuedCount: 1 });
+      expect(secondEntered).toBe(false);
+      releaseLane.resolve();
+      await vi.advanceTimersByTimeAsync(0);
       expect(secondEntered).toBe(true);
       expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
       await vi.advanceTimersByTimeAsync(350_000 - 5);
@@ -187,6 +200,7 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
       expect(stoppedReason).toBe("semantic_stall");
       expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
     } finally {
+      releaseLane.resolve();
       firstGate.resolve();
       secondGate.resolve();
       await settled;

@@ -41,7 +41,7 @@ modifications explicitly instead of relying on in-place mutation.
 | `matcher`               | Non-empty list of standard OpenClaw tool ids handled by `before_tool_call` or `after_tool_call`, such as `exec`, `apply_patch`, or `spawn_agent`. Omit to match all tools. Empty lists, wildcards, blanks, and provider-specific aliases are invalid. |
 | `priority`              | Ordering; higher runs first.                                                                                                                                                                                                                          |
 | `registrationId`        | Stable identity for one registration inside a plugin. Skill evaluators use it as `evaluatorId`; otherwise the plugin id is used.                                                                                                                      |
-| `timeoutMs`             | Per-handler asynchronous await budget. Expiry applies the hook's failure policy below; it does not cancel the handler or its side effects. Omit to use the runner's default, if any.                                                                  |
+| `timeoutMs`             | How long the runner waits for each handler. On timeout, the runner applies the hook's failure policy below. Omit to use the runner's default, if any.                                                                                                 |
 | `eligibleTriggers`      | For `before_agent_reply` only, limits host dispatch to one or more of `cron`, `heartbeat`, or `user`.                                                                                                                                                 |
 | `eligibleDispatchKinds` | For `reply_dispatch` only, limits host dispatch to `agent`, `acp`, or both. Omit to handle all dispatch kinds.                                                                                                                                        |
 | `requiresToolAuthority` | For `before_prompt_build` only, runs the handler after the host finalizes the current turn's tool surface and supplies ephemeral `ctx.toolAuthority`. Use this for context retrieval that must follow tool policy.                                    |
@@ -77,12 +77,12 @@ plugin-authored `api.on(..., { timeoutMs })` value. The two operator config
 fields accept positive integers up to 600000 ms. Prefer per-hook overrides for
 known-slow hooks so one plugin does not get a longer budget everywhere.
 
-A timed-out handler promise continues running because hook callbacks do not
-receive a timeout-owned cancellation signal. `before_tool_call` may receive the
-owning tool call's `ctx.abortSignal`, but hook timeout expiry does not abort it.
-The hook dispatch can release its Gateway admission while that plugin work is
-still in progress. Plugins that own long-running work must provide their own
-cancellation and shutdown lifecycle.
+Work can continue after a timeout, even after the Gateway releases the hook's
+admission. For `before_agent_reply` and `before_prompt_build`, the runner aborts
+`ctx.hookInvocation.signal` on timeout when it supplies that signal. Pass it to
+work that supports cancellation. A `before_tool_call` timeout doesn't abort the
+tool call's `ctx.abortSignal`. Plugins remain responsible for stopping their work
+and cleaning up on shutdown.
 
 Prompt-building handlers can use `ctx.hookInvocation.assertActive()` to reject
 side effects after their result becomes ineligible. See
@@ -157,10 +157,11 @@ their cancellation and shutdown lifecycle.
 The runner also supplies optional `ctx.hookInvocation`: pass its `signal` to
 pending work and call `assertActive()` before effects, including inside detached
 callbacks. The invocation ends on Stop, handler settlement, or handler timeout.
-Use `waitFor(() => pendingWork)` only while awaiting real owned work: it releases
-parent execution capacity and records a runtime-owned watchdog wait. It does not
-extend fixed deadlines or the handler timeout. Ordinary stalled hook code still
-times out.
+Use `waitFor(() => pendingWork)` only for work your handler awaits. It releases
+the parent run's execution slot and tells the watchdog the run is waiting.
+For concurrent work, wrap `Promise.all(...)` in a single `waitFor` call.
+Even after a handler timeout, the runner reacquires that slot before it starts
+the next handler. The wait doesn't extend fixed deadlines or the handler timeout.
 
 For scheduled runs, `ctx.scheduledJob` comes from the host-admitted scheduled
 occurrence and is bound to the operational run before model admission. This

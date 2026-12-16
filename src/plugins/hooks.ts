@@ -676,6 +676,8 @@ export function createHookRunner(
             const reportProgress = "reportProgress" in ctx ? ctx.reportProgress : undefined;
             let handlerActive = true;
             const parentInvocation = "hookInvocation" in ctx ? ctx.hookInvocation : undefined;
+            const parentWaitFor = parentInvocation?.waitFor;
+            let capacityWaits: Promise<unknown>[] | undefined;
             const invocation = parentInvocation ? new AbortController() : undefined;
             const signal = invocation
               ? parentInvocation?.signal
@@ -695,10 +697,11 @@ export function createHookRunner(
                       ...parentInvocation,
                       signal,
                       assertActive,
-                      ...(parentInvocation?.waitFor
+                      ...(parentWaitFor
                         ? {
-                            waitFor: <T>(operation: () => Promise<T>): Promise<T> =>
-                              parentInvocation.waitFor!(async () => {
+                            waitFor<T>(operation: () => Promise<T>): Promise<T> {
+                              signal?.throwIfAborted();
+                              const wait = parentWaitFor(async () => {
                                 assertActive();
                                 const result = await racePromiseWithAbortSignal(
                                   operation,
@@ -707,7 +710,10 @@ export function createHookRunner(
                                 );
                                 assertActive();
                                 return result;
-                              }),
+                              });
+                              (capacityWaits ??= []).push(wait);
+                              return wait;
+                            },
                           }
                         : {}),
                     }),
@@ -738,6 +744,10 @@ export function createHookRunner(
               // Retire progress with the host's await, not the underlying promise.
               handlerActive = false;
               invocation?.abort(new Error("Reply hook handler ended."));
+              // Abort ends the operation race. Dispatch still needs its execution slot back.
+              if (capacityWaits) {
+                await Promise.allSettled(capacityWaits);
+              }
             }
           };
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
