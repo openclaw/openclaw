@@ -780,10 +780,10 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
           .spyOn(approvals, "requestPluginApproval")
           .mockResolvedValue({ id: "child" });
         const wait = vi.spyOn(approvals, "waitForPluginApprovalDecision").mockResolvedValue({
-          decision: "allow-once",
+          decision: "allow-always",
           terminalReason: undefined,
         });
-        const approve = (turnId: string, itemId = "print") =>
+        const approve = (turnId: string, itemId = "print", availableDecisions?: string[]) =>
           harness.handleServerRequest({
             id: itemId,
             method: "item/commandExecution/requestApproval",
@@ -793,10 +793,15 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
               itemId,
               command: "printf hello",
               cwd: params.workspaceDir,
+              ...(availableDecisions ? { availableDecisions } : {}),
             },
           });
         await expect(approve("wrong-turn")).resolves.toBeUndefined();
         await expect(approve(childTurnId)).resolves.toEqual({ decision: "accept" });
+        expect(request.mock.calls[0]?.[0].allowedDecisions).toEqual(["allow-once", "deny"]);
+        await expect(approve(childTurnId, "repeat", ["acceptForSession"])).resolves.toEqual({
+          decision: "decline",
+        });
         for (const kind of ["fileChange", "permissions"]) {
           await expect(
             harness.handleServerRequest({

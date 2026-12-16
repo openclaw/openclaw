@@ -92,12 +92,25 @@ export async function handleCodexAppServerApprovalRequest(params: {
     approvalKind?: CodexApprovalKind,
   ) => void;
 }): Promise<JsonValue | undefined> {
-  const requestParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
+  const rawParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
   if (
-    readString(requestParams, "threadId") !== params.threadId ||
-    readString(requestParams, "turnId") !== params.turnId
+    !rawParams ||
+    readString(rawParams, "threadId") !== params.threadId ||
+    readString(rawParams, "turnId") !== params.turnId
   ) {
     return undefined;
+  }
+  let requestParams = rawParams;
+  if (params.nativeHookRelay?.parentThreadId) {
+    if (!commandApprovalCapabilities(rawParams).once) {
+      return { decision: "decline" };
+    }
+    requestParams = {
+      ...rawParams,
+      availableDecisions: ["accept", "decline"],
+      proposedExecpolicyAmendment: null,
+      proposedNetworkPolicyAmendments: null,
+    };
   }
   const context = buildApprovalContext({
     method: params.method,
@@ -219,7 +232,7 @@ export async function handleCodexAppServerApprovalRequest(params: {
     }
     const policyOutcome = await runOpenClawToolPolicyForApprovalRequest({
       method: params.method,
-      requestParams,
+      requestParams: rawParams,
       paramsForRun: params.paramsForRun,
       context,
       nativeHookRelay: params.nativeHookRelay,
