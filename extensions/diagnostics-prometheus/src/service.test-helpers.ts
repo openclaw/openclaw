@@ -64,6 +64,7 @@ export function createMetricsHarness(
   config: OpenClawPluginServiceContext["config"] = {},
   onGatewayWorkMetrics?: TrustedExporterInternalDiagnostics["onGatewayWorkMetrics"],
   collectAgentRunRegistryMetrics?: TrustedExporterInternalDiagnostics["collectAgentRunRegistryMetrics"],
+  collectAgentCleanupMetrics?: TrustedExporterInternalDiagnostics["collectAgentCleanupMetrics"],
 ) {
   const exporter = createDiagnosticsPrometheusExporter();
   let listener:
@@ -83,6 +84,7 @@ export function createMetricsHarness(
     | Parameters<NonNullable<TrustedExporterInternalDiagnostics["onPluginMetrics"]>>[0]
     | undefined;
   const internalDiagnostics: TrustedExporterInternalDiagnostics = {
+    ...(collectAgentCleanupMetrics ? { collectAgentCleanupMetrics } : {}),
     ...(collectAgentRunRegistryMetrics ? { collectAgentRunRegistryMetrics } : {}),
     ...(getRuntimeIdentity ? { getRuntimeIdentity } : {}),
     ...(onGatewayWorkMetrics ? { onGatewayWorkMetrics } : {}),

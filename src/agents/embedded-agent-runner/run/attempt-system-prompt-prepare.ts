@@ -101,6 +101,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   runGrantedToolDirectory?: () => string | undefined;
   bootstrap: PreparedBootstrap;
   capabilityToolNames: Set<string>;
+  visibleAllowedToolNames?: ReadonlySet<string>;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
   readTurnInstructionReferenceSupport?: () => boolean | undefined | Promise<boolean | undefined>;
@@ -302,6 +303,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
+  // Prompt hooks narrow execution without removing pinned definitions. Direct MCP tools
+  // are outside the capability set, which can also include deferred tools.
+  const directPromptTools = (tools: PromptTools) => {
+    const visible = params.visibleAllowedToolNames;
+    return visible ? tools.filter((tool) => visible.has(tool.name.trim())) : tools;
+  };
+  const initialPromptTools = directPromptTools(params.effectiveTools);
   const prepareToolContextSections = async (
     tools: PromptTools,
     capabilityToolNames: Iterable<string>,
@@ -342,7 +350,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     preparedTtsPreferences,
   ] = await settleCurrentReadPreparations([
     prepareToolContextSections(
-      params.effectiveTools,
+      initialPromptTools,
       params.capabilityToolNames,
       sandboxInfo?.enabled === true,
     ),
@@ -442,7 +450,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       sandboxInfo,
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
       capabilityToolNames: [...params.capabilityToolNames].sort(),
-      tools: params.effectiveTools,
+      tools: initialPromptTools,
       contextFiles: params.bootstrap.contextFiles,
       bootstrapMode: params.bootstrap.bootstrapMode,
       bootstrapCompleted: params.bootstrap.bootstrapCompleted,
@@ -486,18 +494,22 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const systemPromptReport = buildSystemPromptReport(reportInputs);
   params.setup.prepStages?.mark("system-prompt");
 
-  const readToolPromptInputs = (tools: PromptTools, permissionChanged = false) => ({
-    mode: attempt.permissionMode,
-    tools,
-    // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
-    capabilities: [...params.capabilityToolNames].sort(),
-    catalogEntries: params.toolSearchCatalogRef?.current?.entries,
-    permissionChanged,
-    usageRanking: params.getUsageRanking?.(),
-  });
+  const readToolPromptInputs = (offered: PromptTools, permissionChanged = false) => {
+    const tools = [...offered];
+    return {
+      mode: attempt.permissionMode,
+      tools,
+      directTools: directPromptTools(tools),
+      // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
+      capabilities: [...params.capabilityToolNames].sort(),
+      catalogEntries: params.toolSearchCatalogRef?.current?.entries,
+      permissionChanged,
+      usageRanking: params.getUsageRanking?.(),
+    };
+  };
   const transforms: Array<(prompt: string) => string> = [];
   let toolPromptPreparation = {
-    ...readToolPromptInputs([...params.effectiveTools]),
+    ...readToolPromptInputs(params.effectiveTools),
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
   };
 
@@ -578,33 +590,34 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       { permissionChanged = false }: { permissionChanged?: boolean } = {},
     ): Promise<SystemPromptRefresh> => {
       const inputs = readToolPromptInputs(effectiveTools, permissionChanged);
-      const { mode, capabilities, catalogEntries } = inputs;
+      const { mode, capabilities, catalogEntries, tools, directTools } = inputs;
       if (
         toolPromptPreparation.usageRanking === inputs.usageRanking &&
         toolPromptPreparation.mode === mode &&
         toolPromptPreparation.permissionChanged === permissionChanged &&
         toolPromptPreparation.catalogEntries === catalogEntries &&
-        toolPromptPreparation.tools.length === effectiveTools.length &&
-        toolPromptPreparation.tools.every((tool, index) => tool === effectiveTools[index]) &&
+        toolPromptPreparation.tools.length === tools.length &&
+        toolPromptPreparation.tools.every((tool, index) => tool === tools[index]) &&
+        toolPromptPreparation.directTools.length === directTools.length &&
+        toolPromptPreparation.directTools.every((tool, index) => tool === directTools[index]) &&
         toolPromptPreparation.capabilities.length === capabilities.length &&
         toolPromptPreparation.capabilities.every((name, index) => name === capabilities[index])
       ) {
         return toolPromptPreparation.promise;
       }
-      const tools = [...effectiveTools];
       const refreshedToolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
       const sandboxInfoPreparation = resolveSandboxInfo();
       const promise = (async () => {
         const refreshedSandboxInfo = await sandboxInfoPreparation;
         const { preparedWatchedSessions: refreshedWatchedSessions, ...refreshedToolContext } =
           await prepareToolContextSections(
-            tools,
+            directTools,
             capabilities,
             refreshedSandboxInfo?.enabled === true,
           );
         const embeddedSystemPrompt = {
           ...promptInputs.embeddedSystemPrompt,
-          tools,
+          tools: directTools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,
           toolSchemaDirectoryPrompt: refreshedToolSchemaDirectoryPrompt,
@@ -649,11 +662,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         refresh.permissionNotice = params.isRawModelRun ? undefined : permissionNotice;
         return refresh;
       })();
-      toolPromptPreparation = {
-        ...inputs,
-        tools,
-        promise,
-      };
+      toolPromptPreparation = { ...inputs, promise };
       return promise;
     },
   };
