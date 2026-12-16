@@ -265,21 +265,17 @@ describe("Ollama Cloud API key setup", () => {
   });
 
   it.each([
-    ["http://127.0.0.1:19111", "minimax-m2.7"],
-    ["https://ollama-proxy.example/v1", "minimax-m2.7"],
-    ["https://ollama.com.proxy.example", "minimax-m2.7"],
-    // Other ollama.com routes still serve the hosted catalog, where M2.7 is retired.
-    ["http://ollama.com", "minimax-m3"],
-    ["https://ollama.com:8443", "minimax-m3"],
-    ["https://api.ollama.com", "minimax-m3"],
-  ])("keeps the key for %s away from ollama.com", async (baseUrl, modelId) => {
+    "http://127.0.0.1:19111",
+    "https://ollama-proxy.example/v1",
+    "https://ollama.com.proxy.example",
+  ])("keeps the key for %s away from ollama.com", async (baseUrl) => {
     const result = await cloudAuth.run(
       authContext({
         config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
         opts: { ollamaCloudApiKey: "custom-endpoint-key" },
       }),
     );
-    expect(result).toMatchObject({ defaultModel: `ollama-cloud/${modelId}` });
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m2.7" });
     expect(recommendedStarter).not.toHaveBeenCalled();
   });
 
@@ -306,14 +302,30 @@ describe("Ollama Cloud API key setup", () => {
     expect(recommendedStarter).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, "https://ollama.com", "HTTPS://OLLAMA.COM/", "https://ollama.com/v1"])(
+  it.each([
+    undefined,
+    "https://ollama.com",
+    "HTTPS://OLLAMA.COM/",
+    "https://ollama.com/v1",
+    "http://ollama.com",
+    "https://ollama.com:8443",
+    "https://api.ollama.com",
+  ])(
     "defaults to the first recommended model the key can use when the endpoint is %s",
     async (baseUrl) => {
       recommendedStarter.mockResolvedValue("ollama-cloud/deepseek-v4.1-flash");
       const result = await cloudAuth.run(
         authContext({
           ...(baseUrl
-            ? { config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } } }
+            ? {
+                config: {
+                  models: {
+                    providers: {
+                      "ollama-cloud": { baseUrl, models: [{ ...model, id: "minimax-m2.7" }] },
+                    },
+                  },
+                },
+              }
             : {}),
           opts: { ollamaCloudApiKey: "hosted-test-key" },
         }),
