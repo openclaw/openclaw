@@ -408,3 +408,23 @@ it("does not broaden parent links when the selected child is archived", async ()
   ).toEqual([]);
   expect(sessions.state.result?.sessions.find((row) => row.key === key)?.archived).toBe(true);
 });
+
+it("preserves Active membership when older and newer chat history arrive", async () => {
+  const active = ["agent:main:active"];
+  const { sessions } = setup(async () =>
+    sessionsResult([{ ...background, snapshotAt: 300, label: "Active", childSessions: active }]),
+  );
+  await sessions.refresh({ agentId: "main", force: true });
+  for (const snapshotAt of [200, 400]) {
+    sessions.captureReconcile()({
+      ...background,
+      snapshotAt,
+      label: "History",
+      childSessions: [...active, "agent:main:archived"],
+    });
+    expect(sessions.state.result?.sessions[0]).toMatchObject({
+      label: snapshotAt === 200 ? "Active" : "History",
+      childSessions: active,
+    });
+  }
+});

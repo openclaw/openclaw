@@ -84,6 +84,7 @@ export function createSessionReconciliation(host: Host) {
       row: GatewaySessionRow,
       observation: ReturnType<Host["roster"]["captureReconciliation"]> | undefined,
       agentId: string | null,
+      publishToPrimary = false,
     ) =>
     (accepted: GatewaySessionRow) => {
       const alreadyObserved = host.roster.observations.hasLiveObservation(row);
@@ -94,6 +95,7 @@ export function createSessionReconciliation(host: Host) {
           ? host.permissions.reconcileRow(inherited, observation.revision, agentId)
           : inherited,
         agentId,
+        publishToPrimary,
       );
       if (observation && !alreadyObserved) {
         host.mutations.observeArchiveRead(row);
@@ -231,7 +233,7 @@ export function createSessionReconciliation(host: Host) {
     ) {
       return false;
     }
-    const projectReadRow = row && createReadRowProjection(row, observation, historyAgentId);
+    const projectReadRow = row && createReadRowProjection(row, observation, historyAgentId, true);
     let observedKey: string | undefined;
     const normalized = reconcileSessionHistory(
       state.result,
