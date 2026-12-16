@@ -456,6 +456,27 @@ it.each([false, true])(
   },
 );
 
+it("lists formerly included messages when the event window loses an exchange", () => {
+  const history = [
+    userTurn("goal"),
+    reply(A, "x".repeat(25000)),
+    ...exchange(A, 1, 20),
+    ...exchange(A, 2, 20),
+  ];
+  const first = viewOf(history, B)!;
+  expect(first.omitted).toBe(1);
+  const branch = projectWindow(
+    [...history, userTurn("switch"), withContextHandoff(reply(B, "answer"), first.record!)],
+    5,
+  );
+  const replay = viewOf(branch, B)!;
+  expect(replay.omitted).toBe(3);
+  const ids = history.slice(1, 4).map((message) => `id-${Reflect.get(message, "timestamp")}`);
+  expect(JSON.stringify(replay.messages[0])).toContain(
+    `Newest omitted messageIds: ${ids.join(", ")}.`,
+  );
+});
+
 it("keeps the packing allowance when fewer lookup IDs are rendered than reserved", () => {
   const entryId = (message: AgentMessage) =>
     String(Reflect.get(message, "timestamp")).padStart(36, "0");

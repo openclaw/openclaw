@@ -424,31 +424,26 @@ function selectHandoff<T>(input: {
     ) + String(total).length;
   const fits = (ids: readonly string[]) => widest(ids) <= input.maxBytes;
   const fitsPointer = total > 0 && fits([]);
-  const outside =
-    replay?.lookupIds
-      ?.filter((id) => !items.some((item) => item.ids?.includes(id)))
-      .slice(available - total) ?? [];
-  const leading = replay?.lookupIds?.slice(0, replay.beforeGoal ?? 0) ?? [];
-  const older = outside.filter((id) => leading.includes(id));
-  const middle = outside.filter((id) => !leading.includes(id));
+  const original = replay?.referenceIds ?? [];
+  const split = replay ? original.indexOf(replay.goalEntryIds[0]!) : -1;
+  const present = original.length ? new Set(items.flatMap((item) => item.ids ?? [])) : undefined;
+  const outside = original.filter((id) => !present?.has(id)).slice(available - total);
+  const leading = new Set(original.slice(0, Math.max(0, split)));
+  const older = outside.filter((id) => leading.has(id));
+  const middle = outside.filter((id) => !leading.has(id));
   const newestIds = (included?: ReadonlySet<number>) => {
     const ids: string[] = [];
-    let fromGoal = MAX_POINTER_IDS;
     for (let index = items.length - 1; index >= 0 && ids.length < MAX_POINTER_IDS; index--) {
       if (index === goal) {
-        ids.unshift(...middle);
+        ids.unshift(...middle.slice(-MAX_POINTER_IDS));
       }
       if (!included?.has(index)) {
         ids.unshift(...(items[index]!.ids?.slice(-MAX_POINTER_IDS) ?? []));
       }
-      if (index === goal) {
-        fromGoal = ids.length;
-      }
     }
-    const newest = [...older, ...ids].slice(-MAX_POINTER_IDS);
-    return { ids: newest, beforeGoal: Math.max(0, newest.length - fromGoal) };
+    return [...older.slice(-MAX_POINTER_IDS), ...ids].slice(-MAX_POINTER_IDS);
   };
-  const candidates = newestIds().ids;
+  const candidates = newestIds();
   const idLimit = fitsPointer && fits(candidates) ? MAX_POINTER_IDS : 0;
   const pointerIds = idLimit ? candidates : [];
   const originalReserve = replay?.reservedBytes ?? 0;
@@ -499,8 +494,14 @@ function selectHandoff<T>(input: {
     keepSummary ? 1 : 0,
   );
   const omitted = total - included;
-  const { ids: lookupIds, beforeGoal } =
-    pointer.historyTool && idLimit ? newestIds(selected) : { ids: [], beforeGoal: 0 };
+  const lookupIds = pointer.historyTool && idLimit ? newestIds(selected) : [];
+  const references = () =>
+    replay?.referenceIds ??
+    items.flatMap((item, index) =>
+      selected.has(index)
+        ? (item.ids ?? [])
+        : (item.ids?.filter((id) => lookupIds.includes(id)) ?? []),
+    );
   return {
     values,
     omitted,
@@ -509,9 +510,8 @@ function selectHandoff<T>(input: {
           anchor: {
             goalEntryIds,
             total,
-            lookupIds,
+            ...(pointer.historyTool ? { referenceIds: references() } : {}),
             reservedBytes,
-            ...(beforeGoal ? { beforeGoal } : {}),
           },
         }
       : {}),
