@@ -31,6 +31,7 @@ import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-r
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { runWithPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import { preparedSyntheticAuthProviderScope } from "./prepared-model-runtime.synthetic-auth.js";
+import type { PreparedNativeLoginRecheck } from "./prepared-model-runtime.types.js";
 
 const NATIVE_LOGIN_RECHECK_MS = 60_000;
 const log = createSubsystemLogger("agents/prepared-model-runtime");
@@ -510,12 +511,11 @@ export function createNativeLoginRecheck(
   owner: PreparedModelCatalogAuthOwner,
   eligibleProviders: readonly string[],
   publish: (auth: PreparedModelCatalogAuth) => void,
-): (options?: { force?: boolean }) => void | Promise<void> {
+): PreparedNativeLoginRecheck {
   const { owners, index } = owner.pluginGeneration.pluginMetadataSnapshot;
   const refs = new Set(listManifestSyntheticAuthProviderRefs(index).map(owner.normalizeProvider));
-  const providerIds = [...preparedSyntheticAuthProviderScope(eligibleProviders)].filter(
-    (provider) => owners.cliBackends.has(provider) && refs.has(provider),
-  );
+  const canProbe = (provider: string) => owners.cliBackends.has(provider) && refs.has(provider);
+  const providerIds = [...preparedSyntheticAuthProviderScope(eligibleProviders)].filter(canProbe);
   let checkedAt = Date.now();
   let pending: Promise<void> | undefined;
   const recheck = async (force?: boolean) => {
@@ -560,7 +560,14 @@ export function createNativeLoginRecheck(
       },
     );
   };
-  return (options) => {
+  const check: PreparedNativeLoginRecheck = (options) => {
+    const runtimeId = options?.runtimeId;
+    if (runtimeId && canProbe(runtimeId) && !providerIds.includes(runtimeId)) {
+      if (pending) {
+        return pending.then(() => check(options));
+      }
+      providerIds.push(runtimeId);
+    }
     const now = Date.now();
     if (pending) {
       return pending;
@@ -586,4 +593,5 @@ export function createNativeLoginRecheck(
       });
     return pending;
   };
+  return check;
 }

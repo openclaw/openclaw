@@ -42,6 +42,11 @@ export type PreparedModelCatalogRefreshOptions = {
   wait?: boolean;
 };
 
+export type PreparedNativeLoginRecheck = (options?: {
+  force?: boolean;
+  runtimeId?: string;
+}) => void | Promise<void>;
+
 export type PreparedNativeModelSelection = {
   provider: string;
   modelId: string;
@@ -93,7 +98,7 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
       published: ModelCatalogSnapshot;
     }>;
     refreshExpiredModelCatalog?: () => void;
-    recheckNativeLogin?: (options?: { force?: boolean }) => void | Promise<void>;
+    recheckNativeLogin?: PreparedNativeLoginRecheck;
     readPublishedModels?: () => ReadonlyMap<string, readonly Model[]> | undefined;
     loadFullModelCatalog?: (
       options?: PreparedModelCatalogRefreshOptions,

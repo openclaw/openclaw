@@ -18,7 +18,10 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareModelChoice, preparePublishedModelRuntimeChoice } from "./model-runtime-choice.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
-import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
+import type {
+  PreparedModelRuntimeSnapshot,
+  PreparedNativeLoginRecheck,
+} from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}));
@@ -416,11 +419,13 @@ it("keeps ordinary Claude selections throttled and refreshes after subscription 
       "A runtime is not available for anthropic/claude-fixture: sign-in needed. If Claude Code is signed out, reconnect Claude in Settings → Models, or choose another model.",
   });
   Object.assign(owner, {
-    recheckNativeLogin: (options?: { force?: boolean }) => {
-      if (options?.force) {
-        Object.assign(owner, { authModes: { "claude-cli": { source: "native", mode: "oauth" } } });
+    recheckNativeLogin: ((options) => {
+      if (options?.force && options.runtimeId) {
+        Object.assign(owner, {
+          authModes: { [options.runtimeId]: { source: "native", mode: "oauth" } },
+        });
       }
-    },
+    }) satisfies PreparedNativeLoginRecheck,
   });
   const explicit = {
     cfg,

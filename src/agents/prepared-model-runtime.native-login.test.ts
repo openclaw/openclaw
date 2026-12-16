@@ -69,6 +69,7 @@ function fixture(
   resources: AsyncDisposableStack,
   savedNativeProfile = false,
   pluginRegistry?: PluginRegistry,
+  eligibleProviders: string[] = [native.id, "unrelated-cli", "shared"],
 ) {
   const cache = resources.use(createPluginCache());
   const retirement = new AbortController();
@@ -121,7 +122,7 @@ function fixture(
       readAuth,
       refreshAuth,
     },
-    [native.id, "unrelated-cli", "shared"],
+    eligibleProviders,
     publish,
   );
   return { recheck, readAuth, publish, retirement };
@@ -132,6 +133,14 @@ async function tick(recheck: () => void | Promise<void>) {
   void recheck();
   await vi.advanceTimersByTimeAsync(0);
 }
+
+it("admits a newly selected native login before any provider is configured", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources, false, undefined, []);
+  native.probe.mockResolvedValue(nativeLogin);
+  await recheck({ force: true, runtimeId: native.id });
+  expect(readAuth().authModes[native.id]).toMatchObject({ source: "native", mode: "oauth" });
+});
 
 it("publishes native login recovery on forced admission recheck without waiting for the TTL", async () => {
   await using resources = new AsyncDisposableStack();
