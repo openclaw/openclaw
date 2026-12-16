@@ -51,6 +51,27 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
   expect((await f.service.record_detail({ id: saved.id }, f.tool)).record!.id).toBe(saved.id);
 });
 
+it("filters the shared search by score before paginating complete and partial matches", async () => {
+  const f = await memoryFixture(tempDirs);
+  const complete = await f.save("Operations note", "Orchid deploy region is Singapore.");
+  const plant = await f.save("Orchid", "A botanical guide.");
+  for (let i = 0; i < 4; i++) {
+    await f.save(`Log ${i}`, "The deploy region is Berlin.");
+  }
+  const { provider } = await f.open();
+  const query = "what is the Orchid deploy region?";
+  const { hits } = await provider.search({ query, maxResults: 2 });
+  const [answer, botanical] = hits;
+  expect([answer.reference.id, botanical.reference.id]).toEqual([complete.id, plant.id]);
+  expect(answer.score).toBeLessThan(botanical.score);
+  const minScore = (answer.score + botanical.score) / 2;
+  const page = await provider.search({ query, minScore, maxResults: 1 });
+  expect(page.hits).toHaveLength(1);
+  expect(page.hits[0].reference.id).toBe(plant.id);
+  expect(page.nextCursor).toBeUndefined();
+  await provider.close();
+});
+
 it("ungranted conversation audiences never acquire private scope", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Private sentinel");

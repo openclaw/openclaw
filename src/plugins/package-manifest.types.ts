@@ -29,6 +29,8 @@ export type PluginPackageChannel = Partial<Omit<ChannelMeta, "id">> & {
 
 export type PluginPackageChannelDoctorCapabilities = {
   dmAllowFromMode?: "topOnly" | "topOrNested" | "nestedOnly";
+  dmAllowFromKey?: string;
+  dmSupportsPairing?: boolean;
   openDmRequiresAllowFromWildcard?: boolean;
   groupModel?: "sender" | "route" | "hybrid";
   groupAllowFromFallbackToAllowFrom?: boolean;

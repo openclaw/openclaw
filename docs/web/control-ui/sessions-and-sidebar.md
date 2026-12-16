@@ -17,16 +17,15 @@ Session-list failures appear in the sidebar while that list is active and clear
 when it recovers or you change filters. A failed session action, such as a
 rename, keeps its error with that action instead of adding a list error.
 
-On phones, swipe right from the chat’s left edge to open navigation, or tap
-**Expand sidebar** in the header. On Android, start a little in from the screen
-edge to leave the system Back gesture alone: the first 80 CSS pixels of ordinary
-chat text or empty transcript space accept the swipe. Other mobile browsers keep
-their 32 CSS-pixel opening strip. Both are measured after any device safe-area
-inset, including in landscape. The wider Android strip does not extend over
-interactive content such as a 3D viewer or a code block.
-A deliberate edge swipe opens the full drawer while your finger is still down,
-rather than holding a partly clipped sidebar over the conversation. Short drags
-and vertical scrolling leave navigation closed. In the mobile browser, opening
+In a mobile browser, swipe right from the left half of the screen to open the
+sidebar, or tap **Expand sidebar** in the header. You can start away from the
+edge to avoid the browser or system Back gesture. In the wider swipe area,
+links, code blocks, tables, media, and horizontally scrollable content keep
+their own gestures.
+
+A steady swipe opens the sidebar while your finger is still down. A shorter,
+quick flick opens it when you lift your finger. Small movements, slow short drags,
+and vertical scrolling leave it closed. In the mobile browser, opening
 **Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
@@ -107,9 +106,10 @@ On desktop, opening Home or a rail shortcut for a session, page, plugin, or pers
 the list while leaving the rail available. The mobile drawer keeps its normal
 navigation behavior.
 
-The rail starts without personal shortcuts, including after an upgrade from the
-older sidebar. Older sidebar order and pins are not carried over. Drag a page, dashboard, session, or
-person into its empty space to add one; a drop target appears while you drag.
+The default rail shortcuts are **Automations**, **Customize**, and **Usage**.
+Your saved list replaces these defaults, even if you unpin every shortcut.
+Upgrading from the older sidebar doesn’t carry over its pins or their order.
+Drag a page, dashboard, session, or person onto the rail to see the drop target.
 Drag shortcuts directly to reorder them. Right-click or touch and hold a shortcut, or focus it and
 press the Context Menu key or Shift+F10, to move or unpin it without dragging. Unpinning removes the shortcut, not the session, dashboard,
 or person. Pinning a session does not change its owner, sharing, archive state,
@@ -435,8 +435,10 @@ rail’s bottom controls stay fixed. Returning to conversations restores their
 sidebar scroll position. Navigation changes this context; background device or
 session activity does not switch your workspace.
 
-Use **Filter & sort devices** beside the search field to sort each group
-alphabetically, online first (the default), or offline first. Choose **All**,
+Use **Filter & sort devices** beside the search field to sort machines online
+first (the default; offline machines collapse into their own group), offline
+first (the offline group opens at the top), or alphabetically (one list with
+each machine's status). Choose **All**,
 **Online**, or **Offline** to filter by reported status; search narrows that
 selection further. Starting, stopping, and error states remain visible under
 **All**. Filtering does not change the device open in the workspace. These
@@ -448,30 +450,38 @@ device. Workers awaiting cleanup remain visible. Archiving stops running cloud
 workers through the normal workspace-reconciliation flow; failed placements keep
 their existing cleanup retries and recovery history.
 
-Select a desktop-capable system to open the existing Desktop viewer in the main
-workspace. It uses the same connection, control, sizing, and fullscreen behavior
-as the Desktop panel. Headless and offline entries remain inspectable instead
-of opening an empty desktop. Pairing, desktop enablement, and access permissions
-still apply; opening Systems does not grant additional access.
+Systems opens on the **Command center**: totals across online machines (cores,
+how busy they are, memory and disk), fleet load over the selected range, one
+card per online machine, sessions by machine, and offline machines with when
+they were last seen. Choose **15m**, **1h**, or **6h** in the header to change
+the chart range. Select a card or a sidebar entry to open that machine.
+
+A machine page shows its chip, cores, memory, disk, platform and uptime, then
+charts for load (1 and 5 minute), memory used, free disk (one chart per volume
+when several are mounted), and network throughput. Hover a chart to read every
+chart at that moment. The Gateway keeps six hours of these readings in memory,
+so charts are filled as soon as you open Systems; if earlier readings can't be
+loaded, a notice offers **Retry** while live readings continue.
+
+Choose **View screen** on a desktop-capable machine to open the existing Desktop
+viewer above its charts; **Hide screen** closes it. It uses the same connection,
+control, sizing, and fullscreen behavior as the Desktop panel. The action only
+appears when you can view that screen. Pairing, desktop enablement, and access
+permissions still apply; opening Systems does not grant additional access.
 
 The device list loads independently of host measurements. You can select a
-device or open its details while telemetry is pending. Missing measurements
-show a loading state or their read error. Periodic polling failures keep
-last-known measurements visible with a stale indication. Refreshing the device
-list clears previous measurements from a source that fails to refresh, while
-keeping the device list and healthy readings available.
+device while telemetry is pending. Missing measurements show a loading state or
+their read error. A connected machine that stops reporting keeps its last
+readings with a stale notice. Refreshing the device list clears previous
+measurements from a source that fails to refresh, while keeping the device list
+and healthy readings available.
 
-System details use reported facts. A connected device is not necessarily the
-device running a session, and unavailable measurements are not shown as zero.
-**Related sessions** links use the same names as the session list. **Attached
-sessions** shows a name when exactly one current session in the loaded list
-matches the attachment on that worker. Otherwise, it shows the recorded
-session ID.
-The telemetry overview reserves its space while those readings load, so the
-desktop stays in place. It summarizes the three volumes with the highest used
-percentage and reserves unused rows for devices with fewer volumes. **+N more
-volumes in Details** opens every volume and its history. The overview does not
-scroll; turning off statistics hides it unless a notice needs to stay visible.
+Machine details use reported facts. A connected device is not necessarily the
+device running a session, and unavailable measurements show "—", not zero.
+**Related sessions** links use the same names as the session list, including
+reclaimed and failed placements. A worker's attached session shows as a link
+when exactly one current session in the loaded list matches it; otherwise the
+list shows the recorded session ID. Long lists offer **Show all**.
 Backup health lives in **Settings → Agent Defaults → Session**; see
 [backups](/install/backups).
 See [Cloud Worker Desktop](/gateway/cloud-workers/desktop) for worker desktop
@@ -590,7 +600,7 @@ records created before an update. Enable **Show system sessions** to inspect the
 Publication results and pull requests remain attached to the original conversation;
 this display filter does not change permissions or publication authority.
 
-Choose **Show all** in the agent switcher to open the **Sessions** page across all agents and expand the compact agent roster. This clears any agent filter, even when the roster is already selected. The browser remembers the roster mode. Selecting an agent row opens its main conversation; use **Sessions** in that agent's options menu to browse only its conversations.
+Choose **Show all** in the agent switcher to open the Sessions sidebar without leaving the current page. Session rows are grouped by agent, with sessions that list another agent as a participant in **Multi-agent**. This clears the agent scope, even when **Show all** is already selected. The browser remembers this mode. The full **Sessions** page is still available separately.
 
 Session-row owner avatars appear automatically when the signed-in user and session roster identify more than one human. With only one human, owner avatars stay hidden even when agents own or participate in sessions. Agent participants and undisplayed participant counts do not enable attribution. Session icons, channel avatars, and activity indicators keep their usual behavior.
 
@@ -609,11 +619,11 @@ Choosing **Show all** defaults the shared page scope to **All agents**. Choosing
 Personal session pins stay in the Pinned section in both sidebar modes. Explicit
 rail shortcuts stay mixed with page, dashboard, and person shortcuts in your saved order. Agent pins are
 separate, larger avatar tiles above the agent roster; pinning an agent does not
-move or duplicate its conversations. In **Show all agents**, each roster row
-represents one agent rather than an expandable session tree. Its latest
-available assistant reply appears beneath the name, and an activity ring
-surrounds the avatar while the agent or one of its sessions is working. Select
-an agent to open its main chat. The agent menu offers **Pin/Unpin**, **Sessions**,
+move or duplicate its conversations. In **Show all**, each populated agent group
+can be collapsed without leaving the page. The agent's latest available assistant
+reply appears beneath its name, and an activity ring surrounds the avatar while
+the agent or one of its sessions is working. Select an agent to open its main
+chat. The agent menu offers **Pin/Unpin**, **Sessions**,
 **Settings**, and a confirmed **Delete** action when permitted. **Sessions**
 opens the Sessions page filtered to that agent, where you can browse and create
 conversations. Select the separate **Users** view in the rail to see who is
@@ -659,6 +669,8 @@ During text composition, the command palette pauses searches and leaves Enter, E
 After token or device-token authentication, the sidebar can show its cached session roster on reload only when the browser will present the Gateway token that authenticated the previous connection, or the paired device token retained from that connection. The cached roster has no live run state and is replaced by the live list after connecting. Other authentication methods wait for the connection; see [Warm reload](/web/control-ui/offline-and-reconnect#warm-reload).
 
 Switching agents refreshes the session list even while other conversations are active. A session action finishing for another agent keeps the selected agent’s filtered sidebar and pagination active. Confirmed permission changes remain visible if their follow-up list refresh fails. Read acknowledgments for known sessions update unread and attention state from their committed receipt without reloading the roster. Older responses cannot undo confirmed read state; newer activity or a later manual unread mark still takes effect.
+
+In chip mode with **Active** and **All owners** selected, the agent picker shows a dot for each other agent with unread, unarchived conversations you can access, even outside the current sidebar page. Reading one chat clears the dot only when no other eligible chat for that agent is unread. With an owner filter, **Involving me**, or another status selected, the dot uses the conversations already loaded for that agent.
 
 A session becomes unread when something you can see is added to it: a run ends with a new visible reply, a channel message arrives, or a background or scheduled result is delivered into it. A run that adds no visible reply does not mark it unread, for example one that ends in `NO_REPLY`, a quiet heartbeat, an internal wake, or a parent answering its child's `sessions_send` message.
 
@@ -721,6 +733,8 @@ child list incomplete. If the Gateway cannot return a complete child list after
 bounded retries, the sidebar still shows the list error and offers **Retry**.
 
 On the Sessions page, a row shows the person who created the session, with the agent in a smaller badge. If no creator is recorded, the row uses the human owner when available. Without an identified person, it shows just the agent.
+
+Expand a conversation on the Sessions page to open its loaded subagents. Subagents never appear as separate conversations, even when a search, filter, or page leaves out their parent. **Select all** selects conversations only.
 
 On the Sessions page, checkbox selections survive paging through the loaded list.
 When the list refreshes, sessions that have disappeared, left the current filter,

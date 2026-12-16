@@ -24,6 +24,7 @@ import {
   type LocalWorkspaceSyncTarget as Direction,
 } from "./local-workspace-checkpoint.js";
 import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
+import { pendingWorkspaceFiles } from "./local-workspace-conflict-resolution.js";
 import {
   admitLocalWorkspaceSourcePaths,
   createLocalWorkspaceManifestReader,
@@ -42,6 +43,7 @@ import type {
   LocalWorkspaceCapture,
   LocalWorkspacePreparedEntry,
   LocalWorkspaceManifestCheckpoint,
+  LocalWorkspaceManifestScan,
 } from "./local-workspace-store.types.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import {
@@ -79,9 +81,8 @@ export function projectionOperations(
   reason: LocalWorkspacePauseReason = "reconcile",
   markPhase = quiescence?.markPhase,
 ) {
-  let checkpointPreparation: LocalWorkspacePreparedEntry[] | undefined;
   let checkpointObjects: Array<[string, string]> | undefined;
-  let oversizedFiles: Map<string, boolean> | undefined;
+  let oversizedFiles: LocalWorkspaceManifestScan["oversizedFiles"];
   let refreshStartedHere = false;
   const signal = store.signal;
   let row = initialRow;
@@ -195,6 +196,7 @@ export function projectionOperations(
   const scan = async (
     target: Direction,
     source?: LocalWorkspaceCapture,
+    preparedEntries?: LocalWorkspacePreparedEntry[],
   ): Promise<LocalWorkspaceManifestCheckpoint> => {
     if (target === "projection") {
       await quiescence?.resume();
@@ -206,7 +208,11 @@ export function projectionOperations(
       target,
       canonicalRoot: owner.worktree.path,
       capture: source,
-      preparedEntries: target === "canonical" && !source ? checkpointPreparation : undefined,
+      omitOversizedFiles:
+        target === "canonical" && (reason === "checkpoint" || reason === "preparation")
+          ? true
+          : undefined,
+      preparedEntries,
     });
     current();
     if (snapshot.kind !== "scan") {
@@ -220,7 +226,7 @@ export function projectionOperations(
       ...checkpoint
     } = snapshot;
     checkpointObjects = existingObjects;
-    oversizedFiles = observedOversizedFiles && new Map(observedOversizedFiles);
+    oversizedFiles = observedOversizedFiles;
     if (observation) {
       row = await store.accept(observation, owner.workerAuthority);
     }
@@ -389,12 +395,16 @@ export function projectionOperations(
               current: snapshot.current,
               assertCurrent,
               workerAuthority,
-              freezeTarget: target === "projection" ? quiescence?.pause : undefined,
+              freezeTarget:
+                target === "projection" || checkpoint?.fileResolutions?.length
+                  ? quiescence?.pause
+                  : undefined,
               onPhase: markPhase,
             },
             current,
             update,
             replaceBaseline,
+            baselineDocument,
             checkpoint,
             target,
             refreshBaseCommit: refresh ? snapshot.current.baseCommit! : undefined,
@@ -424,8 +434,11 @@ export function projectionOperations(
       capture: target === "canonical" ? quiescence?.capture : undefined,
       ...options,
       settle,
-      scan,
+      scan: (direction, source) => scan(direction, source, options?.preparedEntries),
     });
+    if (target === "canonical") {
+      store.omissions = oversizedFiles;
+    }
     await quiescence?.pause();
   };
   const reserveInitialWorkspace = async () => {
@@ -522,13 +535,18 @@ export function projectionOperations(
     current,
     workerAuthority,
     canonicalPaths,
-    prehash: async () => {
-      current();
-      checkpointPreparation = await prehashLocalWorkspaceCheckpoint(store, owner.worktree.path);
-    },
+    prehash: () => prehashLocalWorkspaceCheckpoint(store, owner, current()),
     capture,
+    inspectResult: () =>
+      readManifest({
+        kind: "scan",
+        target: "canonical",
+        canonicalRoot: owner.worktree.path,
+        omitOversizedFiles: true,
+      }),
     buildCacheInputs,
-    oversizedFileIsCanonical: (entryPath: string) => oversizedFiles?.get(entryPath),
+    oversizedFileIsCanonical: (entryPath: string) =>
+      oversizedFiles?.find(([file]) => file === entryPath)?.[1],
     baselineDocument,
     probeUnchanged,
     initialTemplateInputs,
@@ -713,6 +731,50 @@ export function projectionOperations(
         workerAuthority,
       });
       await store.delete(current(), owner.workerAuthority);
+    },
+    pendingFileConflict: async () => {
+      const selected = current();
+      if (
+        !selected.pending_ref ||
+        selected.pending_target !== "canonical" ||
+        !selected.checkpoint_json ||
+        selected.journal_json ||
+        selected.rejectedResult
+      ) {
+        return undefined;
+      }
+      // SAFETY: Only the projection owner writes checkpoint metadata.
+      const checkpoint = JSON.parse(selected.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
+      if (checkpoint.previousRoot !== selected.baseline_ref) {
+        throw new Error("Local workspace checkpoint no longer matches its baseline");
+      }
+      const pending = await pendingWorkspaceFiles(
+        owner.worktree.path,
+        selected.projection_path,
+        selected.pending_ref,
+        checkpoint,
+      );
+      if (!pending) {
+        return undefined;
+      }
+      return {
+        ...pending,
+        reserve: async (file: string, sha256: string, mode: number) => {
+          if (current().revision !== selected.revision || !pending.paths.includes(file)) {
+            throw new LocalWorkspaceConflictError();
+          }
+          const resolutions = (checkpoint.fileResolutions ?? []).filter(
+            (item) => item.path !== file,
+          );
+          resolutions.push({ path: file, sha256, mode });
+          await update({
+            checkpoint_json: JSON.stringify({
+              ...checkpoint,
+              fileResolutions: resolutions,
+            }),
+          });
+        },
+      };
     },
     rememberPaused: (value: string | null) => update({ paused_runtimes_json: value }),
   };

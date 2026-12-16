@@ -78,4 +78,47 @@ describe("before_agent_reply", () => {
     });
     expect(handler).toHaveBeenCalledOnce();
   });
+
+  it.each(["declined", "threw", "rejected"] as const)(
+    "retires a handler's progress after it %s before running its sibling",
+    async (outcome) => {
+      const reportProgress = vi.fn();
+      const context = Object.freeze({ ...TEST_PLUGIN_AGENT_CTX, reportProgress });
+      let previousContext: typeof TEST_PLUGIN_AGENT_CTX | undefined;
+      let previousProgress: typeof TEST_PLUGIN_AGENT_CTX.reportProgress;
+      const logger = {
+        warn: vi.fn(),
+        error: vi.fn(() => previousContext?.reportProgress?.("late:error-log")),
+      };
+      const runner = createHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_agent_reply",
+            handler: (_event, ctx) => {
+              previousContext = ctx as typeof TEST_PLUGIN_AGENT_CTX;
+              previousProgress = previousContext.reportProgress;
+              if (outcome === "threw") {
+                throw new Error("handler failed");
+              }
+              return outcome === "rejected"
+                ? Promise.reject(new Error("handler failed"))
+                : undefined;
+            },
+          },
+          {
+            hookName: "before_agent_reply",
+            handler: (_event, ctx) => {
+              previousProgress?.("late:captured");
+              previousContext?.reportProgress?.("late:context");
+              (ctx as typeof TEST_PLUGIN_AGENT_CTX).reportProgress?.("active:sibling");
+              return { handled: true };
+            },
+          },
+        ]),
+        { logger },
+      );
+      await expect(runner.runBeforeAgentReply(event, context)).resolves.toEqual({ handled: true });
+      expect(reportProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
+    },
+  );
 });

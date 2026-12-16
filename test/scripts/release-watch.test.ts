@@ -20,8 +20,6 @@ const run = (id: number, file: string, title: string, fields: object = {}) => ({
   ...fields,
 });
 const parentTitle = (file: string, parent = "900/2") => `${file} [${tag}] publish parent=${parent}`;
-// The failed parent mirrors 2026.11.5-beta.1: a later resume parent shares its
-// tooling tag and source, and the core child's Windows notify job failed.
 const parent = run(900, "openclaw-release-publish.yml", "OpenClaw Release Publish", {
   run_attempt: 2,
   actor: { login: "release-manager" },

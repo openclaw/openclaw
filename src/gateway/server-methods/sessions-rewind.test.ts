@@ -151,7 +151,11 @@ async function appendEditorMessage(
   mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
   const media = await Promise.all(
     files.map(async ({ name, bytes }) => {
-      const contentType = name.endsWith(".png") ? "image/png" : "application/pdf";
+      const contentType = name.endsWith(".png")
+        ? "image/png"
+        : name.endsWith(".mp4")
+          ? "video/mp4"
+          : "application/pdf";
       const saved = await saveMediaBuffer(bytes, contentType, "inbound", bytes.length, name);
       return { url: `media://inbound/${saved.id}`, contentType, fileName: name };
     }),
@@ -588,6 +592,39 @@ describe("session message-cut methods", () => {
     async (method) => {
       const respond = await invoke(method, "user-entry", { client: editorWarningClient() });
       expectReplyFields(respond, { ...editorReply, editorAttachmentsIncomplete: true });
+    },
+  );
+
+  it.each([
+    { mediaMaxMb: 8, videoMiB: 6, videoFirst: true, fits: true },
+    { mediaMaxMb: 3, videoMiB: 4, videoFirst: true, fits: true },
+    { mediaMaxMb: 20, videoMiB: 16, videoFirst: true, fits: false },
+    { mediaMaxMb: 20, videoMiB: 16, videoFirst: false, fits: false },
+  ])(
+    "restores stored video and PDF within the frame budget ($mediaMaxMb MiB upload limit, video first: $videoFirst)",
+    async ({ mediaMaxMb, videoMiB, videoFirst, fits }) => {
+      const video = { name: "clip.mp4", bytes: Buffer.alloc(videoMiB * 1024 * 1024) };
+      video.bytes.write("ftypisom", 4);
+      const pdf = { name: "brief.pdf", bytes: Buffer.alloc(2688 * 1024, 65) };
+      await appendEditorMessage(videoFirst ? [video, pdf] : [pdf, video]);
+      const client = editorWarningClient();
+      client.connect.caps?.push(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO);
+      const reply = await invoke("sessions.rewind", "editor-entry", {
+        client,
+        context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb } } }),
+      });
+      const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+      const expected = fits ? [video, pdf] : [pdf];
+      expect(Boolean(payload.editorAttachmentsIncomplete)).toBe(!fits);
+      expect(payload.editorAttachments?.map((file) => file.fileName)).toEqual(
+        expected.map((file) => file.name),
+      );
+      for (const [index, file] of expected.entries()) {
+        const restored = payload.editorAttachments?.[index];
+        expect(
+          restored && "data" in restored && Buffer.from(restored.data, "base64").equals(file.bytes),
+        ).toBe(true);
+      }
     },
   );
 

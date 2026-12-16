@@ -208,7 +208,7 @@ it("rejects signed delegated authority after terminal, replacement, and restart 
   expect(valid(replacementIdentity)).toBe(false);
 });
 
-it("creates direct identities without credentials and rejects inactive runs or expired context", async () => {
+it("creates direct identities without credentials and rejects inactive runs", async () => {
   const run = operationalRun();
   const params = runtimeParams({}, run);
   await expect(api.direct(params)).resolves.toMatchObject({
@@ -216,12 +216,6 @@ it("creates direct identities without credentials and rejects inactive runs or e
     ...params,
   });
   expect(readSocketToken()).toBeUndefined();
-  await expect(
-    api.direct({
-      ...params,
-      messageActionContext: { expiresAtMs: Date.now() - 1 },
-    }),
-  ).resolves.toBeUndefined();
   releaseAgentRunDelegatedAuthority(run.delegatedAuthority);
   await expect(api.direct(params)).rejects.toThrow("requires active delegated run authority");
 });
@@ -585,62 +579,53 @@ it("rejects a shortened signature or a changed requesting UI", async () => {
   await expect(api.verify(tampered)).resolves.toBeUndefined();
 });
 
-it.each([
-  { expiresAtMs: 5000, verifyAtMs: 4000, expectedExpiry: 5000 },
-  { expiresAtMs: Number.MAX_SAFE_INTEGER, verifyAtMs: 60_999, expectedExpiry: 61_000 },
-])(
-  "bounds and expires a message action bearer with lifetime $expiresAtMs",
-  async ({ expiresAtMs, verifyAtMs, expectedExpiry }) => {
-    vi.spyOn(Date, "now").mockReturnValue(1000);
-    const messageActionContext =
-      expiresAtMs === 5000
-        ? {
-            expiresAtMs,
-            sourceReplyFinal: true as const,
-            sourceReplyToolCallId: "message-call-1",
-            sourceReplySessionKey: "agent:main:main",
-            sessionId: "session-id-1",
-            requesterAccountId: "ops",
-            requesterSenderId: "sender-1",
-            requesterSenderName: "Sender One",
-            requesterSenderUsername: "sender-one",
-            requesterSenderE164: "+15551234567",
-            toolContext: {
-              currentChannelProvider: "matrix",
-              currentChannelId: "!room:example.org",
-              currentChatType: "direct" as const,
-              currentSourceTurnId: "channel-user:v1:source-1",
-            },
-          }
-        : { expiresAtMs };
-    const params = runtimeParams({ messageActionContext });
-    const token = await api.mint(params);
-    await expect(api.verify(token, verifyAtMs)).resolves.toMatchObject({
-      kind: "agentRuntime",
-      ...params,
-      messageActionContext: { ...messageActionContext, expiresAtMs: expectedExpiry },
-    });
-    await expect(api.verify(token, expectedExpiry)).resolves.toBeUndefined();
-  },
-);
+it("expires a message action bearer one minute after minting", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const messageActionContext = {
+    sourceReplyFinal: true as const,
+    sourceReplyToolCallId: "message-call-1",
+    sourceReplySessionKey: "agent:main:main",
+    sessionId: "session-id-1",
+    requesterAccountId: "ops",
+    requesterSenderId: "sender-1",
+    requesterSenderName: "Sender One",
+    requesterSenderUsername: "sender-one",
+    requesterSenderE164: "+15551234567",
+    toolContext: {
+      currentChannelProvider: "matrix",
+      currentChannelId: "!room:example.org",
+      currentChatType: "direct" as const,
+      currentSourceTurnId: "channel-user:v1:source-1",
+    },
+  };
+  const params = runtimeParams({ messageActionContext });
+  const token = await api.mint(params);
+  await expect(api.verify(token, 60_999)).resolves.toMatchObject({
+    kind: "agentRuntime",
+    ...params,
+    messageActionContext: { ...messageActionContext, expiresAtMs: 61_000 },
+  });
+  await expect(api.verify(token, 61_000)).resolves.toBeUndefined();
+});
 
 it.each([false, true])(
   "queues token verification behind approvals updates and rechecks expiry (expires: %s)",
   async (expires) => {
     const { updateExecApprovals } = await import("../infra/exec-approvals.js");
     const params = runtimeParams();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1000);
     const token = await api.mint({
       ...params,
-      ...(expires ? { messageActionContext: { expiresAtMs: 5000 } } : {}),
+      ...(expires ? { messageActionContext: {} } : {}),
     });
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(4000);
+    nowSpy.mockReturnValue(4000);
     const count = expires ? 1 : 8;
     const write = updateExecApprovals({
       update: { kind: "replace", file: readExecApprovalsSnapshot().file },
     });
     const verifications = Array.from({ length: count }, () => api.verify(token));
     if (expires) {
-      nowSpy.mockReturnValue(5000);
+      nowSpy.mockReturnValue(61_000);
     }
     await write;
     const expected = expires

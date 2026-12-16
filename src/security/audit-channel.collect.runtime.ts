@@ -1,1 +1,1 @@
-export { collectChannelSecurityFindingsCore as collectChannelSecurityFindings } from "./audit-channel.js";
+export { collectChannelSecurityAuditCore as collectChannelSecurityAudit } from "./audit-channel.js";

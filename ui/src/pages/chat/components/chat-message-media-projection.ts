@@ -132,6 +132,10 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
       }
       continue;
     }
+    if (item.type === "clawhub" && item.kind === "plugin" && item.loadOn === "interaction") {
+      orderedContent.push(item);
+      continue;
+    }
     if (item.type === "attachment" || item.type === "attachment_error") {
       if (item.type === "attachment") {
         positionedSources.add(item.attachment.url);

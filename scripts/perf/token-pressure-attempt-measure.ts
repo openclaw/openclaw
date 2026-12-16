@@ -483,7 +483,6 @@ async function replay() {
     toolResultAggregateMaxChars: 4_000_000,
     toolResultPromptProjectionState: projectionState,
     trajectoryRecorder: null,
-    transcriptLeafId: null,
     onFinalPromptText: noop,
     persistToolResultProjections: async () => {},
     prepareRequestTokenPressure,

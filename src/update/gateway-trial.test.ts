@@ -29,13 +29,14 @@ import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
-import { settleTrialHistory } from "../infra/update-run-trial.js";
+import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import type * as ProcessExec from "../process/exec.js";
@@ -68,6 +69,16 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+
+// mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
+vi.mock("./prepare-git.js", () => {
+  throw new Error("Gateway readiness loaded Git release preparation");
+});
+// mock-isolation: Package preparation is independent and must stay out of boot maintenance too.
+vi.mock("./prepare-package.js", () => {
+  throw new Error("Gateway readiness loaded package release preparation");
+});
+
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
@@ -230,9 +241,10 @@ it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
     vi.stubEnv("PATH", servicePath);
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     const prefix = resolvePrefix();
-    await fs.mkdir(prefix, { recursive: true });
+    // Committed readiness writes the real launcher, which runs the selected release's entry.
+    await fs.mkdir(path.join(prefix, "openclaw", "dist"), { recursive: true });
     await fs.writeFile(
-      path.join(prefix, "openclaw-launcher.mjs"),
+      path.join(prefix, "openclaw", "dist", "entry.js"),
       'console.log("selected release", ...process.argv.slice(2));\n',
     );
     await writeTrial({
@@ -364,10 +376,13 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
-it.each(["recovers", "still draining", "uncertain"] as const)(
+it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
   "settles plugin activation without reinstalling (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-retry-");
+    const prior = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+    await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     await writes.finishUpdateRunAsync(run.runId, {
       status: "succeeded",
@@ -393,7 +408,11 @@ it.each(["recovers", "still draining", "uncertain"] as const)(
       retainGatewayResponsePayload(refusal, undefined);
     }
     const reload = vi
-      .fn(async () => ({ operationId: "reload", generation: 2, pluginIds: ["example"] }))
+      .fn(async () => ({
+        operationId: "reload",
+        generation: 2,
+        pluginIds: outcome === "partial" ? ["other"] : ["example"],
+      }))
       .mockRejectedValueOnce(refusal);
     if (outcome === "still draining") {
       reload.mockRejectedValueOnce(refusal);
@@ -409,10 +428,20 @@ it.each(["recovers", "still draining", "uncertain"] as const)(
       steps: expect.arrayContaining([
         expect.objectContaining({
           step: "plugins",
-          status: outcome === "recovers" ? "completed" : "failed",
+          status: outcome === "recovers" || outcome === "partial" ? "completed" : "failed",
         }),
       ]),
     });
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
+      outcome === "recovers"
+        ? []
+        : [
+            expect.objectContaining({
+              id: "plugin-convergence",
+              runId: outcome === "partial" ? prior.runId : run.runId,
+            }),
+          ],
+    );
     expect(runCommandWithTimeout).toHaveBeenCalledOnce();
     expect(reload.mock.calls).toEqual(
       outcome === "uncertain" ? [[targets]] : [[targets], [targets]],
@@ -657,6 +686,40 @@ it("keeps the launcher's restart window when an earlier trial settles hours late
   expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
     status: "completed",
     startedAtMs: at - 26_000,
+    endedAtMs: at,
+  });
+});
+
+it("leaves an unmeasured restart start unknown", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  await writes.recordUpdateRunPhaseAsync(run.runId, "activating", undefined, options);
+  const at = Date.now() - 60_000;
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at },
+  });
+  const restarting = settled?.steps.find((step) => step.step === "restarting");
+  expect(restarting?.endedAtMs).toBe(at);
+  expect(restarting?.startedAtMs).toBeUndefined();
+});
+
+it("measures restart downtime from the Gateway fence when the launcher reports none", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  const at = Date.now();
+  await recordUpdateRestartFence(run.runId, at - 40_000);
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at },
+  });
+  expect(settled).toMatchObject({ status: "succeeded", downtimeMs: 40_000 });
+  expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
+    startedAtMs: at - 40_000,
     endedAtMs: at,
   });
 });

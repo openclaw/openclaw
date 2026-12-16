@@ -267,116 +267,121 @@ describe("Gemini 3.5 Flash profile default", () => {
   });
 });
 
-describe("GLM 5.3 profile default", () => {
-  const modelId = "glm-5.3";
-  const resolveThinkingProfile =
-    resolveDirectBundledProviderPolicySurface("zai")?.resolveThinkingProfile;
-  if (!resolveThinkingProfile) {
-    throw new Error("Missing Z.AI thinking policy");
-  }
-  const providerPolicySource = {
-    providers: [{ provider: { id: "zai", resolveThinkingProfile } }],
-  };
-  const cases: Array<{
-    name: string;
-    row?: Partial<ModelCatalogEntry>;
-    cfg?: OpenClawConfig;
-    level?: ThinkLevel;
-    wireModelId?: string;
-    expected: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
-    withoutProfile?: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
-    accepted?: true;
-  }> = [
-    {
-      name: "implicit max",
-      expected: { requestedLevel: "max", level: "max", supported: true },
-      accepted: true,
-    },
-    {
-      name: "explicit low",
-      level: "low",
-      expected: { requestedLevel: "low", level: "low", supported: true },
-    },
-    {
-      name: "explicit off still lowers to low",
-      level: "off",
-      expected: { requestedLevel: "off", level: "low", supported: false },
-    },
-    {
-      name: "configured thinking false",
-      cfg: config({ models: modelThinking("zai/glm-5.3", false) }),
-      expected: { requestedLevel: "off", level: "low", supported: false },
-    },
-    {
-      name: "reasoning disabled",
-      row: { reasoning: false },
-      expected: { requestedLevel: "off", level: "off", supported: true },
-    },
-    {
-      name: "reasoning unreported",
-      row: { reasoning: undefined },
-      expected: { requestedLevel: "max", level: "max", supported: true },
-      accepted: true,
-    },
-    {
-      name: "max unavailable",
-      row: { thinkingLevelMap: { max: null } },
-      expected: { requestedLevel: "max", level: "high", supported: false },
-      withoutProfile: { requestedLevel: "low", level: "low", supported: true },
-      accepted: true,
-    },
-    {
-      name: "catalog-owned ladder and default",
-      row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "high", "max"] } },
-      expected: { requestedLevel: "low", level: "low", supported: true },
-    },
-    {
-      name: "different wire identity",
-      wireModelId: "glm-5.3-other",
-      expected: { requestedLevel: "max", level: "max", supported: true },
-    },
-    {
-      name: "different backing identity",
-      row: { params: { canonicalModelId: "other-model" } },
-      expected: { requestedLevel: "max", level: "max", supported: true },
-    },
-  ];
+describe.each(["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"])(
+  "%s profile default",
+  (modelId) => {
+    const resolveThinkingProfile =
+      resolveDirectBundledProviderPolicySurface("zai")?.resolveThinkingProfile;
+    if (!resolveThinkingProfile) {
+      throw new Error("Missing Z.AI thinking policy");
+    }
+    const providerPolicySource = {
+      providers: [{ provider: { id: "zai", resolveThinkingProfile } }],
+    };
+    const cases: Array<{
+      name: string;
+      row?: Partial<ModelCatalogEntry>;
+      cfg?: OpenClawConfig;
+      level?: ThinkLevel;
+      wireModelId?: string;
+      expected: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+      withoutProfile?: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+      accepted?: true;
+    }> = [
+      {
+        name: "implicit max",
+        expected: { requestedLevel: "max", level: "max", supported: true },
+        accepted: true,
+      },
+      {
+        name: "explicit low",
+        level: "low",
+        expected: { requestedLevel: "low", level: "low", supported: true },
+      },
+      {
+        name: "explicit off still lowers to low",
+        level: "off",
+        expected: { requestedLevel: "off", level: "low", supported: false },
+      },
+      {
+        name: "configured thinking false",
+        cfg: config({ models: modelThinking(`zai/${modelId}`, false) }),
+        expected: { requestedLevel: "off", level: "low", supported: false },
+      },
+      {
+        name: "reasoning disabled",
+        row: { reasoning: false },
+        expected: { requestedLevel: "off", level: "off", supported: true },
+      },
+      {
+        name: "reasoning unreported",
+        row: { reasoning: undefined },
+        expected: { requestedLevel: "max", level: "max", supported: true },
+        accepted: true,
+      },
+      {
+        name: "max unavailable",
+        row: { thinkingLevelMap: { max: null } },
+        expected:
+          modelId === "glm-5.3"
+            ? { requestedLevel: "max", level: "high", supported: false }
+            : { requestedLevel: "low", level: "low", supported: true },
+        withoutProfile: { requestedLevel: "low", level: "low", supported: true },
+        ...(modelId === "glm-5.3" ? { accepted: true as const } : {}),
+      },
+      {
+        name: "catalog-owned ladder and default",
+        row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "high", "max"] } },
+        expected: { requestedLevel: "low", level: "low", supported: true },
+      },
+      {
+        name: "different wire identity",
+        wireModelId: "glm-5.3-other",
+        expected: { requestedLevel: "max", level: "max", supported: true },
+      },
+      {
+        name: "different backing identity",
+        row: { params: { canonicalModelId: "other-model" } },
+        expected: { requestedLevel: "max", level: "max", supported: true },
+      },
+    ];
 
-  it.each(cases)(
-    "resolves $name",
-    ({ row, cfg = {}, level, wireModelId, expected, withoutProfile, accepted }) => {
-      const model: ModelCatalogEntry = {
-        provider: "zai",
-        id: modelId,
-        name: "GLM-5.3",
-        api: "openai-completions",
-        baseUrl: "https://api.z.ai/api/paas/v4",
-        reasoning: true,
-        ...row,
-      };
-      const preparedModelProfile = prepareCandidateModelProfile({
-        provider: "zai",
-        modelId,
-        wireModelId: wireModelId ?? model.id,
-        runtime: "openclaw",
-      });
-      const input = {
-        cfg,
-        provider: "zai",
-        model: modelId,
-        catalog: [model],
-        agentRuntime: "openclaw",
-        providerPolicySource,
-        level,
-      };
-      expect(resolveThinkingSelection(input)).toEqual(withoutProfile ?? expected);
-      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toEqual({
-        ...expected,
-        ...(accepted ? { requestedProfileDefault: true } : {}),
-      });
-    },
-  );
-});
+    it.each(cases)(
+      "resolves $name",
+      ({ row, cfg = {}, level, wireModelId, expected, withoutProfile, accepted }) => {
+        const model: ModelCatalogEntry = {
+          provider: "zai",
+          id: modelId,
+          name: "GLM-5.3",
+          api: "openai-completions",
+          baseUrl: "https://api.z.ai/api/paas/v4",
+          reasoning: true,
+          ...row,
+        };
+        const preparedModelProfile = prepareCandidateModelProfile({
+          provider: "zai",
+          modelId,
+          wireModelId: wireModelId ?? model.id,
+          runtime: "openclaw",
+        });
+        const input = {
+          cfg,
+          provider: "zai",
+          model: modelId,
+          catalog: [model],
+          agentRuntime: "openclaw",
+          providerPolicySource,
+          level,
+        };
+        expect(resolveThinkingSelection(input)).toEqual(withoutProfile ?? expected);
+        expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toEqual({
+          ...expected,
+          ...(accepted ? { requestedProfileDefault: true } : {}),
+        });
+      },
+    );
+  },
+);
 
 it("keeps the Meta owner's Muse Spark default and existing precedence", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -494,9 +499,19 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
           },
         );
       }
+      for (const modelId of ["muse-spark-1.3-contributor", "muse-spark-1.2"]) {
+        const sibling = prepareCandidateModelProfile({
+          provider,
+          modelId,
+          wireModelId: modelId,
+          runtime: agentRuntime,
+        });
+        expect(sibling.modelProfile.resolved.profileId, modelId).toBe(
+          "openclaw/meta-muse-spark-standard",
+        );
+      }
       for (const route of [
-        { provider, modelId: "muse-spark-1.3-contributor", runtime: agentRuntime },
-        { provider, modelId: "muse-spark-1.2", runtime: agentRuntime },
+        { provider, modelId: "muse-spark-1.3-preview", runtime: agentRuntime },
         { provider, modelId: model, runtime: "openclaw" },
         { provider: "other", modelId: model, runtime: agentRuntime },
       ]) {
@@ -716,17 +731,27 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           effective: "medium",
         },
         { name: "native runtime", runtime: "codex", requested: "xhigh", effective: "xhigh" },
-        {
-          name: "Token Plan",
-          provider: "qwen-token-plan",
-          requested: "xhigh",
-          effective: "xhigh",
-        },
       ];
       const scenarios = ["qwen3.8-flash", "qwen3.8-max"].flatMap((modelId) =>
         cases.map((testCase) => Object.assign({ modelId }, testCase)),
       );
-      const qwen4Cases: Array<(typeof cases)[number] & { modelId: string }> = [
+      const modelCases: Array<(typeof cases)[number] & { modelId: string }> = [
+        {
+          modelId: "qwen3.8-flash",
+          name: "Token Plan",
+          provider: "qwen-token-plan",
+          requested: "xhigh",
+          effective: "xhigh",
+          accepted: true,
+        },
+        {
+          modelId: "qwen3.8-max",
+          name: "Token Plan",
+          provider: "qwen-token-plan",
+          requested: "xhigh",
+          effective: "xhigh",
+          accepted: true,
+        },
         {
           modelId: "qwen4-max",
           name: "authored high",
@@ -797,6 +822,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           provider: "qwen-token-plan",
           requested: "high",
           effective: "high",
+          accepted: true,
         },
         {
           modelId: "qwen4-max",
@@ -821,7 +847,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           effective: "high",
         },
       ];
-      for (const { modelId, ...testCase } of [...scenarios, ...qwen4Cases]) {
+      for (const { modelId, ...testCase } of [...scenarios, ...modelCases]) {
         const provider = testCase.provider ?? "qwen";
         const runtime = testCase.runtime ?? "openclaw";
         const row: ModelCatalogEntry = {

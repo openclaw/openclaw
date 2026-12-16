@@ -241,6 +241,9 @@ function createMediaFetchFailure(sourceUrl: string, cause: unknown): MediaFetchE
 
 async function fetchGuardedMediaResponse(
   options: FetchMediaOptions,
+  // Shared across retries: a retry starts on the route after the last one tried, so a
+  // route that drops the body or resets the connection does not take every attempt.
+  routeCursor = { next: 0 },
 ): Promise<GuardedMediaResponse> {
   const {
     url,
@@ -274,7 +277,10 @@ async function fetchGuardedMediaResponse(
   try {
     let result!: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
     const attemptErrors: unknown[] = [];
-    for (const [i, attempt] of attempts.entries()) {
+    const first = routeCursor.next % attempts.length;
+    const ordered = [...attempts.slice(first), ...attempts.slice(0, first)];
+    for (const [i, attempt] of ordered.entries()) {
+      routeCursor.next = first + i + 1;
       try {
         result = await fetchWithSsrFGuard(
           (trustExplicitProxyDns && attempt.dispatcherPolicy?.mode === "explicit-proxy"
@@ -591,8 +597,9 @@ async function withGuardedMediaResponse<T>(
   options: FetchMediaOptions,
   consume: (result: GuardedMediaResponse) => Promise<T>,
 ): Promise<T> {
+  const routeCursor = { next: 0 };
   const run = async () => {
-    const result = await fetchGuardedMediaResponse(options);
+    const result = await fetchGuardedMediaResponse(options, routeCursor);
     const { release } = result;
     try {
       await assertMediaResponseOk({

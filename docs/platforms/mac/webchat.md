@@ -70,6 +70,8 @@ An older Gateway UI, a readiness timeout, or a load failure selects the existing
 Swift chat view. Authentication, TLS, and network failures remain visible errors.
 Pending native outbox work keeps its Swift owner until it drains; items are never
 copied into web storage. Quick Chat and iOS keep the Swift chat UI.
+If the Gateway asks for a short retry while you open a chat, the Swift view
+retries the history read automatically.
 
 For comparison, enable **Use native conversation view** in the developer-only
 **Debug** tab, then open a new chat window. The Swift rendering details below apply
@@ -514,7 +516,7 @@ Command-Return opens the conversation of the agent that received the send in the
 
 Choose **+ → Capture a screenshot** for **Capture Window…** or **Capture Area…**. Window capture labels every visible window; area capture dims each display while you drag a region and shows its live size. The selected screenshot is sent to the chosen agent with any typed text as its caption. The first use asks for macOS Screen Recording access. Escape, clicking empty space, or clicking without a meaningful area drag cancels.
 
-Choose **+ → Attach text from &lt;app&gt;** to attach text from the focused app's focused window. Quick Chat shows the result as a removable context chip rather than placing the captured text in the composer; sending appends the chip's text to the outgoing message and then clears it. This requires macOS Accessibility permission. Attached text also clears whenever Quick Chat closes, so context from one presentation cannot leak into a later send.
+Choose **+ → Attach text from &lt;app&gt;** to attach text from the focused app's focused window. Quick Chat shows the result as a removable context chip rather than placing the captured text in the composer; sending appends the chip's text to the outgoing message and then clears it. This requires macOS Accessibility permission. Quick Chat also clears attached text when you switch conversations, switch agents, or close the bar.
 
 After a reply finishes, choose **Paste to &lt;app&gt;** to copy its visible assistant text, excluding hidden reasoning, to the general pasteboard and paste it into the app that was frontmost. This requires macOS Accessibility permission. The action replaces the current pasteboard contents and then hides Quick Chat.
 

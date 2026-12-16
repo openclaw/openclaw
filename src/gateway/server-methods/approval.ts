@@ -21,6 +21,12 @@ import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import {
+  approvalSnapshotForReleasedClient,
+  revealParticipationApprovalDetail,
+  supportsApprovalReviewEvidence,
+} from "../exec-approval-participation-detail.js";
+import { canResolveParticipationExecApproval } from "../exec-approval-participation.js";
 import { projectOperatorApprovalSnapshot } from "../operator-approval-snapshot.js";
 import {
   listTerminalOperatorApprovals,
@@ -236,8 +242,9 @@ export function createApprovalHandlers(
         const snapshot = buildApprovalSnapshot(record, controlUiBasePath);
         return snapshot && snapshot.status !== "pending" ? [snapshot] : [];
       });
+      const current = supportsApprovalReviewEvidence(client?.connect.caps);
       const result: ApprovalHistoryResult = {
-        items,
+        items: current ? items : items.map(approvalSnapshotForReleasedClient),
         ...(history.nextCursor ? { nextCursor: history.nextCursor } : {}),
       };
       respond(true, result, undefined);
@@ -274,20 +281,39 @@ export function createApprovalHandlers(
       const controlUiBasePath = normalizeControlUiBasePath(
         context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
       );
-      const approval = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
-      if (!approval) {
+      const snapshot = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
+      if (!snapshot) {
         respondApprovalNotFound(respond);
         return;
       }
+      const live = params.pluginApprovalManager.getLiveSnapshot(snapshot.id);
+      const creator = canResolveParticipationExecApproval(live, client);
+      const includeParticipation = rawParams.includeParticipation === true;
+      const revealed =
+        creator === true
+          ? revealParticipationApprovalDetail(snapshot, live, includeParticipation)
+          : snapshot;
+      const approval = includeParticipation
+        ? revealed
+        : approvalSnapshotForReleasedClient(revealed);
       const reviewEvidence =
         rawParams.includeReviewEvidence &&
+        creator !== false &&
         approval.status === "pending" &&
         approval.presentation.kind === "plugin"
-          ? params.pluginApprovalManager.getLiveSnapshot(approval.id)?.pluginReviewEvidence
+          ? live?.pluginReviewEvidence
           : undefined;
       respond(
         true,
-        { approval, ...(reviewEvidence !== undefined ? { reviewEvidence } : {}) },
+        {
+          approval,
+          ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
+          ...(includeParticipation &&
+          live?.participation?.creatorOnly &&
+          approval.status === "pending"
+            ? { canDecide: creator === true }
+            : {}),
+        },
         undefined,
       );
     },
@@ -372,7 +398,16 @@ export function createApprovalHandlers(
           respondApprovalNotFound(respond);
           return;
         }
-        respond(true, { applied: false, approval }, undefined);
+        respond(
+          true,
+          {
+            applied: false,
+            approval: supportsApprovalReviewEvidence(client?.connect.caps)
+              ? approval
+              : approvalSnapshotForReleasedClient(approval),
+          },
+          undefined,
+        );
         return;
       }
       const resolver = custody
@@ -447,7 +482,16 @@ export function createApprovalHandlers(
         respondApprovalNotFound(respond);
         return;
       }
-      respond(true, { applied: resolution.applied, approval }, undefined);
+      respond(
+        true,
+        {
+          applied: resolution.applied,
+          approval: supportsApprovalReviewEvidence(client?.connect.caps)
+            ? approval
+            : approvalSnapshotForReleasedClient(approval),
+        },
+        undefined,
+      );
       if (resolution.applied && resolution.liveRecord) {
         void publishAppliedApprovalResolution({
           ...params,

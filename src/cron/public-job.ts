@@ -1,3 +1,4 @@
+import { clearNoticeRefusal } from "./notice-refusal.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
 export function toPublicCronJob(job: CronStoredJob): CronJob {
@@ -35,8 +36,12 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.runSlotWaitProvider;
   delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
+  delete state.restartRetryConsumed;
+  clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
+  delete state.unreadNoticeThroughMs;
+  delete state.exposedNoticeThroughMs;
   delete state.runningScheduleChangeId;
   delete state.failureAlertIncident;
   delete state.lastFailureNotificationId;

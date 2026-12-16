@@ -217,6 +217,7 @@ exports[`config tier coverage > keeps the curated common leaf set reviewable 1`]
   "messages.ackReaction",
   "messages.ackReactionScope",
   "messages.groupChat.mentionPatterns.*",
+  "messages.groupChat.providerErrorDetails",
   "messages.groupChat.unmentionedInbound",
   "messages.groupChat.visibleReplies",
   "messages.queue.allowCollaborativeSteering",

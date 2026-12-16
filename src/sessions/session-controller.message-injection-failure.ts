@@ -22,13 +22,14 @@ import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import type {
   ReplyBackendHandle,
   ReplyBackendQueueMessageMismatch,
-  ReplyBackendQueueMessageOptions,
+  ReplyMessageInjectionOptions,
   ReplyMessageInjectionOutcome,
 } from "./session-controller.contracts.js";
 
 export function resolveReplyBackendQueueMessageMismatch(
   backend: Pick<
     ReplyBackendHandle,
+    | "messageInjectionV2"
     | "sourceReplyDeliveryMode"
     | "terminalReplyExpectation"
     | "supportsUserReplyPromotion"
@@ -37,12 +38,18 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "toolAuthorityFingerprint"
     | "runId"
   >,
-  options?: ReplyBackendQueueMessageOptions,
+  options?: ReplyMessageInjectionOptions,
   authority?: { toolAuthorityFingerprint?: string },
-): ReplyBackendQueueMessageMismatch | undefined {
+): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
+  if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
+    return "guarded_injection_unsupported";
+  }
   if (options?.isInboundUserMessage === true) {
     const runContext = backend.runId ? getAgentRunContext(backend.runId) : undefined;
-    if (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false) {
+    if (
+      runContext?.replyOwnedByPeerSession === true ||
+      (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
+    ) {
       return "input_visibility_mismatch";
     }
     const activeFingerprint = normalizeOptionalString(

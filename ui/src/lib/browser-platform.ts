@@ -6,6 +6,19 @@ export function isIosBrowserPlatform(): boolean {
   );
 }
 
+export function needsIpadKeyboardAccessoryClearance(): boolean {
+  const { userAgent } = navigator;
+  if (/iPad/u.test(userAgent)) {
+    return true;
+  }
+  if (!isIosBrowserPlatform() || /iPhone|iPod/u.test(userAgent)) {
+    return false;
+  }
+  const shortSide = Math.min(screen.width, screen.height);
+  const phoneScreen = shortSide > 0 && shortSide <= 480 && devicePixelRatio >= 2;
+  return !phoneScreen;
+}
+
 export function isAndroidBrowserPlatform(): boolean {
   return /Android/u.test(globalThis.navigator.userAgent);
 }

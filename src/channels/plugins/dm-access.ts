@@ -136,8 +136,19 @@ export function resolveChannelDmAllowFrom(params: {
   account?: DmAccessRecord | null;
   parent?: DmAccessRecord | null;
   mode?: ChannelDmAllowFromMode;
+  dmAllowFromKey?: string;
 }): Array<string | number> | undefined {
   const mode = params.mode ?? "topOnly";
+  if (params.dmAllowFromKey && mode !== "nestedOnly") {
+    const key = params.dmAllowFromKey;
+    const entries = params.account?.[key] ?? params.parent?.[key];
+    if (typeof entries === "string") {
+      return normalizeStringEntries(entries.split(","));
+    }
+    return Array.isArray(entries)
+      ? entries.filter((entry) => typeof entry === "string" || typeof entry === "number")
+      : undefined;
+  }
   const value =
     readCanonicalOrLegacy(params.account, mode, "allowFrom") ??
     readCanonicalOrLegacy(params.parent, mode, "allowFrom");

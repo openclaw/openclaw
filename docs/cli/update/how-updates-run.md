@@ -38,6 +38,10 @@ skipped so an older compatible commit can still be selected. Local rebases and
 reference build inputs can change the manifest; their resulting Node requirements
 are checked before installation and building.
 
+When Bun runs a Git update, the updater selects a compatible Node for pnpm and
+build scripts. If the first Node on the updater's `PATH` is incompatible, it
+checks later entries and system installations. This leaves the Gateway on Bun.
+
 Git `--dry-run` reports the selected target's Node requirement when its manifest
 is available locally, or explains why compatibility could not be checked. It does
 not fetch missing objects or predict the result of local rebases and build-tested
@@ -120,7 +124,9 @@ A package install's managed service that still starts the old package is staged
 onto the release launcher without starting or restarting the Gateway. Linux reloads
 systemd's unit metadata without restarting the unit; macOS reloads the staged plist
 on the next OpenClaw restart or login; Windows runs the updated task script on its
-next start. If staging fails, update history records the service-definition refresh
+next start. On Linux, if the main user unit has a description or directives OpenClaw does
+not manage, staging changes only `ExecStart` and keeps every other setting; the update
+warning lists them, including any directive it does not recognize. If staging fails, update history records the service-definition refresh
 as owed. A package service that keeps the old package's `openclaw.mjs` (a system-level
 unit, or one that was not staged) starts the release launcher through the package's
 `.openclaw-launcher` marker. The Gateway, `openclaw gateway status` and Doctor treat it
@@ -961,6 +967,18 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+Plugin convergence also runs each updated plugin's settings migration. A plugin
+whose migration fails keeps its settings and gets a warning; run
+`openclaw doctor --fix` to retry.
+
+When plugin convergence newly installs a plugin that the config activates but
+whose required settings are missing, it records the plugin disabled, as
+`openclaw plugins install` does, so the restarted Gateway still accepts the
+config. If `plugins.allow` has entries, the plugin is added there so it can be
+enabled later. Set `plugins.entries.<id>.config`, then run
+`openclaw plugins enable <id>`. Settings that are present but invalid are left
+for `openclaw doctor --fix`.
+
 A plugin or Doctor failure is owed only when the updater can show what it left
 behind. These failures still fail the command, and roll back a replaced core:
 
@@ -1736,11 +1754,10 @@ integrity, install-policy, and capability-consent checks still apply to the
 selected package. A fallback to another target resolves that target separately.
 
 ClawHub plugins on the beta channel take the newer of their `beta` and `latest`
-releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw falls back to the default/latest spec and reports a
-warning naming the requested and used targets.
-Integrity, compatibility, trust, install-policy, and capability-consent failures
-do not trigger fallback. Availability fallback warnings do not fail the core
-update. Pins outside the managed release-pin recovery described above, ranges,
+releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw
+tries the default/latest release without a warning. Integrity, compatibility,
+trust, install-policy, and capability-consent failures do not trigger fallback.
+Pins outside the managed release-pin recovery described above, ranges,
 and explicit tags other than `beta` retain their selector.
 Doctor can refresh a stale official runtime plugin that is bound to the current
 OpenClaw release cohort. That repair stays on the recorded registry and verifies
@@ -1856,6 +1873,15 @@ attempt tries to remove only its own staging prefix; leftover cleanup does not
 reclaim these stages. If an interrupted update leaves one behind, confirm that
 no updater is still using it before removing that exact directory. This separation
 does not make simultaneous package swaps safe.
+
+When the updater builds a separate release, it runs an interrupted npm download
+once more. If npm stops with `ECONNRESET`, `EIDLETIMEOUT` or `read ETIMEDOUT`, the
+updater clears the partial install and runs the same npm command for the same
+version, within the original update deadline. npm reuses the downloads it already
+finished. Other npm failures, such as a missing package or a failed integrity check,
+are not repeated. This covers the OpenClaw package from the npm registry and the
+dependencies npm installs, not a package given by URL or dependencies installed by
+Bun. The current version keeps running throughout.
 
 ### Replacing the package directory
 

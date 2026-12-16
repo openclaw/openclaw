@@ -37,7 +37,7 @@ import {
   type GitHubPublicationSessionRequest,
 } from "./github-publication-coordinator-methods.js";
 import {
-  GitHubPublicationBranchChangedError,
+  GitHubPublicationBranchCheckError,
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
   GitHubPublicationSessionChangedError,
@@ -54,6 +54,7 @@ import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-pr
 import { publishGitHubWorktree } from "./github-publication-publish.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
+  gitHubPublicationUpdateTargetDigest,
   projectGitHubPublicationResult as publicationResult,
 } from "./github-publication-receipt.js";
 import { insertGitHubPublicationRequestAsync } from "./github-publication-request-async.js";
@@ -185,6 +186,7 @@ export function createGitHubPublicationCoordinator(params: {
             idempotencyKey: request.idempotencyKey,
             title: request.title,
             body: request.body,
+            pullRequestUrl: request.pullRequestUrl,
             draft:
               existing && existing.draft == null && request.draft === undefined
                 ? undefined
@@ -320,16 +322,18 @@ export function createGitHubPublicationCoordinator(params: {
                 throw new GitHubPublicationRequesterUnavailableError();
               });
               const remoteHead = inspected.result.head?.commit;
-              if (
-                remoteHead &&
-                (
-                  await runPublicationCommand(
-                    ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
-                    { cwd: owner.worktree.path },
-                  )
-                ).code !== 0
-              ) {
-                throw new GitHubPublicationBranchChangedError();
+              if (remoteHead) {
+                const ancestry = await runPublicationCommand(
+                  ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
+                  { cwd: owner.worktree.path },
+                );
+                if (ancestry.code !== 0) {
+                  // Exit 1 does not distinguish a PR ahead of the session from diverged histories.
+                  throw new GitHubPublicationBranchCheckError(
+                    inspected.result.url,
+                    ancestry.code === 1 && !ancestry.error ? "not_included" : "inconclusive",
+                  );
+                }
               }
               if (
                 pullRequest.origin === "session-publication" &&
@@ -353,6 +357,7 @@ export function createGitHubPublicationCoordinator(params: {
               readCurrentEntry: () => owner.loaded.entry,
               identity,
               target: { ...target, ...(continuing ? { pullRequestUrl: continuing.url } : {}) },
+              updateTargetDigest: gitHubPublicationUpdateTargetDigest(row),
               lastPublishedHead: row.head_commit ?? pullRequest?.head.commit,
               requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
               participantDisplayName: publicationParticipantDisplayName(policy),

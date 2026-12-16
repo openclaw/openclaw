@@ -1,29 +1,48 @@
 import { describe, expect, it, vi } from "vitest";
+import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
+import {
+  anthropicModel,
+  captureAnthropicRequest,
+  registerParityHostLifecycle,
+  textBlock,
+  userMessage,
+} from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { resolveSupportedThinkingLevel } from "../../../auto-reply/thinking.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { prepareProviderManifestModelDefaults } from "../../../plugins/provider-manifest-defaults.js";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
+import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
 } from "../../model-profile-thinking.test-support.js";
+import { resolveThinkingSelection } from "../../model-thinking-default.js";
+import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import {
   resolveInitialThinkLevel,
   resolveRequestStreamTransportOverrides,
 } from "./runtime-resolution.js";
 
-vi.mock("../../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("../../../plugins/provider-manifest-defaults.generated.js")
-  >()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
+vi.mock("../../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../../plugins/provider-manifest-defaults.generated.js")
+    >();
+  return {
+    ...actual,
+    PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+      ...actual.PROVIDER_MANIFEST_MODEL_DEFAULTS,
+      {
+        profileId: "fixture/catalog-default",
+        pluginId: "fixture",
+        providerCatalogEntry: "catalog.ts",
+        provider: "fixture",
+        model: "model",
+        defaultThinkingLevel: "medium",
+      },
+    ],
+  };
+});
 
 describe("resolveRequestStreamTransportOverrides", () => {
   it("keeps an empty request stream parameter record on the implicit runtime route", () => {
@@ -32,6 +51,172 @@ describe("resolveRequestStreamTransportOverrides", () => {
 });
 
 describe("resolveInitialThinkLevel", () => {
+  describe("Cloudflare AI Gateway Sonnet 4.6", () => {
+    registerParityHostLifecycle();
+
+    it.each([
+      ["no preference", undefined, undefined, ["adaptive", "high"], ["medium", "medium"]],
+      ["configured low", "low", undefined, ["low", "low"], ["low", "low"]],
+      ["explicit off over low", "low", "off", ["off", undefined], ["off", undefined]],
+    ] as const)(
+      "preserves catalog and standalone Messages requests with %s",
+      async (
+        _name,
+        thinkingDefault,
+        requested,
+        [catalogLevel, catalogEffort],
+        [standaloneLevel, standaloneEffort],
+      ) => {
+        const model = {
+          ...anthropicModel,
+          provider: "cloudflare-ai-gateway",
+          baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic",
+          maxTokens: 64_000,
+        };
+        const { provider, id: modelId } = model;
+        const config = thinkingDefault ? { agents: { defaults: { thinkingDefault } } } : {};
+        const preparedModelProfile = prepareCandidateModelProfile({
+          provider,
+          modelId,
+          wireModelId: modelId,
+          runtime: "openclaw",
+          config,
+        });
+        const { resolved } = preparedModelProfile.modelProfile;
+        expect(resolved.profileId).toBe("openclaw/base");
+        expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toBeUndefined();
+        expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toBeUndefined();
+
+        const route = { provider, agentRuntime: "openclaw", preparedModelProfile };
+        const selected = resolveThinkingSelection({
+          ...route,
+          model: modelId,
+          catalog: [model],
+          cfg: config,
+          level: requested,
+        });
+        expect(selected).toStrictEqual({
+          requestedLevel: catalogLevel,
+          level: catalogLevel,
+          supported: true,
+        });
+        const initial = resolveInitialThinkLevel({ ...route, modelId, model, config, requested });
+        expect(initial).toBe(standaloneLevel);
+        const admitted = resolveSupportedThinkingLevel({
+          ...route,
+          model: modelId,
+          catalogResolver: () => model,
+          level: initial,
+        });
+        expect(admitted).toBe(standaloneLevel);
+
+        for (const [level, effort] of [
+          [selected.level, catalogEffort],
+          [admitted, standaloneEffort],
+        ] as const) {
+          const thinking = mapThinkingLevelForProvider(level, model);
+          const { payload } = await captureAnthropicRequest("transport", {
+            model,
+            context: { messages: [userMessage("Hi")] },
+            reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(thinking)),
+          });
+          expect(payload).toStrictEqual({
+            model: "claude-sonnet-4-6",
+            messages: [{ role: "user", content: [textBlock("Hi", { type: "ephemeral" })] }],
+            max_tokens: 32_000,
+            stream: true,
+            ...(effort === undefined
+              ? { thinking: { type: "disabled" } }
+              : {
+                  thinking: { type: "adaptive", display: "summarized" },
+                  output_config: { effort },
+                }),
+          });
+        }
+      },
+    );
+  });
+
+  it.each([
+    ["deepseek-v4-pro", "medium", "low"],
+    ["deepseek-v4-flash", "high", "high"],
+  ] as const)(
+    "preserves catalog and standalone defaults for %s",
+    (modelId, standalone, restricted) => {
+      const provider = "deepseek";
+      const profileId = `openclaw/${modelId}`;
+      const { defaults } = prepareProviderManifestModelDefaults({
+        pluginId: provider,
+        origin: "bundled",
+        providerCatalogEntry: "./provider-discovery.ts",
+        providerDiscoverySource: "/plugins/deepseek/provider-discovery.ts",
+        modelCatalog: { providers: { deepseek: { models: [{ id: modelId }] } } },
+      });
+      const model = {
+        provider,
+        id: modelId,
+        api: "openai-completions" as const,
+        reasoning: true,
+        compat: defaults?.deepseek?.models[0]?.compat,
+        thinkingLevelMap: { xhigh: "high", max: "max" },
+      };
+      const route = { provider, modelId, agentId: "main", agentRuntime: "openclaw" };
+      const prepare = (config: OpenClawConfig) => ({
+        ...route,
+        config,
+        model,
+        preparedModelProfile: prepareCandidateModelProfile({
+          ...route,
+          config,
+          wireModelId: modelId,
+          runtime: route.agentRuntime,
+        }),
+      });
+      using policy = vi
+        .spyOn(providerThinking, "resolveEffectiveThinkingProfile")
+        .mockReturnValue(undefined);
+      const input = prepare({});
+      const selection = {
+        ...route,
+        model: modelId,
+        preparedModelProfile: input.preparedModelProfile,
+      };
+      const selected = resolveThinkingSelection({ ...selection, cfg: {}, catalog: [model] });
+      expect(selected).toMatchObject({ level: "high", requestedProfileDefault: true });
+      expect(resolveInitialThinkLevel({ ...input, requested: selected.level })).toBe("high");
+      expect(policy).not.toHaveBeenCalled();
+      expect(resolveInitialThinkLevel(input)).toBe(standalone);
+
+      const capped = { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, medium: null } };
+      const level = resolveInitialThinkLevel({ ...input, model: capped });
+      expect(level).toBe(standalone);
+      expect(
+        resolveSupportedThinkingLevel({ ...selection, catalogResolver: () => capped, level }),
+      ).toBe(restricted);
+
+      for (const [defaultProfile, agentProfile, source, expected] of [
+        [profileId, undefined, "defaults-explicit", "high"],
+        ["openclaw/base", profileId, "agent-explicit", "high"],
+        [profileId, "auto", "model", standalone],
+      ] as const) {
+        const named = prepare({
+          agents: {
+            defaults: { modelProfile: defaultProfile },
+            entries: { main: { modelProfile: agentProfile } },
+          },
+        });
+        expect(named.preparedModelProfile.modelProfile.resolved).toMatchObject({
+          profileId,
+          selection: { source },
+        });
+        expect(resolveInitialThinkLevel(named)).toBe(expected);
+      }
+      const configured = prepare({ agents: { defaults: { thinkingDefault: "low" } } });
+      expect(resolveInitialThinkLevel(configured)).toBe("low");
+      expect(resolveInitialThinkLevel({ ...configured, requested: "off" })).toBe("off");
+    },
+  );
+
   it.each(["low", "high"] as const)(
     "uses the marked row's prepared %s intent while retaining explicit overrides",
     (level) => {
@@ -59,6 +244,47 @@ describe("resolveInitialThinkLevel", () => {
         }),
       ).toBe("low");
       expect(owner).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["the selected size class", 25_000_000_000, undefined, undefined, "max"],
+    ["an explicit request", 25_000_000_000, "low", undefined, "low"],
+    ["a configured default", 25_000_000_000, undefined, "low", "low"],
+    ["a different size class", 70_000_000_000, undefined, undefined, "off"],
+    ["a missing size", undefined, undefined, undefined, "off"],
+  ] as const)(
+    "resolves the standalone GLM-5.2 level with %s",
+    (_name, parameterCount, requested, thinkingDefault, expected) => {
+      const provider = "zai";
+      const modelId = "glm-5.2";
+      const model = { id: modelId, reasoning: true, parameterCount: 25_000_000_000 };
+      const modelProfile = "openclaw/zai-glm-5-3";
+      const config = { agents: { defaults: { modelProfile, thinkingDefault } } };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        config,
+        provider,
+        modelId,
+        wireModelId: model.id,
+        selectedModel: model,
+        runtime: "openclaw",
+      });
+      expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
+        profileId: modelProfile,
+        selection: { source: "defaults-explicit" },
+        context: { runtime: "embedded", modelSizeClass: "medium" },
+      });
+      expect(
+        resolveInitialThinkLevel({
+          config,
+          provider,
+          modelId,
+          model: { ...model, parameterCount },
+          agentRuntime: "openclaw",
+          preparedModelProfile,
+          requested,
+        }),
+      ).toBe(expected);
     },
   );
 

@@ -11,7 +11,10 @@ import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
-import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import type {
+  GatewayContextResolver,
+  GatewayRequestContext,
+} from "../gateway/server-methods/types.js";
 import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
@@ -23,8 +26,11 @@ import {
   enqueueSystemEventWithReceipt,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
-import { logWarn } from "../logger.js";
-import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import { logInfo, logWarn } from "../logger.js";
+import {
+  bindGatewayContextResolver,
+  getInProcessGatewayRequestContext,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
@@ -33,6 +39,7 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  beginNotifyOnExit,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
@@ -40,10 +47,12 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  settleNotifyOnExit,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
+  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
@@ -73,8 +82,9 @@ export function prepareExecExitNotification(
   if (!owner) {
     return undefined;
   }
+  const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
-    operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+    operatorAuthority,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
@@ -83,6 +93,7 @@ export function prepareExecExitNotification(
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
       }
+      bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
     },
     (error: unknown) => {
@@ -108,14 +119,19 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
+export async function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string) {
+  const writes: Promise<void>[] = [];
   for (const session of sessions) {
-    markProcessAwaitedByYield(session);
+    const write = markProcessAwaitedByYield(session, runId);
+    if (write) {
+      writes.push(write);
+    }
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
+  await Promise.all(writes);
 }
 
 export function openExecYieldResume(chat: ExecChat) {
@@ -238,13 +254,14 @@ export async function maybeNotifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
+  resolveGatewayContext: GatewayContextResolver = getInProcessGatewayRequestContext,
 ) {
   const chat = processChat(session);
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
-    return notifyOnExit(session, status, subagentSession);
+    return notifyOnExit(session, status, subagentSession, resolveGatewayContext);
   }
   try {
     const eventText = prepareExecExitWake(session, status);
@@ -264,18 +281,37 @@ function prepareExecExitWake(
   if (session.exitNotified) {
     return undefined;
   }
-  if (
-    !session.backgrounded ||
-    !session.notifyOnExit ||
-    session.requestCancelled ||
-    readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
-    session.terminalPollObserved ||
-    !session.sessionKey?.trim()
-  ) {
+  const skipped = !session.backgrounded
+    ? "not backgrounded"
+    : !session.notifyOnExit
+      ? "notify off"
+      : session.resumesYieldedRun === false
+        ? "yield wake retired"
+        : session.requestCancelled
+          ? "request cancelled"
+          : readExecRequestOwners(session)?.some((owner) => owner.signal.aborted)
+            ? "request owner stopped"
+            : session.terminalPollObserved
+              ? "result already polled"
+              : !session.sessionKey?.trim()
+                ? "no session"
+                : undefined;
+  // Log only wakes that were promised: awaited by a yield, or a backgrounded exec whose
+  // result told the model its exit wakes the conversation.
+  const logSkipped = (reason: string) => {
+    if (session.resumesYieldedRun !== undefined || (session.backgrounded && hasExitWake(session))) {
+      logInfo(
+        `exec: armed exit wake for ${session.id} skipped (${sessionKind(session.sessionKey)} session; ${reason}).`,
+      );
+    }
+  };
+  if (skipped) {
+    logSkipped(skipped);
     return undefined;
   }
   session.exitNotified = true;
   if (session.exitReason === "manual-cancel" && session.finalizationFailed !== true) {
+    logSkipped("stopped by request");
     return undefined;
   }
   const tail = session.tail;
@@ -352,6 +388,7 @@ export async function captureOwedRequesterTarget(
     assertCurrent,
   });
   assertAuthorized = authorized.assertCurrent;
+  bindGatewayContextResolver(target, context.resolveGatewayContext);
   return { target, release: authorized.release };
 }
 
@@ -400,6 +437,10 @@ async function settleOwedExecWake(
     logWarn(
       `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
     );
+  } else if (outcome.status === "cancelled") {
+    logInfo(
+      `exec: completion ${owed.id} wake cancelled (${sessionKind(owed.to.sessionKey)} session; turn ${outcome.executionStarted ? "started" : "not started"}).`,
+    );
   }
   try {
     const stored = isGatewayRestartDraining() ? undefined : await readPendingOwed(owed);
@@ -424,6 +465,7 @@ async function notifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
+  resolveGatewayContext: GatewayContextResolver,
 ) {
   const eventText = prepareExecExitWake(session, status);
   const sessionKey = session.sessionKey?.trim();
@@ -490,7 +532,7 @@ async function notifyOnExit(
               admitted = await captureOwedRequesterTarget(
                 owed.to,
                 session.operatorSource,
-                getInProcessGatewayRequestContext(),
+                resolveGatewayContext(),
                 () => target.assertCurrent?.(),
               );
             } catch (error) {
@@ -504,6 +546,7 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          beginNotifyOnExit(session);
           void wakeOwedExec(
             owed,
             {
@@ -513,7 +556,10 @@ async function notifyOnExit(
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
-          ).finally(() => release?.());
+          ).finally(() => {
+            settleNotifyOnExit(session);
+            release?.();
+          });
         }),
       );
     } catch (error) {

@@ -155,11 +155,13 @@ extension OpenClawChatSQLiteTranscriptCache {
         }
     }
 
-    /// Touches `composer_drafts` only; attachment blobs are never rewritten.
-    /// Two composers on one key (macOS windows) are last writer wins.
-    /// False means the row was not written, so the caller still owns the text.
     @discardableResult
-    func saveComposerDraftText(key: String, text: String, revision: UInt64) async -> Bool {
+    func saveComposerDraftText(
+        key: String,
+        text: String,
+        revision: UInt64,
+        movingFrom source: (key: String, positions: [Int])? = nil) async -> Bool
+    {
         await self.writeComposerDraft("text save") { db, gatewayID in
             try db.execute(
                 sql: """
@@ -171,6 +173,19 @@ extension OpenClawChatSQLiteTranscriptCache {
                     updated_at = excluded.updated_at
                 """,
                 arguments: [gatewayID, key, text, Int64(bitPattern: revision), Date().timeIntervalSince1970])
+            if let source {
+                for position in source.positions {
+                    try db.execute(
+                        sql: """
+                        UPDATE composer_draft_attachments SET draft_key = ?
+                        WHERE gateway_id = ? AND draft_key = ? AND position = ?
+                        """,
+                        arguments: [key, gatewayID, source.key, position])
+                }
+                try db.execute(
+                    sql: "DELETE FROM composer_drafts WHERE gateway_id = ? AND draft_key = ?",
+                    arguments: [gatewayID, source.key])
+            }
             try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
         }
     }
@@ -331,10 +346,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                         updated_at = excluded.updated_at
                     """,
                     arguments: [gatewayID, key, merged, Int64(bitPattern: revision), Date().timeIntervalSince1970])
-                let moved = try Self.appendComposerDraftAttachments(attachments, db, gatewayID: gatewayID, key: key)
                 try db.execute(
                     sql: "DELETE FROM outbox_commands WHERE gateway_id = ? AND client_uuid = ?",
                     arguments: [gatewayID, id])
+                let moved = try Self.appendComposerDraftAttachments(attachments, db, gatewayID: gatewayID, key: key)
                 try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
                 return .moved(attachments: moved)
             }

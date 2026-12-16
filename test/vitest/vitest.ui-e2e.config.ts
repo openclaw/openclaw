@@ -13,12 +13,12 @@ import { UiE2eSequencer } from "./vitest.ui-e2e.sequencer.ts";
 import {
   controlUiE2eTestGlobs,
   resolveUiTypeScriptPath,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
 } from "./vitest.ui-paths.mjs";
 
 const uiE2eIncludePatterns = [
   ...controlUiE2eTestGlobs,
-  ...uiE2eRealGatewayTestFiles.filter(
+  ...getUiE2eRealGatewayTestFiles().filter(
     (file) => !controlUiE2eTestGlobs.some((pattern) => matchesVitestGlob(file, pattern)),
   ),
 ];
@@ -41,6 +41,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-composer-websearch-kill-switch.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-context-ring.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-file-citations.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-files-refresh.e2e.test.ts",
   "ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-html-csp.real-gateway.e2e.test.ts",
@@ -164,7 +165,7 @@ const uiE2eStandaloneTestFiles = [
 export const uiE2eSerialTestFiles = [
   ...new Set([
     ...uiE2ePrivateServerTestFiles.filter((file) => !uiE2eStandaloneTestFiles.includes(file)),
-    ...uiE2eRealGatewayTestFiles,
+    ...getUiE2eRealGatewayTestFiles(),
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-reading-position.e2e.test.ts"),
@@ -188,7 +189,7 @@ export function createUiE2eVitestConfig(
   const maxWorkers = Math.min(2, baseTest.maxWorkers);
   const baseSequence = (baseTest as { sequence?: object }).sequence;
   const realGatewayExclude =
-    env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1" ? uiE2eRealGatewayTestFiles : [];
+    env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1" ? getUiE2eRealGatewayTestFiles() : [];
   const exclude = [
     ...(baseTest.exclude ?? []).filter((pattern) => pattern !== vitestE2eTestGlob),
     ...realGatewayExclude,
@@ -201,6 +202,7 @@ export function createUiE2eVitestConfig(
     includeFromEnv ??
     narrowIncludePatternsForCli(uiE2eIncludePatterns, argv) ??
     uiE2eIncludePatterns;
+  // ui-e2e-production-artifact-contract-v1
   const include = env.OPENCLAW_UI_E2E_PRODUCTION_ARTIFACT_ROOT
     ? (intersectIncludePatterns(
         uiE2eProductionArtifactTestFiles,
@@ -247,6 +249,7 @@ export function createUiE2eVitestConfig(
         env.OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT === "1" &&
         include.length > 0 &&
         include.every((file) => uiE2eProductionArtifactTestFiles.includes(file)),
+      // ui-e2e-projects-contract-v1
       projects: [
         {
           ...base,
