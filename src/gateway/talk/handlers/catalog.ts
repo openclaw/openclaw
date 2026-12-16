@@ -28,7 +28,7 @@ import { loadAuthProfileStoreForRuntimeAsync } from "../../../agents/auth-profil
 import { resolveLegacyInheritedAuthAgentId } from "../../../agents/legacy-inherited-auth-dir.js";
 import { resolveProviderIdForAuth } from "../../../agents/provider-auth-aliases.js";
 import { signInNeedsApiKeyForVoice } from "../../../agents/voice-sign-in-policy.js";
-import { collectConfigRuntimeEnvVars } from "../../../config/config-env-values.js";
+import { collectConfigRuntimeEnvVars, envSnapshotKey } from "../../../config/config-env-values.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapshot.js";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
 import type { OpenClawConfig } from "../../../config/types.js";
@@ -300,7 +300,7 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
       for (const provider of prepared.byPluginId.get(id)?.setup?.providers ?? []) {
         if (relevant(provider.id)) {
           for (const name of provider.envVars ?? []) {
-            envNames.add(name);
+            envNames.add(envSnapshotKey(name));
           }
         }
       }
@@ -312,13 +312,15 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
     const media = dictationProviders(snapshot, cfg, prepared, "media");
     const allow = cfg.plugins?.allow;
     return [
-      Object.entries(collectConfigRuntimeEnvVars(cfg)).filter(([key]) => {
-        if (envNames.has(key)) {
-          return true;
-        }
-        const provider = /^(.+?)(?:_REALTIME_BASE_URL|_BASE_URL|_API_KEY)$/.exec(key)?.[1];
-        return provider && relevant(provider.toLowerCase().replaceAll("_", "-"));
-      }),
+      Object.entries(collectConfigRuntimeEnvVars(cfg))
+        .map(([name, value]) => [envSnapshotKey(name), value] as const)
+        .filter(([key]) => {
+          if (envNames.has(key)) {
+            return true;
+          }
+          const provider = /^(.+?)(?:_REALTIME_BASE_URL|_BASE_URL|_API_KEY)$/.exec(key)?.[1];
+          return provider && relevant(provider.toLowerCase().replaceAll("_", "-"));
+        }),
       cfg.plugins?.enabled,
       allow?.length ? allow.filter(relevantPlugin).toSorted() : undefined,
       (cfg.plugins?.deny ?? []).filter(relevantPlugin).toSorted(),
