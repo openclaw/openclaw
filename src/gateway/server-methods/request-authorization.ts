@@ -75,6 +75,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   expectedProfileBinding?: ExpectedProfileBinding;
   hasCurrentClientAuthority?: () => boolean;
   signal?: AbortSignal;
+  preparationSignal?: AbortSignal;
   assertInvocationCurrent?: () => void;
   assertPreparationCurrent?: () => void;
   controllerInput?: SessionControllerInput;
@@ -98,7 +99,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   const preparationSignal =
     params.method === "chat.send" && !params.admitted
       ? AbortSignal.any(
-          [params.signal, params.client?.connectionSignal].filter(
+          [params.signal, params.preparationSignal].filter(
             (candidate): candidate is AbortSignal => candidate !== undefined,
           ),
         )
