@@ -101,6 +101,18 @@ it("passes matching role and same-run receipts to the existing lifecycle owner",
       "app-private-key": "${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}",
     });
   }
+  const plan = workflow.requiredWorkflowStep(provision.steps, "Require the release execution plan");
+  expect(plan.uses).toMatch(/^actions\/download-artifact@/u);
+  expect(plan.with.name).toBe("full-release-execution-plan-${{ github.run_id }}");
+  expect(provision.steps.indexOf(plan)).toBeLessThan(provision.steps.indexOf(setup));
+  for (const job of [provision, cleanup]) {
+    const environment = workflow.requiredWorkflowStep(job.steps, "Setup Node environment");
+    expect(environment.with["install-deps"]).toBe("false");
+    const install = workflow.requiredWorkflowStep(job.steps, "Install runner tooling");
+    expect(install.run).toContain(
+      "--filter openclaw --frozen-lockfile --prefer-offline --ignore-scripts",
+    );
+  }
   const recovery = workflow.requiredWorkflowStep(
     provision.steps,
     "Recover earlier Boat allocations",
@@ -148,6 +160,7 @@ it.each([
   "completed",
   "offline",
   "inflight",
+  "retained-sibling",
   "missing",
   "missing-sibling",
   "foreign",
@@ -189,7 +202,7 @@ it.each([
         expect(method).toBe(listJobs);
         expect(request).toMatchObject({
           run_id: 123,
-          filter: "latest",
+          filter: "all",
           per_page: 100,
           request: { timeout: 10_000 },
         });
@@ -205,7 +218,19 @@ it.each([
             head_sha: "source",
             labels: [],
             status: "completed",
+            run_attempt: 2,
           },
+          ...(["missing-sibling", "retained-sibling"].includes(scenario)
+            ? []
+            : [
+                {
+                  name: "Diagnostic Drain / Provision Boat drain watcher",
+                  head_sha: "source",
+                  labels: [],
+                  status: "completed",
+                  run_attempt: 1,
+                },
+              ]),
           ...(scenario === "missing-sibling"
             ? []
             : [
@@ -214,6 +239,7 @@ it.each([
                   head_sha: "source",
                   labels: [],
                   status: scenario === "inflight" && now < 305_000 ? "in_progress" : "completed",
+                  run_attempt: 2,
                 },
               ]),
           ...unrelated,
@@ -233,7 +259,7 @@ it.each([
     },
   });
   const accepted = ["running", "transient", "completed"].includes(scenario);
-  expect(cancelled).toBe(scenario === "offline" || scenario === "inflight");
+  expect(cancelled).toBe(["offline", "inflight", "retained-sibling"].includes(scenario));
   expect(failures).toHaveLength(accepted ? 0 : 1);
   expect(now).toBe(
     scenario === "transient"
@@ -242,7 +268,7 @@ it.each([
         ? 0
         : scenario === "inflight"
           ? 305_000
-          : scenario === "offline"
+          : ["offline", "retained-sibling"].includes(scenario)
             ? 300_000
             : 2_700_000,
   );

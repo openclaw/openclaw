@@ -425,7 +425,8 @@ a six-hour limit, so these watchers use regular VMs instead.
 Both release callers still pin the earlier Blacksmith watcher definition and run
 without Boat provisioning or cleanup jobs. Activation requires advancing both
 caller pins together, passing the two Boat secrets, and setting `source_admitted`
-from successful target resolution after qualification. Historical immutable
+from successful target resolution after qualification. Provisioning requires the
+execution-plan artifact before any Boat allocation. Historical immutable
 watcher pins retain their original routing. The nightly watcher is unchanged:
 when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
 a short hosted job provisions its Boat VM and registers an ephemeral runner.
@@ -453,8 +454,8 @@ runner, including original job logs after full reruns remove artifacts. Missing 
 invalid allocation evidence still requires manual reconciliation.
 
 A hosted startup watchdog waits five minutes for the current watcher to start on
-its unique runner. Before cancelling the parent, it waits for both watcher
-provisioning jobs to settle so cancellation cannot interrupt VM receipt creation.
+its unique runner. Before cancelling the parent, it checks all attempts and waits for each role’s
+newest provisioning job to settle so cancellation cannot interrupt VM receipt creation.
 This settlement wait is bounded at 45 minutes. If GitHub cannot confirm settlement,
 the watchdog reports uncertainty instead of interrupting an unknown allocation.
 Settle both provisioning jobs or reconcile their VMs before manually cancelling. Cleanup waits for Watch to terminate before removing the runner and VM;
