@@ -1516,10 +1516,7 @@ extension OpenClawChatViewModel {
                                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                             return (payload, incoming)
                         })
-                    if result.cancelled {
-                        self.applyTransportHealth(false)
-                        return
-                    }
+                    if result.cancelled { return }
                 } else {
                     let payload = try await routeLease.requestHistory(
                         sessionKey: target.deliverySessionKey,
@@ -1534,7 +1531,6 @@ extension OpenClawChatViewModel {
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
                 // unconfirmed row durable for a later matching reconnect.
-                applyTransportHealth(false)
                 return
             } catch {
                 self.logDiagnostic(
