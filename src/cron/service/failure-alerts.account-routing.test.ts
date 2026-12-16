@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { assertValidCronUpdatePatch } from "../../gateway/server-methods/cron-input-validation.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
-import type { CronJob, CronJobPatch } from "../types.js";
+import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { readJob, withCronGatewayState } from "./ops.gateway.test-support.js";
@@ -230,7 +230,7 @@ it.each(["announce", "none"] as const)(
         }),
       } as const;
       const delivery = {
-        mode: "announce",
+        mode,
         channel: "slack",
         to: "slack:C123",
         accountId: "slack-reports",
@@ -250,25 +250,20 @@ it.each(["announce", "none"] as const)(
             }),
             { operatorSource },
           );
-          const update = async (patch: CronJobPatch) => {
-            const currentJob = await readJob(fixture, job.id);
-            if (!currentJob) {
-              throw new Error("Report was not persisted");
-            }
-            const preview = await assertValidCronUpdatePatch({
-              cfg: fixture.cfg,
-              currentJob,
-              patch,
-            });
-            await fixture.cron.update(job.id, patch, {
-              operatorSource,
-              operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(preview),
-            });
-          };
-          if (mode === "none") {
-            await update({ delivery: { mode } });
+          const currentJob = await readJob(fixture, job.id);
+          if (!currentJob) {
+            throw new Error("Report was not persisted");
           }
-          await update({ delivery: { ...target, mode: "announce" } });
+          const patch = { delivery: { ...target, mode: "announce" as const } };
+          const preview = await assertValidCronUpdatePatch({
+            cfg: fixture.cfg,
+            currentJob,
+            patch,
+          });
+          await fixture.cron.update(job.id, patch, {
+            operatorSource,
+            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(preview),
+          });
           const stored = await readJob(fixture, job.id);
           if (!stored) {
             throw new Error("Moved report was not persisted");
