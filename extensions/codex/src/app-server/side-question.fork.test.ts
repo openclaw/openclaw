@@ -145,6 +145,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
                 "features.image_generation": true,
                 "features.custom_parent_feature": true,
               }),
+          "features.sleep_tool": { enabled: true, mode: "always_on" },
           mcp_servers: { parent: { command: "never-parent", enabled: !restricted } },
         },
       };
@@ -195,6 +196,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
               web_search: "disabled",
               "features.code_mode": false,
               "features.shell_tool": false,
+              "features.sleep_tool": false,
               "features.computer_use": false,
               "features.image_generation": false,
               "features.apps": false,
