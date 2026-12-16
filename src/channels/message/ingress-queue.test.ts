@@ -473,6 +473,7 @@ describe("channel ingress queue", () => {
       eventId: string,
       overrides: Partial<{
         payload_json: string;
+        metadata_json: string;
         status: string;
         claim_token: string;
         claim_owner: string;
@@ -492,7 +493,7 @@ describe("channel ingress queue", () => {
           status: overrides.status ?? "pending",
           lane_key: null,
           payload_json: overrides.payload_json ?? "null",
-          metadata_json: null,
+          metadata_json: overrides.metadata_json ?? null,
           completed_metadata_json: null,
           received_at: 100,
           updated_at: 200,
@@ -667,6 +668,7 @@ describe("channel ingress queue", () => {
         const queue = createTestIngressQueue<{ text: string }>(stateDir);
         const payload = JSON.stringify({ text: "still valid" });
         insertCorruptRow(stateDir, "claimless", {
+          metadata_json: JSON.stringify({ history: ["stale"], batch: ["old"], diagnostic: "keep" }),
           payload_json: payload,
           status: "claimed",
         });
@@ -679,7 +681,12 @@ describe("channel ingress queue", () => {
         await expect(queue.listClaims()).resolves.toEqual([]);
         const shouldRecoverCorrupt = vi.fn(() => false);
         await expect(
-          queue.recoverStaleClaims({ staleMs: 10, now: 20, shouldRecoverCorrupt }),
+          queue.recoverStaleClaims({
+            staleMs: 10,
+            now: 20,
+            shouldRecoverCorrupt,
+            omitMetadataKeysOnFailure: ["history", "batch"],
+          }),
         ).resolves.toBe(2);
         expect(shouldRecoverCorrupt).not.toHaveBeenCalled();
         const { db } = openIngressStateDatabase(stateDir);
@@ -709,6 +716,7 @@ describe("channel ingress queue", () => {
         ]);
         const resubmitted = await queue.resubmit?.("claimless");
         expect(resubmitted?.kind).toBe("resubmitted");
+        expect(resubmitted).toHaveProperty("record.metadata", { diagnostic: "keep" });
       });
     });
     it("does not bypass recovery policy for a corrupt stale claim", async () => {

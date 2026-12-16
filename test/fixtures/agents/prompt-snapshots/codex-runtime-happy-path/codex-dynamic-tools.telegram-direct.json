@@ -1570,7 +1570,8 @@
                   ]
                 },
                 "wakeMode": {
-                  "description": "main jobs: \"now\" (default) or \"next-heartbeat\"",
+                  "deprecated": true,
+                  "description": "Deprecated. Omit this field and use the schedule to control job timing.",
                   "enum": [
                     "now",
                     "next-heartbeat"

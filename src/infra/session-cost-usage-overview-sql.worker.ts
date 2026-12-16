@@ -99,6 +99,7 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
 }
 
 type UsageOverviewSqlReport = {
+  creatorScoped?: boolean;
   population: number;
   instances: number;
   pending: number;
@@ -508,7 +509,7 @@ function readUsageOverviewSqlInDatabase(
     const updatedAt = entry?.updatedAt ?? windowMtimes.get(unowned!)!;
     rowCreators[rowId] = creatorId;
     rowUpdatedAt[rowId] = updatedAt;
-    if (!creatorKept[creatorId]) {
+    if (!params.page.creatorsOnly && !creatorKept[creatorId]) {
       dropped.add(rowId);
       continue;
     }
@@ -558,19 +559,19 @@ function readUsageOverviewSqlInDatabase(
     const creatorId = creatorFor({ createdActor: keptActor(facts) });
     rowCreators[rowId] = creatorId;
     rowUpdatedAt[rowId] = 0;
-    if (creatorKept[creatorId]) {
+    if (params.page.creatorsOnly || creatorKept[creatorId]) {
       rowAttributes.push(`${rowId}:0::${creatorId}`);
     } else {
       dropped.add(rowId);
     }
     return rowId;
   };
-  const memberRowIds = new Set(memberRows.values());
+  const memberRowIds = params.page.creatorsOnly ? undefined : new Set(memberRows.values());
   const keptMembers: string[] = [];
   for (const [index, source] of keptSources.entries()) {
     const rowId = keptSourceRows[index] === undefined ? keptRow(source) : keptSourceRows[index];
     if (rowId !== null) {
-      memberRowIds.add(rowId);
+      memberRowIds?.add(rowId);
       if (!dropped.has(rowId)) {
         keptMembers.push(`${rowId}:${source.source_id}`);
       }
@@ -583,14 +584,14 @@ function readUsageOverviewSqlInDatabase(
         ? keptRow({ created_actor_type: null, created_actor_id: null, private: 1 })
         : fileRows[index];
     if (rowId !== null) {
-      memberRowIds.add(rowId);
+      memberRowIds?.add(rowId);
       if (!dropped.has(rowId)) {
         fileMembers.push(`${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${file.rollupKey}`);
       }
     }
   }
   const options = new Map<number, { sessions: number; latest: number }>();
-  for (const rowId of memberRowIds) {
+  for (const rowId of memberRowIds ?? []) {
     const creatorId = rowCreators[rowId]!;
     const option = options.get(creatorId) ?? { sessions: 0, latest: 0 };
     option.sessions += 1;
@@ -801,6 +802,17 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
           sql`NULL AS ${/* kysely-allow-raw: literal usage table column names of this statement. */ sql.ref(name)}`,
       ),
     )} LIMIT 0`;
+  const activityCreators =
+    params.page.creatorsOnly && keptKeys
+      ? sqliteStringSet(creatorKept.flatMap((keep, id) => (keep ? [String(id)] : [])))
+      : undefined;
+  const scoped = sql`EXISTS (SELECT 1 FROM pop WHERE state > 0)`;
+  const activityFilter = activityCreators
+    ? sql` AND (NOT ${scoped} OR ps.creator_id IN ${activityCreators})`
+    : sql``;
+  const ownedPopulation = activityCreators
+    ? sql`SELECT row_id FROM rowattr WHERE creator_id IN ${activityCreators}`
+    : undefined;
   const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
     hasRows
       ? sql``
@@ -985,13 +997,16 @@ tq AS MATERIALIZED (
 )
 SELECT ${columns({
     kind: "summary",
-    num: sql`(SELECT count(*) FROM pop)`,
+    k1: activityCreators ? sql`CASE WHEN ${scoped} THEN 'creator' END` : undefined,
+    num: ownedPopulation
+      ? sql`CASE WHEN ${scoped} THEN (SELECT count(*) FROM pop WHERE row_id IN (${ownedPopulation})) ELSE (SELECT count(*) FROM pop) END`
+      : sql`(SELECT count(*) FROM pop)`,
     rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted,
-      (SELECT coalesce(sum(state = 2), 0) FROM ps) AS pending,
+      (SELECT count(*) FROM ps WHERE state = 2${activityFilter}) AS pending,
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
       ${params.page.creatorsOnly ? sql`0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count` : summaryRest}`,
     totals: params.page.creatorsOnly ? undefined : totals("ps"),
-  })} FROM ps WHERE ${live}${attributionGroups}${matchedGroups}
+  })} FROM ps WHERE ${live}${activityFilter}${attributionGroups}${matchedGroups}
 ${
   params.page.creatorsOnly
     ? sql``
@@ -1022,7 +1037,8 @@ UNION ALL SELECT ${columns({
 `
 }
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
-  FROM pop WHERE pop.state > 0 GROUP BY pop.session_id, pop.file_idx${
+  FROM pop WHERE pop.state > 0${ownedPopulation ? sql` AND pop.row_id IN (${ownedPopulation})` : sql``}
+  GROUP BY pop.session_id, pop.file_idx${
     params.page.creatorsOnly
       ? sql``
       : sql`
@@ -1121,6 +1137,7 @@ UNION ALL SELECT ${columns({
   const selSummary = of("sel-summary")[0];
   const selDays = of("sel-days")[0];
   const report: UsageOverviewSqlReport = {
+    ...(summary?.k1 === "creator" ? { creatorScoped: true } : {}),
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),
     pending: summary?.pending ?? 0,

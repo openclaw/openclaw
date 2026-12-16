@@ -30,6 +30,8 @@ import { claimTailscaleRoute, claimTailscaleServePort, findTailscaleBinary } fro
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const serveDenied = "Serve is not enabled on your tailnet.";
+const handlerDenied =
+  "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket";
 const retirementFailed = "route termination was not confirmed";
 const daemonLost = "\nlost connection to tailscaled: EOF";
 
@@ -172,6 +174,8 @@ describe("private Tailscale Serve claims", () => {
     ["serve", null, serveDenied],
     ["serve", 1, `Unexpected proxy error: ${serveDenied}`],
     ["serve", 1, "permission denied"],
+    ["serve", 1, "401 Unauthorized: path must be rooted"],
+    ["serve", 1, `${handlerDenied}${daemonLost}`],
     ["serve", 1, `${serveDenied}\nTo enable, visit:\nhttps://example.test/serve${daemonLost}`],
   ] as const)("keeps %s command failure fatal (code %s): %s", async (mode, code, failure) => {
     const options = { code, failure };
@@ -180,8 +184,52 @@ describe("private Tailscale Serve claims", () => {
       queueOwner(options);
     }
     await expect(startExposure(mode)).rejects.toThrow(failure);
+    expect(forkMock).toHaveBeenCalledTimes(failure === "permission denied" ? 2 : 1);
     expect(getTailscalePublishedOrigin()).toBeUndefined();
   });
+
+  it.each(["predecessor", "foreground"])(
+    "recovers a handler denial during the %s claim with one noninteractive retry",
+    async (stage) => {
+      const predecessor = stage === "predecessor";
+      const retry = ["sudo", "-n", "tailscale"];
+      const remove = ["serve", "--yes", "--https=443", "--set-path=/", "off"];
+      runExecMock.mockImplementation(async (bin: string, args: string[]) => {
+        const command = bin === "sudo" ? args.slice(2) : args;
+        if (command.at(-1) === "off" && bin !== "sudo") {
+          throw new Error(handlerDenied);
+        }
+        if (command[0] === "serve" && !predecessor) {
+          return { stdout: "{}", stderr: "" };
+        }
+        return statusReply(command);
+      });
+      if (!predecessor) {
+        queueOwner({ failure: handlerDenied });
+      }
+      queueOwner();
+      const claim = await claimTailscaleRoute("serve", 19000, 18789, vi.fn());
+      try {
+        expect(claim.isActive()).toBe(true);
+        expect(forkMock).toHaveBeenCalledTimes(predecessor ? 1 : 2);
+        expect(forkMock.mock.calls.at(-1)?.[1]).toEqual([
+          "--openclaw-tailscale-route-owner",
+          JSON.stringify({ argv: [...retry, "serve", "--yes", "--bg=false", "19000"] }),
+        ]);
+        const removals = runExecMock.mock.calls.filter(([, args]) => args.at(-1) === "off");
+        expect(removals).toEqual(
+          predecessor
+            ? [
+                ["tailscale", remove, expect.any(Object)],
+                ["sudo", ["-n", "tailscale", ...remove], expect.any(Object)],
+              ]
+            : [],
+        );
+      } finally {
+        await claim.stop();
+      }
+    },
+  );
 
   it.each([
     ["policy denial", "serve", "local", "", undefined],

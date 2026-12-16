@@ -9,6 +9,7 @@ import {
   vi,
 } from "vitest";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import { nodeTestVolumeEnvironment } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
   listNodeTestConfigFiles,
   listNodeTestVolumeConfigFiles,
@@ -24,8 +25,17 @@ import {
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolveCiTestRuntimeSelections } from "../../scripts/lib/ci-test-runtime.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
+import { spawnNodeEvalSync } from "../../src/test-utils/node-process.js";
+import { createAgentsCoreIsolatedVitestConfig } from "../vitest/vitest.agents-core-isolated.config.ts";
 import { createAgentsCoreVitestConfig } from "../vitest/vitest.agents-core.config.ts";
+import { embeddedAgentVitestProjectOwners } from "../vitest/vitest.agents-paths.mjs";
+import { createAgentsSpawnProductionBoundaryVitestConfig } from "../vitest/vitest.agents-spawn-production-boundary.config.ts";
 import { createAgentsSupportVitestConfig } from "../vitest/vitest.agents-support.config.ts";
+import { createAgentsToolsVitestConfig } from "../vitest/vitest.agents-tools.config.ts";
+import { createAutoReplyReplyVitestConfig } from "../vitest/vitest.auto-reply-reply.config.ts";
+import { createCliProcessVitestConfig } from "../vitest/vitest.cli-process.config.ts";
+import { createCliVitestConfig } from "../vitest/vitest.cli.config.ts";
+import { createGatewayServerVitestConfig } from "../vitest/vitest.gateway-server.config.ts";
 import { createInfraVitestConfig } from "../vitest/vitest.infra.config.ts";
 import { createRuntimeConfigVitestConfig } from "../vitest/vitest.runtime-config.config.ts";
 import { createUnitFastFakeTimersVitestConfig } from "../vitest/vitest.unit-fast-fake-timers.config.ts";
@@ -44,6 +54,41 @@ beforeEach(useNodePlanningTimings);
 afterEach(() => vi.unstubAllEnvs());
 
 const measuredConfigCases = [
+  {
+    owner: "agents-tools",
+    config: "test/vitest/vitest.agents-tools.config.ts",
+    createConfig: () => createAgentsToolsVitestConfig({}),
+  },
+  {
+    owner: "agents-spawn-production-boundary",
+    config: "test/vitest/vitest.agents-spawn-production-boundary.config.ts",
+    createConfig: () => createAgentsSpawnProductionBoundaryVitestConfig({}),
+  },
+  {
+    owner: "cli",
+    config: "test/vitest/vitest.cli.config.ts",
+    createConfig: () => createCliVitestConfig({}),
+  },
+  {
+    owner: "cli-process",
+    config: "test/vitest/vitest.cli-process.config.ts",
+    createConfig: () => createCliProcessVitestConfig({}),
+  },
+  {
+    owner: "agents-core-isolated",
+    config: "test/vitest/vitest.agents-core-isolated.config.ts",
+    createConfig: () => createAgentsCoreIsolatedVitestConfig({}),
+  },
+  {
+    owner: "auto-reply-reply",
+    config: "test/vitest/vitest.auto-reply-reply.config.ts",
+    createConfig: () => createAutoReplyReplyVitestConfig({}),
+  },
+  {
+    owner: "gateway-server",
+    config: "test/vitest/vitest.gateway-server.config.ts",
+    createConfig: () => createGatewayServerVitestConfig({}),
+  },
   {
     owner: "unit-fast",
     config: "test/vitest/vitest.unit-fast.config.ts",
@@ -166,6 +211,101 @@ it.each(["node", "bun-all", "dual-all"] as const)(
   },
 );
 
+it("loads baseline plans only for requested profiles and reuses repeated requests", () => {
+  const config = "test/vitest/vitest.gateway-database-workers.config.ts";
+  const siblingConfig = "test/vitest/vitest.gateway-server-isolated.config.ts";
+  const first = volumeGroup(
+    [config],
+    ["src/gateway/session-message-events.history-worker.test.ts"],
+  );
+  const second = volumeGroup([config], ["src/gateway/board-http.test.ts"]);
+  const sibling = volumeGroup([siblingConfig], ["src/gateway/gateway.prompt-cache.test.ts"]);
+  const baseline = volumeContextFor([first, first, second, sibling]);
+  const requested: string[] = [];
+  const describe = prepareNodeTestVolumes({
+    ...baseline,
+    fullPlan: (requestedConfig: string) => {
+      requested.push(requestedConfig);
+      return baseline.fullPlan!(requestedConfig).filter((job) =>
+        job.groups?.some((group) => group.configs.includes(requestedConfig)),
+      );
+    },
+  });
+  expect(requested).toEqual([]);
+  expect(describe(first).entries[0]?.full?.count).toBe(2);
+  expect(requested).toEqual([config]);
+  expect(describe(sibling).entries[0]?.full?.count).toBe(1);
+  expect(requested).toEqual([config, siblingConfig]);
+  expect(describe(second).entries[0]?.full).toEqual(describe(first).entries[0]?.full);
+  expect(requested).toEqual([config, siblingConfig]);
+});
+
+it("keeps unrelated UI discovery out of a real selected Node baseline", () => {
+  const result = spawnNodeEvalSync(
+    `
+    import assert from "node:assert/strict";
+    import childProcess from "node:child_process";
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    let baselineActive = false;
+    const uiQueries = [];
+    const spawn = childProcess.spawnSync;
+    const stat = fs.statSync;
+    const changedPluginTest = "src/plugins/manifest-registry.test.ts";
+    let changedTestStats = 0;
+    fs.statSync = function(file, ...args) {
+      if (String(file).endsWith(changedPluginTest)) changedTestStats++;
+      return stat.call(this, file, ...args);
+    };
+    childProcess.spawnSync = function(command, args, options) {
+      if (baselineActive && command === "git" && args[0] === "ls-files" && args.some(arg => arg === "ui/src" || arg === ":(literal)ui/src")) uiQueries.push(args);
+      return spawn.call(this, command, args, options);
+    };
+    syncBuiltinESMExports();
+    process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = "node";
+    const { createChangedNodeTestShards } = await import("./scripts/lib/ci-changed-node-test-plan.mts");
+    const { createNodeTestShardBundles } = await import("./scripts/lib/ci-node-test-plan.mts");
+    const target = "src/shared/fnv1a.test.ts";
+    const requested = [];
+    const eligibility = { changedPaths: [target], includeReleaseOnlyRuntimeTests: false, includePrExemptRuntimeTests: false };
+    const jobs = createChangedNodeTestShards([target], {
+      ...eligibility, runnerBackend: "github", selectedTestTargets: [target],
+      volumeContext: {
+        revision: "a".repeat(40), runtimePolicy: "node", eligibility,
+        fullPlan(requestedConfig) {
+          requested.push(requestedConfig);
+          baselineActive = true;
+          try {
+            return createNodeTestShardBundles({
+              ...eligibility, requestedConfig, runnerBackend: "github", compactMode: "pull-request",
+              includeProofTests: false, includeReleaseOnlyPluginShards: false, includeReleaseOnlyToolingShards: false,
+            });
+          } finally { baselineActive = false; }
+        },
+      },
+    });
+    assert.ok(jobs?.length);
+    assert.ok(jobs.some(job => job.targets?.includes(target) || job.groups?.some(group => group.includePatterns?.includes(target))));
+    assert.equal(uiQueries.length, 0, JSON.stringify(uiQueries));
+    assert.deepEqual(requested, ["test/vitest/vitest.unit-fast.config.ts"]);
+    const volume = jobs.flatMap(job => job.targetVolumes ?? []).find(entry => entry.target === target)?.volume.entries;
+    assert.ok(volume?.some(entry => entry.full?.count > 0 && entry.selected?.count === 1));
+    const options = {
+      changedPaths: [changedPluginTest], runnerBackend: "github", compactMode: "pull-request",
+      includeReleaseOnlyRuntimeTests: true, includePrExemptRuntimeTests: true,
+      includeReleaseOnlyPluginShards: false, includeProofTests: false,
+    };
+    createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.shared-core.config.ts" });
+    assert.equal(changedTestStats, 0);
+    const pluginJobs = createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.plugins.config.ts" });
+    assert.ok(changedTestStats > 0);
+    assert.ok(pluginJobs.flatMap(job => job.groups ?? []).some(group => group.configs.includes("test/vitest/vitest.plugins.config.ts") && group.includePatterns?.includes(changedPluginTest)));
+  `,
+    { imports: ["tsx"] },
+  );
+  expect(result.status, result.stderr).toBe(0);
+});
+
 it("unions repeated stripes once and keeps missing, ineligible and changed profiles unknown", () => {
   const config = "test/vitest/vitest.gateway-database-workers.config.ts";
   const first = volumeGroup(
@@ -212,6 +352,65 @@ it("unions repeated stripes once and keeps missing, ineligible and changed profi
   expect(
     ineligible(volumeGroup(["test/vitest/vitest.tooling-isolated.config.ts"])).entries,
   ).toEqual([]);
+});
+
+it("reuses resource-only profile changes after context, job and group environment merging", () => {
+  const config = "test/vitest/vitest.gateway-database-workers.config.ts";
+  const group = volumeGroup([config], ["src/gateway/board-http.test.ts"]);
+  const fullPlan = vi.fn(() => [
+    {
+      ...group,
+      checkName: "environment-profile",
+      shardName: group.shard_name,
+      env: { SCENARIO: "job", NODE_OPTIONS: "--max-old-space-size=8192" },
+      groups: [{ ...group, env: { SCENARIO: "group", OPENCLAW_VITEST_MAX_WORKERS: "8" } }],
+    },
+  ]);
+  const context = volumeContextFor([]);
+  const describe = prepareNodeTestVolumes({
+    ...context,
+    environment: { ...context.environment, SCENARIO: "context" },
+    fullPlan,
+  });
+  const selected = { ...group, env: { SCENARIO: "group", OPENCLAW_VITEST_MAX_WORKERS: "2" } };
+  const first = describe(selected).entries[0]!;
+  expect(first.full?.count).toBe(1);
+  expect(
+    describe({ ...selected, env: { ...selected.env, NODE_OPTIONS: "--max-old-space-size=2048" } })
+      .entries[0]?.full,
+  ).toEqual(first.full);
+  expect(fullPlan).toHaveBeenCalledTimes(1);
+  expect(fullPlan).toHaveBeenCalledWith(config);
+  expect(describe({ ...selected, env: { SCENARIO: "job" } }).entries[0]?.full).toBeNull();
+  expect(fullPlan).toHaveBeenCalledTimes(2);
+  expect(describe(selected).entries[0]?.full).toEqual(first.full);
+  expect(fullPlan).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a valid profile baseline independent of an unrelated global job-cap failure", () => {
+  const options = {
+    compactMode: "pull-request" as const,
+    runnerBackend: "blacksmith",
+    compactNodeJobCap: 1,
+    includeProofTests: false,
+    includeReleaseOnlyPluginShards: false,
+    includeReleaseOnlyToolingShards: false,
+    includeReleaseOnlyRuntimeTests: false,
+    includePrExemptRuntimeTests: false,
+    changedPaths: [],
+  };
+  expect(() => createNodeTestShardBundles(options)).toThrow(/exceeds .* jobs/u);
+  const config = "test/vitest/vitest.agents-spawn-production-boundary.config.ts";
+  const group = volumeGroup(
+    [config],
+    ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts"],
+  );
+  const describe = prepareNodeTestVolumes({
+    ...volumeContextFor([]),
+    eligibility: options,
+    fullPlan: (requestedConfig) => createNodeTestShardBundles({ ...options, requestedConfig }),
+  });
+  expect(describe(group).entries[0]?.full?.count).toBe(2);
 });
 
 it("adds volumes to all-tooling selections without changing execution bytes", () => {
@@ -316,6 +515,20 @@ it.each(measuredConfigCases)(
   },
 );
 
+it("partitions Gateway volume between native and parallel execution exactly once", () => {
+  const config = createGatewayServerVitestConfig({}, true);
+  const files = listMatchedTestFiles(config);
+  const projects = config.test?.projects ?? [];
+  const projectFiles = projects.flatMap((project) => {
+    if (typeof project !== "object" || project === null || !("test" in project)) {
+      throw new Error("expected inline Gateway execution project");
+    }
+    return listMatchedTestFiles(project);
+  });
+  expect(projects).toHaveLength(2);
+  expect(projectFiles.toSorted()).toEqual(files.toSorted());
+});
+
 it("keeps ordinary unit-fast inventory disjoint from timer and isolated siblings", () => {
   const ordinary = expectDefined(
     listNodeTestVolumeConfigFiles("test/vitest/vitest.unit-fast.config.ts"),
@@ -328,22 +541,25 @@ it("keeps ordinary unit-fast inventory disjoint from timer and isolated siblings
 });
 
 describeSuite("new inventory measurement", () => {
+  const fullPlanOptions = {
+    compactMode: "pull-request" as const,
+    runnerBackend: "hybrid",
+    changedPaths: [],
+    includeReleaseOnlyRuntimeTests: false,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyPluginShards: false,
+    includeReleaseOnlyToolingShards: false,
+    includeProofTests: false,
+  };
   let full: readonly CompactNodeTestShard[];
+  let fullSchedule: readonly CompactNodeTestShard[];
   let selections: readonly { target: string; selected: NodeTestShardGroup }[];
 
   beforeAll(() => {
     useNodePlanningTimings();
     const configs = new Set(measuredConfigCases.map(({ config }) => config));
-    full = createNodeTestShardBundles({
-      compactMode: "pull-request",
-      runnerBackend: "hybrid",
-      changedPaths: [],
-      includeReleaseOnlyRuntimeTests: false,
-      includePrExemptRuntimeTests: false,
-      includeReleaseOnlyPluginShards: false,
-      includeReleaseOnlyToolingShards: false,
-      includeProofTests: false,
-    }).flatMap((job) => {
+    fullSchedule = createNodeTestShardBundles(fullPlanOptions);
+    full = fullSchedule.flatMap((job) => {
       const groups = job.groups.filter((group) =>
         group.configs.some((config) => configs.has(config)),
       );
@@ -403,6 +619,12 @@ describeSuite("new inventory measurement", () => {
     const describe = prepareNodeTestVolumes(context);
     const repeated = prepareNodeTestVolumes({ ...context, fullPlan: () => [...census, ...census] });
     const entries = describe(selected, [target]).entries;
+    const scoped = prepareNodeTestVolumes({
+      ...context,
+      fullPlan: (requestedConfig) =>
+        createNodeTestShardBundles({ ...fullPlanOptions, requestedConfig }),
+    });
+    expect(scoped(selected, [target])).toEqual(describe(selected, [target]));
     expect(entries.map((entry) => entry.runtime).toSorted()).toEqual(
       policy === "dual-all" ? ["bun", "node"] : [policy === "node" ? "node" : "bun"],
     );
@@ -416,6 +638,49 @@ describeSuite("new inventory measurement", () => {
         (entry) => entry.full,
       ),
     ).toEqual(entries.map(() => null));
+  });
+
+  it("matches every scheduled profile against the complete materialized schedule", () => {
+    const context = {
+      ...volumeContextFor([]),
+      eligibility: {
+        changedPaths: [],
+        includeReleaseOnlyRuntimeTests: false,
+        includePrExemptRuntimeTests: false,
+      },
+    };
+    const complete = prepareNodeTestVolumes({ ...context, fullPlan: () => fullSchedule });
+    const scoped = prepareNodeTestVolumes({
+      ...context,
+      fullPlan: (requestedConfig) =>
+        createNodeTestShardBundles({ ...fullPlanOptions, requestedConfig }),
+    });
+    const profiles = new Set<string>();
+    const checkedConfigs = new Set<string>();
+    for (const job of fullSchedule) {
+      for (const group of job.groups) {
+        const env = { ...job.env, ...group.env };
+        for (const config of group.configs) {
+          const profile = `${config}:${nodeTestVolumeEnvironment(env, Object.keys(env)).semantic}`;
+          if (profiles.has(profile)) {
+            continue;
+          }
+          const target = listNodeTestVolumeConfigFiles(config)?.find(
+            (file) => !group.includePatterns || group.includePatterns.includes(file),
+          );
+          if (!target) {
+            continue;
+          }
+          profiles.add(profile);
+          const selected = { ...group, configs: [config], includePatterns: [target], env };
+          expect(scoped(selected, [target]), profile).toEqual(complete(selected, [target]));
+          checkedConfigs.add(config);
+        }
+      }
+    }
+    expect([...checkedConfigs]).toEqual(
+      expect.arrayContaining(embeddedAgentVitestProjectOwners.map((owner) => owner.config)),
+    );
   });
 
   it("does not change executable plans", () => {
@@ -489,7 +754,19 @@ it.each(
       includeReleaseOnlyToolingShards: false,
       includeProofTests: false,
     }).flatMap((job) => {
-      const groups = job.groups.filter((group) => group.configs.includes(config));
+      const groups = job.groups
+        .filter((group) => group.configs.includes(config))
+        .flatMap((group) => {
+          const splitTarget = targets[1];
+          const files = group.includePatterns;
+          if (!splitTarget || !files || !targets.every((target) => files.includes(target))) {
+            return [group];
+          }
+          return [
+            { ...group, includePatterns: files.filter((file) => file !== splitTarget) },
+            { ...group, includePatterns: [splitTarget] },
+          ];
+        });
       return groups.length ? [{ ...job, groups }] : [];
     });
     const scheduled = expectDefined(
@@ -498,7 +775,7 @@ it.each(
         .find(
           (group) =>
             group.configs.includes(config) &&
-            targets.every(
+            targets.some(
               (target) => !group.includePatterns || group.includePatterns.includes(target),
             ),
         ),

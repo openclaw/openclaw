@@ -3,7 +3,7 @@ import { UPDATES_SETTINGS } from "../shared/control-ui-settings/pages/updates.js
 import { normalizeControlUiBasePath, resolveNotificationLinkUrl } from "./control-ui-shared.js";
 import { isLoopbackHost } from "./net.js";
 
-export function resolveUpdateNoticeDetailsUrl(
+function resolveUpdateNoticeDetailsUrl(
   cfg: OpenClawConfig,
   target: "internal" | "channel",
 ): string | undefined {

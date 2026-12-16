@@ -129,6 +129,19 @@ it.each(["metadata", "timeout"] as const)("declines a PDF after %s rejection", a
   }
 });
 
+it.each([
+  ["report.PDF", "application/octet-stream"],
+  ["report.pdf", ""],
+  ["report.bin", "Application/PDF; version=1.7"],
+])("previews a document attachment named %s with type %s", async (title, mimeType) => {
+  stubObjectUrls();
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response("%PDF-1.7"));
+  vi.stubGlobal("fetch", fetcher);
+  const panel = await mountAttachment({ title, mimeType });
+  await waitForSolid(() => expect(panel.querySelector("iframe")?.title).toBe(title));
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it("aborts an interrupted PDF load and reloads it after reconnect", async () => {
   const objectUrls = stubObjectUrls();
   const download = vi.fn();

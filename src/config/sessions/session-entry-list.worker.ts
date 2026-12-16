@@ -1,4 +1,6 @@
+import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
+import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
   jsonNativeFieldsValid,
   jsonObjectFieldsForScan,
@@ -18,8 +20,12 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import { isCronRunSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
-import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
+  assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
+} from "../../state/openclaw-agent-db-identity.js";
+import {
+  retainOpenClawAgentDatabaseReadOnly,
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
@@ -53,6 +59,10 @@ import {
 } from "./session-entry-snapshot-values.js";
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
 import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
+import type {
+  SessionStoreProjectionWorkerInput,
+  SessionStoreProjectionWorkerResult,
+} from "./session-store-projection.types.js";
 
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
 const sessionEntryJson = expressionBuilder<DB, "session_nodes">().ref("entry_json");
@@ -101,8 +111,8 @@ function readSessionEntryPage(
   database: OpenClawAgentReadOnlyDatabase,
   scope: ListScope,
   snapshots: DeferredSnapshots,
+  allowOversizedRow = false,
 ): ListPage {
-  assertCanonicalSqliteSessionKeysCurrent(database);
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
     activeSubagentCandidates,
@@ -277,11 +287,14 @@ function readSessionEntryPage(
             })
             .orderBy("session_key"),
         ).rows;
-  const { rows, deferred } = takeSqliteBytePage(
-    sizes,
-    () => new Error("Session listing metadata exceeds its worker row byte budget"),
-    restartRecovery ? RESTART_RECOVERY_ROW_BYTES : SQLITE_BYTE_PAGE_BYTES,
-  );
+  const { rows, deferred } =
+    allowOversizedRow && (sizes[0]?.bytes ?? 0) > SQLITE_BYTE_PAGE_BYTES
+      ? { rows: sizes.slice(0, 1), deferred: sizes.length > 1 }
+      : takeSqliteBytePage(
+          sizes,
+          () => new Error("Session listing metadata exceeds its worker row byte budget"),
+          restartRecovery ? RESTART_RECOVERY_ROW_BYTES : SQLITE_BYTE_PAGE_BYTES,
+        );
   const accepted = rows.map((row) => row.session_key);
 
   const entries: ListPage["entries"] = [];
@@ -395,9 +408,10 @@ export function readSessionEntryList(
         ) {
           return { entries: [], source, revision, unchanged: true as const };
         }
-        const page = runSqliteReadSnapshotSync(database.db, () =>
-          readSessionEntryPage(database, scope, snapshots),
-        );
+        const page = runSqliteReadSnapshotSync(database.db, () => {
+          assertCanonicalSqliteSessionKeysCurrent(database);
+          return readSessionEntryPage(database, scope, snapshots);
+        });
         return {
           ...page,
           source,
@@ -417,4 +431,53 @@ export function readSessionEntryList(
     attachSessionEntrySnapshots(summary.entry, row);
   }
   return result.found ? result.value : { entries: [] };
+}
+
+export function readSessionStoreProjection(
+  request: SessionStoreProjectionWorkerInput,
+  sendPage: (entries: ListPage["entries"]) => Promise<void>,
+  control: WorkerTaskControl,
+): Promise<SessionStoreProjectionWorkerResult> {
+  return control.runNativeSection(async () => {
+    const { agentId, path } = request.database;
+    const env = cloneEnvWithPlatformSemantics(request.env);
+    const retained = retainOpenClawAgentDatabaseReadOnly({ agentId, path, env });
+    if (!retained.found) {
+      return { kind: "session-store-projection" };
+    }
+    const { database, claim } = retained;
+    try {
+      assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
+      const { identity, birthtime, filename } = readOpenClawAgentDatabaseIdentity(database);
+      if (typeof identity !== "string") {
+        throw new Error("Resident session projection requires a durable store");
+      }
+      const snapshot = beginEngineStoreReadSnapshot(database.db);
+      try {
+        control.throwIfCancelled();
+        assertCanonicalSqliteSessionKeysCurrent(database);
+        const scope: ListScope = {
+          agentId,
+          storePath: path,
+          env,
+          projection: "list",
+          includeParticipants: false,
+        };
+        do {
+          control.throwIfCancelled();
+          const page = readSessionEntryPage(database, scope, [], true);
+          if (page.entries.length) {
+            await sendPage(page.entries);
+          }
+          scope.afterSessionKey = page.nextSessionKey;
+        } while (scope.afterSessionKey !== undefined);
+        claim.assertCurrent();
+      } finally {
+        snapshot.close();
+      }
+      return { kind: "session-store-projection", source: { identity, birthtime, filename } };
+    } finally {
+      claim.release();
+    }
+  });
 }

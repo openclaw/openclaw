@@ -34,6 +34,7 @@ import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-cha
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
+import { registerChatRecallEnglish } from "../../ui/src/i18n/locales/en-chat-recall.ts";
 import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
 import { registerChatSessionEnglish } from "../../ui/src/i18n/locales/en-chat-session.ts";
@@ -171,6 +172,7 @@ const sourceFiles = [
   "en-chat-command-results.ts",
   "en-chat-commands.ts",
   "en-chat-composer.ts",
+  "en-chat-recall.ts",
   "en-chat-worktree.ts",
   "en-chat-details.ts",
   "en-chat-goals.ts",
@@ -476,6 +478,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                       "publicEnabled",
                       "publicDisabled",
                       "workStopUnconfirmed",
+                      "toolGrantsHeading",
+                      "toolGrantBy",
+                      "revokeToolGrant",
+                      "revokeToolGrantLabel",
                     ]
                   : [];
     for (const name of coldKeys) {
@@ -761,6 +767,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatRecallEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
           ...registerChatWorktreeEnglish.catalog.chat.composer,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,

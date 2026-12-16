@@ -1,4 +1,4 @@
-import type { Message, UserFromGetMe } from "grammy/types";
+import type { BotFullInfo, Message } from "grammy/types";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   listChatCommands,
@@ -38,7 +38,7 @@ const TELEGRAM_ACTIVE_RUN_CONTROL_COMMAND_KEYS = new Set(["approve", "queue", "s
 
 type TelegramSequentialKeyContext = {
   chat?: { id?: number };
-  me?: UserFromGetMe;
+  me?: BotFullInfo;
   message?: Message;
   channelPost?: Message;
   editedMessage?: Message;

@@ -34,6 +34,7 @@ const savedMemoryRecovery = {
   "plugin-required": "Install or update the Memory LanceDB plugin and allow it to run.",
   incomplete:
     "A saved memory was only partly copied. Restore the exact version you started copying.",
+  "source-changed": "Saved memories changed during the copy.",
   failed: "Couldn’t read the saved memories. Check that the originals are still available.",
 };
 type ImportProgress = {
@@ -44,6 +45,7 @@ type ImportProgress = {
   completed: readonly string[];
   noDurableFacts?: string;
   unchanged?: true;
+  unresolvedDate?: true;
   readPage?: SourceReadPage;
   requireRead?: ImportFile;
   completion?: Completion;
@@ -171,6 +173,9 @@ export class MemoryScribeWork {
           });
         }
         return undefined;
+      }
+      if (progress.unresolvedDate) {
+        this.reads.delete(this.sourcePath(completedFile.path));
       }
       const checked = this.files.get(completedFile.path);
       if (

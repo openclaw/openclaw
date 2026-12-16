@@ -294,14 +294,18 @@ it.each([
   [
     "a package that is missing or not a plugin",
     new ClawHubRequestError({ path: "/detail", status: 404, body: "Package not found" }),
-    "No ClawHub plugin named “openclaw-music-manager” was found",
+    "No ClawHub plugin named “openclaw-music-manager” was found, so no card is shown. Check the exact package name, or search by capability instead.",
   ],
-  ["a registry failure", new Error("fetch failed"), "ClawHub recommendations are unavailable"],
+  [
+    "a registry failure",
+    new Error("fetch failed"),
+    "ClawHub recommendations are unavailable. OpenClaw couldn’t verify any matches or their installation status. Try again.",
+  ],
 ])("shows no card for %s in an exact plugin request", async (_case, error, text) => {
   registry.detail.mockRejectedValue(error);
   const { result, reply, recommendations } = await search({ plugin: "openclaw-music-manager" });
   expect(recommendations).toEqual([]);
-  expect(reply?.text).toContain(text);
+  expect(reply?.text).toBe(text);
   expectNotice(result, text);
   expect(registry.plugins).not.toHaveBeenCalled();
   expect(registry.skills).not.toHaveBeenCalled();

@@ -45,7 +45,7 @@ export function vectorDimsForModel(model: string): number {
   return dims;
 }
 
-export function resolveEnvVars(value: string, env: NodeJS.ProcessEnv = process.env): string {
+function resolveEnvVars(value: string, env: NodeJS.ProcessEnv = process.env): string {
   return value.replace(/\$\{([^}]+)\}/g, (_, envVar) => {
     const envValue = env[envVar];
     if (!envValue) {

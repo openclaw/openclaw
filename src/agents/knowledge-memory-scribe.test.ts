@@ -53,6 +53,7 @@ it("reports the saved-memory outcome independently of workspace progress", async
     ["migration-required", "openclaw doctor --fix"],
     ["plugin-required", "Install or update the Memory LanceDB plugin and allow it to run"],
     ["unavailable", "owner’s private chat outside the sandbox"],
+    ["source-changed", "Saved memories changed during the copy. Try again."],
     ["failed", "Couldn’t read the saved memories"],
     ["incomplete", "Restore the exact version you started copying."],
   ] as const) {
