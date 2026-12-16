@@ -302,6 +302,7 @@ it.each([
         request: {
           tls: {},
           headers: {
+            "X-Empty": "   ",
             "X-Proxy-Key":
               header === "literal" ? apiKey : { source: "env" as const, provider: "default", id },
           },
@@ -328,6 +329,11 @@ it.each([
               request: {
                 tls: { ca: "fixture-section-ca" },
                 headers: {
+                  "x-empty": {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
                   "x-proxy-key": {
                     source: "env",
                     provider: "default",

@@ -81,7 +81,10 @@ export function resolveProviderRequestContext(params: {
     sanitizeConfiguredModelProviderRequest(providerConfig?.request),
     sanitizeConfiguredProviderRequest({
       ...params.config?.request,
-      headers: mergeProviderRequestHeaders(params.config?.request?.headers, modelRequest?.headers),
+      headers: mergeProviderRequestHeaders(
+        params.config?.request?.headers,
+        params.entry.request?.headers,
+      ),
       auth: modelRequest?.auth ?? params.config?.request?.auth,
     }),
     modelRequest,
