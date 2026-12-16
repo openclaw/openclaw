@@ -494,9 +494,19 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
           },
         );
       }
+      for (const modelId of ["muse-spark-1.3-contributor", "muse-spark-1.2"]) {
+        const sibling = prepareCandidateModelProfile({
+          provider,
+          modelId,
+          wireModelId: modelId,
+          runtime: agentRuntime,
+        });
+        expect(sibling.modelProfile.resolved.profileId, modelId).toBe(
+          "openclaw/meta-muse-spark-standard",
+        );
+      }
       for (const route of [
-        { provider, modelId: "muse-spark-1.3-contributor", runtime: agentRuntime },
-        { provider, modelId: "muse-spark-1.2", runtime: agentRuntime },
+        { provider, modelId: "muse-spark-1.3-preview", runtime: agentRuntime },
         { provider, modelId: model, runtime: "openclaw" },
         { provider: "other", modelId: model, runtime: agentRuntime },
       ]) {

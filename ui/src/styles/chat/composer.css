@@ -3057,7 +3057,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 
   .agent-chat__input--mobile-toolbar {
-    & .chat-controls__permission-trigger .chat-controls__permission-icon {
+    .chat-controls__permission-trigger .chat-controls__permission-icon {
       margin-inline-start: 0;
     }
 
@@ -3080,19 +3080,19 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       stroke-width: var(--chat-composer-glyph-stroke, var(--chat-composer-icon-stroke));
     }
 
-    & .chat-controls__effort-gauge-dial {
+    .chat-controls__effort-gauge-dial {
       opacity: var(--chat-mobile-row-muted-opacity, 1);
     }
 
-    & .chat-controls__effort-gauge-needle {
+    .chat-controls__effort-gauge-needle {
       stroke: var(--text-strong);
     }
 
-    & .chat-controls__effort-gauge--off {
+    .chat-controls__effort-gauge--off {
       opacity: var(--chat-mobile-row-muted-opacity, 1);
     }
 
-    & .chat-controls__effort-fast-badge {
+    .chat-controls__effort-fast-badge {
       position: absolute;
       top: 50%;
       left: 50%;
@@ -3104,13 +3104,13 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       transform: translate(-50%, -50%);
     }
 
-    & .chat-controls__effort-fast-badge.chat-controls__effort-zap--ultrafast {
+    .chat-controls__effort-fast-badge.chat-controls__effort-zap--ultrafast {
       width: 60%;
       height: 70%;
       margin: -0.75px 0 0 -0.25px;
     }
 
-    & .agent-chat__composer-footer .chat-controls__effort-fast-badge svg {
+    .agent-chat__composer-footer .chat-controls__effort-fast-badge svg {
       width: 95%;
       height: 95%;
       color: var(--accent);
@@ -3119,7 +3119,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       stroke-width: var(--chat-composer-icon-stroke);
     }
 
-    & .agent-chat__composer-footer .chat-controls__provider-settings svg {
+    .agent-chat__composer-footer .chat-controls__provider-settings svg {
       width: 12px;
       height: 12px;
     }
@@ -3127,8 +3127,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     @media (max-width: 768px),
       (max-width: 932px) and (max-height: 500px) and (orientation: landscape),
       (pointer: coarse) {
-      & .chat-controls__inline-select-chevron,
-      & .chat-controls__inline-select-chevron svg {
+      .chat-controls__inline-select-chevron,
+      .chat-controls__inline-select-chevron svg {
         width: var(--chat-mobile-row-chevron-size);
         height: var(--chat-mobile-row-chevron-size);
         opacity: var(--chat-mobile-row-muted-opacity);
@@ -3142,8 +3142,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         background: transparent;
       }
 
-      & .chat-controls__model-trigger::before,
-      & .chat-controls__effort-trigger::before {
+      .chat-controls__model-trigger::before,
+      .chat-controls__effort-trigger::before {
         position: absolute;
         z-index: -1;
         inset: 6px 0;
@@ -3166,21 +3166,21 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         background: color-mix(in srgb, var(--text) 7%, var(--chat-effort-tint, transparent));
       }
 
-      & .chat-controls__permission-trigger {
+      .chat-controls__permission-trigger {
         color: var(--muted);
         padding-inline: var(--chat-mobile-row-icon-padding);
       }
 
-      & .chat-controls__permission-trigger--full {
+      .chat-controls__permission-trigger--full {
         color: var(--accent);
       }
 
-      & .context-ring {
+      .context-ring {
         color: inherit;
       }
 
-      & .chat-controls__permission-icon,
-      & .chat-controls__permission-lock {
+      .chat-controls__permission-icon,
+      .chat-controls__permission-lock {
         --chat-composer-icon-size: var(--chat-composer-context-icon-size);
         width: var(--chat-composer-icon-size);
         height: var(--chat-composer-icon-size);
@@ -3188,7 +3188,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         color: inherit;
       }
 
-      & .context-ring__dial {
+      .context-ring__dial {
         width: var(--chat-composer-context-icon-size);
         height: var(--chat-composer-context-icon-size);
         flex-basis: var(--chat-composer-context-icon-size);
@@ -3199,7 +3199,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         stroke-width: var(--chat-composer-context-stroke);
       }
 
-      & .chat-talk-input-picker {
+      .chat-talk-input-picker {
         display: none;
       }
 

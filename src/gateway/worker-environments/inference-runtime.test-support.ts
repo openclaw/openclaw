@@ -360,7 +360,7 @@ export function setup(
       agentId: sessionTarget.agentId,
       agentDir: "/gateway-agent",
     });
-    const { inference } = await prepareWorkerTurnModel({
+    const { inference, reasoning } = await prepareWorkerTurnModel({
       target: sessionTarget,
       modelRef: input.request.modelRef,
       runtimeSnapshot: lease.snapshot,
@@ -372,6 +372,9 @@ export function setup(
         }
       },
     });
+    if (thinkLevel !== undefined) {
+      input.request.options = reasoning ? { reasoning } : {};
+    }
     vi.spyOn(workerTurnOwners, "getWorkerTurnInference").mockReturnValue(inference);
     return await run();
   };

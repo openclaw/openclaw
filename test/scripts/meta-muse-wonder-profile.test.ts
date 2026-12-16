@@ -28,7 +28,7 @@ it("binds the native Muse Wonder default by exact model identity", () => {
     "muse-wonder-full-1.0",
     "muse-wonder-full-1.0-contributor",
     "muse-wonder-2.0",
-    "muse-spark-1.2",
+    "muse-spark-1.2-preview",
   ]) {
     const other = prepareCandidateModelProfile({ ...route, modelId: id, wireModelId: id });
     expect(other.modelProfile.resolved.profileId, id).toBe("openclaw/base");
@@ -41,9 +41,13 @@ it("binds the native Muse Wonder default by exact model identity", () => {
     const candidate = prepareCandidateModelProfile(other);
     expect(candidate.modelProfile.resolved.profileId).toBe("openclaw/base");
   }
-  const spark = "muse-spark-1.3";
-  const sibling = prepareCandidateModelProfile({ ...route, modelId: spark, wireModelId: spark });
-  expect(sibling.modelProfile.resolved.profileId).toBe("openclaw/meta-muse-spark-1-3");
+  for (const [spark, expected] of [
+    ["muse-spark-1.3", "openclaw/meta-muse-spark-1-3"],
+    ["muse-spark-1.2", "openclaw/meta-muse-spark-standard"],
+  ] as const) {
+    const sibling = prepareCandidateModelProfile({ ...route, modelId: spark, wireModelId: spark });
+    expect(sibling.modelProfile.resolved.profileId, spark).toBe(expected);
+  }
 });
 
 it.each(["muse-spark-1.3", "muse-wonder-1.0"])(
