@@ -44,7 +44,9 @@ useProviderToolSchemaRuntimeForTest(["openai", "codex", "lmstudio"]);
 async function createDeniedSideQuestion(
   options: Parameters<typeof createFakeClient>[0] = {},
   params: Parameters<typeof sideParams>[0] = {},
-  nativeHookRelay?: Parameters<typeof runCodexAppServerSideQuestion>[1]["nativeHookRelay"],
+  nativeHookRelay?: NonNullable<
+    Parameters<typeof runCodexAppServerSideQuestion>[1]
+  >["nativeHookRelay"],
 ) {
   const host = await createAdmittedHostCapabilityTestFixture(
     { runId: "run-side-1" },

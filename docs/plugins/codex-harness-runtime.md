@@ -44,7 +44,7 @@ The separately retained OpenClaw instruction text is limited to 256 KiB per
 thread and 256 threads per route. Thread retirement or client shutdown removes
 the retained context. None of these snapshots extends the parent's authority:
 each fork uses the current side request's authorization and cancellation lifetime.
-Native tools are denied through the required PreToolUse relay. Hosted web search
+Native tools and hooks are disabled before the child starts. Hosted web search
 is disabled in Codex, and replayed requests use `tool_choice: "none"` so retaining
 the parent's exact tool schemas cannot enable hosted execution.
 
