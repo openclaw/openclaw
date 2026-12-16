@@ -20,6 +20,7 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { trackDictationTurn } from "./chat-dictation.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -213,6 +214,24 @@ it("leaves a queued dictation edit alone and sends only the saved text", async (
   expect(send).toHaveBeenCalledTimes(1);
   expect(findChatSendPayload(host).message).toBe("Edited transcript");
   expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
+});
+
+it("recovers each outstanding dictation independently after returning to its chat", () => {
+  const host = makeChatHost({ chatMessage: "", sessionKey: "agent:main:a" });
+  const first = trackDictationTurn(host, "client-a", host.sessionKey, undefined, "Draft A");
+  host.sessionKey = "agent:main:b";
+  const second = trackDictationTurn(host, "client-b", host.sessionKey, undefined, "Draft B");
+  second("accepted-b");
+  first("accepted-a");
+  for (const id of ["a", "b"]) {
+    host.sessionKey = `agent:main:${id}`;
+    host.chatMessage = "";
+    reconcileChatRunLifecycle(host, { runId: `client-${id}`, outcome: "interrupted" });
+    expect(host.chatMessage).toBe("");
+    reconcileChatRunLifecycle(host, { runId: `accepted-${id}`, outcome: "interrupted" });
+    expect(host.chatMessage).toBe(`Draft ${id.toUpperCase()}`);
+    expect(host.chatError).toContain("again as text");
+  }
 });
 
 it.each(["rejected", "uncertain", "provider"])(

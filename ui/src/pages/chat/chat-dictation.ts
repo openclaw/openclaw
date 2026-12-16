@@ -22,10 +22,8 @@ export async function supportsDictationAudio(host: ChatHost, sessionKey: string,
   }
 }
 
-const pending = new WeakMap<
-  object,
-  { runId: string; sessionKey: string; agentId?: string; host: ChatHost; text: string }
->();
+type PendingDictation = { sessionKey: string; agentId?: string; host: ChatHost; text: string };
+const pending = new WeakMap<object, Map<string, PendingDictation>>();
 
 export function trackDictationTurn(
   host: ChatHost,
@@ -34,26 +32,28 @@ export function trackDictationTurn(
   agentId: string | undefined,
   text: string,
 ) {
-  const turn = { host, runId, sessionKey, agentId, text };
-  pending.set(host, turn);
+  const turn = { host, sessionKey, agentId, text };
+  const turns = pending.get(host) ?? new Map<string, PendingDictation>();
+  pending.set(host, turns);
+  turns.set(runId, turn);
   return (acceptedRunId?: string) => {
-    if (pending.get(host) !== turn) {
+    if (turns.get(runId) !== turn) {
       return;
     }
+    turns.delete(runId);
     if (acceptedRunId) {
-      turn.runId = acceptedRunId;
-    } else {
-      pending.delete(host);
+      turns.set(acceptedRunId, turn);
     }
   };
 }
 
 export function settleDictationTurn(owner: object, runId: string, failed: boolean) {
-  const turn = pending.get(owner);
-  if (!turn || turn.runId !== runId) {
+  const turns = pending.get(owner);
+  const turn = turns?.get(runId);
+  if (!turn) {
     return;
   }
-  pending.delete(owner);
+  turns?.delete(runId);
   const { host, sessionKey, agentId, text } = turn;
   if (!failed || !visibleSessionMatches(host, sessionKey, agentId)) {
     return;

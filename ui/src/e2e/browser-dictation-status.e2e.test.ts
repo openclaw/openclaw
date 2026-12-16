@@ -469,6 +469,24 @@ suite.define(() => {
     "typed",
   ])("sends only unedited opt-in dictation: %s", (mode) =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      if (mode === "unchanged" || mode === "unsupported") {
+        await page.addInitScript(() => {
+          Object.assign(window, {
+            __OPENCLAW_NATIVE_NOTIFICATIONS__: { permission: "notDetermined" },
+            webkit: {
+              messageHandlers: {
+                openclawNotifications: {
+                  postMessage(message: { type: string }) {
+                    if (message.type === "request-permission") {
+                      document.documentElement.dataset.prompted = "true";
+                    }
+                  },
+                },
+              },
+            },
+          });
+        });
+      }
       const { gateway, textarea, admit, emit, close } = await openDictation(page, {
         ...(mode === "busy-start"
           ? {
@@ -584,7 +602,8 @@ suite.define(() => {
       }
       await gateway.resolveDeferred("chat.send");
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      if (mode === "unchanged" || mode === "direct") {
+      if (mode === "unchanged" || mode === "direct" || mode === "unsupported") {
+        expect(await page.locator("html").getAttribute("data-prompted")).toBeNull();
         await gateway.emitGatewayEvent("chat", {
           sessionKey: sent?.sessionKey,
           runId: sent?.idempotencyKey,
@@ -592,6 +611,12 @@ suite.define(() => {
           message: { role: "assistant", content: "I heard you." },
         });
         await page.getByText("I heard you.", { exact: true }).first().waitFor({ timeout: 4000 });
+        if (mode !== "direct") {
+          await expect.poll(() => page.locator("html").getAttribute("data-prompted")).toBe("true");
+        }
+        if (mode === "unsupported") {
+          return;
+        }
         await expectDraft(textarea, words);
         await textarea.press("Enter");
         await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);

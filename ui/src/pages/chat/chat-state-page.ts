@@ -322,7 +322,12 @@ export function createPageState(
       context,
       {
         connected: state.connected,
-        directComposerSend: messageOverride === undefined && options === undefined,
+        directComposerSend:
+          messageOverride === undefined &&
+          (options === undefined ||
+            (options.dictationAudio !== undefined &&
+              !options.followUpMode &&
+              !options.onOutboxAdmitted)),
         message,
         hasAttachments: state.chatAttachments.length > 0,
         isCommand,
@@ -332,7 +337,7 @@ export function createPageState(
     return handleSendChat(
       state,
       messageOverride,
-      onOutboxAdmitted ? { onOutboxAdmitted } : options,
+      onOutboxAdmitted ? { ...options, onOutboxAdmitted } : options,
       submissionAction,
     );
   };
