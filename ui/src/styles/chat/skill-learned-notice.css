@@ -9,21 +9,21 @@
   display: flex;
   align-items: center;
   gap: 6px;
-}
 
-.chat-skill-notice__line::before,
-.chat-skill-notice__line::after {
-  flex: 1 1 24px;
-  border-top: 1px solid var(--border);
-  content: "";
-}
+  &::before,
+  &::after {
+    flex: 1 1 24px;
+    border-top: 1px solid var(--border);
+    content: "";
+  }
 
-.chat-skill-notice__line::before {
-  margin-inline-end: 4px;
-}
+  &::before {
+    margin-inline-end: 4px;
+  }
 
-.chat-skill-notice__line::after {
-  margin-inline-start: 4px;
+  &::after {
+    margin-inline-start: 4px;
+  }
 }
 
 .chat-skill-notice__icon {
@@ -104,15 +104,15 @@
   transition:
     background var(--duration-fast) var(--ease-out),
     color var(--duration-fast) var(--ease-out);
-}
 
-.chat-skill-notice__undo:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text);
-}
+  &:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
 
-.chat-skill-notice__undo:disabled {
-  opacity: 0.6;
+  &:disabled {
+    opacity: 0.6;
+  }
 }
 
 .chat-skill-notice__done {
