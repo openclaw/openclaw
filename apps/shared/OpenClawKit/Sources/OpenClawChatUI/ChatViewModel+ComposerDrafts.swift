@@ -185,20 +185,24 @@ extension OpenClawChatViewModel {
         let destination = self.composerSessionKey(for: fresh.key)
         self.flushComposerDraftText()
         let savedAttachments = self.attachments
+        let storage = self.composerDraftStorage
         self.composerDraftSync.moving = true
         self.isSubmittingDraft = true
         self.chainComposerDraftWrite { [weak self] in
             guard let self else { return }
             let revision = self.composerRevisionsBySession[source, default: 0]
-            let moved = await store.moveComposerDraft(
-                from: source, to: destination, text: self.input, revision: revision)
+            let moved = await store.saveComposerDraftText(
+                key: destination,
+                text: self.input,
+                revision: revision,
+                movingFrom: (storage.key ?? source, savedAttachments.compactMap { storage.positions[$0.id] }))
+            if moved { storage.key = destination }
             self.composerDraftSync.moving = false
             self.isSubmittingDraft = false
             guard !self.isTransportDetached, self.composerDraftKey == source else { return }
             if moved {
                 let input = self.input
                 let attachments = self.attachments
-                let positions = self.composerDraftAttachmentPositions
                 let currentRevision = self.composerRevisionsBySession[source, default: 0]
                 self.composerDraftSync.savedRevision = currentRevision
                 self.newChatDraft = fresh
@@ -207,7 +211,7 @@ extension OpenClawChatViewModel {
                 self.composerDraftKey = destination
                 self.composerRevisionsBySession[destination] = currentRevision
                 self.composerDraftSync.savedRevision = revision
-                self.composerDraftAttachmentPositions = positions
+                self.composerDraftStorage = storage
                 self.applyComposerDraft(text: input, attachments: attachments)
             } else {
                 self.errorText = String(localized: "Couldn’t move this draft. Choose the project again to retry.")

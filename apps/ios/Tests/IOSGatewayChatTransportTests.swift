@@ -1772,11 +1772,21 @@ struct IOSGatewayChatTransportTests {
             await model.composerDraftSync.load?.value
             let workspace = try #require(model.composerDraftKey)
             let data = Data("notes".utf8)
-            model.attachments = [OpenClawPendingAttachment(
-                url: nil, data: data, fileName: "notes.pdf", mimeType: "application/pdf", preview: nil)]
+            let appendix = Data("appendix".utf8)
+            let ordered = [data, appendix]
+            model.attachments = [
+                OpenClawPendingAttachment(
+                    url: nil, data: data, fileName: "notes.pdf", mimeType: "application/pdf", preview: nil),
+                OpenClawPendingAttachment(
+                    url: nil, data: appendix, fileName: "appendix.pdf", mimeType: "application/pdf", preview: nil),
+            ]
             model.input = "Keep this with its attachment"
             await model.persistComposerDraft()
-            try #require(await store.loadComposerDraft(key: workspace)?.attachments.first?.attachment.data == data)
+            let original = try #require(await store.loadComposerDraft(key: workspace))
+            try #require(original.attachments.map(\.attachment.data) == ordered)
+            let unrelatedKey = "agent:reviewer:unrelated"
+            try #require(await store.saveComposerDraftText(key: unrelatedKey, text: "Other draft", revision: 1))
+            let unrelated = try #require(await store.loadComposerDraft(key: unrelatedKey))
             model.selectNewChatDraftProject(
                 OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
                 for: model.sessionKey)
@@ -1785,7 +1795,8 @@ struct IOSGatewayChatTransportTests {
             let source = try #require(model.composerDraftKey)
             try #require(source != workspace)
             #expect(await store.loadComposerDraft(key: workspace)?.attachments.isEmpty == true)
-            try #require(await store.loadComposerDraft(key: source)?.attachments.first?.attachment.data == data)
+            #expect(await store.loadComposerDraft(key: source) == original)
+            #expect(model.composerDraftStorage.key == source)
 
             let send = try #require(model.send())
             await send.value
@@ -1808,38 +1819,42 @@ struct IOSGatewayChatTransportTests {
                 #expect(model.newChatDraftProject?.id == "sample-studio")
                 #expect(model.canSelectNewChatDraftProject)
                 #expect(model.input == "Keep this with its attachment")
-                #expect(model.attachments.map(\.data) == [data])
+                #expect(model.attachments.map(\.data) == ordered)
                 let retained = try #require(await store.loadComposerDraft(key: source))
                 #expect(retained.text == model.input)
-                #expect(retained.attachments.map(\.attachment.data) == [data])
+                #expect(retained.attachments.map(\.attachment.data) == ordered)
                 let count = try await databases.stateQueue.read { db in
                     try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM composer_drafts")
                 }
-                try #require(count == 1)
+                try #require(count == 2)
             }
             model.selectNewChatDraftProject(nil, for: model.sessionKey)
-            #expect(model.attachments.map(\.data) == [data])
-            let expected = scenario == .editDuringMove ? Data("replacement".utf8) : data
+            #expect(model.sessionKey == source)
+            #expect(model.attachments.map(\.data) == ordered)
+            let replacement = Data("replacement".utf8)
+            let expected = scenario == .editDuringMove ? [data, replacement] : ordered
             if scenario == .editDuringMove {
-                try model.removeAttachment(#require(model.attachments.first?.id))
+                try model.removeAttachment(#require(model.attachments.last?.id))
                 model.attachments.append(OpenClawPendingAttachment(
-                    url: nil, data: expected, fileName: "edited.pdf", mimeType: "application/pdf", preview: nil))
+                    url: nil, data: replacement, fileName: "edited.pdf", mimeType: "application/pdf", preview: nil))
             }
             await model.composerDraftWrites?.value
             await store.flushComposerDraftWrites()
 
             let destination = try #require(model.composerDraftKey)
             #expect(destination != source)
-            #expect(model.sessionKey != source)
+            #expect(model.sessionKey == destination)
+            #expect(model.composerDraftStorage.key == destination)
             #expect(model.newChatDraftProject == nil)
-            #expect(model.attachments.map(\.data) == [expected])
+            #expect(model.attachments.map(\.data) == expected)
             #expect(model.input == "Keep this with its attachment")
             let freshDraft = try #require(await store.loadComposerDraft(key: destination))
             #expect(freshDraft.text == model.input)
-            #expect(freshDraft.attachments.map(\.attachment.data) == [expected])
+            #expect(freshDraft.attachments.map(\.attachment.data) == expected)
             let previous = try #require(await store.loadComposerDraft(key: source))
             #expect(previous.attachments.isEmpty)
             #expect(previous.text.isEmpty)
+            #expect(await store.loadComposerDraft(key: unrelatedKey) == unrelated)
         }
     }
 
