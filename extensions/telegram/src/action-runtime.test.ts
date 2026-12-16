@@ -111,7 +111,7 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(requests).toEqual([
         {
           method: "sendPoll",
-          fields: expect.objectContaining({ chat_id: "-1001", message_thread_id: "88" }),
+          fields: expect.objectContaining({ chat_id: "-1001", message_thread_id: 88 }),
         },
       ]);
     },

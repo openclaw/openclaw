@@ -81,6 +81,8 @@ describe("telegram session route", () => {
         sessionKey: "agent:finance:telegram:finance:direct:104506878:thread:104506878:174872",
         threadId: 174872,
         from: "telegram:104506878:topic:174872",
+        to: "telegram:104506878:topic:174872",
+        peer: { kind: "direct", id: "104506878" },
       }),
     );
   });

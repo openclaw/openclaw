@@ -6,6 +6,7 @@ import { resolveChannelMessageActionFacts } from "../../channels/plugins/message
 import type {
   ChannelId,
   ChannelMessageActionName,
+  ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -119,6 +120,18 @@ export function enforceMessageActionAllowlist(params: {
   );
 }
 
+export function resolveThreadContextTarget(
+  to: string,
+  rawThread: unknown,
+  threading?: ChannelThreadingAdapter,
+): string {
+  const threadId =
+    typeof rawThread === "number" && Number.isSafeInteger(rawThread)
+      ? String(rawThread)
+      : normalizeOptionalString(rawThread);
+  return threadId ? threading?.resolveCurrentChannelId?.({ to, threadId }) ?? to : to;
+}
+
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
   action: ChannelMessageActionName;
@@ -167,17 +180,12 @@ export function enforceCrossContextPolicy(params: {
       break;
     }
   }
-  const rawThread = params.args.threadId;
-  const threadId =
-    typeof rawThread === "number" && Number.isSafeInteger(rawThread)
-      ? String(rawThread)
-      : normalizeOptionalString(rawThread);
-  if (threadId && (facts.threadTarget === "delivery" || facts.threadTarget === "explicit")) {
-    target =
-      getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
-        to: target ?? currentTarget,
-        threadId,
-      }) ?? target;
+  if (facts.threadTarget === "delivery" || facts.threadTarget === "explicit") {
+    target = resolveThreadContextTarget(
+      target ?? currentTarget,
+      params.args.threadId,
+      getChannelPlugin(params.channel)?.threading,
+    );
   }
   if (
     !target ||

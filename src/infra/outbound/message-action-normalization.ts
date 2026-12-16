@@ -88,8 +88,6 @@ export function normalizeMessageActionInput(params: {
     }
     delete normalizedArgs[alias];
   }
-  // A native field may take priority over threadId. Select it before checking
-  // the destination so routing and transport both use the same thread.
   if (facts?.threadTarget === "delivery") {
     const id = params.readDeliveryThreadId?.(normalizedArgs);
     if (id !== undefined) {
