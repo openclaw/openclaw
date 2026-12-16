@@ -307,6 +307,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
       const answerSettled = vi.fn();
       const commandSource = () => ({
+        mention: "",
         deferred: createDeferred(),
         onAdopted: vi.fn(async () => {}),
         stop: new AbortController(),
@@ -315,7 +316,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         { body: "/compact first", native: true, ...commandSource() },
         { body: "/compact second", native: false, ...commandSource() },
         { body: "/myskill do x", native: true, ...commandSource() },
-        { body: "/compact last", native: false, ...commandSource() },
+        { body: "/compact last", native: false, ...commandSource(), mention: "<@B1> " },
       ];
       const stopped = { body: "/compact stopped", native: false, ...commandSource() };
       const restarted = { body: "/compact restarted", native: false, ...commandSource() };
@@ -327,6 +328,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         channel = "C1",
         command?: (typeof commands)[number],
       ) => {
+        const visible = `${command?.mention ?? ""}${body}`;
         const ctx = buildTestCtx({
           Provider: "discord",
           Surface: "discord",
@@ -336,12 +338,15 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
           To: channel,
           SenderId: "U1",
           SessionKey: command ? acpKey : `agent:main:discord:channel:${channel}`,
-          Body: body,
-          RawBody: body,
+          Body: visible,
+          RawBody: visible,
           CommandBody: body,
-          BodyForAgent: body,
+          BodyForAgent: visible,
           MessageSid: `m-${body}`,
           CommandAuthorized: true,
+          ...(command?.mention && {
+            CommandTurn: { kind: "normal", source: "message", authorized: false, body } as const,
+          }),
           ...(command?.native && {
             CommandTargetSessionKey: acpKey,
             CommandSource: "native" as const,

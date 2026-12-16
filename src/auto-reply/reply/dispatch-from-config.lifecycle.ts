@@ -335,6 +335,7 @@ export function createDispatchReplyOperationCoordinator(
     const allowQueuePreparation =
       queueEligible &&
       !commandRequiresTurn &&
+      !forwardsToAcp &&
       (explicitQueueCommandTurn ||
         params.replyOptions?.turnAdoptionLifecycle !== undefined ||
         params.allowActiveQueueResolution === true);
