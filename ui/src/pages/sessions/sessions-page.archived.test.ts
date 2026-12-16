@@ -46,16 +46,23 @@ afterEach(() => {
   vi.mocked(showConfirmDialog).mockReset();
   vi.restoreAllMocks();
 });
-it.each([true, false])(
-  "restores only selected Archived sessions (accepted: %s)",
-  async (accepted) => {
+it.each([
+  { accepted: true, selectAnother: false },
+  { accepted: true, selectAnother: true },
+  { accepted: false, selectAnother: true },
+])(
+  "restores only selected Archived sessions (accepted: $accepted, new selection: $selectAnother)",
+  async ({ accepted, selectAnother }) => {
     const target = { ...archived("agent:main:notes"), sessionId: "notes-id", label: "Notes" };
     const sibling = { ...archived("agent:main:review"), sessionId: "review-id", label: "Review" };
+    const pending = createDeferred<void>();
+    onTestFinished(() => pending.resolve());
     let rows = [target, sibling];
     const request = mockSessionRequests({
       "sessions.list": () => sessionsResult(rows),
       "sessions.subscribe": () => ({ subscribed: true }),
-      "sessions.patchMany": () => {
+      "sessions.patchMany": async () => {
+        await pending.promise;
         if (accepted) {
           rows = [sibling];
           return { outcomes: [{ key: target.key, ok: true }] };
@@ -97,9 +104,19 @@ it.each([true, false])(
         ],
       ]),
     );
-    if (accepted) {
+    if (selectAnother) {
+      page.onToggleSelect(sibling.key);
+      await page.updateComplete;
+      expect(page.selectedSessions.size).toBe(2);
+    }
+    pending.resolve();
+    if (accepted && !selectAnother) {
       await waitForFast(() => expect(page.querySelector(".sessions-selection__count")).toBeNull());
       expect(page.selectedSessions.size).toBe(0);
+    } else if (accepted) {
+      await waitForFast(() =>
+        expect(page.result?.sessions.map((row) => row.key)).toEqual([sibling.key]),
+      );
     } else {
       await waitForFast(() =>
         expect(page.querySelector('[role="alert"]')?.textContent).toContain(
@@ -108,6 +125,12 @@ it.each([true, false])(
       );
       expect(page.selectedSessions.get(target.key)?.sessionId).toBe(target.sessionId);
       expect(button.disabled).toBe(false);
+    }
+    if (selectAnother) {
+      expect(page.selectedSessions.get(sibling.key)?.sessionId).toBe(sibling.sessionId);
+      expect(page.querySelector(".sessions-selection__count")?.textContent).toBe(
+        accepted ? "1 selected" : "2 selected",
+      );
     }
     expect(page.result?.sessions.map((row) => row.key)).toEqual(rows.map((row) => row.key));
   },

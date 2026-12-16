@@ -38,6 +38,7 @@ import { createSessionsRosterReadiness } from "./roster-readiness.ts";
 import type { SessionsRouteData } from "./route.ts";
 import {
   reconcileSelectedSessions,
+  settleSelectedSession,
   updateSelectedSessions,
   type SessionDeleteRow,
 } from "./selection.ts";
@@ -621,14 +622,23 @@ export function createSessionsPage(
             state.selectedSessions.has(row.key) &&
             state.selectedSessions.get(row.key)?.sessionId === row.sessionId,
         );
-        const outcome = await archiveActions.setArchivedMany(
-          rows,
-          state.statusFilter !== "archived",
-        );
-        if (outcome === "completed") {
-          state.selectedSessions = new Map();
+        const restoring = state.statusFilter === "archived";
+        const outcome = await archiveActions.setArchivedMany(rows, !restoring);
+        if (outcome !== "completed") {
+          return outcome;
         }
-        return outcome;
+        if (!restoring) {
+          state.selectedSessions = new Map();
+          return outcome;
+        }
+        let remaining = state.selectedSessions;
+        for (const row of rows) {
+          if (row.sessionId) {
+            remaining = settleSelectedSession(remaining, row.key, row.sessionId);
+          }
+        }
+        state.selectedSessions = remaining;
+        return remaining.size === 0 ? outcome : undefined;
       },
       onNavigateToMessage: (options: ApplicationNavigationOptions) =>
         application.navigate("chat", options),
