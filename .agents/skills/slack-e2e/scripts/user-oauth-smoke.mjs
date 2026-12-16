@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { acquireQaLease } from "../../telegram-e2e-userbot/scripts/qa-credential-lease.mjs";
+import { acquireQaLease } from "../../../../scripts/qa/qa-credential-lease.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const REQUEST_TIMEOUT_MS = 45_000;

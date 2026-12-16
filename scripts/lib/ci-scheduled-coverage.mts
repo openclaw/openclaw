@@ -310,8 +310,9 @@ export function listScheduledTestFiles(): string[] {
     [
       "test/scripts/telegram-e2e-userbot-skill.test.ts",
       (file) =>
-        file.startsWith(".agents/skills/telegram-e2e-userbot/scripts/") &&
-        /\.test\.(?:mjs|py)$/u.test(file),
+        file === "scripts/qa/qa-credential-lease.test.mjs" ||
+        (file.startsWith(".agents/skills/telegram-e2e-userbot/scripts/") &&
+          /\.test\.(?:mjs|py)$/u.test(file)),
     ],
     [
       "test/scripts/pr-cache-lifetime-collection.test.ts",

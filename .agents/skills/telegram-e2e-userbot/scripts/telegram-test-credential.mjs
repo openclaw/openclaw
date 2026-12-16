@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { acquireQaLease } from "./qa-credential-lease.mjs";
+import { acquireQaLease } from "../../../../scripts/qa/qa-credential-lease.mjs";
 import { createTelegramRuntimeEnvironment } from "./telegram-runtime.mjs";
 
 const TELEGRAM_TEST_CREDENTIAL_KIND = "telegram-test-userbot";

@@ -2114,6 +2114,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [
       ".agents/skills/telegram-e2e-userbot/agents/openai.yaml",
       ".agents/skills/telegram-e2e-userbot/scripts/**",
+      "scripts/qa/qa-credential-lease.mjs",
+      "scripts/qa/qa-credential-lease.test.mjs",
       "test/scripts/fixtures/triage-fixture-startup.mjs",
     ],
   },

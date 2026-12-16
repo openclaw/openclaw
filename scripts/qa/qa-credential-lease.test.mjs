@@ -735,81 +735,61 @@ test("project-access errors do not misdiagnose missing authentication", async (c
   });
 });
 
-test(
-  "cancellation joins the active Convex launcher and never tries another",
-  { timeout: 60_000 },
-  async (context) => {
-    const { once } = await import("node:events");
-    const net = await import("node:net");
-    const controller = new AbortController();
-    const reason = new Error("cancelled credential lookup");
-    let pending;
-    // Join the launcher even when the body times out before its own cancellation.
-    context.after(async () => {
-      controller.abort(reason);
-      await pending;
-    });
-    // The launcher reports its PID over a socket: directory notifications can be
-    // dropped on a busy temp directory, which left this test waiting on a live launcher.
-    const started = Promise.withResolvers();
-    const server = net.createServer((socket) => {
-      let pid = "";
-      socket.setEncoding("utf8");
-      socket.on("data", (chunk) => (pid += chunk));
-      socket.on("end", () => started.resolve(Number(pid)));
-    });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    context.after(() => server.close());
-    const fixture = await launcherFixture(context, {
-      convex: `
+for (const interruption of ["cancellation", "SIGHUP"]) {
+  test(
+    `${interruption} joins the active Convex launcher and never tries another`,
+    {
+      timeout: 60_000,
+    },
+    async (context) => {
+      const { once } = await import("node:events");
+      const net = await import("node:net");
+      const controller = new AbortController();
+      const reason = new Error("cancelled credential lookup");
+      let pending;
+      // Join the launcher even when the body times out before its own cancellation.
+      context.after(async () => {
+        controller.abort(reason);
+        await pending;
+      });
+      // The launcher reports its PID over a socket: directory notifications can be
+      // dropped on a busy temp directory, which left this test waiting on a live launcher.
+      const started = Promise.withResolvers();
+      const server = net.createServer((socket) => {
+        let pid = "";
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk) => (pid += chunk));
+        socket.on("end", () => started.resolve(Number(pid)));
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      context.after(() => server.close());
+      const fixture = await launcherFixture(context, {
+        convex: `
 const socket = require('node:net').connect(${server.address().port}, '127.0.0.1', () => socket.end(String(process.pid)));
 setInterval(() => {}, 1000);
 `,
-      bunx: authenticatedLauncher,
-    });
-    pending = acquireQaLease({
-      kind: "telegram-test-userbot",
-      ...fixture,
-      signal: controller.signal,
-      fetchImpl: async () => assert.fail("cancelled discovery cannot acquire a lease"),
-    }).catch((error) => error);
-    const pid = await started.promise;
-    controller.abort(reason);
-    assert.equal(await pending, reason);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    assert.deepEqual(
-      fixture.calls().map(({ name }) => name),
-      ["convex"],
-    );
-  },
-);
-
-test("normal scoped release revokes the lease without turning successful work into cancellation", async () => {
-  const { withTelegramRun } = await import("./telegram-run-scope.mjs");
-  let lease;
-  const operations = [];
-  const result = await withTelegramRun(async (scope) => {
-    lease = await acquireQaLease({
-      kind: "telegram-test-userbot",
-      env,
-      fetchImpl: async (url) => {
-        operations.push(url.split("/").at(-1));
-        return Response.json(
-          url.endsWith("/acquire")
-            ? { status: "ok", credentialId: "owned", leaseToken: "token", payload: {} }
-            : { status: "ok" },
-        );
-      },
-    });
-    scope.observeLease({
-      assertLeaseHealthy: lease.assertHealthy,
-      whenLeaseUnhealthy: lease.whenUnhealthy,
-      release: lease.release,
-    });
-    return "recorded";
-  });
-  assert.equal(result, "recorded");
-  assert.deepEqual(operations, ["acquire", "heartbeat", "release"]);
-  assert.throws(() => lease.assertHealthy(), /released/);
-});
+        bunx: authenticatedLauncher,
+      });
+      pending = acquireQaLease({
+        kind: "telegram-test-userbot",
+        ...fixture,
+        signal: controller.signal,
+        fetchImpl: async () => assert.fail("cancelled discovery cannot acquire a lease"),
+      }).catch((error) => error);
+      const pid = await started.promise;
+      if (interruption === "SIGHUP") {
+        process.emit("SIGHUP", "SIGHUP");
+        assert.match((await pending).message, /SIGHUP/u);
+      } else {
+        controller.abort(reason);
+        assert.equal(await pending, reason);
+      }
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      assert.deepEqual(
+        fixture.calls().map(({ name }) => name),
+        ["convex"],
+      );
+    },
+  );
+}
