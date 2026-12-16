@@ -462,6 +462,7 @@ A liveness check sent to your own number can therefore become agent input with `
   <Accordion title="Media size limits and fallback behavior">
     - inbound save cap and outbound send cap: `channels.whatsapp.mediaMaxMb` (default `50`)
     - per-account override: `channels.whatsapp.accounts.<id>.mediaMaxMb`
+    - inbound downloads, including quoted media, stop after 4 minutes; the message is still delivered with its text and `[whatsapp attachment unavailable]` (or the quoted variant)
     - images auto-optimize (resize/quality sweep) to fit limits unless `forceDocument`/`asDocument` requests document delivery
     - on media send failure, the first-item fallback sends a text warning instead of dropping the response silently
 
