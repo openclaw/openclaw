@@ -65,7 +65,7 @@ function validateReleaseAdvisoryJobs(value, expected = []) {
 
 export function validateReleaseManifestAdvisoryJobs(
   manifest,
-  { deferWaiverPolicy = false, waiverPolicy } = {},
+  { deferWaiverPolicy = false, waiverPolicy, authenticatedEvidence } = {},
 ) {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
     throw new Error("Release advisory manifest is invalid");
@@ -77,6 +77,23 @@ export function validateReleaseManifestAdvisoryJobs(
       Array.isArray(manifest.childEvidence))
   ) {
     throw new Error("Release advisory child evidence is invalid");
+  }
+  if (manifest.receiptRecovery !== undefined) {
+    if (
+      manifest.childEvidence !== undefined ||
+      !manifest.receiptRecovery ||
+      authenticatedEvidence?.current?.workflowRefProof !== "receipt-backed-recovery-v1" ||
+      !isDeepStrictEqual(authenticatedEvidence.current.manifest, manifest) ||
+      !Array.isArray(manifest.advisoryJobs)
+    ) {
+      throw new Error(
+        "Release advisories require matching authenticated receipt recovery evidence",
+      );
+    }
+    return validateReleaseAdvisoryJobs(
+      manifest.advisoryJobs,
+      authenticatedEvidence.children.flatMap((child) => child.advisoryJobs),
+    );
   }
   const normalCi = manifest.childEvidence?.normalCi;
   if (normalCi !== undefined) {
@@ -1799,9 +1816,8 @@ function terminalChildPass(child, policy) {
 }
 
 export function planReleaseChildRerun({ childKey, jobs }) {
-  const failed = evaluateReleaseChildPolicy({ child: { key: childKey, jobs } })
-    .blockingJobs.map((job) => job.name)
-    .toSorted();
+  const { blockingJobs } = evaluateReleaseChildPolicy({ child: { key: childKey, jobs } });
+  const failed = blockingJobs.map((job) => job.name).toSorted();
   if (failed.length === 0) {
     throw new Error(`${childKey} has no blocking failed job to rerun`);
   }
@@ -1819,12 +1835,29 @@ export function planReleaseChildRerun({ childKey, jobs }) {
   if (failed.length === 1 && failed[0] === FULL_RELEASE_CHILD_EVIDENCE_JOB) {
     return { failed, mode: "receipt", producer: FULL_RELEASE_CHILD_EVIDENCE_JOB };
   }
+  const artifactSeal = "Seal artifact producer receipt";
+  if (
+    childKey === "artifact:npm" &&
+    failed.length === 3 &&
+    ["Prepare npm artifacts / Check npm release source", artifactSeal].every((name) =>
+      blockingJobs.some((job) => job.name === name && job.conclusion === "failure"),
+    )
+  ) {
+    const worker = failed.find((name) =>
+      /^Prepare npm artifacts \/ Check npm source \((?:guards|types|lint-core|lint-extensions|lintformat)\)$/u.test(
+        name,
+      ),
+    );
+    if (worker) {
+      return { failed, jobName: worker, mode: "single-job" };
+    }
+  }
   const npmLeaf = failed.filter((name) => name.startsWith("Prepare npm artifacts / "));
   if (
     childKey === "artifact:npm" &&
     failed.length === 2 &&
     npmLeaf.length === 1 &&
-    failed.includes("Seal artifact producer receipt")
+    failed.includes(artifactSeal)
   ) {
     return { failed, jobName: npmLeaf[0], mode: "single-job" };
   }

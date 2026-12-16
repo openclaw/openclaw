@@ -90,6 +90,7 @@ import type {
   PluginEmbeddingProvider,
   ProviderCreateEmbeddingProviderContext,
   ProviderCacheTtlEligibilityContext,
+  ProviderPromptCacheLifetimeContext,
   ProviderBuildMissingAuthMessageContext,
   ProviderBuildUnknownModelHintContext,
   ProviderReconcileLocalServiceContext,
@@ -232,6 +233,12 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   ) => ProviderFailoverReason | null | undefined;
   formatUserFacingError?: (ctx: ProviderFailoverErrorContext) => string | undefined;
   isCacheTtlEligible?: (ctx: ProviderCacheTtlEligibilityContext) => boolean | undefined;
+  /**
+   * How long an idle prompt-cache entry survives on this route when a read restarts its clock,
+   * in milliseconds. Drives idle keep-warm and the Control UI cache countdown. Return undefined
+   * when unknown, when reads do not restart the clock, or when the cache outlives an idle hour.
+   */
+  resolvePromptCacheLifetimeMs?: (ctx: ProviderPromptCacheLifetimeContext) => number | undefined;
   buildMissingAuthMessage?: (
     ctx: ProviderBuildMissingAuthMessageContext,
   ) => string | null | undefined;

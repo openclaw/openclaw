@@ -54,6 +54,7 @@ import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
+import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import {
@@ -66,7 +67,7 @@ import {
   resolveCronAbortReasonText,
 } from "../service/execution-errors.js";
 import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
-import type { CronAgentExecutionPhaseUpdate } from "../types.js";
+import type { CronAgentExecutionPhaseUpdate, CronRunErrorClassification } from "../types.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import {
   finalizeCronRun,
@@ -585,8 +586,8 @@ async function runCronIsolatedAgentTurnInTrace(
                   : isCronLaneTimeout
                     ? abortReason()
                     : normalizeCronRunErrorText(err);
-              const errorReason = findErrorProperty(err, (candidate) =>
-                isFailoverError(candidate) ? candidate.reason : undefined,
+              const failover = findErrorProperty(err, (candidate) =>
+                isFailoverError(candidate) ? candidate : undefined,
               );
               outcome = "error";
               outcomeError = error;
@@ -607,6 +608,26 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
+              const errorClassification: CronRunErrorClassification | undefined =
+                err instanceof CronOperatorSourceError
+                  ? { kind: "permanent" }
+                  : err instanceof CronSessionLifecycleClaimError
+                    ? { kind: "session-conflict" }
+                    : interruptedByRestart || lifecycleAbortController.signal.aborted
+                      ? { kind: "aborted" }
+                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+              const terminalAuthRecovery =
+                errorClassification?.kind === "reason" &&
+                (errorClassification.reason === "auth" ||
+                  errorClassification.reason === "auth_permanent")
+                  ? resolveCronAuthRecovery(
+                      !isCronLaneTimeout &&
+                        !recoveryClassification?.trim() &&
+                        terminalOutcome.stopReason !== "auth-revoked"
+                        ? failover
+                        : undefined,
+                    )
+                  : undefined;
               return prepared.context.withRunSession({
                 status: "error",
                 error,
@@ -622,14 +643,8 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
-                errorClassification:
-                  err instanceof CronOperatorSourceError
-                    ? { kind: "permanent" }
-                    : err instanceof CronSessionLifecycleClaimError
-                      ? { kind: "session-conflict" }
-                      : interruptedByRestart || lifecycleAbortController.signal.aborted
-                        ? { kind: "aborted" }
-                        : resolveCronAgentErrorClassification(terminalOutcome, errorReason),
+                errorClassification,
+                ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),

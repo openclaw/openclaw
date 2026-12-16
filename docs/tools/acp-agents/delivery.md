@@ -149,6 +149,7 @@ sandbox.
 
 - The external harness can read/write according to its own CLI permissions and the selected `cwd`.
 - OpenClaw's sandbox policy does **not** wrap ACP harness execution.
+- `tools.exec.mode` (including `deny`) does not apply to the harness process. To stop an agent from spawning ACP harnesses, deny `exec` by name (`tools.deny: ["exec"]`) or set `acp.enabled: false`.
 - OpenClaw still enforces ACP feature gates, allowed agents, session ownership, channel bindings, and Gateway delivery policy.
 - Use `runtime: "subagent"` for sandbox-enforced OpenClaw-native work.
 

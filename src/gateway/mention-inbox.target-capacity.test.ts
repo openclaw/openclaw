@@ -80,7 +80,7 @@ it("keeps every retained mention visible when query-only target aliases fill the
         },
         f.aliceClient,
       ),
-    ).rejects.toThrow(/mention notifications could not be delivered/i);
+    ).rejects.toThrow(/may not get an Inbox notification/);
     expect(
       (await readMentionInbox(f.inbox, f.bobClient)).items.map((item) => item.sessionKey),
     ).toEqual(sessionKeys.toReversed());

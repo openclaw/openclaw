@@ -37,6 +37,7 @@ import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
+import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
@@ -156,6 +157,7 @@ export async function runEmbeddedAttemptPromptPhase(
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
         return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
       },
+      registerSystemPromptTransform: prepared.systemPrompt.registerSystemPromptTransform,
       prepareSystemPrompt: async (currentSystemPrompt) => {
         const refresh = await prepared.systemPrompt.prepareToolPrompt?.(
           promptToolPolicy.current.effectiveTools,
@@ -187,6 +189,7 @@ export async function runEmbeddedAttemptPromptPhase(
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
       capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
       messages: activeSession.messages,
+      ...(preparedStreamRuntime.history.projectedHistory ? { projectedHistory: true } : {}),
       prompt: promptAssembly,
       replaceSessionMessages: (messages) => {
         activeSession.agent.state.messages = messages;
@@ -413,6 +416,13 @@ export async function runEmbeddedAttemptPromptPhase(
     publishDispatchState(state);
 
     if (!state.skipPromptSubmission) {
+      const beforeBoundaryCompaction = useRequestBoundary
+        ? buildAttemptMemoryCheckpoint(
+            attempt,
+            promptContext.contextTokenBudget,
+            runAbortController.signal,
+          )
+        : undefined;
       await submitEmbeddedAttemptPrompt({
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
@@ -438,8 +448,10 @@ export async function runEmbeddedAttemptPromptPhase(
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
+                ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
                 ...(attempt.sessionKey
                   ? {
                       hookContext: {
@@ -509,6 +521,7 @@ export async function runEmbeddedAttemptPromptPhase(
         assertHostActive: promptAssembly.assertHostActive,
         withTranscriptWrite,
         getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
+        contextHandoff: preparedStreamRuntime.history.handoffRecord,
         persistToolResultProjections: async () => {
           if (
             !isRawModelRun &&
@@ -539,7 +552,6 @@ export async function runEmbeddedAttemptPromptPhase(
         systemPrompt: promptContext.systemPromptForHook,
         toolResultAggregateMaxChars: promptContext.promptToolResultAggregateMaxChars,
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
-        transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
         promptActiveSession,
         toolResultPromptProjectionState,

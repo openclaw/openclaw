@@ -4,7 +4,10 @@ import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
-import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
+import {
+  SQLITE_WORKER_MAX_MESSAGE_BYTES,
+  type SqliteWorkerCommand,
+} from "../infra/sqlite-worker-contract.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-cache.js";
 import type {
   OpenClawStateDatabase,
@@ -30,12 +33,14 @@ import {
 } from "./plugin-state-store.database.js";
 import { registerPluginStateSequencedJournalEntryInDatabase } from "./plugin-state-store.journal.js";
 import {
+  createPluginStateError,
   deletePluginStateEntry,
   lookupPluginStateEntry,
   countLivePluginStateNamespaceEntries,
   getPluginStateKysely,
   PLUGIN_STATE_NAMESPACE_MAX_ROWS,
   pluginStateNamespaceRowBytes,
+  selectLivePluginStateRows,
   type PluginStateDatabase,
   type PluginStateReadRow,
 } from "./plugin-state-store.kernel.js";
@@ -54,6 +59,7 @@ import {
 import { replacePluginStateNamespace } from "./plugin-state-store.replacement.worker.js";
 import { registerPluginStateEntry } from "./plugin-state-store.retention.js";
 import type {
+  PluginStateEntry,
   PluginStateOperationDefinitions,
   PluginStateOperationHandler,
 } from "./plugin-state-store.types.js";
@@ -68,6 +74,35 @@ import {
   clearRuntimeHealthEntries,
   hasRuntimeHealthEntriesToClear,
 } from "./runtime-health-store.kernel.js";
+
+function listBoundedPluginStateEntries(
+  store: PluginStateDatabase,
+  scope: { pluginId: string; namespace: string },
+): PluginStateEntry<unknown>[] {
+  const params = { ...scope, now: Date.now() };
+  return runSqliteReadSnapshotSync(store.db, () => {
+    const [size] = executeSqliteQuerySync(
+      store.db,
+      selectLivePluginStateRows(store.db, params).select((eb) => [
+        eb.fn.countAll<number>().as("row_count"),
+        eb.fn.sum<number | null>(eb.fn("octet_length", ["entry_key"])).as("key_bytes"),
+        eb.fn.sum<number | null>(eb.fn("octet_length", ["value_json"])).as("value_bytes"),
+      ]),
+    ).rows;
+    const bytes =
+      128 * (size?.row_count ?? 0) + 2 * ((size?.key_bytes ?? 0) + (size?.value_bytes ?? 0));
+    if (bytes > SQLITE_WORKER_MAX_MESSAGE_BYTES) {
+      throw createPluginStateError({
+        code: "PLUGIN_STATE_LIMIT_EXCEEDED",
+        operation: "entries",
+        path: store.path,
+        message:
+          "Plugin state entries exceed the worker read limit. Read a bounded key range instead.",
+      });
+    }
+    return listPluginStateEntries(store, params);
+  });
+}
 
 function loadPluginStateNamespaceRows(
   store: PluginStateDatabase,
@@ -129,7 +164,10 @@ export function readPluginStateCommand(
           ),
         };
       case "pluginState.entries":
-        return { type: command.type, result: ok(listPluginStateEntries(store, command.input)) };
+        return {
+          type: command.type,
+          result: ok(listBoundedPluginStateEntries(store, command.input)),
+        };
       case "pluginState.entriesInKeyRange":
         return {
           type: command.type,

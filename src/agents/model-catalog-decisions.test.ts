@@ -40,6 +40,7 @@ import {
   runtimeConfig,
   snapshot as catalogSnapshot,
   token,
+  providerConfig,
 } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as openaiRoutes from "./openai-model-routes.js";
@@ -315,18 +316,12 @@ describe("captured model decisions", () => {
   });
 
   it("keeps ordinary host authentication distinct from native login", async () => {
-    const cfg: OpenClawConfig = {
-      models: {
-        providers: {
-          openai: {
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            apiKey: "synthetic-host-key",
-            models: [],
-          },
-        },
-      },
-    };
+    const cfg: OpenClawConfig = providerConfig("openai", {
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "synthetic-host-key",
+      models: [],
+    });
     const owner = nativeOwner(true, false, cfg);
     const evaluation = owner.evaluateEntry(entry);
     expect(evaluation.availability).toBe(true);

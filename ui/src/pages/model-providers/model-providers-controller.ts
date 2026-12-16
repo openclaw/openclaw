@@ -55,7 +55,6 @@ export function createModelProviders(
   inputs: { readonly routeData?: ModelProvidersRouteData; readonly loaderPending?: boolean },
 ) {
   const [providerQuery, setProviderQuery] = createSignal("");
-  const [addProviderOpen, setAddProviderOpen] = createSignal(false);
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const agents = projectAgents(context.agents);
   const gatewayState = projectGateway(context.gateway);
@@ -70,7 +69,7 @@ export function createModelProviders(
     keyDraft: "",
     profileOrders: {},
     profileNamePreviews: {},
-    addProviderId: "",
+    addProvider: null,
     addProviderKey: "",
     addStartChat: null,
     defaultsDraft: null,
@@ -245,6 +244,12 @@ export function createModelProviders(
       }
     },
   });
+  function openApiKey(provider: string, profileId?: string) {
+    state.addProvider = { provider, profileId };
+    state.addProviderKey = "";
+    state.addStartChat = null;
+    setMessage("add", null);
+  }
   const login = createModelProviderLogin({
     getScope: () => {
       projection.read();
@@ -255,18 +260,13 @@ export function createModelProviders(
       return {
         context,
         connectionEpoch: gateway.epoch,
+        firstRun: inputs.routeData?.firstRun === true,
         agentId: state.selectedAgentId,
         authStatus: state.data?.authStatus ?? null,
       };
     },
     canStart: canMutate,
-    onApiKey: (provider) => {
-      state.addProviderId = provider;
-      state.addProviderKey = "";
-      state.addStartChat = null;
-      setAddProviderOpen(true);
-      setMessage("add", null);
-    },
+    onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
     refresh: (providerId) => refresh("replacement", providerId),
   });
@@ -339,15 +339,31 @@ export function createModelProviders(
         return;
       }
       syncConfig();
+      if (
+        pendingConnection?.connectProfile &&
+        (pendingConnection.agentId !== state.selectedAgentId ||
+          !gateway.isRouteDataCurrent(pendingConnection))
+      ) {
+        pendingConnection = null;
+      }
       const connect = connectAction(
         pendingConnection,
         login,
         catalogSearch,
         state.data?.authStatus,
+        openApiKey,
       );
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
         connect();
+        const { search, hash } = context.router.getState().location;
+        const query = new URLSearchParams(search);
+        if (query.get("connect") === "1" && query.has("provider")) {
+          query.delete("connect");
+          query.delete("connectProfile");
+          query.delete("connectAgent");
+          context.replace("model-providers", { search: `?${query}`, hash });
+        }
       }
       if (pendingCredentialInvalidation && !loginBusy) {
         void refresh("replacement");
@@ -480,8 +496,7 @@ export function createModelProviders(
     closeKeyEditor();
     profileActions.cancelLogout();
     profileActions.resetOrders();
-    setAddProviderOpen(false);
-    state.addProviderId = "";
+    state.addProvider = null;
     state.addProviderKey = "";
     state.addStartChat = null;
   }
@@ -544,6 +559,7 @@ export function createModelProviders(
 
   const configActions = createModelProviderConfigActions({
     context,
+    isFirstRun: () => inputs.routeData?.firstRun === true,
     gateway,
     state,
     mutations,
@@ -554,7 +570,6 @@ export function createModelProviders(
     refresh: () => refresh("replacement"),
     setBusy,
     setMessage,
-    setAddProviderOpen,
   });
   const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
 
@@ -675,8 +690,9 @@ export function createModelProviders(
       keyDraft: state.keyDraft,
       profileOrders: state.profileOrders,
       profileNamePreviews: state.profileNamePreviews,
-      addProviderOpen: addProviderOpen(),
-      addProviderId: state.addProviderId,
+      addProviderOpen: state.addProvider !== null,
+      addProviderId: state.addProvider?.provider ?? "",
+      ...(state.addProvider?.profileId && { addProviderProfileId: state.addProvider.profileId }),
       addProviderKey: state.addProviderKey,
       onRefresh: () =>
         void (rosterError
@@ -692,8 +708,8 @@ export function createModelProviders(
       },
       onCloseKeyEditor: () => closeKeyEditor(),
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
-      onSaveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, state.keyDraft.trim()),
+      onSaveKey: (provider: string, configKey: string, profileId?: string) =>
+        void mutateApiKey(provider, configKey, state.keyDraft.trim(), profileId),
       onProbe: (cardId: string, providerName: string, providers: string[]) =>
         void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>

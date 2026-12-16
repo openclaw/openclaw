@@ -447,7 +447,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 environments: options.environments,
                 onHandoff: (custody?: { requiresTerminalReceipt: true }) => {
                   handedOff = true;
-                  // Remote-exec hands off the workspace before it starts local inference.
                   if (!remoteExec) {
                     releaseUnstartedProbe = undefined;
                   }
@@ -462,6 +461,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   terminalAtMs = Date.now();
                 },
                 onReply: reply.deliver,
+                ...(activeWorkerTurn
+                  ? { bindToolAuthorityRoute: activeWorkerTurn.bindToolAuthorityRoute }
+                  : {}),
                 placement,
                 placements: options.placements,
                 workspace,
@@ -686,7 +688,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
         },
       )
         .catch((error: unknown) => {
-          // A disconnected worker can also fail after handoff, when it may have called the provider.
           releaseUnstartedProbe?.();
           throw error;
         })

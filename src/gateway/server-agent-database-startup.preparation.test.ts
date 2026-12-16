@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -8,7 +8,6 @@ import {
   PreparedModelRuntimePublicationSupersededError,
 } from "../agents/prepared-model-runtime.errors.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { AgentDatabaseSchemaAdmissionChangedError } from "../state/agent-database-admission-error.js";
 import {
@@ -38,15 +37,10 @@ const mocks = vi.hoisted(() => ({
   revision: vi.fn(),
   info: vi.fn(),
   warn: vi.fn(),
-  integrityCheck: vi.fn(),
   corruption: vi.fn(),
   verified: vi.fn(),
 }));
 
-// mock-isolation: Keep the real background verdict owner while controlling its native I/O.
-vi.mock("../infra/sqlite-integrity-worker.js", () => ({
-  assertSqliteIntegrityInWorker: mocks.integrityCheck,
-}));
 // mock-isolation: Native execution transport must not open the synthetic identity files.
 vi.mock("../state/openclaw-agent-execution.js", () => ({
   captureOpenClawAgentDatabaseExecutionAsync: async () => ({
@@ -181,7 +175,6 @@ function createFleet(
     }
   });
   mocks.journal.mockResolvedValue("absent");
-  mocks.integrityCheck.mockResolvedValue(undefined);
   mocks.refreshModels.mockResolvedValue(undefined);
   mocks.retireModels.mockResolvedValue(undefined);
   mocks.modelSnapshot.mockReturnValue({});
@@ -309,32 +302,6 @@ function expectAdmission(fleet: ReturnType<typeof createFleet>, agentId: string,
     expect(refusal).toBeUndefined();
   }
 }
-
-it("verifies an admitted runtime store outside the configured startup roster", async () => {
-  const fleet = createFleet(["main"]);
-  const pathname = resolveOpenClawAgentSqlitePath({ agentId: "claude", env: fleet.env });
-  fs.mkdirSync(path.dirname(pathname), { recursive: true });
-  fs.writeFileSync(pathname, "synthetic runtime store identity");
-  const identity = readDatabasePathIdentitySync(pathname);
-  const birthtime = identity.birthtime;
-  assert(birthtime !== undefined);
-  await fleet.run(async (admission) => {
-    fleet.inspect(0);
-    await admission.pendingPreparation;
-    admission.observation.observePreparedIntegrity!({
-      agentId: "claude",
-      path: pathname,
-      env: fleet.env,
-      identity: identity.key.slice("file:".length),
-      birthtime,
-    });
-    await admission.pendingPreparation;
-    expect(mocks.verified).toHaveBeenCalledWith({
-      type: "database.integrityVerified",
-      input: { verifiedAt: expect.any(Number) },
-    });
-  });
-});
 
 it.for(["borrow", "worker", "rejecting worker", "failed publication"] as const)(
   "isolates a %s cleanup from sibling publication and shutdown",
@@ -781,38 +748,6 @@ it.for(["initial", "successor"] as const)(
       });
       expect(mocks.refreshModels).toHaveBeenCalledTimes(1);
       expect(mocks.info).not.toHaveBeenCalledWith(recoveredMessage, expect.anything());
-    });
-  },
-);
-
-it.for(["agent removal", "database move"] as const)(
-  "does not quarantine a replacement after %s during background integrity verification",
-  async (change, { signal }) => {
-    const fleet = createFleet(["large"]);
-    const entered = createDeferredCore();
-    const release = fleet.hold();
-    mocks.integrityCheck.mockImplementation(async () => {
-      entered.resolve();
-      await release.promise;
-      throw Object.assign(new Error("synthetic full-check corruption"), {
-        name: "SqliteIntegrityError",
-      });
-    });
-    await fleet.run(async (admission) => {
-      fleet.inspect(0, true);
-      await withinTest(entered.promise, signal);
-      expectAdmission(fleet, "large");
-      fleet.changeAgentDatabase("large", change);
-      release.resolve();
-      await withinTest(admission.pendingPreparation!, signal);
-      expectAdmission(fleet, "large");
-      expect(mocks.corruption).not.toHaveBeenCalled();
-      const reason = "Agent large database configuration changed during startup inspection";
-      expectLog(
-        mocks.warn,
-        `agent database background integrity verification incomplete: ${reason}`,
-        { agentId: "large", reason },
-      );
     });
   },
 );

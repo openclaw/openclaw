@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import os
 import Testing
 @testable import OpenClawChatUI
 
@@ -283,6 +284,50 @@ struct ChatViewModelOlderHistoryTests {
         #expect(saved?.flatMap { $0.content.compactMap(\.text) } == ["after edit"])
     }
 
+    @Test @MainActor
+    func `confirming an unchanged cached page publishes its provenance`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let embed = #"[embed url="https://youtu.be/AbCdEfGhI_1" /]"#
+        let newest = [historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "before-m3")]
+        let older = ["before-m3": historyPage([historyRow(embed, id: "m1", seq: 1)])]
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let (_, warm) = self.fixture(newest: newest, older: older, cache: databases.store(gatewayID: "gateway"))
+        #expect(await warm.refreshHistoryAfterRun().applied)
+        #expect(await warm.loadOlderHistory())
+        warm.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        let gate = OlderHistoryGate()
+        let (_, reader) = self.fixture(
+            newest: newest,
+            older: older,
+            gate: gate,
+            cache: reopened.store(gatewayID: "gateway"))
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while Self.texts(reader).count != 2, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let row = try #require(reader.messages.first)
+        #expect(reader.isProvisionalHistoryRow(row.id))
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = reader.isProvisionalHistoryRow(row.id) } onChange: {
+            changed.withLock { $0 = true }
+        }
+        await gate.open()
+        #expect(await load.value)
+        #expect(changed.withLock { $0 })
+        let confirmed = try #require(reader.messages.first)
+        #expect(confirmed.id == row.id)
+        #expect(!reader.isProvisionalHistoryRow(confirmed.id))
+        #expect(confirmed.presentingYouTubeEmbeds(restoredFromCache: false).content.contains { $0.preview != nil })
+    }
+
     @Test(arguments: [true, false]) @MainActor
     func `confirmed history never restores a deleted cached prefix after retry`(partial: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -315,6 +360,31 @@ struct ChatViewModelOlderHistoryTests {
         let visible = held.presentation(
             current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
         #expect(visible.map(\.id) == reader.transcriptMessages.map(\.id))
+    }
+
+    @Test @MainActor
+    func `refresh keeps the questions from earlier pages with their cached answers`() async throws {
+        let (cache, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let question = AnyCodable([
+            "role": "user",
+            "content": [["type": "text", "text": "Question"]],
+            "timestamp": 1000,
+            "__openclaw": ["id": "m1", "seq": 1, "idempotencyKey": "turn:user"],
+        ])
+        let (_, model) = self.fixture(
+            newest: [historyPage([historyRow("Latest", id: "m3", seq: 3)], olderCursor: "before-m3")],
+            older: ["before-m3": historyPage([question, historyRow("Answer", id: "m2", seq: 2)])],
+            cache: cache)
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(await model.loadOlderHistory())
+        #expect(await model.refreshHistoryAfterRun().applied)
+        await model.pendingCacheWriteTask?.value
+
+        let saved = await cache.loadTranscript(sessionKey: "main")
+        #expect(Self.texts(model) == ["Question", "Answer", "Latest"])
+        #expect(saved.flatMap { $0.content.compactMap(\.text) } == ["Question", "Answer", "Latest"])
     }
 
     @Test @MainActor

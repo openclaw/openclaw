@@ -60,13 +60,14 @@ import {
   resolveOpenRouterApiBaseUrl,
   resolveOpenRouterSsrfPolicy,
 } from "./provider-catalog.js";
+import { isOpenRouterCatalogRoute } from "./provider-defaults.js";
 import {
   resolveOpenRouterConfiguredExtraParams,
   resolveOpenRouterExtraParamsForTransport,
 } from "./provider-routing.js";
 import { buildOpenRouterSpeechProvider } from "./speech-provider.js";
 import { wrapOpenRouterProviderStream } from "./stream.js";
-import { resolveOpenRouterThinkingProfile } from "./thinking-policy.js";
+import { resolveModelProfileClasses, resolveOpenRouterThinkingProfile } from "./thinking-policy.js";
 import {
   buildOpenRouterVideoGenerationProvider,
   listOpenRouterVideoModelCatalog,
@@ -211,16 +212,6 @@ function resolveKeyBudget(
   return used === undefined ? undefined : { used, limit, ...(period ? { period } : {}) };
 }
 
-function isOpenRouterCatalogRoute(route: {
-  api?: string | null;
-  baseUrl?: string | null;
-}): boolean {
-  return (
-    (route.api == null || route.api === "openai-completions") &&
-    (route.baseUrl == null || route.baseUrl === OPENROUTER_BASE_URL)
-  );
-}
-
 function getLoadedCatalogCapabilities(modelId: string) {
   const apiModelId = normalizeOpenRouterApiModelId(modelId) ?? modelId;
   return (
@@ -240,10 +231,6 @@ function withOpenRouterCatalogThinking(
     return ctx;
   }
   if (ctx.catalogReasoningEfforts) {
-    // The row's effort metadata was copied from this catalog at preparation
-    // time; the loaded capabilities are the same catalog's current generation,
-    // so replace the derived fields while keeping operator-authored compat
-    // facts. Declared rows never carry the marker (#160758).
     const {
       supportedReasoningEfforts: _rowEfforts,
       supportsReasoningEffort: _rowSupportsEffort,
@@ -524,6 +511,7 @@ export default defineSingleProviderPluginEntry({
       inspectToolSchemas: (ctx) =>
         resolveOpenRouterToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),
       resolveReasoningOutputMode: () => "native",
+      resolveModelProfileClasses,
       resolveThinkingProfile: (ctx) =>
         resolveOpenRouterThinkingProfile(ctx.modelId, withOpenRouterCatalogThinking(ctx)),
       isModernModelRef: () => true,

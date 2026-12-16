@@ -118,7 +118,6 @@ it("reuses only exact successful page checks and checks docs.json on warm runs",
     fs.copyFileSync(path.join("scripts", name), path.join(root, ".openclaw-sync", name));
   }
   files(path.join(root, ".openclaw-sync")).linkDependencies("junction");
-  // Synthetic lock inputs; dependency code stays in the read-only shared install.
   for (const name of ["package.json", "package-lock.json", "node_modules/.package-lock.json"]) {
     write(name, "{}\n");
   }
@@ -236,8 +235,6 @@ it.each([
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
   const baseline = publisherDependencies("4.0.1");
-  // npm's graph resolution has separate real-install proof. This CLI fixture
-  // injects lock-generation failures without network or root dependency leakage.
   fs.writeFileSync(
     path.join(bin, "npm"),
     `#!${process.execPath}\n` +
@@ -283,7 +280,6 @@ fs.writeFileSync('package-lock.json', JSON.stringify(lock));
   sync();
   expect(read("npm-calls")).toBe("called\n");
 
-  // Rebase validation must detect lost unrelated updates from fresh publisher main.
   const freshMain = publisherDependencies("4.0.1", "15.0.1");
   expect(() => validate(freshMain)).toThrow("changed unrelated publisher dependencies");
   const rebased = publisherDependencies(sourceSlugifyVersion, "15.0.1");
@@ -292,7 +288,6 @@ fs.writeFileSync('package-lock.json', JSON.stringify(lock));
   write("package-lock.json", JSON.stringify(reordered, null, 4));
   expect(() => validate(freshMain)).not.toThrow();
 
-  // npm can move a dependency between a package-local install and the root.
   const nestedMain = structuredClone(freshMain);
   const transliteratePath = "node_modules/@sindresorhus/transliterate";
   const nestedPath = `node_modules/${slugifyPackage}/${transliteratePath}`;

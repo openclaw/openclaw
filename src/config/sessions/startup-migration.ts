@@ -142,6 +142,14 @@ export function assertSessionStoreMigrationComplete(params: {
       }
       required.add(matches[0]!);
     }
+    if (
+      params.operation !== "doctor" &&
+      source.entries.length === 0 &&
+      issues.length === 0 &&
+      listLegacySessionTranscriptFiles(path.dirname(storePath)).length === 0
+    ) {
+      return false;
+    }
     let hasUnindexedHistory: boolean | undefined;
     return [...required].some(({ target, destination, retained, imported }) => {
       if (

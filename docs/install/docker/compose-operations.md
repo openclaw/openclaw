@@ -128,11 +128,7 @@ does not reveal the full token.
   </Accordion>
 
   <Accordion title="Permissions and EACCES">
-    The image runs as `node` (uid 1000). If you see permission errors on `/home/node/.openclaw`, make sure your host bind mounts are owned by uid 1000:
-
-    ```bash
-    sudo chown -R 1000:1000 /path/to/openclaw-config /path/to/openclaw-workspace
-    ```
+    The image runs as `node` (UID 1000). For a first-run permission error, [prepare the host directories](/install/docker#prepare-the-host-directories), including the auth-profile secrets directory. If an existing installation still fails, check the owner and permissions of the specific OpenClaw file or directory named in the error. Do not recursively change ownership of a mounted project.
 
     The same mismatch can show up as `blocked plugin candidate: suspicious ownership (... uid=1000, expected uid=0 or root)` followed by `plugin present but blocked` — the process uid and the mounted plugin directory owner disagree. Prefer running as the default uid 1000 and fixing the bind mount ownership. Only chown `/path/to/openclaw-config/npm` to `root:root` if you intentionally run OpenClaw as root long term.
 
@@ -217,9 +213,8 @@ supervisor's shorter deadline. See
 
 For SQLite-backed agent databases, interrupted cleanup can prevent a clean-close
 seal. Without a reusable seal, an otherwise current-schema database can use
-bounded admission; Gateway startup can defer full verification only with an exact
-read-ready schema and a live background verifier. Required repair, migration, and
-corruption checks still apply. A forced stop does not necessarily trigger a full
+bounded admission; Gateway startup never runs a full integrity scan. Doctor
+migrations, repairs, and explicit verification keep their checks. A forced stop does not necessarily trigger a full
 foreground session scan, and this SQLite file-seal policy does not describe
 PostgreSQL-backed agent data. See
 [integrity and recovery](/reference/database-schemas/integrity-and-recovery).

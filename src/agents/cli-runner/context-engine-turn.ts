@@ -103,6 +103,12 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
     return [];
   }
   const historyMessages = await loadCliSessionContextEngineMessages(params);
+  let handingOff = false;
+  const beforePrompt = async () => {
+    handingOff = true;
+    await params.beforePrompt?.();
+    handingOff = false;
+  };
   try {
     const assembled = await assembleHarnessContextEngine({
       contextEngine,
@@ -117,10 +123,14 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
       contextEngineHostSupport,
       transcriptReadFence,
       prompt: context.contextEngineTurnPrompt,
+      beforePrompt: params.beforePrompt ? beforePrompt : undefined,
     });
     context.contextEngineSystemPromptAddition =
       assembled?.systemPromptAddition?.trim() || undefined;
   } catch (error) {
+    if (handingOff) {
+      throw error;
+    }
     log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`);
   }
   return historyMessages;
