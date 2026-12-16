@@ -167,6 +167,10 @@ export function readAgentDatabaseCorruption(
   return refusal && new AgentDatabaseAdmissionError(refusal);
 }
 
+export function forgetAgentDatabaseCorruption(pathname: string, options: AdmissionOptions): void {
+  corruptByState.get(stateKey(options))?.delete(path.resolve(pathname));
+}
+
 export function isAgentDatabaseCorruptionRefusal(refusal: AgentDatabaseAdmissionRefusal): boolean {
   return admissionRefusalParts(refusal).some((part) =>
     [...corruptByState.values()].some((paths) => [...paths.values()].includes(part)),
@@ -629,7 +633,9 @@ function readSelectedAgentDatabaseAdmissionRefusal(
   requestedAgentId: string,
   access: "read" | "write" = "write",
 ): AgentDatabaseAdmissionRefusal | undefined {
-  const refusal = refusalsByState.get(key)?.refusals.get(agentId);
+  const refusal =
+    refusalsByState.get(key)?.refusals.get(agentId) ??
+    [...(corruptByState.get(key)?.values() ?? [])].find((corrupt) => corrupt.agentId === agentId);
   if (
     refusal?.code === "agent-database-held" &&
     admissionRefusalParts(refusal).every((part) => part.code === "agent-database-held") &&
@@ -742,7 +748,8 @@ export function failPendingAgentDatabase(
 export function listAgentDatabaseAdmissionRefusals(
   options: AdmissionOptions = {},
 ): AgentDatabaseAdmissionRefusal[] {
-  return [...(refusalsByState.get(stateKey(options))?.refusals.values() ?? [])];
+  const key = stateKey(options);
+  return [...withCorruptionRefusals(key, refusalsByState.get(key)?.refusals ?? new Map()).values()];
 }
 
 export class AgentDatabaseAdmissionError extends Error {

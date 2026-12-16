@@ -47,7 +47,11 @@ import {
   registerAgentCreationClaimHandle,
   reserveAgentCreationClaimAdmission,
 } from "./agent-creation-claim.js";
-import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
+import {
+  assertAgentDatabaseAdmitted,
+  classifyAgentDatabaseFailure,
+  forgetAgentDatabaseCorruption,
+} from "./agent-database-admission.js";
 import {
   getAgentDeletionDatabaseCleanup,
   registerAgentDeletionDatabaseCleanup,
@@ -157,6 +161,7 @@ export function clearOpenClawAgentDatabaseOpenFailure(
   const resolvedPath = path.resolve(pathname);
   const cleared = clearOpenClawDatabaseQuarantine(resolvedPath, { env: options.env });
   cache.terminal.clear(resolvedPath);
+  forgetAgentDatabaseCorruption(resolvedPath, options);
   return cleared;
 }
 
@@ -478,7 +483,7 @@ function* openOpenClawAgentDatabaseSteps(
       ) {
         recordOpenClawAgentDatabaseOpenFailure(pathname, err);
       }
-      throw err;
+      throw classifyAgentDatabaseFailure(agentId, pathname, err, databaseOptions);
     }
     assertCurrent({ db: selected, path: pathname });
     ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);
