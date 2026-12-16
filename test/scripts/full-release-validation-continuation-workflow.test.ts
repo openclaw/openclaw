@@ -15,6 +15,8 @@ const workflow = parse(source) as {
     string,
     {
       if?: string;
+      uses?: string;
+      secrets?: Record<string, string>;
       env?: Record<string, string>;
       with?: Record<string, unknown>;
       needs?: string[];
@@ -43,8 +45,8 @@ function step(job: string, name: string) {
   return match;
 }
 
-it("runs both release callers independently of Boat with the pinned Blacksmith watcher", () => {
-  const revision = "b5e0ed2fdd00553915067a258603606515236c58";
+it("binds both release callers to the admitted managed Boat watcher", () => {
+  const revision = "ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b";
   expect(workflow.jobs).not.toHaveProperty("boat_release_runners");
   expect(workflow.jobs).not.toHaveProperty("cleanup_boat_release_runners");
   for (const name of ["release_decision", "diagnostic_drain"]) {
@@ -59,20 +61,37 @@ it("runs both release callers independently of Boat with the pinned Blacksmith w
       "release_execution_plan",
     ]);
     expect(caller.if).toBe("always()");
-    expect(caller.with?.runner_label).toBe("blacksmith-2vcpu-ubuntu-2404");
-    expect((workflowJob(name) as { uses?: string }).uses).toBe(
+    expect(caller.with?.runner_label).toBe("boat");
+    expect(caller.secrets).toEqual({
+      BOAT_API_KEY: "${{ secrets.BOAT_API_KEY }}",
+      BOAT_RUNNER_APP_PRIVATE_KEY: "${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}",
+    });
+    const admission = caller.with?.source_admitted;
+    assert(typeof admission === "string");
+    for (const result of ["success", "failure", "cancelled", "skipped"]) {
+      expect(
+        runInNewContext(admission.replace(/^\$\{\{|\}\}$/gu, ""), {
+          needs: { resolve_target: { result } },
+        }),
+      ).toBe(result === "success");
+    }
+    expect(caller.uses).toBe(
       "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@" + revision,
     );
   }
   const selectedSource = readFileSync(
-    "test/scripts/fixtures/full-release-state-watcher-b5e0ed.yml",
+    "test/scripts/fixtures/full-release-state-watcher-ec3f029.yml",
     "utf8",
   );
   expect(createHash("sha256").update(selectedSource).digest("hex")).toBe(
-    "532e32b7cdcc38587774a7f24853b113596fb51998f6cfb6f87819ce69c953ef",
+    "e426959d9b6958f066acbe05c7cd76d6689dfbc3d052d9252caceb481f83cb24",
   );
   const selected = parse(selectedSource);
-  expect(selected.jobs.watch["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
+  expect(Object.keys(selected.jobs)).toEqual(["provision", "watch", "startup", "cleanup"]);
+  expect(selected.jobs.watch["runs-on"]).toContain("vars.BOAT_RELEASE_RUNNER_GROUP");
+  expect(selected.jobs.watch["runs-on"]).toContain("needs.provision.outputs.label");
+  expect(selected.jobs.watch.needs).toEqual(["provision"]);
+  expect(selected.jobs.cleanup.needs).toEqual(["provision", "watch"]);
   expect(selected.jobs.watch["timeout-minutes"]).toBe(720);
   expect(selected.jobs.watch.env.OPENCLAW_RELEASE_WAIVERS_PATH).toBe(
     "${{ github.workspace }}/scripts/lib/release-validation-waivers.json",

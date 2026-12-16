@@ -422,12 +422,13 @@ for its decision or drain job, and removes both after the job finishes or fails.
 It retains the `runner_label` input for caller compatibility. Native Boat CI has
 a six-hour limit, so these watchers use regular VMs instead.
 
-Both release callers still pin the earlier Blacksmith watcher definition and run
-without Boat provisioning or cleanup jobs. Activation requires advancing both
-caller pins together, passing the two Boat secrets, and setting `source_admitted`
-from successful target resolution after qualification. Provisioning requires the
-execution-plan artifact before any Boat allocation. Historical immutable
-watcher pins retain their original routing. The nightly watcher is unchanged:
+Both release callers pin the managed Boat watcher definition, pass the two Boat
+secrets, and set `source_admitted` from successful target resolution after
+qualification. Each watcher owns its provisioning and cleanup; the callers retain
+their existing preparation prerequisites and qualification SHA bindings.
+Provisioning requires the execution-plan artifact before any Boat allocation.
+Historical immutable watcher pins retain their original routing. The nightly
+watcher is unchanged:
 when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
 a short hosted job provisions its Boat VM and registers an ephemeral runner.
 
