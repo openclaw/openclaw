@@ -18,7 +18,7 @@ function unexpectedRequest(): never {
 it("offers a retry when people can't be read instead of loading forever", () => {
   const [people, setPeople] = createSignal<readonly RoleProfile[] | null>(null);
   const reloadPeople = vi.fn(async () => {});
-  const writer: RoleDefinition = { sessions: { others: "none" }, scopes: [] };
+  const writer: RoleDefinition = { sessions: { others: "none" }, agents: "*", scopes: [] };
   const { container } = mountSolid(() => {
     const drafts = new SettingsDrafts<RoleDefinition>(noop);
     const profiles = createMemo<readonly RoleProfile[]>(() => people() ?? []);
@@ -78,6 +78,13 @@ it("offers a retry when people can't be read instead of loading forever", () => 
     {
       id: "carol",
       displayName: "Carol",
+      avatarMime: null,
+      mergedInto: null,
+      createdAt: 1,
+      updatedAt: 1,
+      emails: [],
+      githubIdentity: null,
+      hasAvatar: false,
       role: "writer",
       effectiveRole: "writer",
       roleSource: "assigned",
