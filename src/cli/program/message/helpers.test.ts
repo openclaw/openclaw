@@ -633,6 +633,7 @@ describe("message actions through the CLI parser", () => {
 
   it("keeps unknown actions on the local preload path", async () => {
     getChannelPluginMock.mockReturnValue({
+      id: "discord",
       actions: {
         resolveExecutionMode: () => "gateway",
         resolveCliActionRequest: ({ args }: { args: Record<string, unknown> }) => ({
