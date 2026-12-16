@@ -14,7 +14,6 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
 import { readForkRecountCompleteInDatabase } from "../../infra/session-cost-usage-fork-recount.worker.js";
-import { USAGE_COST_ROLLUP_SCOPE } from "../../infra/session-cost-usage-rollup-codec.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -166,14 +165,6 @@ it.each(["archived", "live"])("recounts %s forks once after an upgrade", async (
         >;
         expect(inheritedThrough).toBeDefined();
         writeHeader(sessionId, JSON.stringify(header));
-        const dropped = executeSqliteQuerySync(
-          db,
-          kysely
-            .deleteFrom("cache_entries")
-            .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
-            .where("key", "like", `%${sessionId}%`),
-        );
-        expect(dropped.numAffectedRows).toBe(1n);
       }
       const totals = await refresh();
       for (const sessionId of sessionIds) {

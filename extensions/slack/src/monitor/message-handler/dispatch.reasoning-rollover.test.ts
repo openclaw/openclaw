@@ -1,10 +1,5 @@
 import { expect, it, vi } from "vitest";
-import {
-  planUpdate,
-  requireMockCall,
-  taskUpdate,
-  toolStart,
-} from "./dispatch.compact-progress.test-support.js";
+import { planUpdate, taskUpdate, toolStart } from "./dispatch.compact-progress.test-support.js";
 import {
   appendSlackStreamMock,
   CARDS_PER_MESSAGE,
@@ -33,7 +28,7 @@ import {
   TestSlackStreamMessageTooLongError,
   THREAD_TS,
 } from "./dispatch.native-stream.test-support.js";
-import { requireRecord } from "./dispatch.preview.test-support.js";
+import { requireMockCall, requireRecord } from "./dispatch.preview.test-support.js";
 
 const bashStart = toolStart({ command: "pnpm test" }, { itemId: "tool-1" });
 const toolRowId = expect.stringMatching(/^tool_1_[a-f0-9]{8}$/u);

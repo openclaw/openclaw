@@ -154,11 +154,9 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         },
       }),
     );
-    const globalWakeRows = [
-      { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
-      { runId: "unverified-global-wake", lifecycleRevision: undefined },
-    ].map(({ runId, lifecycleRevision }) =>
-      createSubagentRunRecord({
+    const storePath = resolvePhysicalSessionStorePath({ sessionKey: "global", agentId: "main" });
+    const globalChild = (runId: string, lifecycleRevision: string | undefined) =>
+      ({
         runId,
         childAgentId: "work",
         childSessionKey: "global",
@@ -167,95 +165,46 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         requesterSessionKey: "global",
         requesterDisplayKey: "global",
         requesterAgentId: "main",
-        requesterStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        controllerStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        label: "plugin:memory-core",
-        spawnMode: "run",
+        requesterStorePath: storePath,
+        controllerStorePath: storePath,
         cleanup: "keep",
-        expectsCompletionMessage: false,
         execution: {
           status: "terminal",
           startedAt: endedAt - 10,
           endedAt,
           outcome: { status: "ok" },
         },
+      }) as const;
+    const globalWakeRows = [
+      { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
+      { runId: "unverified-global-wake", lifecycleRevision: undefined },
+    ].map(({ runId, lifecycleRevision }) =>
+      createSubagentRunRecord({
+        ...globalChild(runId, lifecycleRevision),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        expectsCompletionMessage: false,
       }),
     );
     entries.push(
       ...globalWakeRows,
       createSubagentRunRecord({
-        runId: "requester-bound-global",
-        childAgentId: "work",
-        childSessionKey: "global",
-        childSessionIdentity: {
-          sessionId: "requester-bound-global",
-          lifecycleRevision: "requester-bound-global",
-        },
-        controllerSessionKey: "global",
-        requesterSessionKey: "global",
-        requesterDisplayKey: "global",
-        requesterAgentId: "main",
-        requesterStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        controllerStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
+        ...globalChild("requester-bound-global", "requester-bound-global"),
         label: "plugin:memory-core",
         spawnMode: "run",
-        cleanup: "keep",
         expectsCompletionMessage: true,
         completion: { required: true, resultText: "done", capturedAt: endedAt },
         delivery: { status: "delivered" },
-        execution: {
-          status: "terminal",
-          startedAt: endedAt - 10,
-          endedAt,
-          outcome: { status: "ok" },
-        },
       }),
       createSubagentRunRecord({
-        runId: "acknowledged-bound-global",
-        childAgentId: "work",
-        childSessionKey: "global",
-        childSessionIdentity: {
-          sessionId: "acknowledged-bound-global",
-          lifecycleRevision: "acknowledged-bound-global",
-        },
-        controllerSessionKey: "global",
-        requesterSessionKey: "global",
-        requesterDisplayKey: "global",
-        requesterAgentId: "main",
-        requesterStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        controllerStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
+        ...globalChild("acknowledged-bound-global", "acknowledged-bound-global"),
         requesterTurnRunId: "turn-acknowledged",
         completionTarget: "parent",
         completionRequesterSessionId: "requester-session",
         spawnMode: "session",
-        cleanup: "keep",
         expectsCompletionMessage: false,
         completion: { required: false, resultText: "inline reply", capturedAt: endedAt },
         delivery: { status: "delivered", announcedAt: endedAt },
-        execution: {
-          status: "terminal",
-          startedAt: endedAt - 10,
-          endedAt,
-          outcome: { status: "ok" },
-        },
       }),
     );
     try {

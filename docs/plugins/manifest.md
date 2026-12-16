@@ -308,6 +308,7 @@ credentials, approvals, or external-effect authorization. See
 | `description`                        | No       | `string`                     | Short summary shown in plugin surfaces.                                                                                                                                                                                                                                                                                                                                                        |
 | `catalog`                            | No       | `object`                     | Optional presentation hints for plugin catalog surfaces. This metadata does not install, enable, or grant trust to a plugin.                                                                                                                                                                                                                                                                   |
 | `recommendedPrompts`                 | No       | `string[]`                   | Up to three author-written starter prompts, read without executing plugin code. See [Recommended prompts](#recommended-prompts).                                                                                                                                                                                                                                                               |
+| `recipes`                            | No       | `object[]`                   | Static [recipes](#recipes) for other plugins.                                                                                                                                                                                                                                                                                                                                                  |
 | `categories`                         | No       | `string[]`                   | One to three controlled catalog category slugs, ordered with the primary category first. Bundled plugins must declare exactly one active category.                                                                                                                                                                                                                                             |
 | `version`                            | No       | `string`                     | Informational plugin version.                                                                                                                                                                                                                                                                                                                                                                  |
 | `configGroups`                       | No       | `object[]`                   | Author-defined Settings sections with unique ids, titles, optional integer order, and immediate config property names. See [configGroups](/plugins/manifest/setup-and-auth#configgroups-reference).                                                                                                                                                                                            |
@@ -376,6 +377,24 @@ hex SHA-256 of the UTF-8 bytes of the normalized example as published, not its
 position in the list. If the current catalog no longer contains that example,
 OpenClaw only opens the plugin page. Existing `openclaw://plugins/install` links
 still open the plugin page without selecting an example.
+
+## Recipes
+
+```json
+{
+  "recipes": [
+    {
+      "kind": "garden.report",
+      "version": 1,
+      "id": "weekly",
+      "spec": { "title": "Harvest" }
+    }
+  ]
+}
+```
+
+Declare up to 16 recipes. Use a unique `id` per kind and a positive integer `version`.
+See [recipe validation and discovery](/gateway/protocol/rpc-system-and-channels#plugin-management).
 
 ## Catalog categories
 

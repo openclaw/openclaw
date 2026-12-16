@@ -17,6 +17,7 @@ import {
   renderReadyRows,
 } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript as createTranscript } from "./chat-transcript-controller.ts";
+import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
   publishTranscriptScroll,
   subscribeTranscriptScroll,
@@ -24,7 +25,6 @@ import {
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
-  resizeObservers,
   transcriptDomState,
   transcriptSize,
   type TestContentRow,
@@ -49,14 +49,15 @@ function createPolicyTranscript(paneId: string) {
     policy,
     transcript,
     mount: (rows = numberedContentRows(12)) => mountTestTranscript(paneId, rows, transcript),
+    followEnd: (container: HTMLElement) => {
+      viewport(container, 400, 2000);
+      connectPolicy(policy, transcript, container);
+      transcript.scrollToEnd({ behavior: "auto" });
+      nativeScroll(container, 1600);
+    },
   };
 }
 
-function resize(element: Element, height: number) {
-  for (const observer of resizeObservers) {
-    observer.emitTarget(element, 800, height);
-  }
-}
 function viewport(
   element: HTMLElement,
   height: number | (() => number),
@@ -307,12 +308,9 @@ it.each([
   ["meta wheel", { metaKey: true }, false, false],
 ] as const)("preserves reader ownership for %s", async (input, wheel, reading, expectedReader) => {
   stubAnimationFrames();
-  const { policy, transcript, mount } = createPolicyTranscript(`contact-${input}`);
+  const { policy, mount, followEnd } = createPolicyTranscript(`contact-${input}`);
   const { container } = await mount();
-  viewport(container, 400, 2000);
-  connectPolicy(policy, transcript, container);
-  transcript.scrollToEnd({ behavior: "auto" });
-  nativeScroll(container, 1600);
+  followEnd(container);
   if (reading) {
     handleChatScrollTakeover(policy, false);
   }
@@ -342,12 +340,9 @@ it.each([
   "respects nested $input ownership at $top with $overscroll chaining",
   async ({ top, overscroll, follows, input }) => {
     stubAnimationFrames();
-    const { policy, transcript, mount } = createPolicyTranscript(`nested-${top}-${overscroll}`);
+    const { policy, mount, followEnd } = createPolicyTranscript(`nested-${top}-${overscroll}`);
     const { container } = await mount();
-    viewport(container, 400, 2000);
-    connectPolicy(policy, transcript, container);
-    transcript.scrollToEnd({ behavior: "auto" });
-    nativeScroll(container, 1600);
+    followEnd(container);
     const nested = container.appendChild(document.createElement("div"));
     nested.style.overflowY = "auto";
     nested.style.overscrollBehaviorY = overscroll;
@@ -364,12 +359,9 @@ it.each([
 
 it("keeps a wheel departure when adjacent composer input precedes its native scroll event", async () => {
   stubAnimationFrames();
-  const { policy, transcript, mount } = createPolicyTranscript("wheel-before-composer-input");
+  const { policy, mount, followEnd } = createPolicyTranscript("wheel-before-composer-input");
   const { container } = await mount();
-  viewport(container, 400, 2000);
-  connectPolicy(policy, transcript, container);
-  transcript.scrollToEnd({ behavior: "auto" });
-  nativeScroll(container, 1600);
+  followEnd(container);
 
   container.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
   publishTranscriptScroll(container, { type: "composer-input" });
@@ -477,7 +469,7 @@ it.each(["native return", "resize clamp"] as const)(
       }
     };
     connectPolicy(policy, transcript, container);
-    resize(container, 600);
+    emitTranscriptResize(container, 800, 600);
     flushFrames();
     const originalEnd = nativeHeight - 600;
     nativeScroll(container, originalEnd);
@@ -500,7 +492,7 @@ it.each(["native return", "resize clamp"] as const)(
       container.scrollTop = nativeHeight - 600;
     }
     Object.defineProperty(row, "offsetHeight", { configurable: true, value: 100 });
-    resize(row, 100);
+    emitTranscriptResize(row, 800, 100);
     expectReader(policy, movement === "resize clamp");
     container.dispatchEvent(new Event("scroll"));
     flushFrames();

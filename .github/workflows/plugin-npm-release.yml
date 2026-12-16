@@ -11,6 +11,8 @@ on:
       - ".github/workflows/plugin-npm-release.yml"
       - ".github/actions/setup-node-env/**"
       - "extensions/**"
+      - "extensions/ICON_SOURCES.md"
+      - "LICENSE"
       - "package.json"
       - "pnpm-lock.yaml"
       - "packages/normalization-core/src/**"
@@ -24,6 +26,7 @@ on:
       - "scripts/lib/npm-publish-plan.mjs"
       - "scripts/lib/npm-json-output.mts"
       - "scripts/lib/release-version.mjs"
+      - "scripts/lib/plugin-npm-artwork-notices.mts"
       - "scripts/lib/plugin-npm-package-manifest.mjs"
       - "scripts/lib/plugin-npm-package-manifest.mts"
       - "scripts/lib/tsx-cli-shim.mjs"
@@ -159,6 +162,7 @@ env:
 
 jobs:
   preview_plugins_npm:
+    cache-mode: read
     # Scheduled preview is nonpublishing and considers all unpublished packages.
     if: (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.OPENCLAW_CI_ON_PUSH == 'true')
     runs-on: &linux_runner_release_ubuntu_latest >-
@@ -535,6 +539,7 @@ jobs:
             --deny-self-hosted-runners
 
   preview_plugin_pack:
+    cache-mode: read
     needs: preview_plugins_npm
     if: inputs.prepared_artifact == '' && ((needs.preview_plugins_npm.outputs.has_candidates == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.preflight_only)) || (github.event_name == 'workflow_dispatch' && inputs.preflight_only && !inputs.trusted_publisher_preflight && needs.preview_plugins_npm.outputs.has_selection == 'true'))
     runs-on: *linux_runner_release_ubuntu_latest

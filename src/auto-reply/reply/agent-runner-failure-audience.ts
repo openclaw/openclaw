@@ -9,6 +9,7 @@ import {
 } from "../../agents/failover-error.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  appendFailoverErrorDetail,
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
@@ -18,6 +19,10 @@ import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../../shared/provider-run-failure-presentation.js";
 import type { TemplateContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
 
@@ -31,6 +36,19 @@ type ExternalFailureConversationContext = Pick<
 export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
   const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
   return chatType === "group" || chatType === "channel";
+}
+
+export function appendAudienceFailureDetail(
+  text: string,
+  error: unknown,
+  ctx: ExternalFailureConversationContext,
+  config?: OpenClawConfig,
+): string {
+  const shared = isNonDirectConversationContext(ctx);
+  if (!isProviderErrorDetailsEnabled(config, shared ? "group" : "direct")) {
+    return isFailoverError(error) ? stripProviderErrorDetails(text) : text;
+  }
+  return appendFailoverErrorDetail(text, error, shared);
 }
 
 function formatSharedRetryTime(

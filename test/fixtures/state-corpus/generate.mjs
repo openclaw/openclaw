@@ -114,6 +114,9 @@ await fs.writeFile(
   )}\n`,
 );
 await fs.cp(stateDir, path.join(output, "state"), { recursive: true });
+if (release === "2026.9.3-95f3ed9") {
+  await fs.rm(path.join(output, "state", "openclaw.json"));
+}
 console.log(
   JSON.stringify({
     release,

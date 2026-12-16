@@ -485,6 +485,9 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
     typeof defaults.autoAllowSkills === "boolean"
       ? `autoAllowSkills=${defaults.autoAllowSkills ? "on" : "off"}`
       : null,
+    typeof defaults.allowAlways === "boolean"
+      ? `allowAlways=${defaults.allowAlways ? "on" : "off"}`
+      : null,
   ].filter((part): part is string => part != null);
   const agents = file.agents ?? {};
   const allowlistRows: Array<{
@@ -1248,6 +1251,7 @@ export function registerExecApprovalsCli(program: Command) {
         !agent.ask &&
         !agent.askFallback &&
         agent.autoAllowSkills === undefined &&
+        agent.allowAlways === undefined &&
         !agent.mcpTools?.length
       ) {
         const agents = { ...file.agents };

@@ -14,6 +14,7 @@ import {
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   buildCodexSystemPromptReport,
+  buildCodexThreadModelReport,
   prependCodexOpenClawPromptContext,
   resolveCodexDeliveryHintPreservedInputRange,
 } from "./attempt-context.js";
@@ -45,6 +46,7 @@ import {
 } from "./run-attempt-prompt-ranges.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 import { hasAuthoredCodexBaseInstructions } from "./thread-prompt.js";
 import { resolveCodexProjectionStartupBinding } from "./thread-restricted-resume.js";
@@ -125,6 +127,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     forkedSession.parentSessionKey !== contextSessionKey &&
     forkedSession.forkSource?.sessionKey === forkedSession.parentSessionKey &&
     forkedSession.forkSource.sessionId !== params.sessionId,
+  );
+  // Tool payloads reach Codex only here; elsewhere calls and results both render empty.
+  const preserveToolPayloads = Boolean(
+    params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
   );
   let contextImageGroups: CodexProjectedImageGroup[] = [];
   let turnContextImageGroups: CodexProjectedImageGroup[] = [];
@@ -225,10 +231,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       ],
       prompt: params.prompt,
       maxRenderedContextChars: codexContinuityProjectionMaxChars,
-      toolPayloadMode:
-        params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults
-          ? "preserve"
-          : "elide",
+      toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
       prepareFileContext,
       currentUserTurnIdempotencyKey,
       currentUserMessage: admittedMessage,
@@ -308,9 +311,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         toolSpecs: toolBridge.specs,
         hasContinuation: Boolean(params.continuation),
         continuationMessages: params.continuation?.messages,
-        preserveToolPayload: Boolean(
-          params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
-        ),
+        preserveToolPayload: preserveToolPayloads,
         projectionParams: {
           prompt: params.prompt,
           maxRenderedContextChars: codexContextProjectionMaxChars,
@@ -328,10 +329,14 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         missedHistory:
           (activeContextEngine?.info.id ?? "legacy") === "legacy" && reusedThreadId
             ? (messages) =>
-                selectCodexStaleBindingDelta(messages, {
-                  threadId: reusedThreadId,
-                  historyCoveredThrough: decisionStartupBinding?.historyCoveredThrough,
-                })
+                selectCodexStaleBindingDelta(
+                  messages,
+                  {
+                    threadId: reusedThreadId,
+                    historyCoveredThrough: decisionStartupBinding?.historyCoveredThrough,
+                  },
+                  { toolResults: true },
+                )
             : undefined,
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
@@ -546,7 +551,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const applyResumeStaleBindingContinuityProjection = async (
     binding: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    const newerVisibleMessages = selectCodexStaleBindingDelta(historyState.messages, binding);
+    const newerVisibleMessages = selectCodexStaleBindingDelta(historyState.messages, binding, {
+      toolResults: preserveToolPayloads,
+    });
     if (newerVisibleMessages.length === 0) {
       return false;
     }
@@ -690,6 +697,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   let instructionSources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"];
   let instructionWorkspace = appServer.remoteWorkspaceRoot;
   let nativeModelContext: CodexNativeModelContext | undefined;
+  let preparedProfile: PreparedCodexThreadPrompt["modelProfile"];
+  let threadModel: ReturnType<typeof buildCodexThreadModelReport> | undefined;
   const buildSystemPromptReport = (omitWorkspaceReferences = false) =>
     buildCodexSystemPromptReport({
       attempt: params,
@@ -703,6 +712,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       tools: toolBridge.availableSpecs,
       sourceTools: toolBridge.availableTools,
       nativeModelContext,
+      threadModel,
       instructionSources,
       remoteWorkspace: instructionWorkspace
         ? {
@@ -730,7 +740,12 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         workspaceReferencesIncluded = include;
       }
     },
-    setThreadDeveloperInstructions: (instructions: string) => {
+    setThreadDeveloperInstructions: (
+      instructions: string,
+      modelProfile: PreparedCodexThreadPrompt["modelProfile"],
+    ) => {
+      preparedProfile = modelProfile;
+      threadModel = undefined;
       threadDeveloperInstructions = instructions;
       Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
     },
@@ -740,6 +755,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
     },
     adoptThreadBaseInstructions: (thread: CodexAppServerThreadLifecycleBinding) => {
+      threadModel = buildCodexThreadModelReport(thread, preparedProfile);
       reportedOpenClawBaseInstructions = thread.preparedOpenClawBaseInstructions;
       instructionSources = thread.preparedInstructionSources;
       instructionWorkspace = sandbox?.enabled ? thread.cwd : appServer.remoteWorkspaceRoot;

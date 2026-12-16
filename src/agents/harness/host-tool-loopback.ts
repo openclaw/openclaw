@@ -194,6 +194,10 @@ export async function openHarnessToolLoopback(params: {
     requireExplicitMessageTarget:
       attempt.requireExplicitMessageTarget ?? isSubagentSessionKey(attempt.sessionKey),
     agentId,
+    runtimePolicyAgentId:
+      attempt.sandboxAgentId ?? (run.runtimePolicySessionKey ? policyAgentId : undefined),
+    explicitToolsAllow: attempt.toolsAllow,
+    forceMessageTool: messageToolOwnsVisibleReply(attempt),
     modelProvider: attempt.provider ?? "",
     modelId: attempt.modelId ?? "",
   });
@@ -305,6 +309,7 @@ export async function openHarnessToolLoopback(params: {
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,
       tools,
+      runtimeToolsAllowPolicy,
       promptBuildRestrictsTools: params.selection !== undefined,
       hostOwnedTools: hostOwnedTools ?? [],
       nativeAuthorityAllowed: false,
@@ -316,6 +321,9 @@ export async function openHarnessToolLoopback(params: {
     }
     const minted = await mintCliMcpClientGrant(projection.params, agentId, {
       ...mcpGrant,
+      ...(runtimeToolsAllowPolicy !== undefined
+        ? { sessionEventSourcePolicy: { toolsAllow: runtimeToolsAllowPolicy } }
+        : {}),
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
       preparedSandbox: projection.preparedSandbox,

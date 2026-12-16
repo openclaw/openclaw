@@ -27,7 +27,10 @@ import {
   resolveSessionActorMemoryWindow,
 } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
-import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";
+import {
+  buildSessionForkSource,
+  preserveSqliteSameKeySessionRolloverLineage,
+} from "./session-entry-lineage.js";
 import {
   createMemorySessionMessageCutReader,
   planInPlaceSessionMessageCut,
@@ -102,7 +105,7 @@ function commitParentFork(
   const next: SessionEntry = {
     ...mergeSessionEntry(base, {
       ...patch,
-      forkSource: { sessionKey: parentKey, sessionId: parentEntry.sessionId },
+      forkSource: buildSessionForkSource({ sessionKey: parentKey, entry: parentEntry }),
       forkedFromParent: true,
       sessionId,
       totalTokens: undefined,
