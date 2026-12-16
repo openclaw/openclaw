@@ -379,11 +379,12 @@ export function startNodeHostConnection({
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT)
                 ? { promptContext: NODE_WORKER_PROMPT_CONTEXT_VERSION }
                 : {}),
-              ...(process.platform !== "win32" &&
-              gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC)
-                ? prepared.workerIsolation
-                  ? { sandboxExecIsolation: prepared.workerIsolation }
-                  : { sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION }
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC)
+                ? process.platform === "win32"
+                  ? { sandboxExecIsolation: "windows" as const }
+                  : prepared.workerIsolation
+                    ? { sandboxExecIsolation: prepared.workerIsolation }
+                    : { sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION }
                 : {}),
               ...(prepared.localMcpEnabled &&
               gatewayCapabilities.has(WORKER_LOCAL_MCP_PROTOCOL_FEATURE)

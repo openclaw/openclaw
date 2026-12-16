@@ -45,6 +45,12 @@ export type NodeRunnerInventoryIssue =
   | { code: "worker-host-unavailable"; message: string };
 
 export function nodeSandboxExecIsolationError(isolation: string): string {
+  if (isolation === "windows") {
+    return (
+      "This device runs Windows, which OpenClaw device sessions don't support yet. " +
+      "Use a Linux or macOS device, or run the session on the Gateway."
+    );
+  }
   return (
     `This device runs sessions with nodeHost.workerRuns.isolation="${isolation}", ` +
     'which OpenClaw device sessions don\'t support. Set it to "none" on this device, ' +
@@ -113,7 +119,7 @@ const WorkerHost = z
       nativeInference: z.literal(NODE_WORKER_NATIVE_INFERENCE_VERSION).optional(),
       promptContext: z.literal(NODE_WORKER_PROMPT_CONTEXT_VERSION).optional(),
       sandboxExec: z.literal(NODE_WORKER_SANDBOX_EXEC_VERSION).optional(),
-      sandboxExecIsolation: z.enum(["filesystem", "container"]).optional(),
+      sandboxExecIsolation: z.enum(["filesystem", "container", "windows"]).optional(),
     }).refine(
       (host) =>
         (host.bundleStatus === undefined || host.bundleRetention !== undefined) &&

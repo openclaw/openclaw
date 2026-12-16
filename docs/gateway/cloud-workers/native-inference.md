@@ -73,6 +73,7 @@ use Gateway inference.
 | `This session was placed with worker-local inference`                    | Stop the cloud device for that session, change the profile as above, then dispatch the session again.                                                                                                 |
 | `settings.inference must be "gateway" or "worker"`                       | Set the profile's `settings.inference` to `"gateway"`, or omit it.                                                                                                                                    |
 | `which OpenClaw device sessions don't support`                           | Set `nodeHost.workerRuns.isolation` to `"none"` on that device, or run the session on the Gateway. A device that reports an update is required needs `openclaw update`, then `openclaw node restart`. |
+| `This device runs Windows`                                               | OpenClaw device sessions need a Linux or macOS node. Pair one, or run the session on the Gateway.                                                                                                     |
 
 ## Upgrade and downgrade
 

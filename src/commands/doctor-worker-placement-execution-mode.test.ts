@@ -107,13 +107,14 @@ function seedEnvironment(
   environmentId: string,
   executionMode: "worker-turn" | "remote-exec",
   snapshot = JSON.stringify({ provider: "node", settings: {}, executionMode }),
+  environmentState = "failed",
 ) {
   db()
     .prepare(
       `INSERT INTO worker_environments (
         environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
         state, created_at_ms, updated_at_ms, state_changed_at_ms
-      ) VALUES (?, 'node', 'device', ?, ?, 'provisioning', 1, 2, 3)`,
+      ) VALUES (?, 'node', 'device', ?, ?, ?, 1, 2, 3)`,
     )
     .run(environmentId, snapshot, `op-${environmentId}`);
 }
@@ -248,6 +249,39 @@ describe("Doctor worker placement execution mode migration", () => {
         .get("env-malformed"),
     ).toEqual({ profile_snapshot_json: "{not json" });
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+  });
+
+  it("keeps an unfinished allocation and its placement until the provider settles it", async () => {
+    seedEnvironment("env-1", "worker-turn", undefined, "provisioning");
+    seed("allocating", "provisioning", "worker-turn");
+    seedEnvironment("env-only", "worker-turn");
+    seed("worker-unseeded", "requested", "worker-turn");
+    const allocatingBefore = row("allocating");
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
+
+    await runDoctorStep();
+    expect(row("allocating")).toEqual(allocatingBefore);
+    expect(environmentModes()).toEqual({ "env-1": "worker-turn", "env-only": "remote-exec" });
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+
+    db()
+      .prepare("UPDATE worker_environments SET state = 'failed' WHERE environment_id = 'env-1'")
+      .run();
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
+    await runDoctorStep();
+    expect(modes()).toMatchObject({ allocating: "remote-exec" });
+    expect(environmentModes()).toMatchObject({ "env-1": "remote-exec" });
+  });
+
+  it("reports an unreadable snapshot even when nothing else can migrate", async () => {
+    seedEnvironment("env-malformed", "worker-turn", "{not json");
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+    expect(await runDoctorStep()).toEqual({
+      changes: [],
+      warnings: [
+        "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
+      ],
+    });
   });
 
   it("leaves claimed placements untouched until their claim is released", async () => {

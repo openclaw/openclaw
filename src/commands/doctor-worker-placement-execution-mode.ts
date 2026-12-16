@@ -21,65 +21,95 @@ const environmentPinnedByClaim = (environmentId: ReturnType<typeof sql.ref>) =>
       AND claimed.turn_claim_owner IS NOT NULL
       AND (claimed.execution_mode = 'worker-turn' OR claimed.execution_mode IS NULL)
   )`;
-const migratablePlacement = sql<boolean>`(turn_claim_owner IS NULL AND ${legacyPlacementMode} AND (
-  environment_id IS NULL OR NOT ${environmentPinnedByClaim(sql.ref("worker_session_placements.environment_id"))}
+const UNSETTLED_ENVIRONMENT_STATES = ["requested", "provisioning"] as const;
+const environmentHeld = (environmentId: ReturnType<typeof sql.ref>, hasEnvironments: boolean) =>
+  hasEnvironments
+    ? sql<boolean>`(${environmentPinnedByClaim(environmentId)} OR EXISTS (
+    SELECT 1 FROM worker_environments AS pending
+    WHERE pending.environment_id = ${environmentId}
+      AND pending.state IN (${sql.join(UNSETTLED_ENVIRONMENT_STATES)})
+  ))`
+    : environmentPinnedByClaim(environmentId);
+const migratablePlacement = (hasEnvironments: boolean) =>
+  sql<boolean>`(turn_claim_owner IS NULL AND ${legacyPlacementMode} AND (
+  environment_id IS NULL OR NOT ${environmentHeld(sql.ref("worker_session_placements.environment_id"), hasEnvironments)}
 ))`;
 type MigrationConnection = Parameters<typeof jsonFirstStringValue>[0];
 const executionModePath = sql<string>`${"$.executionMode"}`;
 const migratableEnvironment = (db: MigrationConnection) =>
   sql<boolean>`(${jsonFirstStringValue(db, sql.ref("profile_snapshot_json"), ["executionMode"])} = 'worker-turn'
+  AND state NOT IN (${sql.join(UNSETTLED_ENVIRONMENT_STATES)})
   AND NOT ${environmentPinnedByClaim(sql.ref("worker_environments.environment_id"))})`;
+const malformedEnvironment = (db: MigrationConnection) =>
+  sql<boolean>`NOT ${jsonNativeFieldsValid(db, sql.ref("profile_snapshot_json"))}`;
 
-async function countMigratableRows(env: NodeJS.ProcessEnv): Promise<number> {
-  const count = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
+async function inspectRows(env: NodeJS.ProcessEnv): Promise<{ work: number; malformed: number }> {
+  const counts = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     ({ db }) => {
       if (!tableExists(db, "worker_session_placements")) {
-        return 0;
+        return { work: 0, malformed: 0 };
       }
+      const hasEnvironments = tableExists(db, "worker_environments");
       const kysely = getNodeSqliteKysely<MigrationDatabase>(db);
       const placements = executeSqliteQuerySync(
         db,
         kysely
           .selectFrom("worker_session_placements")
           .select((eb) => eb.fn.countAll<number>().as("count"))
-          .where(migratablePlacement),
+          .where(migratablePlacement(hasEnvironments)),
       ).rows[0]!.count;
-      const environments = tableExists(db, "worker_environments")
-        ? executeSqliteQuerySync(
-            db,
-            kysely
-              .selectFrom("worker_environments")
-              .select((eb) => eb.fn.countAll<number>().as("count"))
-              .where(migratableEnvironment(db)),
-          ).rows[0]!.count
-        : 0;
-      return Number(placements) + Number(environments);
+      const environmentCount = (predicate: ReturnType<typeof malformedEnvironment>) =>
+        hasEnvironments
+          ? Number(
+              executeSqliteQuerySync(
+                db,
+                kysely
+                  .selectFrom("worker_environments")
+                  .select((eb) => eb.fn.countAll<number>().as("count"))
+                  .where(predicate),
+              ).rows[0]!.count,
+            )
+          : 0;
+      return {
+        work: Number(placements) + environmentCount(migratableEnvironment(db)),
+        malformed: environmentCount(malformedEnvironment(db)),
+      };
     },
     { env },
   );
-  return count ?? 0;
+  return counts ?? { work: 0, malformed: 0 };
+}
+
+function malformedWarnings(malformed: number): string[] {
+  return malformed > 0
+    ? [
+        `Left ${malformed} worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.`,
+      ]
+    : [];
 }
 
 export async function hasWorkerPlacementExecutionModeWork(
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  return (await countMigratableRows(env)) > 0;
+  return (await inspectRows(env)).work > 0;
 }
 
 export async function migrateWorkerPlacementExecutionMode(
   env: NodeJS.ProcessEnv,
 ): Promise<MigrationMessages> {
-  if ((await countMigratableRows(env)) === 0) {
-    return { changes: [], warnings: [] };
+  const inspected = await inspectRows(env);
+  if (inspected.work === 0) {
+    return { changes: [], warnings: malformedWarnings(inspected.malformed) };
   }
   const rewritten = runOpenClawStateWriteTransaction(
     ({ db }) => {
       const kysely = getNodeSqliteKysely<MigrationDatabase>(db);
+      const hasEnvironments = tableExists(db, "worker_environments");
       const update = () =>
         kysely
           .updateTable("worker_session_placements")
           .set({ execution_mode: "remote-exec" })
-          .where(migratablePlacement);
+          .where(migratablePlacement(hasEnvironments));
       const workerTurn = executeSqliteQuerySync(
         db,
         update().where("execution_mode", "=", "worker-turn"),
@@ -88,7 +118,7 @@ export async function migrateWorkerPlacementExecutionMode(
         db,
         update().where("execution_mode", "is", null),
       ).numAffectedRows;
-      const environments = tableExists(db, "worker_environments")
+      const environments = hasEnvironments
         ? executeSqliteQuerySync(
             db,
             kysely
@@ -104,22 +134,10 @@ export async function migrateWorkerPlacementExecutionMode(
               .where(migratableEnvironment(db)),
           ).numAffectedRows
         : 0;
-      const malformed = tableExists(db, "worker_environments")
-        ? executeSqliteQuerySync(
-            db,
-            kysely
-              .selectFrom("worker_environments")
-              .select((eb) => eb.fn.countAll<number>().as("count"))
-              .where(
-                sql<boolean>`NOT ${jsonNativeFieldsValid(db, sql.ref("profile_snapshot_json"))}`,
-              ),
-          ).rows[0]!.count
-        : 0;
       return {
         workerTurn: Number(workerTurn),
         unset: Number(unset),
         environments: Number(environments),
-        malformed: Number(malformed),
       };
     },
     { env },
@@ -143,11 +161,6 @@ export async function migrateWorkerPlacementExecutionMode(
           ]
         : []),
     ],
-    warnings:
-      rewritten.malformed > 0
-        ? [
-            `Left ${rewritten.malformed} worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.`,
-          ]
-        : [],
+    warnings: malformedWarnings(inspected.malformed),
   };
 }

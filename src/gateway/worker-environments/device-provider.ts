@@ -85,7 +85,7 @@ export async function reconcileDeviceWorker(
   return reconcile ? await reconcile(deviceId) : [];
 }
 
-function requireDeviceId(profile: WorkerProfile): string {
+export function requireDeviceId(profile: WorkerProfile): string {
   workerInferencePlacement({
     providerId: DEVICE_WORKER_PROVIDER_ID,
     profileSnapshot: { settings: profile },

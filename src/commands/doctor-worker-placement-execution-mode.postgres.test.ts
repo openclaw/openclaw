@@ -33,7 +33,7 @@ function seedEnvironment(
       profile_id: "device",
       profile_snapshot_json: profileSnapshot,
       provision_operation_id: `op-${environmentId}`,
-      state: "provisioning",
+      state: "failed",
       created_at_ms: 1,
       updated_at_ms: 2,
       state_changed_at_ms: 3,
@@ -139,7 +139,7 @@ describe.skipIf(!mixedAgentConnection)(
       expect(await hasWorkerPlacementExecutionModeWork(process.env)).toBe(false);
       expect(await migrateWorkerPlacementExecutionMode(process.env)).toEqual({
         changes: [],
-        warnings: [],
+        warnings: first.warnings,
       });
       expect(snapshot()).toEqual(settled);
     });

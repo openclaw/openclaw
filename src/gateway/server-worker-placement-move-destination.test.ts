@@ -41,6 +41,11 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
   [WORKER_INFERENCE, false, "uses worker-local inference", OPENCLAW_REQUIREMENT],
   [WORKER_INFERENCE, true, "source placement barrier started"],
   [
+    { kind: "profile", profileId: "blank-device" },
+    false,
+    "device worker profile requires a device setting",
+  ],
+  [
     { kind: "profile", profileId: "gateway-device" },
     false,
     'nodeHost.workerRuns.isolation="filesystem"',
@@ -63,6 +68,7 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
           profiles: {
             compatible: { provider: "multimode-cloud" },
             incompatible: { provider: "worker-only" },
+            "blank-device": { provider: "device", settings: { device: " " } },
             "gateway-device": {
               provider: "device",
               settings: { device: "paired-build-mac", inference: "gateway" },
@@ -82,7 +88,7 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
       );
       const environments = {
         supportsExecutionMode: (profileId: string) =>
-          ["compatible", "worker-inference", "gateway-device"].includes(profileId),
+          ["compatible", "worker-inference", "gateway-device", "blank-device"].includes(profileId),
       };
       bindDeviceWorkerAvailability(environments, async (deviceId) => ({
         available: true,
