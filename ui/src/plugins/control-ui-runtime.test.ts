@@ -780,6 +780,31 @@ it("keeps a personal view over activation defaults only while it remains availab
   expect(selected()?.key).toBe("review/standard");
 });
 
+it("reveals the active plugin default when a confirmed view goes away", async () => {
+  const peer = { ...pluginDescriptor(), pluginId: "peer" };
+  let descriptors = [pluginDescriptor()];
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", "custom");
+  });
+  runtime.start();
+  const selected = () => runtime.selectedReplacement("workspace")?.key;
+  await vi.waitFor(() => expect(selected()).toBe("review/custom"));
+  runtime.selectReplacement("workspace", "review/custom");
+  descriptors = [pluginDescriptor(), peer];
+  await runtime.refresh();
+  expect(selected()).toBe("review/custom");
+  descriptors = [peer];
+  await runtime.refresh();
+  expect(selected()).toBe("peer/custom");
+  descriptors = [];
+  await runtime.refresh();
+  expect(selected()).toBeUndefined();
+});
+
 it("lets only the selected plugin release a personal view back to Built-in", async () => {
   const descriptors = [pluginDescriptor(), { ...pluginDescriptor(), pluginId: "peer" }];
   const runtime = runtimeForRequest(async (method) =>
