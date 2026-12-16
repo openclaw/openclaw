@@ -1423,7 +1423,6 @@ itWithHome("preserves escaped root literals beside includes", async (home) => {
 });
 
 itWithHome("repairs config without flattening nested entries", async (home) => {
-  loadRegistry.mockReturnValue(literalPluginRegistry);
   const includePath = homePath(home, "main-agent.json5");
   const { configPath, raw: originalRootRaw } = await seed(
     home,

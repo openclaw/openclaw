@@ -179,6 +179,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
           : undefined,
         toolGrantRevokeDisabledReason: toolGrantRevoke.disabledReason,
         onToolGrantRevoke: toolGrantRevoke.onRevoke,
+        onToolGrantsClear: toolGrantRevoke.onClear,
         onPublicShareChange: (enabled) => this.setSessionPublicShare(row, enabled),
         onCopyPublicLink: () => this.copySessionPublicLink(row),
       }),
@@ -188,6 +189,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
   protected sessionToolGrantRevoke(row: GatewaySessionRow): {
     disabledReason?: string;
     onRevoke?: (identityId: string, tool: string) => Promise<ChatSessionSharingOutcome>;
+    onClear?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
   } {
     const snapshot = this.context.gateway.snapshot;
     const method = "session.members.revokeToolGrant";
@@ -195,9 +197,27 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       return {};
     }
     const access = readSessionMethodAccess(snapshot, { method, requiredScope: "operator.write" });
+    const onRevoke = (identityId: string, tool: string) =>
+      this.mutateSessionSharing(row, { identityId, tool });
     return {
-      ...(access.allowed ? {} : { disabledReason: access.reason }),
-      onRevoke: (identityId, tool) => this.mutateSessionSharing(row, { identityId, tool }),
+      ...(access.allowed
+        ? {
+            onClear: async (identityId: string, tools: readonly string[]) => {
+              for (const tool of tools) {
+                const outcome = await this.mutateSessionSharing(row, {
+                  identityId,
+                  tool,
+                  coveredByRole: true,
+                });
+                if (outcome.status !== "success" && outcome.status !== "unchanged") {
+                  return false;
+                }
+              }
+              return true;
+            },
+          }
+        : { disabledReason: access.reason }),
+      onRevoke,
     };
   }
 
@@ -504,7 +524,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       | { visibility: SessionVisibility }
       | { identityId: string; member: boolean }
       | { identityId: string; access: SessionMemberPermissionLevel }
-      | { identityId: string; tool: string },
+      | { identityId: string; tool: string; coveredByRole?: true },
   ): Promise<ChatSessionSharingOutcome> {
     const scope = this.captureConnectionScope();
     const currentRow = scope ? this.currentSessionSharingRow(scope, row) : null;
@@ -534,6 +554,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
             identityId: change.identityId,
             ...("access" in change ? { access: change.access } : {}),
             ...("tool" in change ? { tool: change.tool } : {}),
+            ...("coveredByRole" in change ? { coveredByRole: change.coveredByRole } : {}),
           }),
       ...(agentId ? { agentId } : {}),
     };
