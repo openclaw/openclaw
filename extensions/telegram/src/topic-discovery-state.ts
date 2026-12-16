@@ -24,14 +24,17 @@ export async function readDeletedTelegramTopics(accountId: string, chatId: strin
   const limit = 256;
   for (;;) {
     const page = await store.entriesInKeyRange({
-      keyStartInclusive: cursor, keyEndExclusive: prefix + "~", exclusiveStart: true, limit,
+      keyStartInclusive: cursor,
+      keyEndExclusive: prefix + "~",
+      exclusiveStart: true,
+      limit,
     });
     for (const { key } of page) {
       ids.add(Number(key.slice(prefix.length)));
+      cursor = key;
     }
     if (page.length < limit) {
       return ids;
     }
-    cursor = page[page.length - 1].key;
   }
 }
