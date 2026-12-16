@@ -113,6 +113,7 @@ export async function buildCliAgentSystemPrompt(params: {
   docsPath?: string;
   sourcePath?: string;
   tools: AgentTool[];
+  capabilityToolNames?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrap?: { bootstrapMode: BootstrapMode; bootstrapCompleted: boolean };
   bootstrapTruncationNotice?: string;
@@ -187,6 +188,7 @@ export async function buildCliAgentSystemPrompt(params: {
     runtimeInfo,
     messageToolHints: params.messageToolHints,
     toolNames: params.tools.map((tool) => tool.name),
+    capabilityToolNames: params.capabilityToolNames,
     messageTool: params.tools.find((tool) => tool.name.trim().toLowerCase() === "message"),
     skillsPrompt: params.skillsPrompt,
     contextFiles: params.contextFiles,

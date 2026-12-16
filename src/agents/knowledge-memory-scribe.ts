@@ -45,6 +45,7 @@ type ImportProgress = {
   completed: readonly string[];
   noDurableFacts?: string;
   unchanged?: true;
+  unresolvedDate?: true;
   readPage?: SourceReadPage;
   requireRead?: ImportFile;
   completion?: Completion;
@@ -172,6 +173,9 @@ export class MemoryScribeWork {
           });
         }
         return undefined;
+      }
+      if (progress.unresolvedDate) {
+        this.reads.delete(this.sourcePath(completedFile.path));
       }
       const checked = this.files.get(completedFile.path);
       if (
