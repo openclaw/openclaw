@@ -166,6 +166,10 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       link,
     );
   });
+  it("preserves unrelated GitHub URLs when the title input cuts through a long query", () => {
+    const message = `https://github.com/acme/project/compare/main...feature?ref=${"x".repeat(1000)}`;
+    expect(buildDashboardSessionTitleSource({ message })).toBe(message.slice(0, 1000));
+  });
   it("does not turn a clipped issue number into another issue", () => {
     const link = "https://github.com/owner/project/issues/123";
     const prefix = "a".repeat(999 - link.length) + " ";

@@ -29,5 +29,5 @@ export function truncateSessionTitleInput(
   if (match && clipped.index + match[0].length <= prefix.length) {
     return prefix.slice(0, clipped.index + match[0].length);
   }
-  return prefix.slice(0, clipped.index).trimEnd();
+  return matchTitleIssueLink(clipped[0]) ? prefix.slice(0, clipped.index).trimEnd() : prefix;
 }
