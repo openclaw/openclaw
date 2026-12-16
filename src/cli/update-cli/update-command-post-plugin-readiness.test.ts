@@ -146,7 +146,7 @@ it("reports final version mismatches once, not ones a later Doctor repaired", as
   const mismatches = Object.keys(records).map((pluginId) => ({
     pluginId,
     reason: "plugin-version-mismatch",
-    message: `Plugin "${pluginId}" could not be updated.`,
+    message: `Plugin "${pluginId}" could not be updated. Run \`openclaw plugins update ${pluginId}\` to retry.`,
     guidance: [],
   }));
   const unavailable = {
@@ -198,7 +198,7 @@ it("reports final version mismatches once, not ones a later Doctor repaired", as
   expect(collectPostCorePluginAdvisories(result)).toEqual([
     unavailable.message,
     migration.message,
-    'Plugin "tokenjuice" could not be updated.',
+    'Plugin "tokenjuice" could not be updated. Fix: `openclaw gateway stop` && `openclaw plugins update tokenjuice` && `openclaw gateway start`.',
   ]);
   const finalDoctorDrift =
     "core/doctor/workspace-status: Plugin tokenjuice is 2026.10.10, but a Gateway restart will load OpenClaw 2026.11.10.";

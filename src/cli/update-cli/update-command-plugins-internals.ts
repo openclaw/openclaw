@@ -88,7 +88,19 @@ export function collectPostCorePluginAdvisories(
           warning.reason === "plugin-version-mismatch" &&
           (!warning.pluginId || !alreadyReported.has(warning.pluginId)),
       )
-      .map((warning) => warning.message),
+      .map(({ message, pluginId }) => {
+        if (!pluginId || !/^[a-z0-9][a-z0-9_-]*$/iu.test(pluginId)) {
+          return message;
+        }
+        // Plugin updates require offline state ownership after the Gateway restarts.
+        const update = `openclaw plugins update ${pluginId}`;
+        const oldRetry = ` Run \`${update}\` to retry.`;
+        const warning = message.endsWith(oldRetry) ? message.slice(0, -oldRetry.length) : message;
+        const recovery = ["openclaw gateway stop", update, "openclaw gateway start"]
+          .map((command) => `\`${formatCliCommand(command)}\``)
+          .join(" && ");
+        return `${warning} Fix: ${recovery}.`;
+      }),
   ];
 }
 
