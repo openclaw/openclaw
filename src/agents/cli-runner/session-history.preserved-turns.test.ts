@@ -339,10 +339,10 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       JSON.stringify({ role: "user", content: "Current screenshot", images: [11] }),
     );
     const newestPng = createSolidPngBuffer(1, 1, { r: 110, g: 90, b: 70 });
-    const newest = await paste(48, "Newest screenshot", newestPng);
+    const newestRequest = await paste(48, "Newest screenshot", newestPng);
     const nested = await load({
       cliSessionBinding: forkBinding,
-      forkRequesterUserEntryId: newest.messageId,
+      forkRequesterUserEntryId: newestRequest.messageId,
       forkImageInput: { workspaceDir: dir },
       liveForkRequester: {
         runId: "nested-run",
