@@ -425,186 +425,196 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
   }),
 );
 
-it.each(["checkpoint", "page", "before-compaction", "reset", "reuse", "gap", "forward"] as const)(
-  "matches the canonical completed-turn read: %s",
-  (kind) =>
-    withOpenClawTestState({ label: `compacted-cache-${kind}` }, async (state) => {
-      const scope = {
-        agentId: "main",
-        sessionId: "cache-anchor",
-        sessionKey: "agent:main:cache-anchor",
-        storePath: state.statePath("transcript.sqlite"),
-      };
-      const history = kind === "checkpoint" ? 4096 : MODEL_CONTEXT_PAGE_SIZE - 6;
-      await importSqliteSessionRowsBatch([
-        {
-          ...scope,
-          entry: { sessionId: scope.sessionId, updatedAt: 1 },
-          transcriptMtimeMs: 1,
-          readTranscriptEvents(append) {
-            append({ ...header, id: scope.sessionId });
-            let parentId: string | null = null;
-            const add = (id: string, event: Record<string, unknown>) => {
-              append({ id, parentId, timestamp, ...event });
-              parentId = id;
-            };
-            for (let i = 0; i < history; i++) {
-              add(`old-${i}`, {
-                type: "message",
-                message: { role: "user", content: "Old", timestamp: i },
+it.each([
+  "checkpoint",
+  "page",
+  "before-compaction",
+  "reset",
+  "reuse",
+  "gap",
+  "forward",
+  "prefix-forward",
+] as const)("matches the canonical completed-turn read: %s", (kind) =>
+  withOpenClawTestState({ label: `compacted-cache-${kind}` }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "cache-anchor",
+      sessionKey: "agent:main:cache-anchor",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    const history = kind === "checkpoint" ? 4096 : MODEL_CONTEXT_PAGE_SIZE - 6;
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          for (let i = 0; i < history; i++) {
+            add(`old-${i}`, {
+              type: "message",
+              message: { role: "user", content: "Old", timestamp: i },
+            });
+          }
+          add("question", {
+            type: "message",
+            message: { role: "user", content: "Continue", timestamp: 5000 },
+          });
+          if (kind === "gap" || kind === "forward") {
+            add("middle", {
+              type: "message",
+              message: { role: "user", content: "Keep", timestamp: 5000 },
+            });
+          }
+          add("boundary", {
+            type: "compaction",
+            firstKeptEntryId: "question",
+            summary: "Earlier turns",
+            tokensBefore: 10000,
+          });
+          const reply = {
+            type: "message",
+            message: {
+              role: "assistant",
+              provider: "openai",
+              model: "synthetic",
+              content: [{ type: "text", text: "Answer" }],
+              timestamp: 5001,
+            },
+          };
+          add("reply", reply);
+          add("checkpoint", {
+            type: "custom",
+            customType: "openclaw.cache-ttl",
+            data: { timestamp: 5002 },
+          });
+          if (kind === "page" || kind === "prefix-forward") {
+            add("marker", { type: "label", targetId: "reply", label: "saved" });
+            add("next", {
+              type: "message",
+              message: { role: "user", content: "Next", timestamp: 5003 },
+            });
+            add("answer", reply);
+          }
+          if (kind === "reset" || kind === "reuse") {
+            add("reset", { type: "reset", reason: "new", firstKeptEntryId: "reset" });
+            if (kind === "reuse") {
+              add("later", {
+                type: "compaction",
+                firstKeptEntryId: "later",
+                summary: "After reset",
+                tokensBefore: 100,
               });
             }
-            add("question", {
+          }
+        },
+      },
+    ]);
+    if (kind === "reuse") {
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          createTranscriptEventInserter(
+            db,
+            scope.sessionId,
+          )({
+            seq: history + 10,
+            createdAt: 5004,
+            eventJson: JSON.stringify({
               type: "message",
-              message: { role: "user", content: "Continue", timestamp: 5000 },
-            });
-            if (kind === "gap" || kind === "forward") {
-              add("middle", {
-                type: "message",
-                message: { role: "user", content: "Keep", timestamp: 5000 },
-              });
-            }
-            add("boundary", {
-              type: "compaction",
-              firstKeptEntryId: "question",
-              summary: "Earlier turns",
-              tokensBefore: 10000,
-            });
-            const reply = {
-              type: "message",
+              id: "reply",
+              parentId: "later",
+              timestamp,
               message: {
                 role: "assistant",
                 provider: "openai",
                 model: "synthetic",
-                content: [{ type: "text", text: "Answer" }],
-                timestamp: 5001,
+                content: [{ type: "text", text: "After reset" }],
+                timestamp: 5004,
               },
-            };
-            add("reply", reply);
-            add("checkpoint", {
-              type: "custom",
-              customType: "openclaw.cache-ttl",
-              data: { timestamp: 5002 },
-            });
-            if (kind === "page") {
-              add("marker", { type: "label", targetId: "reply", label: "saved" });
-              add("next", {
-                type: "message",
-                message: { role: "user", content: "Next", timestamp: 5003 },
-              });
-              add("answer", reply);
-            }
-            if (kind === "reset" || kind === "reuse") {
-              add("reset", { type: "reset", reason: "new", firstKeptEntryId: "reset" });
-              if (kind === "reuse") {
-                add("later", {
-                  type: "compaction",
-                  firstKeptEntryId: "later",
-                  summary: "After reset",
-                  tokensBefore: 100,
-                });
-              }
-            }
-          },
-        },
-      ]);
-      if (kind === "reuse") {
-        runOpenClawAgentWriteTransaction(
-          ({ db }) => {
-            createTranscriptEventInserter(
-              db,
-              scope.sessionId,
-            )({
-              seq: history + 10,
-              createdAt: 5004,
-              eventJson: JSON.stringify({
-                type: "message",
-                id: "reply",
-                parentId: "later",
-                timestamp,
-                message: {
-                  role: "assistant",
-                  provider: "openai",
-                  model: "synthetic",
-                  content: [{ type: "text", text: "After reset" }],
-                  timestamp: 5004,
-                },
-              }),
-            });
-            reconcileSessionTranscriptIndexInTransaction(db, scope.sessionId);
-          },
-          toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
-        );
-        expect(loadTranscriptEventsSync(scope).slice(-5)).toMatchObject([
-          { id: "reply" },
-          { id: "checkpoint" },
-          { id: "reset" },
-          { id: "later" },
-          { id: "reply" },
-        ]);
-      }
-      const entryId = kind === "before-compaction" ? "question" : "reply";
-      const through = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
-      assert(through);
-      const limits = {
-        maxBytes: 8_388_608,
-        maxEvents: 20_000,
-        toolResultOverflow: "omit",
-      } as const;
-      if (kind === "gap" || kind === "forward") {
-        runOpenClawAgentWriteTransaction(
-          ({ db }) => {
-            db.prepare(
-              "DELETE FROM session_transcript_active_events WHERE session_id=? AND event_seq=?",
-            ).run(scope.sessionId, through.rawSeq - 2);
-            if (kind === "forward") {
-              db.prepare(
-                "UPDATE session_transcript_active_events SET active_position=active_position-3 WHERE session_id=? AND event_seq=?",
-              ).run(scope.sessionId, through.rawSeq + 1);
-            }
-          },
-          toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
-        );
-      }
-      using navigation = vi.spyOn(pages, "readModelContextNavigationPages");
-      const canonical = readSessionTranscriptModelContext(scope, through, limits);
-      const total =
-        history + (kind === "before-compaction" ? 2 : kind === "gap" || kind === "forward" ? 5 : 4);
-      expect(navigation.mock.calls[0]![0].readCompacted).toBeUndefined();
-      expect(navigation.mock.results[0]!.value.rows.size).toBe(total);
-      const request = { through, limits };
-      const requests: CompactedContextWorkerInput["requests"] = [request, request];
-      const expected = [canonical, canonical];
-      if (kind === "page") {
-        const next = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "next" });
-        assert(next);
-        expect(Math.floor(next.rawSeq / MODEL_CONTEXT_PAGE_SIZE)).toBeGreaterThan(
-          Math.floor(through.rawSeq / MODEL_CONTEXT_PAGE_SIZE),
-        );
-        requests.push({ limits });
-      }
-      const actual = await readWorker({ scope, requests }, async (index) => {
-        if (kind === "page" && index === 1) {
-          await appendTranscriptMessage(scope, {
-            eventId: "after",
-            message: { role: "user", content: "Later", timestamp: 5004 },
+            }),
           });
-          expected.push(readSessionTranscriptModelContext(scope, undefined, limits));
-        }
-      });
-      expect(actual.map((row) => row.json)).toEqual(expected.map((value) => JSON.stringify(value)));
-      expect(actual[1]!.navigationRows).toBe(0);
-      if (kind === "checkpoint" || kind === "page") {
-        expect(actual[0]!.navigationRows).toBe(3);
-        if (kind === "page") {
-          expect(actual[2]!.navigationRows).toBe(8);
-          expect(expected[2]!.events.at(-1)).toMatchObject({ id: "after" });
-        }
-      } else {
-        const boundaryProbe = kind === "gap" || kind === "forward" ? 1 : 0;
-        expect(actual[0]!.navigationRows).toBe(total + boundaryProbe);
+          reconcileSessionTranscriptIndexInTransaction(db, scope.sessionId);
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(loadTranscriptEventsSync(scope).slice(-5)).toMatchObject([
+        { id: "reply" },
+        { id: "checkpoint" },
+        { id: "reset" },
+        { id: "later" },
+        { id: "reply" },
+      ]);
+    }
+    const entryId = kind === "before-compaction" ? "question" : "reply";
+    const through = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
+    assert(through);
+    const limits = {
+      maxBytes: 8_388_608,
+      maxEvents: 20_000,
+      toolResultOverflow: "omit",
+    } as const;
+    const prefixForward = kind === "prefix-forward";
+    const damaged = kind === "gap" || kind === "forward" || prefixForward;
+    if (damaged) {
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          db.prepare(
+            "DELETE FROM session_transcript_active_events WHERE session_id=? AND event_seq=?",
+          ).run(scope.sessionId, through.rawSeq - (prefixForward ? 3 : 2));
+          if (kind !== "gap") {
+            db.prepare(
+              "UPDATE session_transcript_active_events SET active_position=active_position-? WHERE session_id=? AND event_seq=?",
+            ).run(prefixForward ? 6 : 3, scope.sessionId, through.rawSeq + (prefixForward ? 3 : 1));
+          }
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+    }
+    using navigation = vi.spyOn(pages, "readModelContextNavigationPages");
+    const canonical = readSessionTranscriptModelContext(scope, through, limits);
+    const total =
+      history + (kind === "before-compaction" ? 2 : kind === "gap" || kind === "forward" ? 5 : 4);
+    expect(navigation.mock.calls[0]![0].readCompacted).toBeUndefined();
+    expect(navigation.mock.results[0]!.value.rows.size).toBe(total);
+    const request = { through, limits };
+    const requests: CompactedContextWorkerInput["requests"] = [request, request];
+    const expected = [canonical, canonical];
+    if (kind === "page") {
+      const next = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "next" });
+      assert(next);
+      expect(Math.floor(next.rawSeq / MODEL_CONTEXT_PAGE_SIZE)).toBeGreaterThan(
+        Math.floor(through.rawSeq / MODEL_CONTEXT_PAGE_SIZE),
+      );
+      requests.push({ limits });
+    }
+    const actual = await readWorker({ scope, requests }, async (index) => {
+      if (kind === "page" && index === 1) {
+        await appendTranscriptMessage(scope, {
+          eventId: "after",
+          message: { role: "user", content: "Later", timestamp: 5004 },
+        });
+        expected.push(readSessionTranscriptModelContext(scope, undefined, limits));
       }
-    }),
+    });
+    expect(actual.map((row) => row.json)).toEqual(expected.map((value) => JSON.stringify(value)));
+    expect(actual[1]!.navigationRows).toBe(0);
+    if (kind === "checkpoint" || kind === "page") {
+      expect(actual[0]!.navigationRows).toBe(3);
+      expect(actual[0]!.dependencyChecks).toBe(0);
+      if (kind === "page") {
+        expect(actual[2]!.navigationRows).toBe(8);
+        expect(expected[2]!.events.at(-1)).toMatchObject({ id: "after" });
+      }
+    } else {
+      const boundaryProbe = damaged ? 1 : 0;
+      expect(actual[0]!.navigationRows).toBe(total + boundaryProbe);
+    }
+  }),
 );
 
 it("keeps discarded-prefix projected costs when there is no semantic boundary", () =>
