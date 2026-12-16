@@ -26,6 +26,28 @@ export function hasSessionUsageTables(db: EngineConnection): boolean {
   );
 }
 
+export const SESSION_NODE_USAGE_RESTRICTED_INDEX = "idx_agent_session_nodes_usage_restricted";
+
+const SESSION_NODE_USAGE_RESTRICTED_KIND_SQL =
+  "CASE WHEN json_valid(entry_json) AND json_type(entry_json, '$.incognito') = 'true' THEN 2 WHEN json_valid(entry_json) AND json_extract(entry_json, '$.visibility') = 'draft' THEN 1 END";
+const SESSION_NODE_USAGE_RESTRICTED_KIND = sql.raw(SESSION_NODE_USAGE_RESTRICTED_KIND_SQL); // kysely-allow-raw: schema constant
+
+export function hasSessionUsageIndex(db: EngineConnection, name: string): boolean {
+  if (isPostgresSqlConnection(db)) {
+    return false;
+  }
+  return readSqliteSchemaObjects(db).some((row) => row.type === "index" && row.name === name);
+}
+
+export function sessionNodeUsageRestrictedQuery() {
+  return /* kysely-allow-raw: the partial index predicate and projection are schema constants. */ sql<{
+    session_key: string;
+    kind: number;
+  }>`SELECT session_key, (${SESSION_NODE_USAGE_RESTRICTED_KIND}) AS kind
+    FROM session_nodes
+    WHERE (${SESSION_NODE_USAGE_RESTRICTED_KIND}) IS NOT NULL`;
+}
+
 export const SESSION_NODE_USAGE_FACT_FIELDS = [
   "sessionId",
   "updatedAt",
@@ -171,6 +193,12 @@ CREATE TABLE IF NOT EXISTS session_usage_models (
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS session_usage_models_by_time ON session_usage_models (
+  quarter_time, source_id, provider, model, calls, input, output, cache_read, cache_write,
+  total_tokens, total_cost, input_cost, output_cost, cache_read_cost, cache_write_cost,
+  missing_cost_entries, cache_unmeasured_input
+);
+
 CREATE TABLE IF NOT EXISTS session_usage_tools (
   source_id INTEGER NOT NULL,
   quarter_time INTEGER NOT NULL,
@@ -181,10 +209,20 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS session_usage_tools_by_time ON session_usage_tools (
+  quarter_time, source_id, tool, calls
+);
+
 -- The overview reads every session's usage facts from this index alone, never the entry.
 CREATE INDEX IF NOT EXISTS session_nodes_usage_creator ON session_nodes (
   session_key, (${SESSION_NODE_USAGE_FACTS_SQL})
 );
+
+-- The overview checks draft/incognito visibility from this partial index alone, never reading entry_json.
+CREATE INDEX IF NOT EXISTS ${SESSION_NODE_USAGE_RESTRICTED_INDEX} ON session_nodes (
+  session_key,
+  (${SESSION_NODE_USAGE_RESTRICTED_KIND_SQL})
+) WHERE (${SESSION_NODE_USAGE_RESTRICTED_KIND_SQL}) IS NOT NULL;
 
 -- The overview finds a range's session windows by transcript time from this index alone.
 CREATE INDEX IF NOT EXISTS idx_agent_session_windows_transcript_updated_at ON session_windows (
@@ -196,7 +234,10 @@ const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_U
   tables: SESSION_USAGE_TABLES,
   indexes: [
     "session_usage_quarters_by_time",
+    "session_usage_models_by_time",
+    "session_usage_tools_by_time",
     "session_nodes_usage_creator",
+    SESSION_NODE_USAGE_RESTRICTED_INDEX,
     "idx_agent_session_windows_transcript_updated_at",
   ],
 });

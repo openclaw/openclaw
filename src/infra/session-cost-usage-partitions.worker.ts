@@ -7,6 +7,7 @@ import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
+  hasSessionUsageIndex,
   hasSessionUsageTables,
   type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
@@ -273,6 +274,7 @@ export function writeSessionUsageRowsInDatabase(
 export function readSessionUsageSourceUpdatesInDatabase(
   db: EngineConnection,
   rollupIds?: readonly string[],
+  pricingFingerprint?: string,
 ): Map<string, number> | undefined {
   if (isPostgresSqlConnection(db)) {
     return undefined;
@@ -292,6 +294,9 @@ export function readSessionUsageSourceUpdatesInDatabase(
           "=",
           eb.ref("rollup_updated_at"),
         ),
+      )
+      .$if(pricingFingerprint !== undefined, (current) =>
+        current.where("pricing_fingerprint", "=", pricingFingerprint!),
       )
       .$if(ids !== undefined, (current) => current.where("rollup_key", "in", ids!));
     for (const row of iterateSqliteQuerySync(db, query)) {
@@ -515,7 +520,9 @@ export function readSessionUsageGroupedRowsInDatabase(
       range.select("quarter_time").where("quarter_time", operator, bound).limit(1),
     ).rows.length > 0;
   const seekSources =
-    filter !== "in" && (outside("<", params.startMs) || outside(">", params.endMs));
+    filter !== "in" &&
+    !hasSessionUsageIndex(db, "session_usage_models_by_time") &&
+    (outside("<", params.startMs) || outside(">", params.endMs));
   return {
     quarters: executeSqliteQuerySync(
       db,

@@ -404,13 +404,23 @@ export async function executeUsageCostWorker(
   );
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
   const [quarterGaps, sourceUpdates] = await readCacheOrEmpty(
-    (db) =>
-      [
-        listUsageCostQuarterGapsInDatabase(db, gapIds),
-        readSessionUsageSourceUpdatesInDatabase(db, gapIds),
-      ] as const,
+    (db) => {
+      const updates = readSessionUsageSourceUpdatesInDatabase(
+        db,
+        gapIds,
+        operation.background && !operation.sessionFiles ? operation.pricingFingerprint : undefined,
+      );
+      const skipLegacyCacheScan =
+        operation.background === true && !operation.sessionFiles && updates !== undefined;
+      return [
+        skipLegacyCacheScan ? new Set<string>() : listUsageCostQuarterGapsInDatabase(db, gapIds),
+        updates,
+      ] as const;
+    },
     () => [new Set<string>(), undefined] as const,
   );
+  const sqliteBackgroundRefresh =
+    operation.background === true && !operation.sessionFiles && sourceUpdates !== undefined;
   const behindRebuild = new Set<string>();
   if (!operation.sessionFiles) {
     let after: number | undefined = 0;
@@ -442,32 +452,46 @@ export async function executeUsageCostWorker(
   const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
   const currentSqlite = new Set<string>();
   if (sourcesByPath.size > 0) {
-    for await (const rows of metadataPages({
-      include: ({ key, updatedAt }) => {
-        const source = sourcesByPath.get(key);
-        if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
-          quarterGaps.add(key);
-        }
-        return (
-          source?.kind === "sqlite" &&
-          !quarterGaps.has(key) &&
-          !rebuildByPath.has(key) &&
-          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
-        );
-      },
-    })) {
-      for (const row of rows) {
-        const source = sourcesByPath.get(row.key)!;
-        const envelope = decodeEnvelope(row);
-        const checkpoint = envelope?.checkpoint;
+    if (sqliteBackgroundRefresh) {
+      for (const [key, source] of sourcesByPath) {
         if (
           source.kind === "sqlite" &&
-          checkpoint?.kind === "sqlite" &&
-          matchesUsageCostSqliteMutation(checkpoint, source) &&
-          envelope?.projection &&
-          row.bodyBytes === envelope.body.storedBytes
+          sourceUpdates.has(key) &&
+          !behindRebuild.has(key) &&
+          !rebuildByPath.has(key) &&
+          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
         ) {
-          currentSqlite.add(row.key);
+          currentSqlite.add(key);
+        }
+      }
+    } else {
+      for await (const rows of metadataPages({
+        include: ({ key, updatedAt }) => {
+          const source = sourcesByPath.get(key);
+          if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
+            quarterGaps.add(key);
+          }
+          return (
+            source?.kind === "sqlite" &&
+            !quarterGaps.has(key) &&
+            !rebuildByPath.has(key) &&
+            (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
+          );
+        },
+      })) {
+        for (const row of rows) {
+          const source = sourcesByPath.get(row.key)!;
+          const envelope = decodeEnvelope(row);
+          const checkpoint = envelope?.checkpoint;
+          if (
+            source.kind === "sqlite" &&
+            checkpoint?.kind === "sqlite" &&
+            matchesUsageCostSqliteMutation(checkpoint, source) &&
+            envelope?.projection &&
+            row.bodyBytes === envelope.body.storedBytes
+          ) {
+            currentSqlite.add(row.key);
+          }
         }
       }
     }
@@ -580,7 +604,7 @@ export async function executeUsageCostWorker(
     }
   };
   let hasSupersededArchives = false;
-  if (!operation.sessionFiles) {
+  if (!operation.sessionFiles && !sqliteBackgroundRefresh) {
     await prune({
       include: ({ key }) => {
         if (livePaths.has(key)) {

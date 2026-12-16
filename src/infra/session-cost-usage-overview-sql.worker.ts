@@ -19,9 +19,12 @@ import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
+  hasSessionUsageIndex,
   hasSessionUsageTables,
   SESSION_NODE_USAGE_FACT_FIELDS,
+  SESSION_NODE_USAGE_RESTRICTED_INDEX,
   sessionNodeUsageFactsQuery,
+  sessionNodeUsageRestrictedQuery,
   type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
@@ -256,6 +259,48 @@ function readVisibleOverviewKeys(
 ): Set<string> {
   const creatorIds = new Set(viewer.creatorIds);
   const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
+  if (hasSessionUsageIndex(db, SESSION_NODE_USAGE_RESTRICTED_INDEX)) {
+    const draftKeys = new Set<string>();
+    const incognitoKeys = new Set<string>();
+    for (const row of iterateStatement(db, sessionNodeUsageRestrictedQuery())) {
+      if (row.kind === 2) {
+        incognitoKeys.add(row.session_key);
+      } else if (row.kind === 1) {
+        draftKeys.add(row.session_key);
+      }
+    }
+    let memberKeys: Set<string> | undefined;
+    if (viewer.sessionCap === "invited") {
+      memberKeys = new Set<string>();
+      if (viewer.creatorIds.length > 0) {
+        const kysely = getNodeSqliteKysely<Pick<DB, "session_members">>(db);
+        const query = kysely
+          .selectFrom("session_members")
+          .select("session_key")
+          .where("identity_id", "in", viewer.creatorIds);
+        for (const row of iterateSqliteQuerySync(db, query)) {
+          memberKeys.add(row.session_key);
+        }
+      }
+    }
+    const visible = new Set<string>();
+    for (const key of keys) {
+      if (incognitoKeys.has(key)) {
+        continue;
+      }
+      const shared = !draftKeys.has(key);
+      const member = memberKeys === undefined || memberKeys.has(key);
+      if (viewer.sessionCap !== "none" && member && shared) {
+        visible.add(key);
+        continue;
+      }
+      const creator = sessionCreatorProfileId(stored.get(key).createdActor);
+      if (creator !== undefined && creatorIds.has(creator)) {
+        visible.add(key);
+      }
+    }
+    return visible;
+  }
   const entry = expressionBuilder<{ n: DB["session_nodes"] }, "n">().ref("n.entry_json");
   const rows = iterateStatement(
     db,
@@ -991,7 +1036,11 @@ range_sources AS MATERIALIZED (
 ),
 tq AS MATERIALIZED (
   SELECT t.source_id, t.tool, min(t.quarter_time) AS quarter_time, sum(t.calls) AS calls
-  FROM (${rangeSources}) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id
+  FROM ${
+    restricted
+      ? sql`(${rangeSources}) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id`
+      : sql`session_usage_tools t JOIN (${rangeSources}) r ON r.source_id = t.source_id`
+  }
   WHERE ${reported(sql`t.quarter_time`)}
   GROUP BY t.source_id, t.tool
 )
