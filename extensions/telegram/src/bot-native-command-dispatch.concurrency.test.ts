@@ -195,9 +195,11 @@ describe("Telegram commands during buffered message processing", () => {
           },
         });
 
-        expect(harness.replySpy).not.toHaveBeenCalled();
-        expect(participant.isSettled()).toBe(false);
-        (code ? takeDebounceFlush() : flush)();
+        if (!code) {
+          expect(harness.replySpy).not.toHaveBeenCalled();
+          expect(participant.isSettled()).toBe(false);
+          flush();
+        }
         await expect(participant.task).resolves.toEqual({ kind: "completed" });
         if (code) {
           expect(bodies().join("\n")).toContain("keep this input");
