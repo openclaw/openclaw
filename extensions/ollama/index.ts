@@ -40,6 +40,7 @@ import {
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_GLM52_CLOUD_MODEL_ID,
   resolveOllamaSetupDefaultBaseUrl,
@@ -344,6 +345,19 @@ function buildStaticOllamaCloudProvider(): ModelProviderConfig {
     api: "ollama",
     models: OLLAMA_CLOUD_DEFAULT_MODELS.map(buildDefaultOllamaCloudModelDefinition),
   };
+}
+
+function resolveBundledOllamaCloudModel(provider: string, modelId: string) {
+  const bundled = [...OLLAMA_CLOUD_DEFAULT_MODELS, ...OLLAMA_CLOUD_RETIRED_MODELS].find(
+    (entry) => entry.id === modelId,
+  );
+  return bundled
+    ? toDynamicOllamaModel({
+        provider,
+        providerConfig: buildStaticOllamaCloudProvider(),
+        model: buildDefaultOllamaCloudModelDefinition(bundled),
+      })
+    : undefined;
 }
 
 async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderConfig> {
@@ -704,28 +718,24 @@ export default definePluginEntry({
         }),
       },
       ...providerHooks,
-      // Models Ollama Cloud serves beyond the bundled defaults resolve before discovery has run.
-      prepareDynamicModel: async ({ provider, modelId, providerConfig }) => {
-        if (OLLAMA_CLOUD_DEFAULT_MODELS.some((model) => model.id === modelId)) {
+      // Models Ollama Cloud serves beyond the bundled ones resolve before discovery has run.
+      prepareDynamicModel: async ({ config, provider, modelId }) => {
+        if (resolveBundledOllamaCloudModel(provider, modelId)) {
           return undefined;
         }
-        const cloudProvider = buildStaticOllamaCloudProvider();
+        const configured = resolveConfiguredOllamaProviderConfig({ config, providerId: provider });
         return await resolveRequestedDynamicOllamaModel({
           provider,
           modelId,
           providerConfig: {
-            ...cloudProvider,
-            baseUrl: providerConfig?.baseUrl?.trim() || cloudProvider.baseUrl,
+            ...buildStaticOllamaCloudProvider(),
+            baseUrl: readProviderBaseUrl(configured) ?? OLLAMA_CLOUD_BASE_URL,
+            ...(configured?.headers ? { headers: configured.headers } : {}),
           },
         });
       },
-      resolveDynamicModel: ({ provider, modelId }) => {
-        const cloudProvider = buildStaticOllamaCloudProvider();
-        const model = cloudProvider.models?.find((entry) => entry.id === modelId);
-        return model
-          ? toDynamicOllamaModel({ provider, providerConfig: cloudProvider, model })
-          : undefined;
-      },
+      resolveDynamicModel: ({ provider, modelId }) =>
+        resolveBundledOllamaCloudModel(provider, modelId),
       augmentModelCatalog: async (ctx) =>
         await augmentConfiguredOllamaCatalogModels({
           config: ctx.config,

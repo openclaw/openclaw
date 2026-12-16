@@ -359,10 +359,10 @@ describe("Ollama Cloud cold model resolution", () => {
     "Ollama Cloud provider",
   );
   const context = (modelId: string, baseUrl: string) => ({
+    config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
     provider: "ollama-cloud",
     modelId,
     modelRegistry: ModelRegistry.inMemory(AuthStorage.inMemory()),
-    providerConfig: { baseUrl },
   });
 
   it("resolves a model the endpoint serves before discovery has run", async () => {
@@ -379,15 +379,18 @@ describe("Ollama Cloud cold model resolution", () => {
     });
   });
 
-  it("serves bundled defaults without a request", async () => {
-    await withOllamaServer({}, async (baseUrl, inspected) => {
-      await expect(
-        cloudProvider.prepareDynamicModel?.(context("minimax-m3", baseUrl)),
-      ).resolves.toBeUndefined();
-      expect(cloudProvider.resolveDynamicModel?.(context("minimax-m3", baseUrl))).toMatchObject({
-        id: "minimax-m3",
+  it.each(["minimax-m3", "minimax-m2.7"])(
+    "resolves bundled %s without a request",
+    async (modelId) => {
+      await withOllamaServer({}, async (baseUrl, inspected) => {
+        await expect(
+          cloudProvider.prepareDynamicModel?.(context(modelId, baseUrl)),
+        ).resolves.toBeUndefined();
+        expect(cloudProvider.resolveDynamicModel?.(context(modelId, baseUrl))).toMatchObject({
+          id: modelId,
+        });
+        expect(inspected).toEqual([]);
       });
-      expect(inspected).toEqual([]);
-    });
-  });
+    },
+  );
 });
