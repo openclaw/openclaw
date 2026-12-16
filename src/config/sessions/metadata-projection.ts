@@ -253,6 +253,9 @@ export function projectSessionMetaPatch(params: {
     if (replace || (!matches && params.existing?.topicName)) {
       metadataPatch = {
         ...clientPatch,
+        ...(params.existing?.topicName && params.existing.displayName === params.existing.topicName
+          ? { displayName: title.name }
+          : {}),
         topicName: title.name,
         topicNameRoute: title.name ? title.route : undefined,
         topicNameSource:

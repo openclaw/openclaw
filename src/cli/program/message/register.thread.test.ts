@@ -247,7 +247,7 @@ describe("registerMessageThreadCommands", () => {
         target,
         [remapped ? "name" : "threadName"]: "Build Updates",
       });
-      expect(call?.channel).toBe(channel ?? (remapped ? "topic-chat" : undefined));
+      expect(call?.channel).toBe(remapped ? "topic-chat" : "plain-chat");
       expect(call).not.toHaveProperty(remapped ? "threadName" : "name");
       if (withMessage) {
         expect(call?.message).toBe("hello");

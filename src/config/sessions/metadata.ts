@@ -7,7 +7,6 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveConversationLabel } from "../../channels/conversation-label.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { deriveGoalSessionTitle } from "../../gateway/derive-goal-session-title.js";
-import { channelRouteCompactKey } from "../../plugin-sdk/channel-route.js";
 import { sanitizeChatDisplayText } from "../../shared/text/chat-display.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -21,6 +20,7 @@ import {
   projectSessionMetaPatch,
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
+import { directThreadTitleRef } from "./thread-title.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 export function deriveSessionOrigin(
@@ -139,12 +139,15 @@ export function prepareSessionMetaPatch(params: {
       ? {
           name: normalizeOptionalString(params.ctx.ThreadLabel),
           source: params.ctx.ThreadLabelSource,
-          route: channelRouteCompactKey({
-            channel: sourceChannel,
-            accountId: params.ctx.AccountId,
-            to: params.ctx.OriginatingTo ?? params.ctx.To,
-            threadId: params.ctx.MessageThreadId,
-          }),
+          route: directThreadTitleRef(
+            {
+              channel: sourceChannel,
+              accountId: params.ctx.AccountId,
+              to: params.ctx.OriginatingTo ?? params.ctx.To,
+              threadId: params.ctx.MessageThreadId,
+            },
+            params.ctx.NativeDirectUserId,
+          ),
           matchExisting: params.matchExistingThread || params.keepDeliveryRoute,
         }
       : undefined;
