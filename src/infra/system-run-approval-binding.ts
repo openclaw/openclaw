@@ -217,7 +217,13 @@ export type SystemRunMutableFileBinding = {
   commands: string[][];
   operands: Array<
     { argv: string[]; pathSearch?: { path?: string; pathExt?: string } } & (
-      | { kind: "mutable"; snapshot: SystemRunApprovalFileOperand; executable?: never }
+      | {
+          kind: "mutable";
+          snapshot: SystemRunApprovalFileOperand;
+          executable?: never;
+          /** Script named by a login-shell payload; new prompts pin it, saved grants predate it. */
+          loginShellPayload?: true;
+        }
       | {
           kind: "mutable";
           snapshot: SystemRunApprovalFileOperand;
@@ -295,7 +301,12 @@ async function prepareMutableFileBindingsForArgv(params: {
           })
         : null;
       if (payloadArgv && payload?.ok && payload.snapshot) {
-        operands.push({ kind: "mutable", argv: payloadArgv, snapshot: payload.snapshot });
+        operands.push({
+          kind: "mutable",
+          argv: payloadArgv,
+          snapshot: payload.snapshot,
+          loginShellPayload: true,
+        });
       }
     }
   }
