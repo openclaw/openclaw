@@ -31,6 +31,11 @@ if (move) {
   pairs = parseStrictIntegerOption({ raw: values.pairs, label: "pairs", min: 1, fallback: 1 });
   const limit = mode === "matrix" ? 5 : 35;
   assert(pairs <= limit, `Use at most ${limit} pairs for --group-move ${mode}`);
+} else {
+  assert(
+    values.pairs === undefined && !values.profile,
+    "--pairs and --profile require --group-move",
+  );
 }
 const reading = move
   ? Array.from({ length: 60 }, (_, i) => "Paragraph " + i + " for continuous reading.\n\n").join("")
