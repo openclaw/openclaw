@@ -13,6 +13,7 @@ import {
   type UsageDailyBucket,
   type UsageCacheStatus,
 } from "../../infra/session-cost-usage.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
 import {
@@ -375,12 +376,14 @@ export async function runWithUsageRequestBudget<T>(
       cancelOuter();
     }
     void trackAsyncWork(() =>
-      AsyncWorkScope.runWhenAllIdle(
-        () => [data, caller],
-        async () => {
-          await data.drain();
-          await caller.drain();
-        },
+      runWithRetainedGatewayRootWork(() =>
+        AsyncWorkScope.runWhenAllIdle(
+          () => [data, caller],
+          async () => {
+            await data.drain();
+            await caller.drain();
+          },
+        ),
       ),
     ).finally(() => {
       parent.removeEventListener("abort", cancel);
