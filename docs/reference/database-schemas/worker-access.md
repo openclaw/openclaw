@@ -7675,8 +7675,8 @@ callback only after the worker confirms the change. They never invoke
 the unbound `rollback` callback. For reversible state or post-commit
 cleanup, use a [binding lifecycle or commit finalizer](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
 The unbound signatures remain available through December 31, 2026.
-Stopped-owner maintenance and process-local incognito deletion can still
-roll back. Initialization rollback keeps its transaction behavior.
+Offline maintenance, incognito deletion and incognito resets can still roll
+back. Initialization rollback keeps its transaction behavior.
 These kernels use both local and worker execution. The native incognito
 owner is removed.
 

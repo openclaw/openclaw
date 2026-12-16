@@ -272,7 +272,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
     deprecated: "2026-10-11",
     warningStarts: "2026-10-11",
     replacement:
-      "Use createNativeSessionBindingLifecycleV2.withDeletion for reversible bindings or createNativeSessionCommitFinalizer for post-commit cleanup. Both harness hooks and factory participants remain supported. Keep unbound callback signatures through 2026-12-31. For durable changes, the Gateway calls unbound commit only after worker acknowledgement and skips unbound rollback. Offline maintenance and incognito deletion can still roll back.",
+      "Use createNativeSessionBindingLifecycleV2.withDeletion for reversible bindings or createNativeSessionCommitFinalizer for post-commit cleanup. Both harness hooks and factory participants remain supported. Keep unbound callback signatures through 2026-12-31. For durable changes, the Gateway calls unbound commit only after worker acknowledgement and skips unbound rollback. Offline maintenance, incognito deletion and incognito resets can still roll back.",
     docsPath:
       "/plugins/sdk-migration/how-to-migrate#replace-unbound-native-session-deletion-callbacks",
     surfaces: [

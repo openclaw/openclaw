@@ -419,14 +419,14 @@ export type AgentHarnessSessionDeletionParams = {
 
 export type AgentHarnessSessionDeletionMutation = {
   /**
-   * @deprecated The Gateway runs unbound cleanup after worker acknowledgement. Use
+   * @deprecated Durable Gateway operations run unbound cleanup after worker acknowledgement. Use
    * createNativeSessionBindingLifecycleV2 for stored bindings or
    * createNativeSessionCommitFinalizer for cleanup.
    */
   commit: () => void;
   /**
    * @deprecated Durable Gateway operations skip unbound rollback.
-   * Offline maintenance and incognito deletion can still call it.
+   * Offline maintenance, incognito deletion and incognito resets can still call it.
    */
   rollback: () => void;
 };

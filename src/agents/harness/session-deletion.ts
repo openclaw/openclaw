@@ -84,7 +84,7 @@ function captureAgentHarnessSessionMutations(
                       pluginId: owner.registration.pluginId,
                       family: "native-session-deletion",
                       compatibility:
-                        "Durable Gateway operations call commit only after worker acknowledgement and skip rollback. Offline maintenance and incognito deletion can still roll back.",
+                        "Durable Gateway operations call commit only after worker acknowledgement and skip rollback. Offline maintenance, incognito deletion and incognito resets can still roll back.",
                     },
                   );
                 }
