@@ -886,6 +886,131 @@ it.for([
   },
 );
 
+it.for([
+  { count: 256, queued: false, outcome: "success" },
+  { count: 255, queued: true, outcome: "success" },
+  { count: 256, queued: true, outcome: "success" },
+  { count: 256, queued: true, outcome: "rejected" },
+  { count: 256, queued: true, outcome: "foreign-save" },
+  { count: 256, queued: true, outcome: "reset" },
+  { count: 256, queued: true, outcome: "successor" },
+  { count: 256, queued: true, outcome: "disposed" },
+])(
+  "retains a queued dormant snapshot without save authority: $count/$queued/$outcome",
+  async ({ count, queued, outcome }) => {
+    const { save, terminal } = exactCancellation();
+    let registered = false;
+    const row = { sessionId: "session-id", updatedAt: 0 };
+    const h = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+      readSession: vi.fn(() => row),
+      observedCancellationSave: (event) =>
+        registered && event === terminal && outcome !== "foreign-save" ? save.promise : undefined,
+    });
+    let held: Awaited<ReturnType<typeof holdOtherObserverRead>> | undefined;
+    let delivery: Promise<void> | undefined;
+    const accepted = new Set<Map<unknown, unknown>>();
+    const mapSet: unknown = Object.getOwnPropertyDescriptor(Map.prototype, "set")?.value;
+    if (typeof mapSet !== "function") {
+      throw new Error("Map.set observation requires its native implementation");
+    }
+    const setSpy = vi.spyOn(Map.prototype, "set").mockImplementation(function (key, value) {
+      if (
+        key === terminal.runId &&
+        value &&
+        typeof value === "object" &&
+        "event" in value &&
+        value.event === terminal
+      ) {
+        accepted.add(this);
+      }
+      Reflect.apply(mapSet, this, [key, value]);
+      return this;
+    });
+    try {
+      await preamble(h, "Before stop");
+      await advance(0);
+      expectBroadcast(h, { headline: "Before stop", health: "on-track", revision: 1 });
+      expect(h.persistDigest).not.toHaveBeenCalled();
+      h.observer.setConnectionVisibility("conn-1", false);
+      h.observer.setConnectionVisibility("conn-1", true);
+      for (let i = 0; i < count; i++) {
+        await emitEvent(
+          h,
+          "item",
+          { kind: "preamble", phase: "end", progressText: "Other" },
+          { runId: `other-${i}`, sessionKey: `agent:main:other-${i}` },
+        );
+      }
+      await advance(0);
+      if (queued) {
+        held = await holdOtherObserverRead(h);
+      }
+      delivery = h.observer.handleEventAsync(terminal);
+      registered = true;
+      expect(accepted.size).toBeGreaterThan(0);
+      expect([...accepted].some((map) => map.has(terminal.runId))).toBe(true);
+      if (!queued) {
+        await delivery;
+      }
+      h.observer.setConnectionVisibility("conn-1", false);
+      h.broadcastToConnIds.mockClear();
+      held?.release.resolve();
+      await held?.busy;
+      await delivery;
+      await advance(0);
+      const saved = () =>
+        h.persistDigest.mock.calls
+          .map(([input]) => input.digest)
+          .filter((digest) => digest.runId === terminal.runId);
+      expect(saved()).toEqual([]);
+      if (outcome === "reset") {
+        row.sessionId = "replacement";
+        notifyGatewaySessionReset(terminal.sessionKey!, terminal.agentId!);
+        await advance(0);
+      } else if (outcome === "successor") {
+        await emitEvent(h, "lifecycle", { phase: "start" }, { runId: "successor" });
+      } else if (outcome === "disposed") {
+        h.observer.dispose();
+      }
+      if (outcome === "rejected") {
+        save.reject(new Error("Unconfirmed cancellation"));
+      } else {
+        save.resolve();
+      }
+      await advance(0);
+      if (outcome !== "disposed") {
+        await h.observer.handleEventAsync(terminal);
+        await advance(0);
+      }
+      if (outcome === "success") {
+        expect(saved()).toEqual([
+          expect.objectContaining({
+            sessionId: "session-id",
+            runId: terminal.runId,
+            revision: 2,
+            headline: "Before stop",
+            health: "failed",
+          }),
+        ]);
+      } else {
+        expect(saved()).toEqual([]);
+      }
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      for (const map of accepted) {
+        expect(map.has(terminal.runId)).toBe(false);
+      }
+    } finally {
+      held?.release.resolve();
+      save.resolve();
+      await Promise.allSettled([held?.busy, delivery].filter((value) => value !== undefined));
+      setSpy.mockRestore();
+    }
+  },
+);
+
 it.for(["hidden", "mixed", "rejoined"] as const)(
   "filters cancellation delivery by direct viewer visibility: %s",
   async (mode) => {

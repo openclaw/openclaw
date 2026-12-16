@@ -240,8 +240,14 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     ) {
       return undefined;
     }
+    const dormant = dormantRuns.get(event.runId);
     const accepted: { event: SessionObserverEvent; retained?: DormantSessionObserverRun } = {
       event,
+      ...(dormant?.sessionKey === event.sessionKey.trim() &&
+      dormant.agentId === event.agentId.trim() &&
+      (event.sessionId === undefined || event.sessionId === dormant.sessionId)
+        ? { retained: dormant }
+        : {}),
     };
     acceptedCancellations.set(event.runId, accepted);
     return (failed = false) => {
@@ -272,7 +278,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       return false;
     }
     const active = states.get(resolveSessionSubscriptionKey(sessionKey, agentId));
-    const owner = active ?? dormantRuns.get(runId);
+    const owner = active ?? dormantRuns.get(runId) ?? accepted.retained;
     if (
       owner?.runId === runId &&
       owner.sessionKey === sessionKey &&
