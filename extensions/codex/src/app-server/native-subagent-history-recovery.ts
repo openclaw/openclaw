@@ -142,6 +142,7 @@ export class CodexNativeSubagentHistoryRecovery {
       ? normalizeIdentifier(readString(thread.status, "type"))
       : undefined;
     let recovery = readTurnRecovery(undefined, childThreadId);
+    let followsTurnId: string | undefined;
     let fallbackCompletion: RecoveredCompletion | undefined;
     let threadState: ThreadRecovery["threadState"] =
       threadStatus === "active"
@@ -163,6 +164,14 @@ export class CodexNativeSubagentHistoryRecovery {
         normalizeIdentifier(readString(turns[index], "status")) === "interrupted"
       ) {
         index += 1;
+      }
+      const currentId = this.knownChildren.get(childThreadId)?.assignment.nativeTurnId;
+      if (
+        index > 0 &&
+        currentId &&
+        turns.some((turn, position) => position < index && readString(turn, "id") === currentId)
+      ) {
+        followsTurnId = currentId;
       }
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
@@ -241,6 +250,7 @@ export class CodexNativeSubagentHistoryRecovery {
       nativeTurnId: recovery.nativeTurnId,
       nativeTurnState: recovery.nativeTurnState,
       observedPendingTurns,
+      followsTurnId,
       completion: recovery.completion,
       fallbackCompletion,
       resumable: recovery.resumable,

@@ -48,6 +48,25 @@ describe("native subagent delivery receipts", () => {
     },
   );
 
+  it("holds an early wait for a recovered predecessor and releases retired positions", () => {
+    const receipts = new CodexNativeSubagentDeliveryReceipts();
+    const childThreadId = "child-thread";
+    receipts.track("second", [childThreadId]);
+    receipts.reserve([
+      { runId: "first", childThreadId },
+      { runId: "second", childThreadId },
+    ]);
+    expect(receipts.observe(waitReceipt("earlier"))).toEqual([]);
+    expect(receipts.record("second", [childThreadId], "later")).toEqual([]);
+    expect(receipts.record("first", [childThreadId], "earlier")).toEqual(["first"]);
+    receipts.reserve([
+      { runId: "gone", childThreadId },
+      { runId: "second", childThreadId },
+    ]);
+    receipts.reserve([]);
+    expect(receipts.observe(waitReceipt("later", "next"))).toEqual(["second"]);
+  });
+
   it("remembers accepted native renderings", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     receipts.track("first-run", ["child-thread"]);

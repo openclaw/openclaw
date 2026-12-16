@@ -34,26 +34,15 @@ function findPendingAssignment(
     entry.childThreadId === assignment.childThreadId &&
     entry.nativeParentThreadId === assignment.nativeParentThreadId &&
     matchesNativeAssignmentLifecycle(entry.owner, assignment.owner);
-  const surviving = pending.find(
+  return pending.find(
     (entry) =>
       sameWorker(entry) &&
-      ((entry.nativeTurnId === assignment.nativeTurnId &&
-        (entry.nativeTurnId !== undefined || entry.runId === assignment.runId)) ||
-        (recovery?.nativeTurnId !== undefined &&
-          entry.nativeTurnId === recovery.nativeTurnId &&
-          (assignment.nativeTurnId === undefined || entry.runId === assignment.runId))),
+      ((assignment.nativeTurnId !== undefined && entry.nativeTurnId === assignment.nativeTurnId) ||
+        (entry.runId === assignment.runId &&
+          (!recovery ||
+            entry.nativeTurnId === assignment.nativeTurnId ||
+            entry.nativeTurnId === recovery.nativeTurnId))),
   );
-  if (
-    !recovery &&
-    !surviving &&
-    pending.some(
-      (entry) =>
-        sameWorker(entry) && (!assignment.nativeTurnId || entry.runId === assignment.runId),
-    )
-  ) {
-    return assignment;
-  }
-  return surviving;
 }
 
 export class CodexNativeSubagentAssignmentInventory {
@@ -264,6 +253,7 @@ export class CodexNativeSubagentAssignmentInventory {
     const batch = this.restorations.get(state);
     if (batch) {
       this.restorations.delete(state);
+      state.deliveryReceipts.reserve([]);
       clearTimeout(batch.timer);
       batch.custody.release();
     }
@@ -328,7 +318,15 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!active()) {
           return;
         }
-        const queue = retries ? [...retries.values()].flat() : assignments;
+        // Retry workers from the live inventory. A sibling still in storage
+        // cannot stand in for a generic assignment another owner consumed.
+        const queue = assignments.filter(
+          (entry) =>
+            matchesNativeAssignmentLifecycle(entry.owner, current) &&
+            (!retries ||
+              (retries.has(entry.childThreadId) && this.canObserve(state, entry.childThreadId))),
+        );
+        state.deliveryReceipts.reserve(queue);
         const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
         const blocked = new Set<string>();
         const defer = (assignment: CodexNativeSubagentPendingAssignment, block = true) => {
@@ -345,19 +343,12 @@ export class CodexNativeSubagentAssignmentInventory {
             return;
           }
           const { childThreadId } = saved;
-          if (
-            !matchesNativeAssignmentLifecycle(saved.owner, current) ||
-            (retries && !this.canObserve(state, childThreadId))
-          ) {
-            continue;
-          }
-          const retry = retries
-            ? saved
-            : batch.failed?.get(childThreadId)?.find((entry) => entry.runId === saved.runId);
-          const assignment = retry ? findPendingAssignment(assignments, retry) : saved;
-          if (!assignment) {
-            continue;
-          }
+          // A changed ID for an interrupted turn must still be verified against its original.
+          const retry = batch.failed
+            ?.get(childThreadId)
+            ?.find((entry) => entry.runId === saved.runId);
+          const assignment =
+            retry?.nativeTurnId && retry.nativeTurnId !== saved.nativeTurnId ? retry : saved;
           if (blocked.has(childThreadId)) {
             defer(assignment);
             continue;
@@ -390,6 +381,31 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
+          if (
+            !assignment.nativeTurnId &&
+            recovery.nativeTurnId &&
+            pending.some(
+              (entry) =>
+                entry.childThreadId === childThreadId &&
+                entry.runId !== assignment.runId &&
+                entry.nativeTurnId === recovery.nativeTurnId,
+            )
+          ) {
+            // A partial history can start with a separately submitted turn.
+            // Check it with its own predecessor evidence instead of adopting it.
+            if (surviving) {
+              defer(assignment);
+            } else if (
+              !assignments.some(
+                (entry) =>
+                  entry.childThreadId === childThreadId &&
+                  entry.nativeTurnId === recovery.nativeTurnId,
+              )
+            ) {
+              batch.refresh = true;
+            }
+            continue;
+          }
           if (surviving) {
             await this.dependencies.restore(state, surviving, recovery, custody, pending);
             await this.drain(state);

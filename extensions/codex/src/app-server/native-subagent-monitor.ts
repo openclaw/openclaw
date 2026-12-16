@@ -366,9 +366,16 @@ class Monitor {
         }
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
         const order = state.restoredRunIds;
-        // A completed or interrupted successor still owns the next follow-up.
+        // A consumed successor is absent from storage but still owns the next
+        // follow-up. Only advance past it with positive evidence from history.
+        const currentIndex = current ? order.indexOf(current.runId) : -1;
         const historical =
-          current && order && order.indexOf(current.runId) > order.indexOf(assignment.runId);
+          current &&
+          (currentIndex > order.indexOf(assignment.runId) ||
+            (currentIndex < 0 &&
+              current.nativeTurnId &&
+              current.nativeTurnId !== recovery.nativeTurnId &&
+              current.nativeTurnId !== recovery.followsTurnId));
         const child = this.registerChildThread(
           state,
           {
