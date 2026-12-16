@@ -1,28 +1,38 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeModelCost } from "./model-cost.js";
 import { copySelectedOmlxDefaults } from "./omlx-model-defaults.js";
+import { projectRuntimeChangesOntoSource } from "./source-value-projection.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 
 type ModelThinking = Pick<ModelDefinitionConfig, "thinkingLevelMap" | "compat">;
-const catalogSeeds = new WeakMap<object, ModelThinking>();
+const catalogSeeds = new WeakMap<object, { authored?: object; materialized: object }>();
+
+function authoredField<T extends object>(value: T | undefined): T | undefined {
+  const seed = value && catalogSeeds.get(value);
+  if (!seed || !value) {
+    return value;
+  }
+  return projectRuntimeChangesOntoSource(seed.authored, seed.materialized, value, {
+    pruneUnauthoredDeletions: true,
+  }) as T | undefined;
+}
 
 export function authoredModelThinking(row: ModelThinking): ModelThinking {
-  const { thinkingLevelMap, compat } = row;
-  const source = thinkingLevelMap && catalogSeeds.get(thinkingLevelMap);
   return {
-    thinkingLevelMap: source ? source.thinkingLevelMap : thinkingLevelMap,
-    compat: compat && catalogSeeds.has(compat) ? undefined : compat,
+    thinkingLevelMap: authoredField(row.thinkingLevelMap),
+    compat: authoredField(row.compat),
   };
 }
 
 export function recordModelThinkingDefaults(source: ModelThinking, row: ModelThinking): void {
-  if (row.thinkingLevelMap && row.thinkingLevelMap !== source.thinkingLevelMap) {
-    catalogSeeds.set(row.thinkingLevelMap, {
-      thinkingLevelMap: structuredClone(source.thinkingLevelMap),
-    });
-  }
-  if (row.compat && row.compat !== source.compat) {
-    catalogSeeds.set(row.compat, {});
+  for (const key of ["thinkingLevelMap", "compat"] as const) {
+    const materialized = row[key];
+    if (materialized && materialized !== source[key]) {
+      catalogSeeds.set(
+        materialized,
+        structuredClone({ authored: authoredField(source[key]), materialized }),
+      );
+    }
   }
 }
 

@@ -26,6 +26,7 @@ import {
 import { resolveConfigEnvVars, type EnvSubstitutionWarning } from "./env-substitution.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import {
+  cloneConfigWithResolutionFacts,
   collectEnvSecretRefIds,
   createConfigResolutionFacts,
   getAuthoredConfigSecretRef,
@@ -33,6 +34,7 @@ import {
   setConfigResolutionFacts,
 } from "./resolution-facts.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "./runtime-snapshot.js";
+import { projectConfigOntoRuntimeSourceSnapshot } from "./runtime-source-projection.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { validateConfigObjectRaw } from "./validation-core.js";
@@ -552,6 +554,32 @@ describe("applyModelDefaults catalog seeding", () => {
     expect(model.input).toEqual(["text"]);
     expect(model.reasoning).toBe(false);
     expect(model.maxTokens).toBe(4_096);
+  });
+
+  it("keeps edited clone fields sparse across a published model catalog", () => {
+    const source = withModels([modelDefinition("gpt-6-astra"), modelDefinition("gpt-6.2-sol")]);
+    const runtime = applyModelDefaults(source, { manifestRegistry: catalogRegistry });
+    setRuntimeConfigSnapshot(runtime, source);
+    try {
+      const edited = cloneConfigWithResolutionFacts(runtime);
+      const first = edited.models?.providers?.openai?.models[0];
+      assert(first?.thinkingLevelMap && first.compat);
+      first.thinkingLevelMap.xhigh = null;
+      first.compat.supportsReasoningEffort = false;
+      const projected = projectConfigOntoRuntimeSourceSnapshot(edited);
+      const rows = source.models?.providers?.openai?.models;
+      assert(rows);
+      expect(projected.models?.providers?.openai?.models).toStrictEqual([
+        {
+          ...rows[0],
+          thinkingLevelMap: { xhigh: null },
+          compat: { supportsReasoningEffort: false },
+        },
+        rows[1],
+      ]);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   it("keeps catalog-seeded compatibility out of authored route overrides", () => {

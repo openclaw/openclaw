@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { applyCommonResponsesParams } from "../../../packages/ai/src/providers/openai-responses-shared.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
@@ -337,7 +337,13 @@ describe("model route compatibility", () => {
         const configs = configVariants(source, fixture);
         const materialized = configs[1]!;
         expect(materialized.models?.providers?.[provider]?.models[0]).toMatchObject(override);
-        for (const config of [...configs, cloneConfigWithResolutionFacts(materialized)]) {
+        const edited = cloneConfigWithResolutionFacts(materialized);
+        const row = edited.models?.providers?.[provider]?.models[0];
+        const translations =
+          seed === "map" ? row?.thinkingLevelMap : row?.compat?.reasoningEffortMap;
+        assert(translations);
+        translations.high = "high";
+        for (const config of [...configs, cloneConfigWithResolutionFacts(materialized), edited]) {
           const options = createResolutionOptions(config, fixture);
           if (path === "registry") {
             options.modelRegistry.registerProvider(provider, {
@@ -363,7 +369,10 @@ describe("model route compatibility", () => {
           );
           const { body } = serializeModelRequestBody(request);
           const payload: unknown = JSON.parse(new TextDecoder().decode(body));
-          expect(payload).toMatchObject({ model: id, reasoning: { effort } });
+          expect(payload).toMatchObject({
+            model: id,
+            reasoning: { effort: config === edited ? "high" : effort },
+          });
         }
       }
     },
