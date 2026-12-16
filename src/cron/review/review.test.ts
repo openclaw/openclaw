@@ -111,8 +111,8 @@ describe("parseCronReviewReply", () => {
   });
 
   it("reports what the review chose when nothing is offered", () => {
-    const choice = (text: string, accepts = () => true) =>
-      parseCronReviewReply(text, job(), accepts).choice;
+    const choice = (text: string, acceptsScript = () => true) =>
+      parseCronReviewReply(text, job(), acceptsScript).choice;
     expect(choice('{"kind":"none","reason":"Fine."}')).toBe("none");
     expect(choice("Looks good to me.")).toBe("unreadable");
     expect(choice('{"kind":"script","script":"x","reason":"y"}', () => false)).toBe(

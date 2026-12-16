@@ -21,6 +21,7 @@ import {
   readCronRunHistoryCandidates,
   readCronRunHistoryRecords,
 } from "../cron/store/read-only.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import type { GatewayContextResolver, GatewayRequestContext } from "./server-methods/types.js";
@@ -45,7 +46,7 @@ export function startCronRunReview(
     "cron:automation-review",
   )
     .catch((error: unknown) => {
-      log.warn(`automation review failed for job ${run.job.id}: ${String(error)}`);
+      log.warn(`automation review failed for job ${run.job.id}: ${formatErrorMessage(error)}`);
     })
     .finally(() => {
       reviewingAgents.delete(run.agentId);
@@ -149,7 +150,9 @@ async function reviewCronRun(
     return;
   }
   if (result.value.error !== undefined) {
-    log.warn(`automation review of job ${job.id} failed: ${String(result.value.error)}`);
+    log.warn(
+      `automation review of job ${job.id} failed: ${formatErrorMessage(result.value.error)}`,
+    );
     return;
   }
   assertCurrent();

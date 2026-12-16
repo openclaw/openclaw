@@ -4,7 +4,7 @@
 # Format: repo-relative path, tab, positive count. Pages under the cap are omitted.
 docs/auth-credential-semantics.md	65
 docs/automation/cron-jobs/delivery.md	66
-docs/automation/cron-jobs/managing-jobs.md	52
+docs/automation/cron-jobs/managing-jobs.md	51
 docs/automation/cron-jobs/payloads.md	81
 docs/automation/cron-jobs/schedules.md	61
 docs/channels/buzz.md	45
