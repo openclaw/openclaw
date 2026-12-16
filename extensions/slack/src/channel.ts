@@ -86,6 +86,7 @@ import {
 import { slackContextTargetsMatch } from "./targets.js";
 import {
   normalizeSlackThreadTsCandidate,
+  requireSlackThreadTs,
   resolveSlackReplyThreadTs,
   resolveSlackThreadTsValue,
 } from "./thread-ts.js";
@@ -687,6 +688,18 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
   security: slackSecurityAdapter,
   threading: {
     threadAddressing: "message",
+    operations:{
+      reply:{
+        action:"send",
+        resolveTarget({target,threadId,replyTo}) {
+          const ts=requireSlackThreadTs(threadId ?? replyTo);
+          if (replyTo && replyTo!==ts) {
+            throw new Error("Slack thread replies accept one parent message timestamp. Use --thread-id alone.");
+          }
+          return {target,threadId:ts};
+        },
+      },
+    },
     matchesToolContextTarget: ({ target, toolContext }) =>
       slackContextTargetsMatch(target, toolContext),
     scopedAccountReplyToMode: {

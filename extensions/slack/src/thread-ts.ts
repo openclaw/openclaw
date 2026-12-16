@@ -23,6 +23,14 @@ export function normalizeSlackThreadTsCandidate(
   return normalized && SLACK_THREAD_TS_PATTERN.test(normalized) ? normalized : undefined;
 }
 
+export function requireSlackThreadTs(value:unknown): string {
+  const threadTs=typeof value==="string" && normalizeSlackThreadTsCandidate(value);
+  if (!threadTs) {
+    throw new Error("Provide the parent Slack message timestamp as a string in threadId or --thread-id.");
+  }
+  return threadTs;
+}
+
 export function resolveSlackThreadTsValue(params: {
   replyToId?: string | number | null;
   threadId?: string | number | null;

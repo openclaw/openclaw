@@ -393,6 +393,12 @@ describe("Slack action adapter", () => {
     expectForwardedCfg(invoke, cfg);
   });
 
+  it.each(["invalid",123.45,""])("rejects an explicit invalid thread before sending text or a file (%j)",async(threadId)=>{
+    const params={to:"channel:C1",threadId,message:"Reply",filePath:"report.txt"};
+    await expect(send(params,{cfg:slackConfig()})).rejects.toThrow(/timestamp/);
+    await expect(dispatch(invoke,"upload-file",params,{cfg:slackConfig()})).rejects.toThrow(/timestamp/);
+    expect(invoke).not.toHaveBeenCalled();
+  });
   it.each([
     ["explicit reply wins", { threadId: "111.222", replyTo: "999.000" }, { threadTs: "999.000" }],
     [

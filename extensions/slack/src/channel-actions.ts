@@ -31,7 +31,7 @@ import {
   type SlackReplyDeliveryMessage,
 } from "./reply-blocks.js";
 import { formatSlackTarget, parseSlackTarget, resolveSlackChannelId } from "./target-parsing.js";
-import { resolveSlackThreadTsValue } from "./thread-ts.js";
+import { requireSlackThreadTs, resolveSlackThreadTsValue } from "./thread-ts.js";
 import { countSlackTextUtf8Bytes } from "./truncate.js";
 
 type SlackActionInvoke = (
@@ -158,6 +158,9 @@ export function createSlackActions(
       if (ctx.action !== "send") {
         return null;
       }
+      if (ctx.params.threadId!=null) {
+        requireSlackThreadTs(ctx.params.threadId);
+      }
       if (readBooleanParam(ctx.params, "replyBroadcast") === true) {
         return null;
       }
@@ -239,7 +242,7 @@ export function createSlackActions(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const threadId = readStringParam(actionParams, "threadId");
+        const threadId = actionParams.threadId==null ? undefined : requireSlackThreadTs(actionParams.threadId);
         const replyTo = readStringParam(actionParams, "replyTo");
         const topLevel =
           readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
@@ -428,8 +431,7 @@ export function createSlackActions(
         if (!filePath) {
           throw new Error("upload-file requires filePath, path, or media");
         }
-        const threadId =
-          readStringParam(actionParams, "threadId") ?? readStringParam(actionParams, "replyTo");
+        const threadId=actionParams.threadId ?? actionParams.replyTo;
         const topLevel =
           readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
         return await invokeSlackAction({
@@ -443,7 +445,7 @@ export function createSlackActions(
             "",
           filename: readStringParam(actionParams, "filename"),
           title: readStringParam(actionParams, "title"),
-          threadTs: threadId,
+          threadTs: threadId == null ? undefined : requireSlackThreadTs(threadId),
           ...(readSlackForceDocument(actionParams) ? { forceDocument: true } : {}),
           ...(topLevel ? { topLevel: true } : {}),
         });

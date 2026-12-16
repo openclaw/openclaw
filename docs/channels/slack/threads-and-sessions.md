@@ -44,6 +44,14 @@ Manual reply tags are supported:
 
 When reply threading is enabled, streaming replies honor the final answer's explicit target. If that target differs from the preview's thread, OpenClaw sends the final answer separately rather than editing or appending it in the old thread.
 
+To send a thread reply from the CLI, use the parent message's [Slack timestamp](https://docs.slack.dev/reference/methods/chat.postMessage/) as a string. Keep its fractional digits, including trailing zeros.
+
+```bash
+openclaw message thread reply --channel slack --target channel:C123 --thread-id 1712345678.000100 --message "Build passed"
+```
+
+Use `--reply-to` for the same parent if you already have its timestamp. A thread reply needs one unambiguous parent. It stays in that thread by default.
+
 For explicit Slack thread replies from the `message` tool, set `replyBroadcast: true` with `action: "send"` and `threadId` or `replyTo` to ask Slack to also broadcast the thread reply to the parent channel. This maps to Slack's `chat.postMessage` `reply_broadcast` flag and is only supported for text or Block Kit sends, not media uploads.
 The flag also applies when the tool explicitly targets a channel such as
 `channel:C123`; ordinary thread replies without it remain thread-only.

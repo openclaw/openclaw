@@ -589,6 +589,24 @@ describe("slackPlugin outbound", () => {
     ).toBe(THREAD_TS);
   });
 
+  it.each(["channel:C123","team:T123:channel:C123","user:U123"])("preserves the full Slack destination and thread timestamp for %s", async (target) => {
+    const reply=threading.operations?.reply;
+    const threadId="1712345678.000100";
+    expect(reply?.action).toBe("send");
+    for (const args of [{threadId},{replyTo:threadId},{threadId,replyTo:threadId}]) {
+      const resolved=reply?.resolveTarget({target,...args});
+      expect(resolved).toEqual({target,threadId});
+      expect(slackPlugin.actions?.extractToolSend?.({args:{action:"send",to:resolved?.target,threadId:resolved?.threadId}})).toMatchObject({threadId});
+    }
+    if(target.includes("channel:")) {
+      expect(await route({target,threadId})).toMatchObject({to:target,threadId,sessionKey:expect.stringContaining(`:thread:${threadId}`)});
+    }
+  });
+
+  it.each([{}, {threadId:"internal"}, {threadId:"1234"},{threadId:THREAD_TS,replyTo:"111.222"}])("refuses an ambiguous or missing parent for an explicit thread reply (%o)", (args)=>{
+    expect(()=>threading.operations?.reply?.resolveTarget({target:"channel:C123",...args})).toThrow(/timestamp/);
+  });
+
   it("does not stringify numeric thread ids in tool context", () => {
     const context = threading.buildToolContext!({
       cfg,
