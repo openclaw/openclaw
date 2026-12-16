@@ -1,6 +1,8 @@
 import type { Message } from "grammy/types";
 import { getTopicMetadata, recordTopicCreation, updateTopicMetadata } from "./topic-name-cache.js";
 
+export type TelegramTopicNameSource = "automatic" | "explicit" | "quoted";
+
 export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
@@ -52,9 +54,17 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
 
   topic ??= await getTopicMetadata(chatId, threadId, scope);
+  const nameSource: TelegramTopicNameSource | undefined =
+    topic?.implicitName === undefined
+      ? historicalImplicit
+        ? "quoted"
+        : undefined
+      : topic.implicitName
+        ? "automatic"
+        : "explicit";
   return {
     topicName: topic?.name,
-    implicitName: topic?.implicitName ?? (historicalImplicit ? false : undefined),
+    nameSource,
     creatorUserId: topic?.creatorUserId,
   };
 }
