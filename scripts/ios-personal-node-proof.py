@@ -23,6 +23,7 @@ spec = importlib.util.spec_from_file_location(
 apple = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(apple)
 
+GATEWAY_TEST = "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts"
 HOSTED_TESTS = "PlugIns/OpenClawTests.xctest"
 
 
@@ -331,7 +332,7 @@ def prepare_gateway_workers(environment, log):
     start = time.monotonic()
     try:
         print("[ios-personal-node] preparing compiled Gateway test workers", file=log, flush=True)
-        child = subprocess.Popen(["node", "scripts/prepare-vitest-worker-cache.mts"],
+        child = subprocess.Popen(["node", "scripts/prepare-vitest-worker-cache.mts", GATEWAY_TEST],
                                  env=dict(environment, OPENCLAW_VITEST_PRINT_IMPORT_BREAKDOWN="1"),
                                  stdout=log, stderr=subprocess.STDOUT)
         if observer is not None:
@@ -393,7 +394,7 @@ def main(simulator):
         start = time.monotonic()
         gateway = subprocess.Popen([
             "node", "scripts/run-vitest.mjs",
-            "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts",
+            GATEWAY_TEST,
             "-t", "proves personal enrollment through a real native app", "--maxWorkers=1",
         ], env=gateway_environment, stdout=log, stderr=subprocess.STDOUT)
         try:

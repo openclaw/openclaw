@@ -33,6 +33,7 @@ const agentCommand = "src/commands/agent.test.ts";
 const pluginVersionDrift =
   "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
+const personalEnrollment = "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts";
 const configPatch = "src/gateway/server.config-patch.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
@@ -113,6 +114,12 @@ it.each([
     runtime: true,
   },
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
+  {
+    name: "personal enrollment",
+    config: gatewayServer,
+    files: [personalEnrollment],
+    runtime: true,
+  },
   { name: "config RPC", files: [configPatch], config: gatewayServer, runtime: true },
   { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
   { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
@@ -278,6 +285,8 @@ it.each([
   { targets: [googleMeetStartup], extraArgs: false, preset: "runtime" },
   { targets: [googleMeetStartup, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [googleMeetStartup], extraArgs: true, preset: "full" },
+  { targets: [personalEnrollment], extraArgs: false, preset: "runtime" },
+  { targets: [personalEnrollment, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [changedLanes], extraArgs: false, preset: "tooling" },
   { targets: [changedLanes, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [changedLanes], extraArgs: true, preset: "full" },

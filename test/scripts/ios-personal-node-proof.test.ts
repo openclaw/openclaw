@@ -172,7 +172,10 @@ events = []
 child_envs = []
 class Child:
     def __init__(self, args, env, **kwargs):
-        self.prep = args == ["node", "scripts/prepare-vitest-worker-cache.mts"]
+        self.prep = args == [
+            "node", "scripts/prepare-vitest-worker-cache.mts",
+            "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts",
+        ]
         assert self.prep or args == [
             "node", "scripts/run-vitest.mjs", "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts",
             "-t", "proves personal enrollment through a real native app", "--maxWorkers=1",
