@@ -14,6 +14,7 @@ import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.t
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
+import { settleDictationTurn } from "./chat-dictation.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -175,6 +176,13 @@ export function handleChatGatewayEvent(
   const authoritativeTerminalMatches = Boolean(
     payload.runId && authoritativeHistoryAppliedForRun(state, payload.runId) && sessionMatches,
   );
+  if (
+    (!sessionMatches || (state.chatRunId && !activeRunMatches)) &&
+    payload.state !== "delta" &&
+    payload.state !== "status"
+  ) {
+    settleDictationTurn(state, payload);
+  }
   if (!sessionMatches) {
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;

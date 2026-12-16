@@ -1,0 +1,125 @@
+// @vitest-environment node
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { dictationAudioConsent, setDictationAudioEnabled } from "../../app/settings.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
+import { trackDictationTurn } from "./chat-dictation.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
+import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
+
+useChatSendBrowserFixture();
+
+it.each(["error", "final"] as const)(
+  "settles a background dictation on %s before returning to the chat",
+  async (state) => {
+    vi.stubGlobal("location", new URL("https://example.test/chat"));
+    vi.stubGlobal("localStorage", createStorageMock());
+    setDictationAudioEnabled(true);
+    onTestFinished(() => {
+      setDictationAudioEnabled(false);
+    });
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "started", runId: "accepted" })
+      .mockResolvedValue({ status: "started" });
+    const sessionKey = `agent:main:dictation-${state}`;
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Original words",
+      requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
+    });
+    await handleSendChat(host, undefined, {
+      dictationAudio: {
+        wavBase64: "clip",
+        consent: expectDefined(dictationAudioConsent(), "consent"),
+      },
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ dictationAudio: { wavBase64: "clip" } }),
+    );
+    const owner = chatOutboxOwner(host);
+    host.sessionKey = "agent:main:b";
+    host.chatRunId = null;
+    host.chatMessage = "B draft";
+    host.chatError = "B notice";
+    owner.syncHost(host);
+    const terminal = { sessionKey, runId: "accepted", state };
+    handleChatGatewayEvent(host, terminal);
+    handleChatGatewayEvent(host, terminal);
+    expect(host.chatMessage).toBe("B draft");
+    expect(host.chatError).toBe("B notice");
+    expect(host.chatQueue).toEqual([]);
+    host.sessionKey = sessionKey;
+    host.chatMessage = "";
+    host.chatError = null;
+    owner.syncHost(host);
+    reconcileChatRunLifecycle(host, { runId: terminal.runId, outcome: "interrupted" });
+    expect(host.chatMessage).toBe("");
+    expect(host.chatError).toBeNull();
+    await resumeStoredChatOutboxes(host);
+    expect(send).toHaveBeenCalledTimes(1);
+    if (state === "final") {
+      expect(host.chatQueue).toEqual([]);
+      return;
+    }
+    expect(host.chatQueue).toMatchObject([
+      {
+        text: "Original words",
+        sendState: "failed",
+        sendError: expect.stringContaining("again as text"),
+      },
+    ]);
+    const row = expectDefined(host.chatQueue[0], "failed row");
+    expect(row).not.toHaveProperty("dictationAudio");
+    await retryQueuedChatMessage(host, row.id, { source: "user" });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toMatchObject({ message: "Original words" });
+    expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
+  },
+);
+
+it.each(["account", "reset"])(
+  "discards stale background text after an account change or reset: %s",
+  (change) => {
+    const sessionKey = `agent:main:dictation-${change}`;
+    const host = makeChatHost({ sessionKey, currentSessionId: "original", requestHandlers: {} });
+    trackDictationTurn(host, "run", sessionKey, undefined, "Old text");
+    host.sessionKey = "agent:main:elsewhere";
+    if (change === "account") {
+      Object.defineProperty(host.client, "recoveryScope", { value: "another-account" });
+    } else {
+      host.sessionsResult = sessionsResult([
+        { key: sessionKey, kind: "direct", updatedAt: 1, sessionId: "replacement" },
+      ]);
+    }
+    handleChatGatewayEvent(host, { sessionKey, runId: "run", state: "error" });
+    host.sessionKey = sessionKey;
+    chatOutboxOwner(host).syncHost(host);
+    expect(host.chatMessage).toBe("");
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
+it("ignores another agent's terminal and preserves a newer draft on failure", () => {
+  const sessionKey = "agent:main:dictation-edit";
+  const host = makeChatHost({
+    sessionKey,
+    chatMessage: "New draft",
+    chatRunId: "run",
+    requestHandlers: {},
+  });
+  trackDictationTurn(host, "run", sessionKey, undefined, "Previous text");
+  handleChatGatewayEvent(host, { sessionKey, agentId: "different", runId: "run", state: "final" });
+  handleChatGatewayEvent(host, { sessionKey, agentId: "main", runId: "run", state: "aborted" });
+  expect(host.chatMessage).toBe("New draft");
+  expect(host.chatQueue).toMatchObject([{ text: "Previous text", sendState: "failed" }]);
+  chatOutboxOwner(host).remove(host, expectDefined(host.chatQueue[0], "failed row").id, {
+    discard: true,
+  });
+});

@@ -108,7 +108,7 @@ it.each(["app", "work", "resume"])(
   },
 );
 
-async function holdDictationPreflight() {
+async function holdDictationPreflight(onHandoff?: (host: ChatHost) => void) {
   vi.stubGlobal("location", new URL("https://example.test/chat"));
   vi.stubGlobal("localStorage", createStorageMock());
   setDictationAudioEnabled(true);
@@ -134,7 +134,14 @@ async function holdDictationPreflight() {
     wavBase64: "clip",
     consent: expectDefined(dictationAudioConsent(), "consent"),
   };
-  const submitting = handleSendChat(host, undefined, { dictationAudio });
+  const submitting = handleSendChat(host, undefined, {
+    dictationAudio,
+    onOutboxAdmitted: () => {
+      if (onHandoff) {
+        queueMicrotask(() => onHandoff(host));
+      }
+    },
+  });
   await vi.waitFor(() => expectRequestCounts(host.request, { "chat.dictationSupport": 1 }));
   await resumeStoredChatOutboxes(host, {
     type: "event",
@@ -199,6 +206,31 @@ it.each(["blank", "new draft", "other session"])(
         text: item.text,
         sendState: "failed",
       });
+    }
+  },
+);
+
+it.each([false, true])(
+  "does not drain an interrupted audio handoff after reconnect (new draft %s)",
+  async (newDraft) => {
+    const { host, item, send, release } = await holdDictationPreflight((pane) => {
+      pane.connected = false;
+      pane.connectionEpoch++;
+      markQueuedChatSendsWaitingForReconnect(pane);
+      if (newDraft) {
+        pane.chatMessage = "A newer draft";
+      }
+    });
+    await release(true);
+    host.connected = true;
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(host.chatMessage).toBe(newDraft ? "A newer draft" : item.text);
+    const retained = chatOutboxOwner(host).locate(host, item.id)?.item;
+    if (newDraft) {
+      expect(retained).toMatchObject({ text: item.text, sendState: "failed" });
+    } else {
+      expect(retained).toBeUndefined();
     }
   },
 );

@@ -60,7 +60,7 @@ export async function requestChatSend(
   params: ChatSendRouting & {
     message: string;
     dictationAudio?: DictationAudio;
-    onAudioSend?: () => void;
+    onRequestStart?: (withAudio: boolean) => void;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -121,8 +121,8 @@ export async function requestChatSend(
         : undefined;
     if (recording) {
       assertUploadsEnabled(state.uploadConfig);
-      params.onAudioSend?.();
     }
+    params.onRequestStart?.(Boolean(recording));
     payload = await client.request(
       "chat.send",
       {

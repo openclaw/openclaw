@@ -640,6 +640,19 @@ export async function handleSendChat(
     recordHistory();
 
     const outbox = chatOutboxOwner(host);
+    const pendingRecordingRow = () => {
+      const current = readQueuedMessageById(host, queued.id);
+      return current &&
+        !isQueuedMessageBeingEdited(host, queued.id) &&
+        sameQueuedDeliveryVersion(
+          current,
+          current.sendState === "waiting-reconnect"
+            ? { ...queued, sendState: "waiting-reconnect" }
+            : queued,
+        )
+        ? current
+        : undefined;
+    };
     const rejectRecording = () => {
       const guidance = t("chat.sendErrors.dictationResend");
       if (!submissionOwnerIsCurrent() || !restoreRejectedChatDelivery(host, queued, recovery)) {
@@ -684,18 +697,11 @@ export async function handleSendChat(
       let dictationAudio: QueuedChatSendOptions["dictationAudio"];
       if (checkRecording && canSendRecording()) {
         const supported = await supportsDictationAudio(host, submittedSessionKey, submittedAgentId);
-        const current = readQueuedMessageById(host, queued.id);
-        const interrupted = current?.sendState === "waiting-reconnect";
-        if (
-          !current ||
-          !sameQueuedDeliveryVersion(
-            current,
-            interrupted ? { ...queued, sendState: "waiting-reconnect" } : queued,
-          ) ||
-          isQueuedMessageBeingEdited(host, queued.id)
-        ) {
+        const current = pendingRecordingRow();
+        if (!current) {
           return false;
         }
+        const interrupted = current.sendState === "waiting-reconnect";
         if (
           interrupted ||
           !host.connected ||
@@ -705,7 +711,7 @@ export async function handleSendChat(
           return rejectRecording();
         }
         if (supported && opts.dictationAudio && canSendRecording() && !hasDirectSessionRun(host)) {
-          dictationAudio = { clip: opts.dictationAudio, sent: false };
+          dictationAudio = { clip: opts.dictationAudio };
         }
       }
       const admissionResult = dictationAudio
@@ -772,8 +778,13 @@ export async function handleSendChat(
             storageMode: admittedDurably ? "durable" : "memory",
           }),
       );
-      if (dictationAudio?.sent && sendResult !== "sent") {
-        return rejectRecording();
+      if (dictationAudio && sendResult !== "sent") {
+        if (dictationAudio.request === "audio") {
+          return rejectRecording();
+        }
+        if (!dictationAudio.request && sendResult === "pending") {
+          return pendingRecordingRow() ? rejectRecording() : false;
+        }
       }
       return sendResult !== "failed";
     } finally {

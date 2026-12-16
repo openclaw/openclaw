@@ -537,7 +537,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     clearRunIndicators(host, runId);
   }
   if (options.outcome && runId) {
-    settleDictationTurn(host, runId, options.outcome === "interrupted");
+    settleDictationTurn(host, { runId, sessionKey, agentId, outcome: options.outcome });
     retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {

@@ -298,9 +298,11 @@ export async function sendPreparedChatQueueItem(
         const ack = await requestChatSend(host, {
           message,
           dictationAudio: recording?.clip,
-          onAudioSend: () => {
+          onRequestStart: (withAudio) => {
             if (recording) {
-              recording.sent = true;
+              recording.request = withAudio ? "audio" : "text";
+            }
+            if (withAudio) {
               settleDictation = trackDictationTurn(
                 host,
                 runId,
