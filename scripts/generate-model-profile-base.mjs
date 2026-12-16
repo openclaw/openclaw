@@ -42,6 +42,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_3_7_FLASH",
+    "extensions/google/model-profiles/gemini-3-7-flash.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
+  [
     "GOOGLE_GEMINI_3_8_FLASH",
     "extensions/google/model-profiles/gemini-3-8-flash.yml",
     { provider: "google", defaultThinkingLevels: ["medium"] },
@@ -62,6 +67,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "GOOGLE_REALTIME_CONVERSATION",
+    "extensions/google/model-profiles/realtime-conversation.yml",
+    {
+      provider: "google",
+      task: "realtime",
+      classId: "openclaw:google-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
@@ -73,6 +88,26 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_GPT_LIVE_API",
+    "extensions/openai/model-profiles/gpt-live-api.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-api",
+      mode: "delegation",
+    },
+  ],
+  [
+    "OPENAI_GPT_LIVE_SUBSCRIPTION",
+    "extensions/openai/model-profiles/gpt-live-subscription.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-subscription",
+      mode: "delegation",
+    },
+  ],
+  [
     "OPENAI_REALTIME_CONVERSATION",
     "extensions/openai/model-profiles/realtime-conversation.yml",
     {
@@ -81,6 +116,7 @@ const profileSources = /** @type {const} */ ([
       classId: "openclaw:openai-realtime-conversation",
       mode: "conversation",
       inputTranscriptionModel: true,
+      createResponse: true,
       interruptResponse: true,
     },
   ],
@@ -129,7 +165,12 @@ const profileSources = /** @type {const} */ ([
   [
     "XAI_SPEECH",
     "extensions/xai/model-profiles/speech.yml",
-    { provider: "xai", task: "speech-synthesis" },
+    {
+      provider: "xai",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav", "pcm", "mulaw", "alaw"],
+    },
   ],
   [
     "XAI_REALTIME_TRANSCRIPTION",
@@ -173,6 +214,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
   ],
   ["VERCEL_CLAUDE_OPUS_4_6", "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml"],
+  [
+    "MOONSHOT_KIMI_K3",
+    "extensions/moonshot/model-profiles/kimi-k3.yml",
+    { provider: "moonshot", model: "kimi-k3", scope: "catalog" },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
@@ -184,7 +230,21 @@ const profileSources = /** @type {const} */ ([
     "extensions/minimax/model-profiles/m3.yml",
     { provider: "minimax", defaultThinkingLevels: ["adaptive"] },
   ],
+  [
+    "KIMI_K3",
+    "extensions/kimi-coding/model-profiles/k3.yml",
+    { provider: "kimi", model: "k3", scope: "catalog" },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
+  [
+    "BASETEN_DEEPSEEK_V41_FLASH",
+    "extensions/baseten/model-profiles/deepseek-v4-1-flash.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-deepseek-v4-1-flash",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
   [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
@@ -200,7 +260,22 @@ const profileSources = /** @type {const} */ ([
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
   ],
+  [
+    "DEEPGRAM_REALTIME_TRANSCRIPTION",
+    "extensions/deepgram/model-profiles/realtime-transcription.yml",
+    {
+      provider: "deepgram",
+      task: "transcription",
+      classId: "openclaw:deepgram-realtime-transcription",
+      segmentation: "endpointing",
+    },
+  ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
+  [
+    "ZAI_GLM_54",
+    "extensions/zai/model-profiles/glm-5-4.yml",
+    { provider: "zai", model: "glm-5.4", scope: "catalog" },
+  ],
   [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
@@ -218,9 +293,24 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   [
+    "DEEPSEEK_V4_FLASH_VISION_EXP",
+    "extensions/deepseek/model-profiles/v4-flash-vision-exp.yml",
+    { provider: "deepseek", model: "deepseek-v4-flash-vision-exp", scope: "catalog" },
+  ],
+  [
     "DEEPSEEK_V4_PRO",
     "extensions/deepseek/model-profiles/v4-pro.yml",
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ],
+  [
+    "DEEPSEEK_FLASH",
+    "extensions/deepseek/model-profiles/flash.yml",
+    { provider: "deepseek", model: "deepseek-flash", scope: "catalog" },
+  ],
+  [
+    "PARTICLE_1",
+    "extensions/particle/model-profiles/particle-1.yml",
+    { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
@@ -231,6 +321,17 @@ const profileSources = /** @type {const} */ ([
     "VLLM_NEMOTRON_3_SUPER",
     "extensions/vllm/model-profiles/nemotron-3-super.yml",
     { provider: "vllm", defaultThinkingLevels: ["off", "low"] },
+  ],
+  [
+    "VLLM_REALTIME_CONVERSATION",
+    "extensions/vllm/model-profiles/realtime-conversation.yml",
+    {
+      provider: "vllm-omni-duplex",
+      task: "realtime",
+      classId: "openclaw:vllm-omni-duplex-conversation",
+      mode: "conversation",
+      audio: "pcm16-mono",
+    },
   ],
   [
     "XAI_REALTIME_CONVERSATION",
@@ -248,9 +349,16 @@ const profileSources = /** @type {const} */ ([
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
-    { provider: "xiaomi", task: "speech-synthesis" },
+    {
+      provider: "xiaomi",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/xiaomi/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   ["XIAOMI_MIMO_2_6_PRO", "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml"],
+  ["XIAOMI_MIMO_2_6_FLASH", "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
@@ -278,6 +386,24 @@ const profileSources = /** @type {const} */ ([
     { ...museDefault, defaultThinkingLevels: museLevels },
   ],
   ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
+  [
+    "OPENROUTER_DEEPSEEK_V4",
+    "extensions/openrouter/model-profiles/deepseek-v4.yml",
+    {
+      provider: "openrouter",
+      classId: "openclaw:openrouter-deepseek-v4",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "CLAWROUTER_OPENAI_SPEECH",
+    "extensions/clawrouter/model-profiles/openai-speech.yml",
+    {
+      provider: "clawrouter",
+      task: "speech-synthesis",
+      classId: "openclaw:clawrouter-openai-speech",
+    },
+  ],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
@@ -307,13 +433,14 @@ function audioContract(association) {
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
-function serverVadDefaults(vad, includeInterruptResponse = false) {
+function serverVadDefaults(vad, { createResponse = false, interruptResponse = false } = {}) {
   return {
     mode: "server-vad",
     threshold: vad?.threshold,
     prefixPaddingMs: vad?.prefixPaddingMs,
     silenceDurationMs: vad?.silenceDurationMs,
-    ...(includeInterruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
+    ...(createResponse ? { createResponse: vad?.createResponse } : {}),
+    ...(interruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
   };
 }
 
@@ -359,13 +486,47 @@ function projectAudioDefaults(association, behavior) {
     }
     return { section: "synthesis", defaults: { ...defaults, speed } };
   }
+  if (association.task === "realtime" && association.mode === "delegation") {
+    const voice = behavior?.realtime?.voice;
+    if (!voice || voice.trim() !== voice) {
+      throw new Error(`Missing or invalid delegation voice for ${association.provider}`);
+    }
+    return { section: "realtime", mode: association.mode, defaults: { voice } };
+  }
   if (association.task === "realtime" && association.mode === "conversation") {
+    if (association.audio !== undefined) {
+      if (
+        association.audio !== "pcm16-mono" ||
+        association.inputTranscriptionModel !== undefined ||
+        association.createResponse !== undefined ||
+        association.interruptResponse !== undefined
+      ) {
+        throw new Error(`Unsupported realtime audio association for ${association.provider}`);
+      }
+      const { inputAudio, outputAudio } = behavior?.realtime ?? {};
+      for (const audio of [inputAudio, outputAudio]) {
+        if (
+          !audio ||
+          audio.encoding !== "pcm16" ||
+          audio.channels !== 1 ||
+          !Number.isInteger(audio.sampleRateHz) ||
+          audio.sampleRateHz < 8000 ||
+          audio.sampleRateHz > 48000
+        ) {
+          throw new Error(`Unsupported realtime audio defaults for ${association.provider}`);
+        }
+      }
+      return { section: "realtime", mode: association.mode, defaults: { inputAudio, outputAudio } };
+    }
     const { voice, inputTranscriptionModel, turnDetection } = behavior?.realtime ?? {};
     if (
       association.inputTranscriptionModel &&
       (!inputTranscriptionModel || inputTranscriptionModel.trim() !== inputTranscriptionModel)
     ) {
       throw new Error(`Missing or invalid input transcription model for ${association.provider}`);
+    }
+    if (association.createResponse && turnDetection?.createResponse === undefined) {
+      throw new Error(`Missing realtime response creation policy for ${association.provider}`);
     }
     if (association.interruptResponse && turnDetection?.interruptResponse === undefined) {
       throw new Error(`Missing realtime interruption policy for ${association.provider}`);
@@ -376,9 +537,7 @@ function projectAudioDefaults(association, behavior) {
       defaults: {
         ...(voice === undefined ? {} : { voice }),
         ...(association.inputTranscriptionModel ? { inputTranscriptionModel } : {}),
-        ...(turnDetection
-          ? { turnDetection: serverVadDefaults(turnDetection, association.interruptResponse) }
-          : {}),
+        ...(turnDetection ? { turnDetection: serverVadDefaults(turnDetection, association) } : {}),
       },
     };
   }
@@ -510,7 +669,10 @@ function audioDefaults(resolved, association) {
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
     const path = `/behavior/${section}/${field}`;
-    return field !== "inputAudio" && field !== "prompt" && typeof value === "object"
+    return field !== "inputAudio" &&
+      field !== "outputAudio" &&
+      field !== "prompt" &&
+      typeof value === "object"
       ? Object.keys(value).map((key) => `${path}/${key}`)
       : [path];
   });
@@ -628,12 +790,21 @@ export async function generateModelProfileModules(sources = profileSources) {
       throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
     }
     for (const { exportStem, association, profile } of entries) {
+      if (
+        profile.spec["openclaw.ai"]?.embedded?.chat?.defaults?.tools?.compactToolSearch !==
+        undefined
+      ) {
+        throw new Error("Only openclaw/base can declare compact Tool Search defaults");
+      }
       if (!association || "model" in association) {
         checkHostChatSource(profile, exportStem);
       }
     }
   }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
+  if (sources === profileSources && !tools.compactToolSearch) {
+    throw new Error("Missing compact Tool Search defaults in openclaw/base");
+  }
   outputs.set(
     baseTarget,
     await formatDefaultTable(
@@ -645,6 +816,8 @@ export async function generateModelProfileModules(sources = profileSources) {
         "",
         "// Workers and headless tools read these tables without loading the profile registry.",
         `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
+        "",
+        `export const BASE_COMPACT_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.compactToolSearch)});`,
         "",
         `export const BASE_CODE_MODE_DEFAULTS = Object.freeze(${JSON.stringify(tools.codeMode)});`,
         "",

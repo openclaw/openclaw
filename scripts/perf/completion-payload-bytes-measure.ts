@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
-import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { summarizeGcByKind } from "../lib/gc-profile-summary.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
@@ -23,10 +23,7 @@ const iterations = parseStrictIntegerOption({
   min: 1,
   label: "iterations",
 });
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.js");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { configureAiTransportHost, getAiTransportHost } =
   await import("../../packages/ai/src/host.js");
 await import("../../src/agents/ai-transport-runtime-host.js");

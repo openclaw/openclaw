@@ -541,7 +541,6 @@ footer.sidebar-issues-panel__mentions-note {
   color: var(--icon-interactive, var(--muted));
   cursor: var(--cursor-action);
   opacity: 0;
-  pointer-events: none;
   transition: color var(--duration-fast) ease;
 }
 
@@ -556,7 +555,6 @@ footer.sidebar-issues-panel__mentions-note {
   > .sidebar-issues-panel__summary
   .sidebar-issues-panel__dismiss {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .sidebar-issues-panel__summary:has(> .sidebar-issues-panel__dismiss):is(
@@ -587,7 +585,6 @@ footer.sidebar-issues-panel__mentions-note {
     inset: auto;
     flex: 0 0 28px;
     opacity: 1;
-    pointer-events: auto;
   }
 }
 
@@ -599,7 +596,6 @@ footer.sidebar-issues-panel__mentions-note {
   flex: 0 0 40px;
   margin-inline-end: -8px;
   opacity: 1;
-  pointer-events: auto;
 }
 
 .sidebar-issues-panel__update .sidebar-issues-panel__entity {

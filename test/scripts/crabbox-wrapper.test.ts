@@ -4898,6 +4898,7 @@ process.on("exit", () => {
     ["aws", false, "transport"],
     ["aws", false, "arbitrary"],
     ["aws", false, "native-git-lifetime"],
+    ["aws", false, "unpublished"],
     ["boat", false, "arbitrary"],
     ["boat", false, "native-git-lifetime"],
     ["boat", false, "unpublished"],
