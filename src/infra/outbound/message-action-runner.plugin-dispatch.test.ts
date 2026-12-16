@@ -118,6 +118,7 @@ describe("runMessageAction plugin dispatch", () => {
     const channel = "gatewaychat";
     const plugin = createActionPlugin(channel, {
       actions: ["thread-list"],
+      messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
       handleAction: vi.fn(async () => jsonResult({ ok: true })),
     });
     const prepareThreadListing = vi.fn(async () => ({
