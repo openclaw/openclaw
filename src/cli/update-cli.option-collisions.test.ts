@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { runRegisteredCli } from "../test-utils/command-runner.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { waitForSignalExitBarriers } from "./signal-exit-barrier.js";
 import { registerUpdateCli } from "./update-cli.js";
 
@@ -38,6 +39,10 @@ vi.mock("./update-cli/status.js", () => ({ updateStatusCommand: mocks.status }))
 vi.mock("./update-cli/wizard.js", () => ({ updateWizardCommand: mocks.wizard }));
 // mock-isolation: control check completion without opening configured stores.
 vi.mock("../update/check-release.js", () => ({ checkRelease: mocks.checkRelease }));
+// mock-isolation: plugin maintenance and release checks must run without loading the legacy updater.
+vi.mock("./update-cli/shared.js", () => {
+  throw new Error("Unexpected legacy updater import");
+});
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.defaultRuntime,
@@ -69,6 +74,16 @@ const sha = "a".repeat(40);
 type Invocation = { args: string | string[]; expected: unknown };
 type ForwardedInvocation = Invocation & { target: typeof mocks.update };
 beforeEach(() => vi.clearAllMocks());
+
+it("completes empty plugin maintenance without loading the legacy updater", async () => {
+  await withOpenClawTestState({ label: "plugin-maintenance", scenario: "minimal" }, async () => {
+    await run(["plugins", "--json", "--channel", "stable", "--timeout", "5"]);
+    expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: "ok", changed: false }),
+      0,
+    );
+  });
+});
 
 it.each([
   { args: [], elapsedMs: 180_000, expires: true },
