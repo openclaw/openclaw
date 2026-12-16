@@ -100,6 +100,34 @@ it("narrows excess pending metadata without changing IDs or losing its continuat
   expect(await readHistory(single.tool)).toMatchObject({ status: "error" });
 });
 
+it("reopens only the saved conversation boundary when there are no newer messages", async () => {
+  const boundary = { role: "assistant", timestamp: 1000, content: "decision" };
+  const older = { role: "user", timestamp: 900, content: "earlier" };
+  const read = (messages: unknown[], offset = 0) => {
+    const { tool } = historyFixture(
+      { messages, offset, hasMore: false },
+      { historyAfter: () => 1000 },
+    );
+    return readHistory(tool, { conversationOnly: true, offset });
+  };
+
+  expect(await read([older, boundary])).toMatchObject({
+    messages: [boundary],
+    hasMore: false,
+    contentTruncated: false,
+  });
+  expect(await read([boundary, { ...older, timestamp: 1100 }])).toMatchObject({
+    messages: [{ timestamp: 1100 }],
+  });
+  expect(await read([boundary], 1)).toMatchObject({ messages: [] });
+  expect(await read([older])).toMatchObject({ messages: [] });
+  expect(await read([{ ...boundary, role: "tool" }])).toMatchObject({ messages: [] });
+  expect(await read([])).toMatchObject({ messages: [] });
+  expect(await read([{ ...boundary, content: "x".repeat(70000) }])).toMatchObject({
+    contentTruncated: true,
+  });
+});
+
 it("finishes the new window at the saved cursor even when older text was clipped", async () => {
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
