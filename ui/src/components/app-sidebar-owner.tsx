@@ -5,12 +5,14 @@ import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
+import { t } from "../lib/reactive/i18n.ts";
 import {
   buildCatalogSessionKey,
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
+import { showToast } from "../lib/toast.ts";
 import { createSidebarNarrationLoader } from "./app-sidebar-narration-loader.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
 import { SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
@@ -400,8 +402,17 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.context.sessions === sessions &&
       sessions.isConnectionScopeCurrent(scope) &&
       selection() === initial;
-    const paging = loadSidebarPagination.peek() ?? (await loadSidebarPagination());
-    if (isCurrent() && !this.sessionData.sessionsLoading) {
+    const paging =
+      loadSidebarPagination.peek() ??
+      (await loadSidebarPagination().catch(() => {
+        if (isCurrent()) {
+          showToast({
+            message: `${t("lazyView.errorTitle")} ${t("lazyView.genericSubtitle")}`,
+            severity: "error",
+          });
+        }
+      }));
+    if (paging && isCurrent() && !this.sessionData.sessionsLoading) {
       return paging.loadMoreSidebarSessions(this, isCurrent);
     }
   }

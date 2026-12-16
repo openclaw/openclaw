@@ -234,22 +234,26 @@ suite.define(() => {
           await waitForList(researchMatch, readsBeforeEvent);
           await ui.visible(rowFor(newRow.key));
 
-          const coldPager = operation === "rename" && filter === "Active";
-          let interrupted = false;
-          if (coldPager) {
+          const failures = filter === "All" ? 0 : operation === "rename" ? 1 : 2;
+          let interrupted = 0;
+          if (failures) {
             await page.route(
               controlUiE2eBuiltModuleRequest("ui/src/components/app-sidebar-session-paging.ts"),
               async (route) => {
-                interrupted = true;
+                interrupted++;
                 await route.abort("connectionrefused");
               },
-              { times: 1 },
+              { times: failures },
             );
+          }
+          if (failures === 2) {
+            await loadMore.click();
+            await ui.visible(page.locator(".app-toast--error").filter({ hasText: "Try again." }));
           }
           await loadMore.click();
           await waitForList({ agentId: "research", offset: pageSize });
           await ui.visible(rowFor(researchRows[2]!.key));
-          expect(interrupted).toBe(coldPager);
+          expect(interrupted).toBe(failures);
 
           await ui.switchAgent(sidebar, "Main");
           if (operation === "rename") {
