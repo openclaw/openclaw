@@ -21,7 +21,6 @@ import {
   type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
-  hasUnconfirmedChildLinks,
   hasSessionChangedAncestorCoverage,
   createExistingSessionMatcher,
   parseSessionChangedEvent,
@@ -264,7 +263,6 @@ export function canApplySessionListSnapshot(
       !existing ||
       !next ||
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
-      hasUnconfirmedChildLinks(existing, next.childSessions, options.archivedFilter, change) ||
       existing.sessionId !== next.sessionId ||
       existing.kind !== next.kind ||
       (sortBy === "activity" && next.createdVia === "cron") ||

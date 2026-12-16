@@ -19,7 +19,6 @@ export type SessionListRefreshHost = {
     result: SessionsListResult | null,
     issuedRevision: number,
     agentId?: string,
-    archived?: boolean | "all",
   ) => SessionsListResult | null;
 };
 

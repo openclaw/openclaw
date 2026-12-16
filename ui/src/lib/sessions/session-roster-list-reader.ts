@@ -1,7 +1,7 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
 import type { SessionListRefreshHost } from "./session-refresh-types.ts";
-import { buildSessionListParams, requestSessionListParams } from "./session-requests.ts";
+import { requestSessionList } from "./session-requests.ts";
 import type { createSessionRosterObservations } from "./session-roster-observations.ts";
 import type {
   SessionListOptions,
@@ -26,19 +26,13 @@ export function createSessionRosterListReader(
     }
     try {
       const issuedRevision = nextRevision();
-      const params = buildSessionListParams(options);
-      const response = await requestSessionListParams(scope.client, params, () =>
+      const response = await requestSessionList(scope.client, options, () =>
         host.connection.isCurrent(scope),
       );
       if (!host.connection.isCurrent(scope)) {
         return null;
       }
-      const result = host.reconcileList(
-        response ?? null,
-        issuedRevision,
-        options.agentId,
-        params.archived,
-      );
+      const result = host.reconcileList(response ?? null, issuedRevision, options.agentId);
       return { result, scope, issuedRevision };
     } catch (error) {
       if (!host.connection.isCurrent(scope)) {

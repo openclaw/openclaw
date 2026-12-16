@@ -259,12 +259,7 @@ export function createSessionManagedListRefresh(
           if (!response && read.managed) {
             throw new Error("The session query did not return a result. Try again.");
           }
-          result = host.reconcileList(
-            response,
-            read.revision,
-            read.params.agentId,
-            read.params.archived,
-          );
+          result = host.reconcileList(response, read.revision, read.params.agentId);
           if (read.managed && response) {
             acceptManaged(read, response, result);
           }
