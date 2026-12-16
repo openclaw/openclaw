@@ -41,6 +41,7 @@ const repositoryScriptEntries = [
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
   "scripts/bench-control-ui-http-auth.mts!",
+  "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",

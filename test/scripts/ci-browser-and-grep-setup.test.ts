@@ -1,10 +1,15 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { parse } from "yaml";
+import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
+import { createCommandTest } from "../helpers/command-fixture.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const it = createCommandTest();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const ripgrep = parse(readFileSync(".github/actions/setup-ripgrep/action.yml", "utf8"));
 const browser = parse(readFileSync(".github/actions/setup-playwright-chromium/action.yml", "utf8"));
@@ -35,6 +40,98 @@ it.each([
 });
 
 describe.skipIf(process.platform === "win32")("CI browser and grep setup", () => {
+  it.for([
+    ["recovers after a refused download", 1, false, 2, 0],
+    ["bounds persistent download refusals", 4, false, 4, 22],
+    ["rejects a corrupt downloaded archive", 0, true, 1, 1],
+  ] as const)(
+    "%s with real curl",
+    async ([, failures, corrupt, attempts, status], { command, signal }) => {
+      await command.lifetime.run(async () => {
+        const root = command.createTempDir("openclaw-ripgrep-retry-");
+        const directory = "ripgrep-15.2.0-x86_64-unknown-linux-musl";
+        mkdirSync(path.join(root, directory));
+        writeFileSync(
+          path.join(root, directory, "rg"),
+          '#!/bin/sh\necho "ripgrep 15.2.0 (retry fixture)"\n',
+          { mode: 0o755 },
+        );
+        const archive = path.join(root, "valid.tar.gz");
+        const packed = await command.run("tar", ["-czf", archive, "-C", root, directory]);
+        expect(packed.status, packed.stderr).toBe(0);
+        const payload = readFileSync(archive);
+        const checksum = createHash("sha256").update(payload).digest("hex");
+        const bin = path.join(root, "bin");
+        mkdirSync(bin);
+        writeFileSync(path.join(bin, "rg"), '#!/bin/sh\necho "ripgrep 14.1.1 (fixture)"\n', {
+          mode: 0o755,
+        });
+        if (process.platform === "darwin") {
+          writeFileSync(
+            path.join(bin, "sha256sum"),
+            "#!/bin/sh\nexec /usr/bin/shasum -a 256 -c\n",
+            {
+              mode: 0o755,
+            },
+          );
+        }
+        const githubPath = path.join(root, "github-path");
+        writeFileSync(githubPath, "");
+        let requests = 0;
+        const server = await reserveTestPortListener({
+          offsets: [0],
+          signal,
+          createListener: () =>
+            createServer((_request, response) => {
+              requests += 1;
+              const refused = requests <= failures;
+              response
+                .writeHead(refused ? 403 : 200)
+                .end(refused ? "denied" : corrupt ? "corrupt" : payload);
+            }),
+        });
+        try {
+          const script = ripgrep.runs.steps[0].run
+            .replace(/checksum=[a-f0-9]{64}/gu, `checksum=${checksum}`)
+            .replace(
+              "https://github.com/BurntSushi/ripgrep/releases/download/",
+              `http://127.0.0.1:${server.claim.port}/`,
+            );
+          const result = await command.run("/bin/bash", ["-euo", "pipefail", "-c", script], {
+            cwd: root,
+            env: {
+              ...process.env,
+              PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+              CURL_HOME: root,
+              NO_PROXY: "127.0.0.1",
+              no_proxy: "127.0.0.1",
+              RUNNER_OS: "Linux",
+              RUNNER_ARCH: "X64",
+              RUNNER_TEMP: root,
+              GITHUB_PATH: githubPath,
+            },
+          });
+          expect(result.status, result.stderr).toBe(status);
+          expect(requests).toBe(attempts);
+          expect(readFileSync(githubPath, "utf8") !== "").toBe(status === 0);
+          if (status === 0) {
+            expect(result.stdout).toContain("ripgrep 15.2.0 (retry fixture)");
+          }
+          if (corrupt) {
+            expect(result.stdout + result.stderr).toContain("FAILED");
+          }
+        } finally {
+          server.listener.closeAllConnections();
+          try {
+            await server.releaseListener();
+          } finally {
+            await server.claim.release();
+          }
+        }
+      });
+    },
+  );
+
   it.each(["15.2.0", "14.1.1", undefined])("checks runner rg %s against the CI pin", (version) => {
     const root = tempDirs.make("openclaw-grep-setup-");
     const bin = path.join(root, "bin");

@@ -97,8 +97,8 @@ afterEach(async () => {
   await settled;
 });
 
-async function seedActiveTurn(params: { sessionKey?: string; sourceTurnId?: string }) {
-  const { sessionKey = SESSION_KEY } = params;
+async function seedActiveTurn(params: { sourceTurnId?: string }) {
+  const sessionKey = SESSION_KEY;
   const sessionId = "session-steer";
   sessionStoreDir ??= await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-iso-gw-"));
   testState.sessionStorePath = path.join(sessionStoreDir, "sessions.json");

@@ -488,6 +488,8 @@ export interface AssistantMessageEventStreamLike extends AsyncIterable<Assistant
 }
 
 export interface OpenAICompletionsCompat {
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsStore?: boolean;
   supportsDeveloperRole?: boolean;
   supportsReasoningEffort?: boolean;
