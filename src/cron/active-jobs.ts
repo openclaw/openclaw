@@ -83,7 +83,7 @@ export function bindCronSelfRemovalCommitGuard(
 }
 
 export type WatcherMatch = {
-  canDisarm: boolean;
+  completion: "blocked" | "current" | "transfer";
   retryReplacement: boolean;
 };
 
@@ -240,7 +240,7 @@ export function noteActiveCronJobScheduleMutation(
   if (marker) {
     marker.onceIntervalChangeId =
       (marker.scheduleMutated && marker.onceIntervalChangeId === undefined) ||
-      marker.onceNonTimingEdit?.canDisarm === false
+      (marker.onceNonTimingEdit?.completion ?? "transfer") !== "transfer"
         ? undefined
         : onceIntervalChangeId;
     marker.scheduleMutated = true;
@@ -250,12 +250,18 @@ export function noteActiveCronJobScheduleMutation(
 export function noteActiveCronJobNonTimingEdit(jobId: string, match: WatcherMatch): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
+    const previous = marker.onceNonTimingEdit;
+    const completion =
+      previous?.completion === "blocked" || match.completion === "blocked"
+        ? "blocked"
+        : previous?.completion === "current" || match.completion === "current"
+          ? "current"
+          : "transfer";
     marker.onceNonTimingEdit = {
-      canDisarm: (marker.onceNonTimingEdit?.canDisarm ?? true) && match.canDisarm,
-      retryReplacement:
-        marker.onceNonTimingEdit?.retryReplacement === true || match.retryReplacement,
+      completion,
+      retryReplacement: previous?.retryReplacement === true || match.retryReplacement,
     };
-    if (!match.canDisarm) {
+    if (completion !== "transfer") {
       marker.onceIntervalChangeId = undefined;
     }
   }

@@ -692,12 +692,33 @@ describe("cron trigger evaluation", () => {
     expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
 
-  it.each(["before", "after", "replacement"] as const)(
-    "preserves once ownership when settings follow a %s timing edit",
-    async (order) => {
-      const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 60_000 } });
+  it.each([
+    ["before", "model", false],
+    ["after", "model", false],
+    ["replacement", "model", true],
+    ["before", "primary", true],
+    ["after", "primary", true],
+    ["before", "failure", false],
+    ["after", "failure", false],
+  ] as const)(
+    "preserves completion scope for %s timing and %s edits",
+    async (order, kind, remainsArmed) => {
+      const pending = await pendingWatcher({
+        schedule: { kind: "every", everyMs: 60_000 },
+        ...(kind === "model" ? {} : { delivery }),
+      });
       const { h, jobId } = pending;
-      const settings: CronJobPatch = { payload: { kind: "agentTurn", model: "fixture/new" } };
+      const settings: CronJobPatch =
+        kind === "primary"
+          ? { delivery: { ...delivery, to: "new-room" } }
+          : kind === "failure"
+            ? {
+                delivery: {
+                  ...delivery,
+                  failureDestination: { mode: "webhook", to: "https://example.invalid/failure" },
+                },
+              }
+            : { payload: { kind: "agentTurn", model: "fixture/new" } };
       const timing: CronJobPatch = { schedule: { kind: "every", everyMs: 120_000 } };
       const edits =
         order === "before"
@@ -710,8 +731,8 @@ describe("cron trigger evaluation", () => {
       }
       await finishWatcherRun({ ...pending, recover: false });
       const saved = await readStoredJob(h.storePath, jobId);
-      expect(saved?.enabled).toBe(order === "replacement");
-      if (order === "replacement") {
+      expect(saved?.enabled).toBe(remainsArmed);
+      if (remainsArmed) {
         expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
       } else {
         expect(saved?.state.nextRunAtMs).toBeUndefined();
@@ -732,7 +753,8 @@ describe("cron trigger evaluation", () => {
     patch:
       | Pick<CronJobCreate, "schedule">
       | Pick<CronJobCreate, "delivery">
-      | Pick<CronJobCreate, "payload">,
+      | Pick<CronJobCreate, "payload">
+      | Pick<CronJobCreate, "pacing">,
     renewed = writeSource,
   ) {
     const { h, jobId } = pending;
@@ -753,6 +775,31 @@ describe("cron trigger evaluation", () => {
     expect(saved).toMatchObject(patch);
     return saved;
   }
+
+  it.each(["interval", "pacing"] as const)(
+    "keeps legacy scoped-source attachment limited to interval edits (%s)",
+    async (edit) => {
+      const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 60_000 } });
+      const patch =
+        edit === "interval"
+          ? { schedule: { kind: "every" as const, everyMs: 90_000 } }
+          : { pacing: { min: "30s", max: "5m" } };
+      const scoped = {
+        ...writeSource,
+        snapshot: {
+          ...writeSource.snapshot,
+          grant: { pluginId: "fixture", grantId: "new-scope" },
+        },
+      };
+      const saved = await finishAfterEdit(pending, patch, scoped);
+      expect(saved.enabled).toBe(edit === "pacing");
+      if (edit === "pacing") {
+        expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
+      } else {
+        expect(saved.state.nextRunAtMs).toBeUndefined();
+      }
+    },
+  );
 
   async function expectOneCommandAfterCronEdit(options: CronAddOptions) {
     const pending = await pendingWatcher(

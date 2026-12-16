@@ -117,7 +117,11 @@ function matchesWatcherSource(
   ) {
     return false;
   }
-  const intervalEdit = cadenceEdit && previous.schedule.kind === "every";
+  const intervalEdit =
+    cadenceEdit &&
+    previous.schedule.kind === "every" &&
+    saved.schedule.kind === "every" &&
+    saved.schedule.everyMs !== previous.schedule.everyMs;
   if (!before) {
     const canAttach = after.source.snapshot.grant
       ? intervalEdit && after.directGatewayCapture
@@ -239,7 +243,7 @@ export async function persistUpdatedJob(params: {
   const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
   function resolveTaskMatch(saved: CronStoredJob, deliveryChanged: boolean): WatcherMatch {
     if (ownerChanged || (scheduleChanged && otherEditor)) {
-      return { canDisarm: false, retryReplacement: true };
+      return { completion: "blocked", retryReplacement: true };
     }
     const previous = previousJob.schedule;
     const requested = edit.schedule;
@@ -320,8 +324,11 @@ export async function persistUpdatedJob(params: {
           ...previousJob,
           payload: watcherTaskPayload(previousJob.payload),
         });
+    const sameCompletionDelivery =
+      !deliveryChanged ||
+      isDeepStrictEqual(watcherCompletionDelivery(previousJob), watcherCompletionDelivery(saved));
     return {
-      canDisarm,
+      completion: !canDisarm ? "blocked" : sameCompletionDelivery ? "transfer" : "current",
       retryReplacement: retryReplacement || (!revisedTurn && !sameSource && !deliveryOnly),
     };
   }
@@ -409,23 +416,17 @@ export async function persistUpdatedJob(params: {
       if (scheduleChanged || ownerChanged || runningOnce) {
         const committedJob = findJobOrThrow(state, nextJob.id);
         const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
-        const match = runningOnce
+        const match: WatcherMatch = runningOnce
           ? resolveTaskMatch(committedJob, deliveryChanged)
-          : { canDisarm: false, retryReplacement: true };
+          : { completion: "blocked", retryReplacement: true };
         if (scheduleChanged || ownerChanged || replacesPendingCheck || triggerStateChanged) {
-          const sameCompletionDelivery =
-            !deliveryChanged ||
-            isDeepStrictEqual(
-              watcherCompletionDelivery(previousJob),
-              watcherCompletionDelivery(committedJob),
-            );
           noteActiveCronJobScheduleMutation(
             nextJob.id,
-            match.canDisarm && sameCompletionDelivery
+            match.completion === "transfer"
               ? committedJob.state.runningScheduleChangeId
               : undefined,
           );
-        } else if (!match.canDisarm || match.retryReplacement || deliveryChanged) {
+        } else if (match.completion !== "transfer" || match.retryReplacement || deliveryChanged) {
           noteActiveCronJobNonTimingEdit(nextJob.id, match);
         }
       }

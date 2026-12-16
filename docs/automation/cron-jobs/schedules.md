@@ -389,8 +389,9 @@ model and fallback preferences, thinking and context settings, timeouts and outp
 limits, active hours, idle gating, wake mode, retention, and failure notifications.
 A single pacing-bounds edit follows the same completion rule as a polling-interval
 edit. The updated settings stay saved.
-Changing the task itself or its permissions still protects that replacement from
-the old run's completion.
+Changing the task or its permissions protects that replacement from the old
+completion. When timing and successful delivery requirements both change, the
+replacement stays protected regardless of the order of those edits.
 
 `fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
 
