@@ -364,8 +364,9 @@ export function runPerFileCountRatchet(
       return 0;
     }
     const baseline = loadRatchetSnapshot(root, baselinePath, args.staged, parseBaseline);
+    // An empty baseline has no allowance to follow across a rename.
     const renames =
-      baseRef && baseBaseline
+      baseRef && baseBaseline && baseBaseline.size > 0
         ? listRatchetRenames(root, baseRef, args.staged, options.renameSourceRoots)
         : [];
     const allowedBaseline =

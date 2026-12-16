@@ -1,9 +1,14 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as ratchet from "../../scripts/lib/shrink-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function gitRepo(prefix: string) {
@@ -94,5 +99,108 @@ describe("shrink-ratchet", () => {
       added: ["c", "z"],
       removed: ["a", "x"],
     });
+  });
+
+  function countOptions(current: ReadonlyMap<string, number>) {
+    return {
+      baselinePath: "counts.txt",
+      baselineHeader: "# Counts\n",
+      renameSourceRoots: ["src"],
+      collectCurrent: () => current,
+      countAtRef: () => 0,
+      messages: {
+        increaseTitle: "Counts increased",
+        expansionTitle: "Allowances expanded",
+        guidance: "Remove new counts",
+        countNoun: "calls",
+        successTitle: "Counts OK",
+      },
+    };
+  }
+
+  it("skips rename discovery for empty base allowances without permitting growth", () => {
+    const { root, git } = gitRepo("openclaw-ratchet-empty-");
+    fs.writeFileSync(path.join(root, "counts.txt"), "# Counts\n");
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=OpenClaw",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-m",
+      "base",
+    );
+    const commands = vi.mocked(execFileSync);
+    commands.mockClear();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const current = new Map<string, number>();
+    const options = {
+      ...countOptions(current),
+      approvedTransfers: new Map([["src/new.ts", 1]]),
+    };
+    const run = () => ratchet.runPerFileCountRatchet(root, ["--base", "HEAD"], options);
+    const renameCalls = () =>
+      commands.mock.calls.filter(
+        ([, args]) => Array.isArray(args) && args.includes("--find-renames"),
+      );
+    try {
+      expect(run()).toBe(0);
+      expect(renameCalls()).toHaveLength(0);
+
+      current.set("src/new.ts", 1);
+      expect(run()).toBe(1);
+      expect(errors.mock.calls.flat().join("\n")).toContain("Counts increased");
+
+      fs.writeFileSync(path.join(root, "counts.txt"), "src/new.ts\t1\n");
+      expect(run()).toBe(1);
+      expect(errors.mock.calls.flat().join("\n")).toContain("Allowances expanded");
+      expect(renameCalls()).toHaveLength(0);
+    } finally {
+      errors.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it("retains staged rename credit for nonempty base allowances", () => {
+    const { root, git } = gitRepo("openclaw-ratchet-rename-");
+    fs.mkdirSync(path.join(root, "src"));
+    fs.writeFileSync(path.join(root, "src/old.ts"), "export const value = 1;\n");
+    fs.writeFileSync(path.join(root, "counts.txt"), "src/old.ts\t1\n");
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=OpenClaw",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-m",
+      "base",
+    );
+    fs.renameSync(path.join(root, "src/old.ts"), path.join(root, "src/new.ts"));
+    fs.writeFileSync(path.join(root, "counts.txt"), "src/new.ts\t1\n");
+    git("add", "--all");
+    const commands = vi.mocked(execFileSync);
+    commands.mockClear();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const current = new Map([["src/new.ts", 1]]);
+    const run = () =>
+      ratchet.runPerFileCountRatchet(root, ["--base", "HEAD", "--staged"], countOptions(current));
+    try {
+      expect(run()).toBe(0);
+      expect(
+        commands.mock.calls.filter(
+          ([, args]) => Array.isArray(args) && args.includes("--find-renames"),
+        ),
+      ).toHaveLength(1);
+      current.set("src/new.ts", 2);
+      expect(run()).toBe(1);
+      expect(errors.mock.calls.flat().join("\n")).toContain("Counts increased");
+    } finally {
+      errors.mockRestore();
+      log.mockRestore();
+    }
   });
 });
