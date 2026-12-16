@@ -2,6 +2,7 @@ import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
 import { captureLocalBrowserLoopbackConfig } from "./agent-tools.execution-policy.js";
 import type {
+  ArrayCodingToolsOptions,
   InternalCodingToolsOptions,
   PluginCodingToolsOptions,
 } from "./agent-tools.options.js";
@@ -59,6 +60,12 @@ export async function createOpenClawCodingToolsInternalAsync(
   );
 }
 
+export function createOpenClawCodingToolsAsync(
+  options?: PluginCodingToolsOptions,
+): Promise<AnyAgentTool[]>;
+export function createOpenClawCodingToolsAsync(
+  options?: ArrayCodingToolsOptions,
+): Promise<AnyAgentTool[]>;
 export function createOpenClawCodingToolsAsync(
   options?: PluginCodingToolsOptions,
 ): Promise<AnyAgentTool[]> {

@@ -349,8 +349,16 @@ Type `/` to open the command menu. `/steer` guides the agent’s current reply;
 `/redirect` restarts the agent’s reply with a new message. `/clear` clears the
 conversation. The `/help` result uses the heading **Available commands**.
 
-While `/steer` or `/redirect` is in progress, the status reads **Steering…** or
-**Redirecting…**. A finished action shows **Steered.** or **Redirected.**
+When a `/steer` correction waits for an active reply, the status below your
+message explains the wait and clears when the agent takes the correction.
+An idle session starts a normal turn. If the active reply cannot accept
+steering, the message normally waits for a separate turn. If a shared chat
+rejects the correction, use `/followup <message>` to request a separate turn.
+See [Steer](/tools/steer) for the collaboration rules.
+
+A `/steer` command that completes immediately shows **Steered.** For `/redirect`,
+the chat shows **Redirecting…** while the request is in progress or **Redirected.**
+if it finishes immediately.
 
 Command failures explain what could not be done and what to try next. For example,
 `/model` shows “Couldn’t load model details. Try again.” when model details cannot

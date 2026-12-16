@@ -37,10 +37,9 @@ const {
 } = await import("./dynamic-tool-build.test-support.js");
 
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
+import type { CodexTestToolOptions } from "./host-capability.test-support.js";
 import { flattenCodexDynamicToolFunctions, type JsonObject } from "./protocol.js";
 import { buildCodexRuntimeThreadConfig } from "./thread-requests.js";
-
-type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
 
 export function registerCodexCompletionCommandTest() {
   it.each(["default", "sandbox-deny", "custom-allow", "global-deny"] as const)(
@@ -232,7 +231,7 @@ export function registerCodexCompletionCommandTest() {
         };
         params.config = config;
         const localHostClosers: Array<() => void> = [];
-        const factory = vi.fn((options: ToolOptions) =>
+        const factory = vi.fn((options: CodexTestToolOptions) =>
           createOpenClawCodingTools(options).filter((tool) =>
             ["exec", "process"].includes(tool.name),
           ),

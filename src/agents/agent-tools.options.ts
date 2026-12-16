@@ -128,3 +128,7 @@ export type PluginCodingToolsOptions = Omit<
   | "sessionEventSteerNarrowed"
   | "runWaitsForJobs"
 >;
+
+export type ArrayCodingToolsOptions = Omit<PluginCodingToolsOptions, "runtimeToolAllowlist"> & {
+  runtimeToolAllowlist?: string[];
+};

@@ -28,6 +28,9 @@ import {
   type IsolatedVitestMount,
 } from "./vitest-isolated-source.mts";
 
+export const isolatedControlUiImage =
+  "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea";
+
 const LABEL = "io.openclaw.vitest-isolated";
 const CONTAINER_ENV = {
   PATH: "/opt/openclaw-vitest:/usr/local/bin:/usr/bin:/bin",
