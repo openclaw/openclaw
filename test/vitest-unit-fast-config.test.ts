@@ -228,10 +228,14 @@ describe("unit-fast vitest lane", () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
-  it("keeps owner discovery scoped without truncating later owners", () => {
-    const cwd = fs.realpathSync(tempDirs.make("openclaw-owner-inventory-"));
-    const inventoryUrl = pathToFileURL(path.resolve("scripts/lib/ci-node-test-inventory.mts")).href;
-    const script = `
+  it.each([false, true])(
+    "keeps owner discovery scoped with Git unavailable: %s",
+    (gitUnavailable) => {
+      const cwd = fs.realpathSync(tempDirs.make("openclaw-owner-inventory-"));
+      const inventoryUrl = pathToFileURL(
+        path.resolve("scripts/lib/ci-node-test-inventory.mts"),
+      ).href;
+      const script = `
       import assert from "node:assert/strict";
       import childProcess from "node:child_process";
       import fs from "node:fs";
@@ -256,16 +260,25 @@ describe("unit-fast vitest lane", () => {
       assert.equal(childProcess.spawnSync("git", ["add", "src"]).status, 0);
       const queries = [];
       const reads = [];
+      const walks = [];
       const spawn = childProcess.spawnSync;
       const read = fs.readFileSync;
+      const readdir = fs.readdirSync;
       childProcess.spawnSync = function(command, args, options) {
-        if (command === "git" && args[0] === "ls-files") queries.push(args);
+        if (command === "git" && args[0] === "ls-files") {
+          queries.push(args);
+          if (${gitUnavailable}) return { status: 1, stdout: "" };
+        }
         return spawn.call(this, command, args, options);
       };
       fs.readFileSync = function(file, ...args) {
         const relative = path.relative(process.cwd(), String(file)).replaceAll("\\\\", "/");
         if (Object.hasOwn(sources, relative)) reads.push(relative);
         return read.call(this, file, ...args);
+      };
+      fs.readdirSync = function(directory, ...args) {
+        walks.push(path.relative(process.cwd(), String(directory)).replaceAll("\\\\", "/"));
+        return readdir.call(this, directory, ...args);
       };
       syncBuiltinESMExports();
       const { listScopedOwnerTestFiles } = await import(${JSON.stringify(inventoryUrl)});
@@ -278,11 +291,17 @@ describe("unit-fast vitest lane", () => {
       assert.ok(reads.every(file => file.startsWith("src/shared/")), JSON.stringify(reads));
       assert.ok(queries.every(args => args.slice(args.indexOf("--") + 1)
         .every(pattern => pattern.replace(/^:\\(literal\\)/u, "").startsWith("src/shared"))), JSON.stringify(queries));
+      assert.ok(walks.every(directory => directory === "src/shared" || directory.startsWith("src/shared/")), JSON.stringify(walks));
+      if (${gitUnavailable}) assert.ok(walks.includes("src/shared"));
       const firstReads = [...reads];
+      const firstWalks = [...walks];
       assert.deepEqual(listScopedOwnerTestFiles(owner), ["src/shared/stateful.test.ts"]);
       assert.deepEqual(reads, firstReads);
+      assert.deepEqual(walks.slice(firstWalks.length), ${gitUnavailable} ? ["src/shared"] : []);
+      const beforeHooks = walks.length;
       const hookOwner = { root: "src/hooks", include: ["src/hooks/**/*.test.ts"], exclude: [] };
       assert.deepEqual(listScopedOwnerTestFiles(hookOwner), ["src/hooks/stateful.test.ts"]);
+      assert.ok(walks.slice(beforeHooks).every(directory => directory === "src/hooks" || directory.startsWith("src/hooks/")), JSON.stringify(walks));
       assert.deepEqual(listScopedOwnerTestFiles({ ...owner, excludeUnitFastTests: false }), [
         "src/shared/pure.test.ts", "src/shared/stateful.test.ts",
       ]);
@@ -290,9 +309,10 @@ describe("unit-fast vitest lane", () => {
         root: ".", include: ["src/**/*.test.ts"], exclude: owner.exclude,
       }), ["src/hooks/stateful.test.ts", "src/shared/stateful.test.ts"]);
     `;
-    const result = spawnNodeEvalSync(script, { imports: ["tsx"] });
-    expect(result.status, result.stderr).toBe(0);
-  });
+      const result = spawnNodeEvalSync(script, { imports: ["tsx"] });
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it("keeps untracked tests in their planned fast lane and execution include list", () => {
     const cwd = fs.realpathSync(tempDirs.make("openclaw-untracked-"));
