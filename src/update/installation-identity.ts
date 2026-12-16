@@ -18,10 +18,7 @@ import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
-import {
-  readPackageReleaseSlotSync,
-  resolvePackageReleaseSlotForRootSync,
-} from "../infra/package-release-slot-path.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import { readInstalledPackageTarget } from "../infra/update-check-package-target.js";
@@ -376,44 +373,31 @@ export async function resolveInstalledPackageFrontend(
   action?: "start" | "restart",
 ) {
   const prefix = resolvePrefix();
-  const slot = path.join(prefix, "openclaw");
-  const selected = await fs.realpath(slot).catch(ignoreMissingPath);
-  const installed = selected ? await fs.stat(root) : undefined;
-  if (!selected || !installed?.isDirectory()) {
-    return undefined;
-  }
+  const active = readPackageReleaseSlotSync(path.join(prefix, "openclaw"));
+  const installed = active && (await fs.stat(root));
   if (
-    opts.serviceRoot &&
-    (selected !== (await realpathOrResolve(opts.serviceRoot)) ||
-      !resolvePackageReleaseSlotForRootSync(selected))
-  ) {
-    return undefined;
-  }
-  const [frontend, resident] = await Promise.all([
-    resolveUpdateInstallationIdentity(root),
-    resolveUpdateInstallationIdentity(selected),
-  ]);
-  if (
-    !("packageRoot" in frontend) ||
-    !("packageRoot" in resident) ||
-    frontend.packageRoot === resident.packageRoot ||
-    !selected.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep) ||
-    (await resolveUpdateInstallKind(root)) !== "package"
+    !active ||
+    !installed?.isDirectory() ||
+    (opts.serviceRoot && (await realpathOrResolve(opts.serviceRoot)) !== active.releaseRoot) ||
+    (await resolveUpdateInstallKind(root)) !== "package" ||
+    (await resolveUpdateGitCommonDir(active.releaseRoot)) ||
+    isDeepStrictEqual(await resolveUpdateInstallationIdentity(root), { packageRoot: active.slot })
   ) {
     return undefined;
   }
   const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000);
   const scoped = await usesProfileLauncher(path.join(prefix, "openclaw-launcher.mjs"));
   const followSelection =
-    scoped && (manager === "pnpm" || installed.birthtimeMs <= (await fs.lstat(slot)).ctimeMs);
+    scoped &&
+    (manager === "pnpm" || installed.birthtimeMs <= (await fs.lstat(active.slot)).ctimeMs);
   if (!manager || (manager === "pnpm" && !scoped) || (action && followSelection)) {
     return undefined;
   }
   const [target, selectedVersion, buildId, selectedBuildId] = await Promise.all([
     readInstalledPackageTarget(root),
-    readPackageVersion(selected),
+    readPackageVersion(active.releaseRoot),
     readBuiltGatewayBuildId(root),
-    readBuiltGatewayBuildId(selected),
+    readBuiltGatewayBuildId(active.releaseRoot),
   ]);
   if (!target || !selectedVersion) {
     return undefined;
