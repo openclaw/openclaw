@@ -620,7 +620,7 @@ export function registerHooksCli(program: Command): void {
         defaultRuntime.log(
           theme.warn(
             opts.all
-              ? "`openclaw hooks update --all` is deprecated and selects both tracked plugins and hook packs. Use `openclaw plugins update --all` instead."
+              ? "`hooks update` is deprecated. Use `plugins update` with the same options. `--all` selects both tracked plugins and hook packs."
               : "`openclaw hooks update` is deprecated. Use `openclaw plugins update` instead.",
           ),
         );

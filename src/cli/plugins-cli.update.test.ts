@@ -286,33 +286,41 @@ it("rejects ambiguous package paths for update all", async () => {
   expectNoCalls(updatePlugins, configWriteMock);
 });
 
-it("warns that hooks update --all selects both plugins and hook packs before previewing them", async () => {
-  const { registerHooksCli } = await import("./hooks-cli.js");
-  const program = new Command().enablePositionalOptions().exitOverride();
-  registerHooksCli(program);
-  const hooks = program.commands.find((command) => command.name() === "hooks");
-  const bulk = hooks?.commands.find((command) => command.name() === "update");
-  expect(bulk?.helpInformation().replace(/\s+/gu, " ")).toContain(
-    "--all Update all tracked plugins and hook packs",
-  );
+it.each([false, true])(
+  "explains the scope of hooks update --all before dispatch (dry run: %s)",
+  async (dryRun) => {
+    const { registerHooksCli } = await import("./hooks-cli.js");
+    const { defaultRuntime } = await import("../runtime.js");
+    const program = new Command().enablePositionalOptions().exitOverride();
+    registerHooksCli(program);
+    const hooks = program.commands.find((command) => command.name() === "hooks");
+    const bulk = hooks?.commands.find((command) => command.name() === "update");
+    expect(bulk?.helpInformation().replace(/\s+/gu, " ")).toContain(
+      "--all Update all tracked plugins and hook packs",
+    );
 
-  const config = primeTrackedPluginUpdate("alpha", "@acme/alpha@1.0.0");
-  setHookInstallRecords({ "demo-hooks": { source: "npm", spec: "@acme/demo-hooks@1.0.0" } });
-  updateHooks.mockResolvedValue({ config, changed: false, outcomes: [] });
+    const config = primeTrackedPluginUpdate("alpha", "@acme/alpha@1.0.0");
+    setHookInstallRecords({ "demo-hooks": { source: "npm", spec: "@acme/demo-hooks@1.0.0" } });
+    updateHooks.mockResolvedValue({ config, changed: false, outcomes: [] });
 
-  await program.parseAsync(["hooks", "update", "--all", "--dry-run"], { from: "user" });
+    const args = ["hooks", "update", "--all"];
+    if (dryRun) {
+      args.push("--dry-run");
+    }
+    await program.parseAsync(args, { from: "user" });
 
-  expect(logs[0]).toContain("selects both tracked plugins and hook packs");
-  expect(expectSingleCallParams(updatePlugins)).toMatchObject({
-    dryRun: true,
-    pluginIds: ["alpha"],
-  });
-  expect(expectSingleCallParams(updateHooks)).toMatchObject({
-    dryRun: true,
-    hookIds: ["demo-hooks"],
-  });
-  expectNoCalls(configWriteMock, replaceConfigFileMock, writeInstallRecords, refreshRegistry);
-});
+    expect(logs[0]).toContain(
+      "`hooks update` is deprecated. Use `plugins update` with the same options. `--all` selects both tracked plugins and hook packs.",
+    );
+    expect(defaultRuntime.log).toHaveBeenCalledBefore(updatePlugins);
+    expect(defaultRuntime.log).toHaveBeenCalledBefore(updateHooks);
+    expect(expectSingleCallParams(updatePlugins)).toMatchObject({ dryRun, pluginIds: ["alpha"] });
+    expect(expectSingleCallParams(updateHooks)).toMatchObject({ dryRun, hookIds: ["demo-hooks"] });
+    if (dryRun) {
+      expectNoCalls(configWriteMock, replaceConfigFileMock, writeInstallRecords, refreshRegistry);
+    }
+  },
+);
 
 it("updates a tracked hook pack selected by npm package name", async () => {
   const cfg = {} as OpenClawConfig;
