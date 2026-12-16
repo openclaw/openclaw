@@ -574,6 +574,8 @@ public struct OpenClawChatInputProvenance: Codable, Hashable, Sendable {
     public let sourceSessionKey: String?
     public let sourceChannel: String?
     public let sourceTool: String?
+    public let jobId: String?
+    public let runId: String?
 
     // periphery:ignore - package tests construct provenance fixtures; app consumers decode this payload.
     public init(
@@ -581,8 +583,12 @@ public struct OpenClawChatInputProvenance: Codable, Hashable, Sendable {
         originSessionId: String? = nil,
         sourceSessionKey: String? = nil,
         sourceChannel: String? = nil,
-        sourceTool: String? = nil)
+        sourceTool: String? = nil,
+        jobId: String? = nil,
+        runId: String? = nil)
     {
+        self.jobId = jobId
+        self.runId = runId
         self.kind = kind
         self.originSessionId = originSessionId
         self.sourceSessionKey = sourceSessionKey
@@ -729,6 +735,14 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
 
     var senderLabel: String?
     var senderSession: AnyCodable?
+
+    struct Automation: Codable, Hashable, Sendable {
+        let kind: String
+        let jobId: String
+        let runId: String
+    }
+
+    private(set) var openclawAutomation: Automation?
     public internal(set) var model: String?
     /// Which provider and served model answered, as the Gateway recorded them (web isRecordedOpenAIModel).
     var provider: String?
@@ -853,6 +867,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         case responseModel
         case senderLabel
         case senderSession
+        case openclawAutomation
         case subagentCompletions
         case phase
         case activity
@@ -975,6 +990,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.responseModel = try? container.decodeIfPresent(String.self, forKey: .responseModel)
         self.senderLabel = try? container.decodeIfPresent(String.self, forKey: .senderLabel)
         self.senderSession = try? container.decode(AnyCodable.self, forKey: .senderSession)
+        self.openclawAutomation = try? container.decode(Automation.self, forKey: .openclawAutomation)
         self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
         self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
@@ -1125,6 +1141,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.modelFallback, forKey: .openclawDeliveryMirror)
         try container.encodeIfPresent(self.senderLabel, forKey: .senderLabel)
         try container.encodeIfPresent(self.senderSession, forKey: .senderSession)
+        try container.encodeIfPresent(self.openclawAutomation, forKey: .openclawAutomation)
         try container.encodeIfPresent(self.subagentCompletions, forKey: .subagentCompletions)
         try container.encodeIfPresent(self.phase, forKey: .phase)
         try container.encodeIfPresent(self.activity, forKey: .activity)

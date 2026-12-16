@@ -1236,9 +1236,11 @@ extension OpenClawChatView {
             mediaPlaybackAllowed: self.mediaPlaybackAllowed), actionMessage: actionMessage)
         let row = VStack(alignment: isOwn ? .trailing : .leading, spacing: 4) {
             #if os(iOS)
-            if msg.isForwardedTurnBoundary {
+            if let source = self.viewModel.forwardedSource(for: msg) {
                 ChatForwardedAttributionLine(
-                    message: msg, model: self.viewModel, showsAssistantAvatar: self.showsAssistantAvatars)
+                    source: source,
+                    sharingChanges: self.viewModel.forwardedSharingChanges,
+                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars)
             }
             #endif
             ChatReplyAttributionLine(

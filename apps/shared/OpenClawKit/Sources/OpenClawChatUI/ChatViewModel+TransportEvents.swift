@@ -16,6 +16,9 @@ extension OpenClawChatViewModel {
     @discardableResult
     func handleTransportEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never>? {
         guard !self.isTransportDetached else { return nil }
+        #if os(iOS)
+        self.refreshForwardedAccessIfNeeded(evt)
+        #endif
         self.handleSidebarEvent(evt)
         if case .sessionObserver = evt, self.sidebarData != nil { return nil }
         if self.usesWebConversation {

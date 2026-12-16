@@ -126,6 +126,15 @@ struct ChatProTab: View {
             self.isGatewayTransitionPending
     }
 
+    private var forwardedSessionAccess: OpenClawForwardedSessionAccess? {
+        guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
+            return nil
+        }
+        return OpenClawForwardedSessionAccess(generation: self.appModel.operatorAuthorityGeneration) { link in
+            await (try? self.appModel.readLinkedSession(link, model: model)) != nil
+        }
+    }
+
     private var usesSideToolbar: Bool {
         if #available(iOS 27.1, *) {
             return self.verticalSizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone
@@ -214,6 +223,7 @@ struct ChatProTab: View {
                     presentingDetail: self.linkedAutomation != nil,
                     open: { self.linkedAutomation = .init(id: $0, gatewayID: gatewayID) }))
             }
+            .environment(\.openClawForwardedSessionAccess, self.forwardedSessionAccess)
             .environment(
                 \.openClawForwardedSession,
                 self.selectLinkedSession == nil ? nil : { self.linkedSession = $0 })

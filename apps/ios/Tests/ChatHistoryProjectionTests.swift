@@ -1,3 +1,4 @@
+import Combine
 import Observation
 import OpenClawKit
 import SwiftUI
@@ -164,6 +165,74 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(link.reference, .key(key))
         model.sessions = [OpenClawChatSessionEntry(key: key, displayName: "Field notes")]
         XCTAssertEqual(model.forwardedSource(for: forwarded), ChatForwardedSource(name: "Field notes", link: link))
+    }
+
+    func testForwardedOriginDistinguishesScheduledRunsAndKeepsTheMessageAuthor() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let key = "agent:main:cron:daily:run:today"
+        func row(_ metadata: String, role: String = "assistant") throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"\(role)","content":"Two reviews are ready.",\(metadata)}
+            """.utf8))
+        }
+        let sender = #""senderSession":{"sessionKey":"\#(key)","label":"Morning digest"}"#
+        let cron = try row("""
+        \(sender),"provenance":{"kind":"internal_system","sourceTool":"cron","jobId":"daily","runId":"today",\
+        "sourceSessionKey":"\(key)"}
+        """)
+        let source = try XCTUnwrap(model.forwardedSource(for: cron))
+        XCTAssertTrue(source.isAutomation)
+        XCTAssertEqual(source.name, "Morning digest")
+        XCTAssertEqual(source.link?.reference, .key(key))
+        let incomplete = try row(#""provenance":{"kind":"internal_system","sourceTool":"cron"}"#)
+        XCTAssertNil(model.forwardedSource(for: incomplete))
+        let person = try row(sender, role: "user")
+        XCTAssertEqual(model.forwardedSource(for: person)?.name, "Morning digest")
+        XCTAssertEqual(person.role, "user")
+        XCTAssertFalse(person.isForwardedTurnBoundary)
+    }
+
+    func testDirectScheduledResultKeepsItsClockWithoutInventingALink() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func message(_ metadata: String) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"assistant","content":"Done","openclawAutomation":\(metadata)}
+            """.utf8))
+        }
+        let direct = try message(#"{"kind":"cron","jobId":"daily","runId":"run"}"#)
+        let cached = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(direct))
+        let expected = ChatForwardedSource(name: nil, link: nil, isAutomation: true)
+        XCTAssertEqual(model.forwardedSource(for: direct), expected)
+        XCTAssertEqual(model.forwardedSource(for: cached), expected)
+        XCTAssertNil(try model.forwardedSource(for: message(#"{"kind":"cron","jobId":"daily"}"#)))
+        XCTAssertNil(try model.forwardedSource(for: message(#"{"kind":"cron","jobId":" ","runId":"run"}"#)))
+        let old = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"assistant","content":"Done","provenance":{"kind":"inter_session","sourceTool":"sessions_send"}}
+        """.utf8))
+        XCTAssertEqual(model.forwardedSource(for: old), ChatForwardedSource(name: nil, link: nil))
+    }
+
+    func testForwardedAccessRefreshesOnlyForMatchingOrUnscopedSharingChanges() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let key = "agent:other:source"
+        let link = try XCTUnwrap(OpenClawChatSessionLink.key(key))
+        let source = ChatForwardedSource(name: nil, link: link)
+        var count = 0
+        let observation = model.forwardedSharingChanges.sink { changedKey in
+            if source.needsAccessRefresh(for: changedKey) { count += 1 }
+        }
+        defer { observation.cancel() }
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: key, reason: "message")))
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: "agent:other:unrelated", reason: "sharing")))
+        XCTAssertEqual(count, 0)
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: key, reason: "sharing")))
+        XCTAssertEqual(count, 1)
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: nil, reason: "sharing")))
+        XCTAssertEqual(count, 2)
+        XCTAssertFalse(ChatForwardedSource(name: nil, link: nil).needsAccessRefresh(for: nil))
     }
 
     func testHistoryReplayOnlyPublishesChangedNarration() {
