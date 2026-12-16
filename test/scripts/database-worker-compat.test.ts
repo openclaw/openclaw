@@ -134,6 +134,43 @@ it("batches independent alias resolutions before classifying callers", () => {
   expect(requests).toBeLessThan(16);
 });
 
+it("batches shorthand values without losing callback escapes", () => {
+  const observed = new Map<string, number>();
+  const callbacks = Array.from({ length: 257 }, () => "  { oldQuery },").join("\n");
+  const result = inspectDatabaseWorkerBoundaries(
+    process.cwd(),
+    new Map([
+      [legacyFile, legacy],
+      [
+        "src/consumer.ts",
+        `import { ${first} as oldQuery } from './plugin-sdk/sqlite-runtime-legacy.js';
+export const callbacks = [
+${callbacks}
+];`,
+      ],
+      ["src/unrelated.ts", "function oldQuery() {} export const callbacks = [{ oldQuery }];"],
+      ["src/unresolved.ts", "export const callbacks = [{ oldQuery }];"],
+    ]),
+    undefined,
+    undefined,
+    false,
+    (phase, facts) => {
+      if (typeof facts?.requestCount === "number") {
+        observed.set(phase, facts.requestCount);
+      }
+    },
+  );
+  expect(result.violations).toHaveLength(257);
+  expect(result.violations.every((violation) => violation.startsWith("src/consumer.ts:"))).toBe(
+    true,
+  );
+  expect(result.operations.has(legacyFile)).toBe(false);
+  const requests = observed.get("caller-classification")! - observed.get("reference-prefetch")!;
+  console.info("shorthand classification requests", requests);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThan(16);
+});
+
 it("retains deprecated-only operations through pure reexports and type-only references", () => {
   const result = inspect({
     [barrelFile]: barrel,
