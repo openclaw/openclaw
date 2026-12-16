@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import zlib from "node:zlib";
+import { upsertBoundDeliveryQueueEntryInDatabase } from "../infra/delivery-queue-sqlite-bound.js";
+import { prepareSessionDeliveryEnqueue } from "../infra/session-delivery-queue-storage.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { computeEffectPayloadDigest } from "./continuation-effect-ledger.js";
 import { recordInterruptedObligationWithDimensions } from "./continuation-lineage-adoption.js";
@@ -466,6 +468,21 @@ export function readDurableRunTerminalEvidence(
   return { runTerminal: false, terminalError: false, scannedRows, capHit: false };
 }
 
+function extractStagedDeliveryText(payloadJson: string | undefined, fallback: string): string {
+  if (!payloadJson) {
+    return fallback;
+  }
+  try {
+    const parsed = JSON.parse(payloadJson) as { text?: unknown };
+    if (typeof parsed.text === "string" && parsed.text.trim().length > 0) {
+      return parsed.text;
+    }
+  } catch {
+    // Fall back to raw non-JSON or fallback text.
+  }
+  return fallback;
+}
+
 export function enqueueReelectedReplacementDelivery(
   agentDb: DatabaseSync,
   stateDb: DatabaseSync,
@@ -496,37 +513,25 @@ export function enqueueReelectedReplacementDelivery(
   const staged = agentDb
     .prepare(`SELECT payload_json FROM agent_staged_delivery_inputs WHERE entry_id = ?`)
     .get(params.entryId) as { payload_json: string } | undefined;
-  const entryJson = JSON.stringify({
-    id: params.replacementEntryId,
-    idempotencyKey: params.replacementEntryId,
-    rootEntryId: params.entryId,
-    sessionKey: oblig.session_key,
-    agentId: oblig.agent_id,
-    ownerLineageId: oblig.owner_lineage_id,
-    recoveryPrincipalId: oblig.recovery_principal_id,
-    payloadJson: staged?.payload_json ?? "{}",
-    enqueuedAt: now,
-    retryCount: 0,
-  });
-  return runSqliteImmediateTransactionSync(stateDb, () => {
-    const res = stateDb
-      .prepare(
-        `INSERT INTO delivery_queue_entries(
-          queue_name, id, status, entry_kind, session_key, retry_count,
-          entry_json, enqueued_at, updated_at, owner_lineage_id
-        ) VALUES ('session_delivery', ?, 'pending', 'continuation_reelect', ?, 0, ?, ?, ?, ?)
-        ON CONFLICT(queue_name, id) DO NOTHING`,
-      )
-      .run(
-        params.replacementEntryId,
-        oblig.session_key,
-        entryJson,
-        now,
-        now,
-        oblig.owner_lineage_id,
-      );
-    return Number(res.changes) > 0;
-  });
+  const text = extractStagedDeliveryText(
+    staged?.payload_json,
+    `[continuation:re-elected] ${params.replacementEntryId}`,
+  );
+  const { id, bound } = prepareSessionDeliveryEnqueue(
+    {
+      kind: "systemEvent",
+      sessionKey: oblig.session_key,
+      text,
+      idempotencyKey: params.replacementEntryId,
+      awaitPromptAdoption: true,
+    },
+    now,
+  );
+  return runSqliteImmediateTransactionSync(stateDb, () =>
+    upsertBoundDeliveryQueueEntryInDatabase(bound, {
+      db: stateDb,
+    } as Parameters<typeof upsertBoundDeliveryQueueEntryInDatabase>[1]),
+  );
 }
 
 export function reconcilePendingReelectedReplacements(
@@ -592,40 +597,26 @@ export function enqueueTransferredNotSentEntries(
     const staged = agentDb
       .prepare(`SELECT payload_json FROM agent_staged_delivery_inputs WHERE entry_id = ?`)
       .get(item.entryId) as { payload_json: string } | undefined;
-    const carryId = `carry:${item.entryId}:${item.toTurnRunId}`;
-    const entryJson = JSON.stringify({
-      id: carryId,
-      idempotencyKey: carryId,
-      entryId: item.entryId,
-      rootEntryId: adoption.root_entry_id,
-      turnRunId: item.toTurnRunId,
-      sessionKey: adoption.session_key,
-      agentId: adoption.agent_id,
-      ownerLineageId: adoption.owner_lineage_id,
-      recoveryPrincipalId: adoption.recovery_principal_id,
-      payloadJson: staged?.payload_json ?? "{}",
-      enqueuedAt: now,
-      retryCount: 0,
-    });
-    const inserted = runSqliteImmediateTransactionSync(stateDb, () => {
-      const res = stateDb
-        .prepare(
-          `INSERT INTO delivery_queue_entries(
-            queue_name, id, status, entry_kind, session_key, retry_count,
-            entry_json, enqueued_at, updated_at, owner_lineage_id
-          ) VALUES ('session_delivery', ?, 'pending', 'continuation_carry', ?, 0, ?, ?, ?, ?)
-          ON CONFLICT(queue_name, id) DO NOTHING`,
-        )
-        .run(
-          carryId,
-          adoption.session_key,
-          entryJson,
-          now,
-          now,
-          adoption.owner_lineage_id,
-        );
-      return Number(res.changes) > 0;
-    });
+    const carryKey = `carry:${item.entryId}`;
+    const text = extractStagedDeliveryText(
+      staged?.payload_json,
+      `[continuation:carry] ${item.entryId}`,
+    );
+    const { id, bound } = prepareSessionDeliveryEnqueue(
+      {
+        kind: "systemEvent",
+        sessionKey: adoption.session_key,
+        text,
+        idempotencyKey: carryKey,
+        awaitPromptAdoption: true,
+      },
+      now,
+    );
+    const inserted = runSqliteImmediateTransactionSync(stateDb, () =>
+      upsertBoundDeliveryQueueEntryInDatabase(bound, {
+        db: stateDb,
+      } as Parameters<typeof upsertBoundDeliveryQueueEntryInDatabase>[1]),
+    );
     if (inserted) {
       enqueued += 1;
     }

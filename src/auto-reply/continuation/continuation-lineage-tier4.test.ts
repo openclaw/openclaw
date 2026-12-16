@@ -682,12 +682,17 @@ describe("Class A Tier 4: settlement and boot", () => {
       .get() as { dispatch_state: string };
     expect(oldAdoption.dispatch_state).toBe("resolved_by_owner");
 
-    const queued1 = stateDb
-      .prepare(
-        `SELECT COUNT(*) AS c FROM delivery_queue_entries WHERE queue_name = 'session_delivery' AND id = ?`,
-      )
-      .get(replacementId) as { c: number };
-    expect(queued1.c).toBe(1);
+    const rawRows1 = stateDb
+      .prepare(`SELECT entry_json FROM delivery_queue_entries WHERE status = 'pending'`)
+      .all() as Array<{ entry_json: string }>;
+    const decoded1 = rawRows1.map(
+      (r) => JSON.parse(r.entry_json) as { kind?: string; idempotencyKey?: string; text?: string },
+    );
+    const matched1 = decoded1.filter(
+      (e) => e.kind === "systemEvent" && e.idempotencyKey === replacementId,
+    );
+    expect(matched1).toHaveLength(1);
+    expect(matched1[0]?.text).toBe("retry me");
 
     // Duplicate re-elect + another boot MUST still have exact 1 queued row!
     const dup = reelectInterruptedObligation(agentDb, {
@@ -697,12 +702,16 @@ describe("Class A Tier 4: settlement and boot", () => {
     });
     expect(dup.status).toBe("already_re_elected");
     runGatewayAgentContinuationCustodyBoot(env);
-    const queued2 = stateDb
-      .prepare(
-        `SELECT COUNT(*) AS c FROM delivery_queue_entries WHERE queue_name = 'session_delivery' AND id = ?`,
+    const rawRows2 = stateDb
+      .prepare(`SELECT entry_json FROM delivery_queue_entries WHERE status = 'pending'`)
+      .all() as Array<{ entry_json: string }>;
+    const matched2 = rawRows2
+      .map(
+        (r) =>
+          JSON.parse(r.entry_json) as { kind?: string; idempotencyKey?: string; text?: string },
       )
-      .get(replacementId) as { c: number };
-    expect(queued2.c).toBe(1);
+      .filter((e) => e.kind === "systemEvent" && e.idempotencyKey === replacementId);
+    expect(matched2).toHaveLength(1);
   });
 
   it("C13_item3_persistent_startup_failure_gate_blocks_every_later_pass_phase_a_error_and_second_boot_epoch", async () => {
@@ -876,7 +885,7 @@ describe("Class A Tier 4: settlement and boot", () => {
     expect(prRow.execution_turn_run_id).toBe("T_PR_0");
   });
 
-  it("C13_item6_part3_custody_boot_enqueues_transferred_not_sent_entries_never_uncertain", () => {
+  it("C13_item6_part3_custody_boot_enqueues_transferred_not_sent_entries_never_uncertain", async () => {
     const stateDir = makeTempDir("oc-c13-item6-part3-");
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
@@ -895,14 +904,34 @@ describe("Class A Tier 4: settlement and boot", () => {
 
     runGatewayAgentContinuationCustodyBoot(env);
 
-    const carriedRows = stateDb
-      .prepare(
-        `SELECT id, entry_kind FROM delivery_queue_entries WHERE queue_name = 'session_delivery' AND entry_kind = 'continuation_carry'`,
-      )
-      .all() as Array<{ id: string; entry_kind: string }>;
-    expect(carriedRows).toHaveLength(1);
-    expect(carriedRows[0]?.id).toContain("e_carry_1");
-    expect(carriedRows.some((r) => r.id.includes("e_unc_1"))).toBe(false);
+    const raw1 = stateDb
+      .prepare(`SELECT entry_json FROM delivery_queue_entries WHERE status = 'pending'`)
+      .all() as Array<{ entry_json: string }>;
+    const decoded1 = raw1.map(
+      (r) => JSON.parse(r.entry_json) as { kind?: string; idempotencyKey?: string; text?: string },
+    );
+    const carried = decoded1.filter(
+      (e) => e.kind === "systemEvent" && e.idempotencyKey === "carry:e_carry_1",
+    );
+    expect(carried).toHaveLength(1);
+    expect(carried[0]?.text).toBe("forward carry");
+    expect(
+      decoded1.some((e) => e.kind === "systemEvent" && e.idempotencyKey?.includes("e_unc_1")),
+    ).toBe(false);
+
+    // Second boot MUST NOT duplicate the carry entry!
+    runGatewayAgentContinuationCustodyBoot(env);
+    const raw2 = stateDb
+      .prepare(`SELECT entry_json FROM delivery_queue_entries WHERE status = 'pending'`)
+      .all() as Array<{ entry_json: string }>;
+    expect(
+      raw2
+        .map(
+          (r) =>
+            JSON.parse(r.entry_json) as { kind?: string; idempotencyKey?: string; text?: string },
+        )
+        .filter((e) => e.kind === "systemEvent" && e.idempotencyKey === "carry:e_carry_1"),
+    ).toHaveLength(1);
   });
 
   it("C13_item6_part1_reset_scrubs_staged_inputs_and_pending_compaction_fences_interposed_adoption", async () => {
