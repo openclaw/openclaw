@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getChannelPlugin } from "../../../channels/plugins/index.js";
-import * as loader from "../../../plugins/loader.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -103,6 +102,8 @@ describe("registerMessageThreadCommands", () => {
     };
     setActivePluginRegistry(createTestRegistry([]));
     const release = vi.fn(async () => {});
+    // Use the same loader instance installed by command.test-support as the lazy CLI import.
+    const loader = await import("../../../plugins/loader.js");
     const inspection = vi
       .spyOn(loader, "acquirePluginRegistryForInspection")
       .mockResolvedValueOnce({
@@ -125,6 +126,8 @@ describe("registerMessageThreadCommands", () => {
         ],
         { from: "user" },
       );
+      expect(inspection).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
       const call = messageCliMocks.command.mock.calls[0]?.[0];
       expect(call).toMatchObject({
         action: "send",
@@ -132,7 +135,6 @@ describe("registerMessageThreadCommands", () => {
         mediaUrls: ["./diagram.png"],
       });
       expect(call).not.toHaveProperty("media");
-      expect(release).toHaveBeenCalledOnce();
     } finally {
       inspection.mockRestore();
     }
