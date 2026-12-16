@@ -218,6 +218,25 @@ describe("startGatewayEarlyRuntime", () => {
     ).rejects.toBe(startupError);
   });
 
+  it("keeps maintenance and remote skills active with cron disabled", async () => {
+    const config = { cron: { enabled: false } };
+    const { time, scheduler, listener } = await startSkillEvents({
+      cfgAtStart: config,
+      getRuntimeConfig: () => config,
+    });
+
+    expect(mocks.startCronMaintenance).toHaveBeenCalledExactlyOnceWith(
+      scheduler,
+      expect.any(Function),
+    );
+    expect(mocks.setSkillsRemoteRegistry).toHaveBeenCalledExactlyOnceWith(expect.any(Object));
+    expect(mocks.primeRemoteSkillsCache).toHaveBeenCalledOnce();
+
+    listener({ reason: "watch" });
+    await time.advanceBy(30_000);
+    expect(mocks.refreshRemoteBinsForConnectedNodes).toHaveBeenCalledExactlyOnceWith(config);
+  });
+
   it.each(["remote-node", "watch-available"] as const)(
     "handles %s without probing remote bins",
     async (reason) => {
