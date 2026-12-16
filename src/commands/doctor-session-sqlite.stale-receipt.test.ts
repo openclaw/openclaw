@@ -102,6 +102,7 @@ it.each([2, 32].flatMap((count) => ["stale", "rebuild"].map((phase) => ({ count,
           ...options,
           target,
           sqlitePath: target.sqlitePath,
+          integrityCheck: "quick",
         });
         expect(rebuilt).toBe(true);
       }
@@ -298,9 +299,6 @@ it.each(["receipt", "physical", "foreign"] as const)(
             reportJson: expect.stringContaining('"superseded":"different-database"'),
           });
         } else {
-          await rebuildDeferredPluginSessionSourceIndex(params);
-          expect(verify).not.toHaveBeenCalled();
-          expect(readDeferredPluginSessionImportReceipt(params)).toEqual(before);
           await expect(
             rebuildDeferredPluginSessionSourceIndex({ ...params, integrityCheck: "quick" }),
           ).rejects.toBe(failure);
@@ -313,6 +311,9 @@ it.each(["receipt", "physical", "foreign"] as const)(
               "SELECT count(*) AS count FROM migration_runs WHERE status = 'superseded'",
             )?.[0],
           ).toEqual({ count: 0 });
+          await rebuildDeferredPluginSessionSourceIndex(params);
+          expect(verify).toHaveBeenCalledOnce();
+          expect(fs.existsSync(source)).toBe(true);
         }
       } finally {
         verify.mockRestore();

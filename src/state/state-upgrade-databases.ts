@@ -26,6 +26,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
@@ -197,13 +198,20 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
-      const refused = agentId
-        ? classifyAgentDatabaseFailure(agentId, pathname, error, { env })
-        : error;
-      if (refused instanceof AgentDatabaseAdmissionError) {
-        return;
+      if (agentId) {
+        const refused = classifyAgentDatabaseFailure(agentId, pathname, error, { env });
+        if (refused instanceof AgentDatabaseAdmissionError) {
+          return;
+        }
+        throw refused;
       }
-      throw refused;
+      if (isSqliteCorruptionError(error)) {
+        throw new Error(
+          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
+          { cause: error },
+        );
+      }
+      throw error;
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
