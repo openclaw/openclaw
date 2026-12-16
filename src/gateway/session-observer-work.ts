@@ -29,7 +29,7 @@ export function createSessionObserverWork(params: {
     settledError?: boolean,
     reader?: SessionObserverRead,
   ) => SessionObserverEventSteps;
-  acceptEvent: (event: SessionObserverEvent) => void;
+  acceptEvent: (event: SessionObserverEvent) => ((failed?: boolean) => void) | undefined;
   canPublish: (state: SessionObserverState, session: SessionEntry | undefined) => boolean;
   beginClose: () => void;
   finishClose: () => void;
@@ -99,7 +99,7 @@ export function createSessionObserverWork(params: {
         (sessionKey && agentId
           ? captureSessionObserverRead(params.deps, sessionKey, agentId)
           : undefined));
-    params.acceptEvent(event);
+    const release = params.acceptEvent(event);
     return enqueue(async () => {
       const state = outputOnly ? getRunState(event) : undefined;
       if (outputOnly && !state) {
@@ -161,7 +161,13 @@ export function createSessionObserverWork(params: {
         }
       };
       await advance();
-    });
+    }).then(
+      () => release?.(),
+      (error: unknown) => {
+        release?.(true);
+        throw error;
+      },
+    );
   }
 
   function disposeAsync() {

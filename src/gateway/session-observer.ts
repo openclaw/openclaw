@@ -78,6 +78,10 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         )(params);
   const contextlessTerminalRuns = new Map<string, number>();
   const terminalRuns = new Map<string, number>();
+  const acceptedCancellations = new Map<
+    string,
+    { event: SessionObserverEvent; retained?: DormantSessionObserverRun }
+  >();
   const pendingTerminalErrors = new Map<string, ReturnType<typeof setTimeout>>();
   const visibleConnections = new Set<string>();
   const clearPendingTerminalError = (runId: string) => {
@@ -125,6 +129,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       pendingTerminalErrors.forEach((_timer, runId) => clearPendingTerminalError(runId));
       lifecycle.dispose();
       terminalRuns.clear();
+      acceptedCancellations.clear();
       contextlessTerminalRuns.clear();
       visibleConnections.clear();
     },
@@ -169,7 +174,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   });
   const preamblePublisher = createSessionObserverPreamblePublisher({
     isCurrent: (state) => audienceLifecycle.stateIsCurrent(state),
-    preparePublication: work.preparePublication,
+    preparePublication: (state, publish) =>
+      parkCancellation(state.runId) ? undefined : work.preparePublication(state, publish),
     broadcast: (state, digest) =>
       broadcastDigest(digest, audience.recipients(state.sessionKey, state.agentId), state.agentId),
     persist: (state, digest) => {
@@ -225,38 +231,72 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       event.data.aborted !== true ||
       event.data.stopReason !== "rpc" ||
       terminalRuns.has(event.runId) ||
+      acceptedCancellations.has(event.runId) ||
       pendingTerminalRuns.has(event.runId) ||
+      !event.sessionKey?.trim() ||
+      !event.agentId?.trim() ||
       work.closing ||
       work.disposed
     ) {
-      return;
+      return undefined;
     }
+    const accepted: { event: SessionObserverEvent; retained?: DormantSessionObserverRun } = {
+      event,
+    };
+    acceptedCancellations.set(event.runId, accepted);
+    return (failed = false) => {
+      if (acceptedCancellations.get(event.runId) === accepted) {
+        acceptedCancellations.delete(event.runId);
+      }
+      if (
+        failed &&
+        accepted.retained &&
+        pendingTerminalRuns.get(event.runId) === accepted.retained
+      ) {
+        pendingTerminalRuns.delete(event.runId);
+      }
+    };
+  }
+  function parkCancellation(runId: string): boolean {
+    if (pendingTerminalRuns.has(runId)) {
+      return true;
+    }
+    const accepted = acceptedCancellations.get(runId);
+    if (!accepted || !deps.observedCancellationSave?.(accepted.event)) {
+      return false;
+    }
+    const event = accepted.event;
     const sessionKey = event.sessionKey?.trim();
     const agentId = event.agentId?.trim();
     if (!sessionKey || !agentId) {
-      return;
+      return false;
     }
     const active = states.get(resolveSessionSubscriptionKey(sessionKey, agentId));
-    const owner = active ?? dormantRuns.get(event.runId);
+    const owner = active ?? dormantRuns.get(runId);
     if (
-      !owner ||
-      owner.runId !== event.runId ||
-      owner.sessionKey !== sessionKey ||
-      owner.agentId !== agentId ||
-      (event.sessionId !== undefined && event.sessionId !== owner.sessionId)
+      owner?.runId === runId &&
+      owner.sessionKey === sessionKey &&
+      owner.agentId === agentId &&
+      (event.sessionId === undefined || event.sessionId === owner.sessionId)
     ) {
-      return;
+      accepted.retained = active ? createDormantSessionObserverRun(active) : owner;
+      pendingTerminalRuns.set(runId, accepted.retained);
+      dormantRuns.delete(runId);
+      if (active) {
+        lifecycle.dropState(active);
+      }
     }
-    pendingTerminalRuns.set(event.runId, active ? createDormantSessionObserverRun(active) : owner);
-    dormantRuns.delete(event.runId);
-    if (active) {
-      lifecycle.dropState(active);
-    }
+    return true;
   }
   const suspendState = (state: SessionObserverState) =>
     state.terminalHealth ? retireTerminalState(state) : parkState(state);
-  const retireInactiveState = (state: SessionObserverState) =>
-    (work.disposed || supersededRuns.has(state.runId) ? lifecycle.dropState : suspendState)(state);
+  const retireInactiveState = (state: SessionObserverState) => {
+    if (!pendingTerminalRuns.has(state.runId)) {
+      (work.disposed || supersededRuns.has(state.runId) ? lifecycle.dropState : suspendState)(
+        state,
+      );
+    }
+  };
 
   const disableModelForRun = (state: SessionObserverState) => {
     rememberSessionObserverDisabledRun(disabledRuns, state.runId);
@@ -271,6 +311,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       !work.closing &&
       !work.disposed &&
       !work.resetting.has(resolveSessionSubscriptionKey(state.sessionKey, state.agentId)) &&
+      !parkCancellation(state.runId) &&
       lifecycle.isTracked(state) &&
       deps.getConfig().gateway?.controlUi?.sessionObserver !== false,
     resolveUtilityModelRef: lifecycle.resolveModel,
@@ -286,7 +327,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     state: SessionObserverState,
     consume: (session: ReturnType<typeof readSession>) => T,
   ) => {
-    if (lifecycle.isTracked(state)) {
+    if (!parkCancellation(state.runId) && lifecycle.isTracked(state)) {
       return work.withCurrent(state.reader, state.sessionKey, state.agentId, consume);
     }
     return Promise.resolve(undefined);
@@ -504,7 +545,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     if (terminal || lifecyclePhase === "start") {
       clearPendingTerminalError(event.runId);
     }
-    if (terminalRuns.has(event.runId) || (!terminal && pendingTerminalRuns.has(event.runId))) {
+    if (terminalRuns.has(event.runId) || (!terminal && parkCancellation(event.runId))) {
       return;
     }
     if (supersededRuns.has(event.runId)) {
@@ -553,10 +594,18 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       const scope = resolveSessionSubscriptionKey(sessionKey, agentId);
       const active = states.get(scope);
       if (active && active.runId !== event.runId) {
+        pendingTerminalRuns.delete(event.runId);
+        dormantRuns.delete(event.runId);
+        disabledRuns.delete(event.runId);
         return;
       }
       if (active) {
-        pendingTerminalRuns.set(event.runId, createDormantSessionObserverRun(active));
+        const retained = createDormantSessionObserverRun(active);
+        pendingTerminalRuns.set(event.runId, retained);
+        const accepted = acceptedCancellations.get(event.runId);
+        if (accepted?.event === event) {
+          accepted.retained = retained;
+        }
         dormantRuns.delete(event.runId);
         lifecycle.dropState(active);
       }

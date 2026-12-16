@@ -906,3 +906,195 @@ it.for(["hidden", "mixed", "rejoined"] as const)(
     }
   },
 );
+
+async function holdOtherObserverRead(h: Harness) {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const reader: SessionObserverRead = {
+    assertCurrent() {},
+    async withRead(consume) {
+      entered.resolve();
+      await release.promise;
+      return consume({ sessionId: "other-session", updatedAt: 0 });
+    },
+    async persist() {
+      return true;
+    },
+  };
+  const capture = observerReads.captureSessionObserverRead;
+  vi.spyOn(observerReads, "captureSessionObserverRead").mockImplementation((deps, key, agentId) =>
+    key === "agent:main:other" ? reader : capture(deps, key, agentId),
+  );
+  const busy = h.observer.handleEventAsync(
+    observerEvent({
+      runId: "other-run",
+      sessionKey: "agent:main:other",
+      stream: "item",
+      data: { kind: "preamble", phase: "end", progressText: "Other" },
+    }),
+  );
+  await entered.promise;
+  return { release, busy };
+}
+
+it.for([true, false])(
+  "fences a queued first preamble only for its registered cancellation: %s",
+  async (registeredSave) => {
+    const { save, terminal } = exactCancellation();
+    let registered = false;
+    const h = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+      observedCancellationSave: (event) =>
+        registered && event === terminal ? save.promise : undefined,
+    });
+    const { release, busy } = await holdOtherObserverRead(h);
+    let first: Promise<void> | undefined;
+    let stop: Promise<void> | undefined;
+    try {
+      h.readSession.mockClear();
+      h.broadcastToConnIds.mockClear();
+      h.persistDigest.mockClear();
+      first = preamble(h, "Queued first");
+      stop = h.observer.handleEventAsync(terminal);
+      registered = registeredSave;
+      release.resolve();
+      await Promise.all([busy, first, stop]);
+      await advance(0);
+      const reads = h.readSession.mock.calls.filter(([key]) => key === terminal.sessionKey);
+      const broadcasts = h.broadcastToConnIds.mock.calls.filter(
+        ([, digest]) => digest.runId === terminal.runId,
+      );
+      if (registeredSave) {
+        expect(reads).toHaveLength(0);
+        expect(broadcasts).toHaveLength(0);
+        expect(
+          h.persistDigest.mock.calls.filter(([input]) => input.digest.runId === terminal.runId),
+        ).toHaveLength(0);
+      } else {
+        expect(reads.length).toBeGreaterThan(0);
+        expect(broadcasts.at(-1)?.[1]).toMatchObject({
+          headline: "Queued first",
+          health: "failed",
+        });
+      }
+    } finally {
+      release.resolve();
+      save.resolve();
+      await Promise.allSettled([busy, first, stop].filter((value) => value !== undefined));
+    }
+  },
+);
+
+it.for(["rpc", "timeout"])(
+  "preserves the latest pending headline without an exact save: %s",
+  async (stopReason) => {
+    const h = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+    });
+    await preamble(h, "First");
+    await preamble(h, "Latest");
+    expectBroadcast(h, { headline: "First" });
+    await emitEvent(h, "lifecycle", {
+      phase: "end",
+      status: "cancelled",
+      aborted: true,
+      stopReason,
+      startedAt: 0,
+      endedAt: 40_000,
+    });
+    await advance(0);
+    expectBroadcast(h, { headline: "Latest", health: "failed" });
+    expect(h.persistDigest.mock.calls.at(-1)?.[0].digest).toMatchObject({
+      headline: "Latest",
+      health: "failed",
+    });
+  },
+);
+
+it.for(["start", "preamble"] as const)(
+  "releases retained cancellation when a queued successor is admitted: %s",
+  async (mode) => {
+    const { save, terminal } = exactCancellation();
+    let registered = false;
+    const h = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+      observedCancellationSave: (event) =>
+        registered && event === terminal ? save.promise : undefined,
+    });
+    await emitEvent(h, "item", {
+      kind: "preamble",
+      phase: "end",
+      progressText: "Old digest",
+    });
+    await advance(0);
+    const retained = new Set<Map<unknown, unknown>>();
+    const mapSet: unknown = Object.getOwnPropertyDescriptor(Map.prototype, "set")?.value;
+    if (typeof mapSet !== "function") {
+      throw new Error("Map.set observation requires its native implementation");
+    }
+    const setSpy = vi.spyOn(Map.prototype, "set").mockImplementation(function (key, value) {
+      if (
+        key === terminal.runId &&
+        value &&
+        typeof value === "object" &&
+        (("runId" in value && value.runId === terminal.runId) ||
+          ("event" in value && value.event === terminal))
+      ) {
+        retained.add(this);
+      }
+      Reflect.apply(mapSet, this, [key, value]);
+      return this;
+    });
+    const { release, busy } = await holdOtherObserverRead(h);
+    let successor: Promise<void> | undefined;
+    let stop: Promise<void> | undefined;
+    try {
+      successor =
+        mode === "start"
+          ? emitEvent(h, "lifecycle", { phase: "start" }, { runId: "successor" })
+          : emitEvent(
+              h,
+              "item",
+              {
+                kind: "preamble",
+                phase: "end",
+                progressText: "Successor",
+              },
+              { runId: "successor" },
+            );
+      stop = h.observer.handleEventAsync(terminal);
+      registered = true;
+      expect(retained.size).toBeGreaterThan(0);
+      expect([...retained].some((map) => map.has(terminal.runId))).toBe(true);
+      await advance(2_100);
+      release.resolve();
+      await Promise.all([busy, successor, stop]);
+      save.resolve();
+      await advance(0);
+      await h.observer.handleEventAsync(terminal);
+      await advance(0);
+      for (const map of retained) {
+        expect(map.has(terminal.runId)).toBe(false);
+      }
+      expect(
+        h.persistDigest.mock.calls.filter(
+          ([input]) => input.digest.runId === terminal.runId && input.digest.health === "failed",
+        ),
+      ).toHaveLength(0);
+      if (mode === "preamble") {
+        expectBroadcast(h, { headline: "Successor", runId: "successor" });
+      }
+    } finally {
+      release.resolve();
+      save.resolve();
+      await Promise.allSettled([busy, successor, stop].filter((value) => value !== undefined));
+      setSpy.mockRestore();
+    }
+  },
+);
