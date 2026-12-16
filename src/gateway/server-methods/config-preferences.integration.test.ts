@@ -84,6 +84,8 @@ it(
       imageQuality: "balanced",
       pdfMaxMb: 8,
       pdfMaxPages: 30,
+      bootstrapMaxChars: 5000,
+      bootstrapTotalMaxChars: 18000,
       blockStreamingDefault: "on",
       blockStreamingBreak: "message_end",
       blockStreamingChunk: { minChars: 100, maxChars: 800, breakPreference: "sentence" },
@@ -99,6 +101,8 @@ it(
       reasoningDefault: "on",
       thinkingDefault: "high",
       fastModeDefault: false,
+      bootstrapMaxChars: 2000,
+      bootstrapTotalMaxChars: 9000,
       toolProgressDetail: "explain",
       humanDelay: { mode: "custom", minMs: 100, maxMs: 200 },
       typingMode: "never",
@@ -115,7 +119,13 @@ it(
         blockStreamingCoalesce: { minChars: 150, maxChars: null, idleMs: 0 },
       },
       entries: {
-        main: { fastModeDefault: null, typingMode: null, humanDelay: { minMs: null, maxMs: 300 } },
+        main: {
+          bootstrapMaxChars: null,
+          bootstrapTotalMaxChars: null,
+          fastModeDefault: null,
+          typingMode: null,
+          humanDelay: { minMs: null, maxMs: 300 },
+        },
       },
     });
     expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
@@ -129,6 +139,8 @@ it(
       minChars: 150,
       idleMs: 0,
     });
+    expect(getRuntimeConfig().agents?.entries?.main?.bootstrapMaxChars).toBeUndefined();
+    expect(getRuntimeConfig().agents?.entries?.main?.bootstrapTotalMaxChars).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.fastModeDefault).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.typingMode).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.humanDelay).toEqual({

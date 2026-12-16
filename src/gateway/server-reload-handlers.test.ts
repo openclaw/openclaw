@@ -1959,7 +1959,7 @@ describe("gateway hot reload model state", () => {
     });
   });
 
-  it("keeps context windows on agent display and response edits but refreshes on a mixed workspace edit", async () => {
+  it("keeps context windows on agent preference edits but refreshes on a mixed workspace edit", async () => {
     const { applyHotReload } = createReloadHandlersForTest();
     const previous = { agents: { entries: { main: { name: "Before" } } } };
     const renamed = { name: "After", identity: { name: "Display" } };
@@ -1983,6 +1983,8 @@ describe("gateway hot reload model state", () => {
               reasoningDefault: "off",
               thinkingDefault: "low",
               toolProgressDetail: "raw",
+              bootstrapMaxChars: 2000,
+              bootstrapTotalMaxChars: 9000,
             },
           },
         },

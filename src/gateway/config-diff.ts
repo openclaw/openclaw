@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { isAgentResponsePreference } from "../config/runtime-config-snapshot-match.js";
+import { isCredentialNeutralAgentPreference } from "../config/runtime-config-snapshot-match.js";
 import * as talk from "../config/talk.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
@@ -8,7 +8,7 @@ export function agentIdFromPreferencePath(path: string): string | undefined {
   const match = /^agents\.entries\.([^.]+)\.(.+)$/.exec(path);
   const field = match?.[2];
   return field &&
-    (isAgentResponsePreference(field) ||
+    (isCredentialNeutralAgentPreference(field) ||
       /^(?:name|identity(?:\.(?:name|theme|emoji|avatar))?)$/.test(field))
     ? match?.[1]
     : undefined;

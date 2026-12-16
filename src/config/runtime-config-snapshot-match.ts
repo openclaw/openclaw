@@ -50,12 +50,14 @@ function stableConfigText(config: OpenClawConfig): string {
   return text;
 }
 
-export function isAgentResponsePreference(key: string): boolean {
+export function isCredentialNeutralAgentPreference(key: string): boolean {
   return (
     key === "verboseDefault" ||
     key === "reasoningDefault" ||
     key === "thinkingDefault" ||
     key === "fastModeDefault" ||
+    key === "bootstrapMaxChars" ||
+    key === "bootstrapTotalMaxChars" ||
     key === "toolProgressDetail" ||
     key === "typingMode" ||
     key === "humanDelay" ||
@@ -67,7 +69,7 @@ export function isAgentResponsePreference(key: string): boolean {
 
 export function isCredentialNeutralAgentDefault(key: string): boolean {
   return (
-    isAgentResponsePreference(key) ||
+    isCredentialNeutralAgentPreference(key) ||
     key === "typingIntervalSeconds" ||
     key === "imageMaxDimensionPx" ||
     key === "imageQuality" ||
@@ -121,7 +123,7 @@ export function isDisplayOnlyConfigChange(
           Object.entries(entries).map(([id, { name: _name, identity: _identity, ...entry }]) => [
             id,
             Object.fromEntries(
-              Object.entries(entry).filter(([key]) => !isAgentResponsePreference(key)),
+              Object.entries(entry).filter(([key]) => !isCredentialNeutralAgentPreference(key)),
             ),
           ]),
         ),
