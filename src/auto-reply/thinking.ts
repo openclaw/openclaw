@@ -345,7 +345,9 @@ function resolveModelThinkingProfile(
   // Only the selected row's admitted source lets a prepared profile replace its default intent.
   // Keep the row's offered levels and let selection perform the existing execution clamp.
   const requestedDefaultLevel =
-    rowOwned && hasProfileDefaultOrigin(compat)
+    rowOwned &&
+    hasProfileDefaultOrigin(compat) &&
+    normalized.levels.some(({ id }) => isProviderThinkLevel(id))
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
       : undefined;
   return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)
