@@ -40,6 +40,7 @@ vi.mock("../daemon/service-reconciliation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ServiceReconciliation>()),
   reconcileGatewayServiceDefinition: mocks.reconcile,
 }));
+import { attachLauncher } from "./attach-launcher.js";
 import { stageReleaseService } from "./convert-service.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -96,6 +97,28 @@ it("stages the launcher through the backup owner without restarting, preserving 
       definitionTransaction: { preservePolicy: ["Restart"] },
     }),
   );
+});
+
+it("leaves the package entrypoints alone when the named user service starts its launcher", async () => {
+  mockProcessPlatform("linux");
+  const home = dirs.make("openclaw-profile-forwarding-");
+  const env = { HOME: home, OPENCLAW_PROFILE: "x" };
+  const unit = path.join(home, ".config/systemd/user/openclaw-x.service");
+  const prefix = path.join(home, ".openclaw-x/git-install");
+  const launcher = path.join(prefix, "openclaw-launcher.mjs");
+  const root = path.join(home, "node_modules/openclaw");
+  await fs.mkdir(path.dirname(unit), { recursive: true });
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(unit, `[Service]\nExecStart=/runtime/node ${launcher} gateway\n`);
+  mocks.readCommand.mockResolvedValue({
+    programArguments: ["/runtime/node", launcher, "gateway"],
+    sourcePath: unit,
+    environment: env,
+  });
+  await attachLauncher({ runningRoot: root, prefix, env, convertService: false });
+  await expect(fs.stat(path.join(root, ".openclaw-launcher"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
 it("replaces an older per-build Bun with the given service runtime and pins it", async () => {
