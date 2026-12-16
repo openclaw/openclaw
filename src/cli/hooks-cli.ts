@@ -605,9 +605,9 @@ export function registerHooksCli(program: Command): void {
 
   hooks
     .command("update")
-    .description("Deprecated: update hook packs via `openclaw plugins update`")
-    .argument("[id]", "Hook pack id (omit with --all)")
-    .option("--all", "Update all tracked hooks", false)
+    .description("Deprecated alias for `openclaw plugins update`")
+    .argument("[id]", "Plugin or hook-pack id or npm spec (omit with --all)")
+    .option("--all", "Update all tracked plugins and hook packs", false)
     .option("--dry-run", "Show what would change without writing", false)
     .option(
       "--acknowledge-install-policy-warning",
@@ -618,7 +618,11 @@ export function registerHooksCli(program: Command): void {
       const { runPluginUpdateCommand } = await import("./plugins-update-command.js");
       const run = async () => {
         defaultRuntime.log(
-          theme.warn("`openclaw hooks update` is deprecated; use `openclaw plugins update`."),
+          theme.warn(
+            opts.all
+              ? "`hooks update` is deprecated. Use `plugins update` with the same options. `--all` selects both tracked plugins and hook packs."
+              : "`openclaw hooks update` is deprecated. Use `openclaw plugins update` instead.",
+          ),
         );
         await runPluginUpdateCommand({ ids: id ? [id] : [], opts });
       };
