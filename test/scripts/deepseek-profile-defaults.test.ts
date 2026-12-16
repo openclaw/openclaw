@@ -32,6 +32,7 @@ const ids = [flashId, "deepseek-v4-pro", "deepseek-v4-flash-vision-exp", "deepse
 const expectedProfiles = new Map([
   [flashId, "openclaw/deepseek-v4-flash"],
   ["deepseek-v4-pro", "openclaw/deepseek-v4-pro"],
+  ["deepseek-flash", "openclaw/deepseek-flash"],
 ]);
 
 it("publishes the actual YAML default as unmarked catalog values", async () => {
@@ -235,7 +236,7 @@ it("carries the admitted source through the registered catalog to generic thinki
         providerCatalogEntry: "./provider-discovery.ts",
         provider: "deepseek",
         model: modelId,
-        ...(modelId === "deepseek-v4-pro" ? { scope: "catalog" } : {}),
+        ...(modelId === flashId ? {} : { scope: "catalog" }),
         defaultThinkingLevel: "high",
       });
       const selection = resolveThinkingSelectionForModel({
