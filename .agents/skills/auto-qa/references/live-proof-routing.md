@@ -17,7 +17,7 @@ being claimed.
 
 Use an isolated authorized OpenAI credential. Never emit its value, persist it
 in reports, or assume that a passing mock proves a real provider. Inspect the
-real configured `agents.list`; resolve an agent that actually exists before
+real configured `agents.entries`; resolve an agent that actually exists before
 claiming gateway or model success. Prove the delivered model-final response and
 the independently persisted session or transcript as separate product paths.
 Preserve redacted artifact paths, provider/model identity, exact command, run
