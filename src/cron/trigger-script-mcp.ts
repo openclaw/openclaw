@@ -43,18 +43,20 @@ export function acquireCronScriptMcpTools(
     toolDenylist: explicitToolDenylist,
     logDiagnostics: false,
   });
-  const unnamedServerDenials: string[] = [];
-  let namedServerCount = 0;
-  for (const serverName of Object.keys(loaded.mcpServers)) {
-    const safeName = safeServerNamesByServer.get(serverName) ?? serverName;
-    const prefix = `${normalizeToolPolicyName(safeName)}${TOOL_NAME_SEPARATOR}`;
-    if (allowed.some((entry) => entry.length > prefix.length && entry.startsWith(prefix))) {
-      namedServerCount += 1;
-    } else {
-      unnamedServerDenials.push(`${safeName}${TOOL_NAME_SEPARATOR}*`);
+  const prefixes = Array.from(safeServerNamesByServer, ([name, safeName]) => ({
+    name,
+    prefix: `${normalizeToolPolicyName(safeName)}${TOOL_NAME_SEPARATOR}`,
+  })).toSorted((a, b) => b.prefix.length - a.prefix.length);
+  const includeServerNames = new Set<string>();
+  for (const entry of allowed) {
+    const server = prefixes.find(
+      ({ prefix }) => entry.length > prefix.length && entry.startsWith(prefix),
+    );
+    if (server && Object.hasOwn(loaded.mcpServers, server.name)) {
+      includeServerNames.add(server.name);
     }
   }
-  if (namedServerCount === 0) {
+  if (includeServerNames.size === 0) {
     return undefined;
   }
   const mcpModule = import("../agents/agent-bundle-mcp-tools.js");
@@ -66,7 +68,8 @@ export function acquireCronScriptMcpTools(
       workspaceDir: params.workspaceDir,
       agentDir: params.agentDir,
       cfg: params.config,
-      toolDenylist: [...explicitToolDenylist, ...unnamedServerDenials],
+      includeServerNames,
+      toolDenylist: explicitToolDenylist,
     }),
   }));
   const materialization = acquisition.then(({ mcp, lease }) =>
