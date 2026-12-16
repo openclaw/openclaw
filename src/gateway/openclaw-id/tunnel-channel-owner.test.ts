@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createTunnelChannelOwner } from "./tunnel-channel-owner.js";
+import { isOpenClawIdTunnelPrincipalCurrent } from "./tunnel-principal.js";
 const clientKey = `iroh:${"ab".repeat(32)}` as const;
 const hello = () => ({
   type: "channel-hello" as const,
@@ -42,9 +43,12 @@ it("publishes the verified grant only for its live channel and discards it on lo
   });
   const admitted = channels.resolve(1, clientKey);
   expect(channels.resolve(1, clientKey)).toBe(admitted);
+  expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(true);
+  expect(isOpenClawIdTunnelPrincipalCurrent(structuredClone(admitted!))).toBe(false);
   expect(channels.resolve(2, clientKey)).toBeUndefined();
   expect(channels.resolve(1, start.serverKey)).toBeUndefined();
   active = false;
+  expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(false);
   expect(channels.resolve(1, clientKey)).toBeUndefined();
   active = true;
   expect(channels.resolve(1, clientKey)).toBeUndefined();
@@ -52,6 +56,7 @@ it("publishes the verified grant only for its live channel and discards it on lo
   await channels.receive(response);
   expect(channels.resolve(1, clientKey)).toEqual(admitted);
   expect(channels.resolve(1, clientKey)).not.toBe(admitted);
+  expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(false);
 });
 it.each(["cancel", "exit"])("drops a pending receipt on %s", async (mode) => {
   const send = vi.fn();

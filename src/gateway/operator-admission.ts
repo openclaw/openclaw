@@ -67,6 +67,7 @@ import {
   isOpenClawIdBrowserDevice,
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
+import { browserChannelGuard } from "./openclaw-id/tunnel-channel-owner.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
@@ -270,7 +271,7 @@ export async function prepareOperatorAdmission(
         : facts.kind === "recorded"
           ? facts.snapshot.openclawIdPrincipal
           : gateway?.openclawIdPrincipal;
-    if (principal) {
+    if (principal && !browserChannelGuard(principal)) {
       await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
         throw new GatewayOperatorAccessUnavailableError();
       });
@@ -463,7 +464,10 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         throw new OperatorRefusalError("sign-in-ended");
       }
       try {
-        if (readOpenClawIdTunnelPrincipal(principal.peerKey) === null) {
+        if (
+          !browserChannelGuard(principal) &&
+          readOpenClawIdTunnelPrincipal(principal.peerKey) === null
+        ) {
           if (config.gateway?.openclawId?.enabled) {
             throw new GatewayOperatorAccessUnavailableError();
           }

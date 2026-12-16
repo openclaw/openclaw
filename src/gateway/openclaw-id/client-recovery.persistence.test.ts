@@ -47,9 +47,11 @@ import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-wri
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
+import { checkGatewayWsBrowserOrigin } from "../origin-check.js";
 import { createLazyGatewayCronState } from "../server-cron-lazy.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { clawOriginOfRecord } from "./claw-origin.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import {
@@ -1841,6 +1843,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(await api.commitSetup({}, proof)).toBe(false);
     expect(await api.commitSetup(connection, proof)).toBe(true);
     const before = (await readStoredClaw())!;
+    expect(clawOriginOfRecord(before)).toBeUndefined();
     expect(before.client_trust?.delivery?.pending?.request).toEqual(approval.request);
     expect(JSON.stringify(before)).not.toContain(issued.kit);
     expect(f.counts().sends).toBe(0);
@@ -1900,6 +1903,19 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(await live.answerBrowserChannel(probe)).toBeNull();
     expect(await service.publish()).toMatchObject({ state: "published" });
     expect(tunnel.push).toHaveBeenLastCalledWith(2, [peer(19)]);
+    const browserOrigin = {
+      openclawIdTunnel: true,
+      requestHost: "example.test",
+      origin: "https://example.test",
+      isLocalClient: false,
+    };
+    expect(checkGatewayWsBrowserOrigin(browserOrigin, {})).toMatchObject({
+      ok: true,
+      matchedBy: "openclaw-id-claw",
+    });
+    expect(
+      checkGatewayWsBrowserOrigin({ ...browserOrigin, origin: "https://other.test" }, {}).ok,
+    ).toBe(false);
     const published = (await readStoredClaw())!.client_trust!;
     const route = {
       serverKey: transport.serverKey,

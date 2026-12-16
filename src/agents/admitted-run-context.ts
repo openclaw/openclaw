@@ -15,6 +15,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { snapshotTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
   captureAgentRunDelegatedSourceAssertion,
@@ -83,7 +84,7 @@ export function createAdmittedRunOperatorAuthority(
       }),
     clientId: source.clientId,
     openclawIdPrincipal: source.openclawIdPrincipal
-      ? freezeJsonSnapshot(structuredClone(source.openclawIdPrincipal))
+      ? snapshotTunnelPrincipal(source.openclawIdPrincipal)
       : undefined,
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),

@@ -3,9 +3,11 @@ import type {
   NodeDescription,
 } from "../../../packages/openclaw-id-protocol/src/statements/types.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
+import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
 import { sameScheduleLineage, type GenerationLineage } from "./schedule-lineage.js";
+import { browserChannelGuard } from "./tunnel-channel-owner.js";
 
 type Listing = { clawId: string; rootPub: string; listedSeq: number; ownerDevice?: string };
 type ClientAuthority = Listing | (GenerationLineage & { grantId: string });
@@ -109,9 +111,19 @@ export function readOpenClawIdTunnelPrincipal(
   return lookup ? lookup(peerKey) : null;
 }
 
+export function snapshotTunnelPrincipal(principal: OpenClawIdTunnelPrincipal) {
+  return browserChannelGuard(principal)
+    ? principal
+    : freezeJsonSnapshot(structuredClone(principal));
+}
+
 export function isOpenClawIdTunnelPrincipalCurrent(principal: OpenClawIdTunnelPrincipal): boolean {
   if (!isOpenClawIdTunnelPrincipalAdmitted(principal)) {
     return false;
+  }
+  const channel = browserChannelGuard(principal);
+  if (channel) {
+    return channel();
   }
   const current = lookup?.(principal.peerKey);
   if (!current || current.kind !== principal.kind) {
@@ -213,14 +225,16 @@ export class OpenClawIdPrincipalChangedError extends OperatorRefusalError {
 export async function prepareOpenClawIdTunnelPrincipal(
   principal: OpenClawIdTunnelPrincipal,
 ): Promise<void> {
-  await prepareLookup?.();
+  if (!browserChannelGuard(principal)) {
+    await prepareLookup?.();
+  }
   if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
     throw new OpenClawIdPrincipalChangedError();
   }
 }
 
 export function recordOpenClawIdTunnelActivity(principal: OpenClawIdTunnelPrincipal): void {
-  if (isOpenClawIdTunnelPrincipalCurrent(principal)) {
+  if (!browserChannelGuard(principal) && isOpenClawIdTunnelPrincipalCurrent(principal)) {
     recordActivity?.(principal.peerKey);
   }
 }

@@ -3,6 +3,11 @@ import type { BrowserChannelStart, BrowserChannelAdmission } from "./live-author
 import type { TunnelChannelRequest, TunnelChannelReply } from "./tunnel-ipc.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 
+const channelGuards = new WeakMap<OpenClawIdTunnelPrincipal, () => boolean>();
+export function browserChannelGuard(principal: OpenClawIdTunnelPrincipal) {
+  return channelGuards.get(principal);
+}
+
 type Challenge = { challenge: Bytes; finish(response: Bytes): Promise<BrowserChannelAdmission> };
 export type BrowserChannelOwner = (start: BrowserChannelStart) => Promise<Challenge | null>;
 type Entry = {
@@ -70,14 +75,23 @@ export function createTunnelChannelOwner(
         return refuse();
       }
       const { clawId, generation, grantId } = grant;
-      existing.admission = {
-        isCurrent,
-        principal: {
-          kind: "owner",
-          peerKey: existing.peerKey,
-          authority: { v: 2, clawId, generation, grantId },
-        },
+      const principal = Object.freeze({
+        kind: "owner" as const,
+        peerKey: existing.peerKey,
+        authority: Object.freeze({ v: 2 as const, clawId, generation, grantId }),
+      });
+      const current = () => {
+        if (channels.get(id) !== existing) {
+          return false;
+        }
+        if (!isCurrent()) {
+          channels.delete(id);
+          return false;
+        }
+        return true;
       };
+      channelGuards.set(principal, current);
+      existing.admission = { isCurrent: current, principal };
       send({ type: "channel-accepted", id, receipt });
     } catch {
       if (channels.get(id) === existing) {
@@ -93,11 +107,7 @@ export function createTunnelChannelOwner(
       if (!entry || entry.peerKey !== peerKey || !entry.admission) {
         return undefined;
       }
-      if (!entry.admission.isCurrent()) {
-        channels.delete(id);
-        return undefined;
-      }
-      return entry.admission.principal;
+      return entry.admission.isCurrent() ? entry.admission.principal : undefined;
     },
   };
 }
