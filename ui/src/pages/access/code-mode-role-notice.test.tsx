@@ -115,13 +115,13 @@ it("disables Turn on after the sandboxed runner turns out to be unavailable", as
   expect(switchToQuickjs).toHaveBeenCalledOnce();
 });
 
-it("names several agents in a natural list, using configured names", () => {
+it("names several agents in a natural list, without raw ids", () => {
   const { container } = mountSolid(() => (
     <CodeModeRoleNotice
       roles={[
         guest([
           { agentId: "main", reason: "node_executor" },
-          { agentId: "ops", agentName: "Ops Desk", reason: "node_executor" },
+          { agentId: "ops", reason: "node_executor" },
         ]),
       ]}
       switchToQuickjs={vi.fn<QuickjsSwitch>()}
@@ -130,15 +130,15 @@ it("names several agents in a natural list, using configured names", () => {
   flush();
   const notice = container.querySelector(".ocid-access__code-mode-notice")!;
   expect(notice.querySelector("strong")?.textContent).toBe(
-    "Guests can't use Code Mode with Main and Ops Desk yet",
+    "Guests can't use Code Mode with Main and Ops yet",
   );
   expect(notice.textContent).toContain(
-    "Main and Ops Desk run code directly on this computer, so guests can't use Code Mode. Switch them to the sandboxed runner to let guests use it.",
+    "Main and Ops run code directly on this computer, so guests can't use Code Mode. Switch them to the sandboxed runner to let guests use it.",
   );
   button(container, "Turn on for guests…")!.click();
   flush();
   expect(container.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-    "Main and Ops Desk will run code in a sandbox (QuickJS) instead of directly on this computer.",
+    "Main and Ops will run code in a sandbox (QuickJS) instead of directly on this computer.",
   );
 });
 

@@ -5,19 +5,17 @@ import { participantCodeModeBlocker } from "../../agents/embedded-agent-runner/r
 import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
-import { resolveAssistantIdentity } from "../assistant-identity.js";
 
-type GuestCodeModeAgent = { agentId: string; agentName?: string } & (
-  | { reason: "node_executor"; quickjsUnavailable?: string }
-  | { reason: "quickjs_unavailable"; detail: string }
-);
+type GuestCodeModeAgent =
+  | { agentId: string; reason: "node_executor"; quickjsUnavailable?: string }
+  | { agentId: string; reason: "quickjs_unavailable"; detail: string };
 
 type RoleCodeModeReadiness = { ready: true } | { ready: false; agents: GuestCodeModeAgent[] };
 
-export async function readRoleCodeModeReadiness(
+export function readRoleCodeModeReadiness(
   cfg: OpenClawConfig | undefined,
   agents: "*" | readonly string[],
-): Promise<RoleCodeModeReadiness> {
+): RoleCodeModeReadiness {
   const roster = listAgentIds(cfg ?? {});
   const agentIds =
     agents === "*"
@@ -53,18 +51,5 @@ export async function readRoleCodeModeReadiness(
         : { agentId, reason: "node_executor", quickjsUnavailable },
     ];
   });
-  if (blocked.length === 0) {
-    return { ready: true };
-  }
-  if (cfg) {
-    await Promise.all(
-      blocked.map(async (agent) => {
-        const identity = await resolveAssistantIdentity({ cfg, agentId: agent.agentId });
-        if (identity.nameSource !== "default") {
-          agent.agentName = identity.name;
-        }
-      }),
-    );
-  }
-  return { ready: false, agents: blocked };
+  return blocked.length > 0 ? { ready: false, agents: blocked } : { ready: true };
 }

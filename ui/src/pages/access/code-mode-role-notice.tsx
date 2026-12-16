@@ -1,17 +1,15 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createApprovalAgentLabel } from "../../components/approval-agent.tsx";
 import "../../components/modal-dialog.tsx";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { getLocale } from "../../lib/reactive/i18n.ts";
 import { roleText } from "./access-text.ts";
 import { guestCodeModeAgents, switchableQuickjsAgents } from "./people-roles.ts";
-import type { GuestCodeModeAgent, Role } from "./types.ts";
+import type { Role } from "./types.ts";
 
 export type QuickjsSwitch = (
   agentIds: readonly string[],
 ) => Promise<{ saved: true } | { saved: false; error?: string; unavailable?: true }>;
-
-function agentLabel(agent: GuestCodeModeAgent) {
-  return agent.agentName ?? agent.agentId.charAt(0).toUpperCase() + agent.agentId.slice(1);
-}
 
 function listNames(names: readonly string[]) {
   return new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(names);
@@ -24,13 +22,19 @@ function namedText(single: string, plural: string, names: readonly string[]) {
 }
 
 export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: QuickjsSwitch }) {
+  const app = useOptionalApplication();
+  const label = createApprovalAgentLabel();
   const agents = createMemo(() => guestCodeModeAgents(props.roles));
   const switchable = createMemo(() => switchableQuickjsAgents(props.roles));
-  const labels = createMemo(
-    () => new Map(agents().map((agent) => [agent.agentId, agentLabel(agent)])),
+  createEffect(
+    () => agents().map((agent) => agent.agentId),
+    (agentIds) => void app?.agentIdentity.ensure(agentIds),
   );
   const names = (agentIds: readonly string[]) =>
-    agentIds.map((agentId) => labels().get(agentId) ?? agentId);
+    agentIds.map((agentId) => {
+      const name = label(agentId);
+      return name === agentId ? agentId.charAt(0).toUpperCase() + agentId.slice(1) : name;
+    });
   const unavailableReasons = createMemo(() => [
     ...new Set(
       agents().flatMap((agent) =>
@@ -82,7 +86,7 @@ export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: Qui
           <p>
             <strong>
               {roleText("codeModeOff", {
-                agent: listNames(agents().map(agentLabel)),
+                agent: listNames(names(agents().map((agent) => agent.agentId))),
               })}
             </strong>
           </p>

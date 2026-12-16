@@ -50,7 +50,11 @@ async function seedOwnerDevice(page: Page) {
   });
 }
 
-async function openAccess(page: Page, scopes: string[]) {
+async function openAccess(
+  page: Page,
+  scopes: string[],
+  extraResponses: Record<string, unknown> = {},
+) {
   const gateway = await installMockGateway(page, {
     openclawIdEnabled: true,
     featureMethods: ["config.patch"],
@@ -65,6 +69,7 @@ async function openAccess(page: Page, scopes: string[]) {
         link: { linked: true },
       },
       "openclawId.people": { link: { linked: true } },
+      ...extraResponses,
     },
   });
   await page.goto(suite.server.baseUrl + "access");
@@ -110,14 +115,14 @@ suite.define(() => {
         const notice = page.locator(".ocid-access__code-mode-notice");
         await expect
           .poll(() => notice.textContent())
-          .toContain("Guests can't use Code Mode with Main yet");
+          .toContain("Guests can't use Code Mode with OpenClaw yet");
         await capture(page, form, "after-notice");
 
         await notice.getByRole("button", { name: "Turn on for guests…", exact: true }).click();
         const dialog = page.locator("openclaw-modal-dialog .ocid-code-mode-dialog");
         await dialog.waitFor();
         expect(await dialog.textContent()).toContain(
-          "Main will run code in a sandbox (QuickJS) instead of directly on this computer.",
+          "OpenClaw will run code in a sandbox (QuickJS) instead of directly on this computer.",
         );
         const change = dialog.locator("details");
         expect(await change.getAttribute("open")).toBeNull();
@@ -232,6 +237,33 @@ suite.define(() => {
     );
   });
 
+  it("names agents by their display names, including configured names", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const { publish } = await openAccess(page, ["operator.admin", "operator.read"], {
+          "agents.list": {
+            defaultId: "main",
+            mainKey: "main",
+            scope: "per-sender",
+            agents: [{ id: "main" }, { id: "ops", name: "Ops Desk" }],
+          },
+        });
+        await publish({
+          ready: false,
+          agents: [
+            { agentId: "main", reason: "node_executor" },
+            { agentId: "ops", reason: "node_executor" },
+          ],
+        });
+        const notice = page.locator(".ocid-access__code-mode-notice");
+        await expect
+          .poll(() => notice.locator("strong").textContent())
+          .toBe("Guests can't use Code Mode with OpenClaw and Ops Desk yet");
+      },
+    );
+  });
+
   it("shows the notice without the switch to viewers who cannot write config", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" },
@@ -241,7 +273,7 @@ suite.define(() => {
         const notice = page.locator(".ocid-access__code-mode-notice");
         await expect
           .poll(() => notice.textContent())
-          .toContain("Guests can't use Code Mode with Main yet");
+          .toContain("Guests can't use Code Mode with OpenClaw yet");
         expect(await notice.getByRole("button").count()).toBe(0);
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
       },
