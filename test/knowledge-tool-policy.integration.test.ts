@@ -302,23 +302,21 @@ async function openDailyImport(excerpt: string) {
   return { f, start, check, submit, note };
 }
 
+const datedDelivery = "The courier arrived on 2026-11-08.";
+const statedVisit = "On 2026-11-09, the courier arrived.";
+const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";
+
 it.each([
-  [
-    "2026-11-09: The courier arrived on 2026-11-08.",
-    "The courier arrived on 2026-11-08.",
-    "2026-11-08",
-  ],
-  ["On 2026-11-09, the courier arrived.", "The courier arrived.", "2026-11-09"],
-])("uses the event date after rereading %s", async (excerpt, text, date) => {
+  [`2026-11-09: ${datedDelivery}`, datedDelivery, datedDelivery, "2026-11-08"],
+  [labelledVisit, labelledVisit, labelledVisit, "2026-11-08"],
+  [statedVisit, "The courier arrived.", statedVisit, "2026-11-09"],
+  [`${statedVisit} Other notes.`, "The courier arrived.", statedVisit, "2026-11-09"],
+])("uses the event date after rereading %s", async (excerpt, text, correction, date) => {
   const { f, submit, note } = await openDailyImport(excerpt);
   const event = { kind: "event", text, occurred_at: "2026-11-09" };
   expect(await submit([event])).toMatchObject({ completed: [], unresolvedDate: true });
-  const corrected = {
-    ...event,
-    text: date === event.occurred_at ? excerpt : text,
-    occurred_at: date,
-  };
-  expect(await submit([corrected])).toMatchObject({ completed: [note], saved: 1 });
+  const corrected = { ...event, text: correction, occurred_at: date };
+  expect(await submit([corrected], correction)).toMatchObject({ completed: [note], saved: 1 });
   const { records } = await f.tool("knowledge_records", { kind: "claim" });
   expect(records).toHaveLength(1);
   expect((await f.detail(records[0].id)).occurredAt).toBe(date);

@@ -121,7 +121,6 @@ export function dailyNoteClaims(
   }
   const day = path.basename(sourcePath).slice(0, 10);
   const excerpt = learning.excerpt.replace(/\s+/gu, " ");
-  const label = new RegExp(`^[\\s\\p{P}]*${day}\\s*[:–—-]\\s+`, "u");
   const items = learning.items.filter((item) => {
     const text = item.text.trim().replace(/\s+/gu, " ");
     return (["occurred_at", "due_at", "valid_from", "expires_at"] as const).every((field) => {
@@ -129,7 +128,6 @@ export function dailyNoteClaims(
       if (!value || value.slice(0, 10) !== day) {
         return true;
       }
-      const statement = text.replace(label, "");
       if (excerpt.includes(text)) {
         if (value.includes("T")) {
           const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
@@ -146,7 +144,11 @@ export function dailyNoteClaims(
             return false;
           }
         }
-        if (statesNoteDay(statement, day)) {
+        if (statesNoteDay(text, day)) {
+          const entry = /^(.+?)(?::|[–—]|\s-)[*_]*\s+(.+)$/u.exec(text);
+          if (entry && statesNoteDay(entry[1]!, day) && mentionsCalendarDate(entry[2]!)) {
+            return statesNoteDay(entry[2]!, day);
+          }
           return true;
         }
       }
@@ -156,9 +158,9 @@ export function dailyNoteClaims(
         learning.excerpt.split(/\r?\n/u).some((line) => {
           const entry = line.trim().replace(/\s+/gu, " ");
           return (
-            entry.endsWith(statement) &&
-            entry.slice(0, -statement.length).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === day &&
-            !mentionsCalendarDate(statement)
+            entry.endsWith(text) &&
+            entry.slice(0, -text.length).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === day &&
+            !mentionsCalendarDate(text)
           );
         })
       );
@@ -188,7 +190,9 @@ export function reconcileImportDates(
   settled: Set<string>,
   start?: number,
 ) {
-  const passage = digest(learning.excerpt);
+  const passage = digest(learning.excerpt.trim());
+  const normalize = (text: string) =>
+    text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
   const span: [number, number] | undefined =
     start === undefined ? undefined : [start, start + Buffer.byteLength(learning.excerpt)];
   const rejected = learning.items.filter((item) => !accepted.includes(item));
@@ -204,7 +208,8 @@ export function reconcileImportDates(
         item.subject ? undefined : item.about?.trim(),
       ]),
     );
-    const claim = digest(item.text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " "));
+    const text = normalize(item.text);
+    const claim = digest(text);
     const verbatim = item.text.trim() === learning.excerpt.trim();
     const matches = pending.filter((prior) => {
       if (prior.subject !== subject) {
@@ -223,7 +228,14 @@ export function reconcileImportDates(
     });
     if (!result) {
       if (!matches.length) {
-        pending.push({ claim, subject, passage, ...(span && { span }) });
+        const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(
+          learning.excerpt,
+        );
+        const quoted = Array.from(sentences, (part) => part.segment.trim()).filter((sentence) =>
+          normalize(sentence).includes(text),
+        );
+        const evidence = quoted.length === 1 ? digest(quoted[0]!) : passage;
+        pending.push({ claim, subject, passage: evidence, ...(span && { span }) });
       }
       continue;
     }
