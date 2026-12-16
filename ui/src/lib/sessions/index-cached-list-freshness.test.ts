@@ -253,20 +253,61 @@ async function sidebar(initial = parent(100, active)) {
   };
 }
 
-it("does not publish timestamp-only roster reads or accept a delayed rename", async () => {
-  const { sessions, read, current } = await sidebar();
-  const original = current();
-  const notify = vi.fn();
-  const stop = sessions.subscribe(notify);
-  for (let i = 0; i < 5; i++) {
-    await read(parent(300 + i, all), true);
-    expect(current()).toBe(original);
-  }
-  await read(parent(200, all, "Stale"), true);
-  stop();
-  expect(current()).toBe(original);
-  expect(notify).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+  "keeps 200 Active parents stable across 300-row roster reads (clock %s)",
+  async (clock) => {
+    let reads = 0;
+    const { sessions } = setup(async (_method, params) => {
+      const full = isRecord(params) && params.archived === "all";
+      reads++;
+      return sessionsResult(
+        Array.from({ length: full ? 300 : 200 }, (_, i) => ({
+          key: `agent:${i < 200 ? "main" : "other"}:p${i}`,
+          kind: "direct" as const,
+          sessionId: `parent-${i}`,
+          label: `Parent ${i}`,
+          updatedAt: 10,
+          rowMode: "sidebar" as const,
+          ...(clock && { snapshotAt: reads }),
+          childSessions: Array.from(
+            { length: full ? 12 : 1 },
+            (_child, j) => `agent:main:c${i}-${j}`,
+          ),
+        })),
+        reads,
+      );
+    });
+    const query = { ...roster, rowMode: "sidebar" as const };
+    onTestFinished(sessions.subscribeList(query, () => {}));
+    await sessions.refresh({ agentId: "main", force: true });
+    const refresh = () => sessions.refreshList({ ...query, force: true });
+    for (let i = 0; i < 3; i++) {
+      await refresh();
+    }
+    const notify = vi.fn();
+    onTestFinished(sessions.subscribe(notify));
+    const before = reads;
+    let replaced = 0;
+    for (let i = 0; i < 20; i++) {
+      const previous = sessions.state.result!.sessions;
+      await refresh();
+      const next = sessions.state.result!.sessions;
+      replaced += next.filter((row, index) => row !== previous[index]).length;
+      expect(next.length === 200 && next.every((row) => row.childSessions?.length === 1)).toBe(
+        true,
+      );
+      const full = sessions.listSnapshot(query).result!.sessions;
+      expect(full.length === 300 && full.every((row) => row.childSessions?.length === 12)).toBe(
+        true,
+      );
+    }
+    expect({ reads: reads - before, publications: notify.mock.calls.length, replaced }).toEqual({
+      reads: 20,
+      publications: 0,
+      replaced: 0,
+    });
+  },
+);
 
 it.each([200, 400])(
   "keeps the Active child sample independent of a roster rename at %i",
