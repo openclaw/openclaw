@@ -1,9 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import {
-  resolveAgentModelFallbackValues,
-  resolveAgentModelPrimaryValue,
-} from "../config/model-input.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasUtilityModelSeparationMigrationMarker } from "../config/utility-model-separation-migration.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -22,7 +19,6 @@ import {
   hasExactConfiguredProviderModel,
 } from "./configured-provider-model.js";
 import { resolveContextTokensForModelFromCache } from "./context-resolution.js";
-import { DEFAULT_PROVIDER } from "./defaults.js";
 import { extractObservedOverflowTokenCount } from "./embedded-agent-helpers/context-overflow-observation.js";
 import { isFailoverError } from "./failover/error.js";
 import type {
@@ -39,9 +35,9 @@ import {
 } from "./model-ref-shared.js";
 import { normalizeModelRef } from "./model-selection-normalize.js";
 import {
-  buildModelAliasIndex,
   resolveConfiguredModelFallbacks,
-  resolveConfiguredModelRef,
+  resolveFallbackModelSelection,
+  resolveImageModelSelection,
   resolveModelAliasFromPair,
   resolveModelRefFromString,
 } from "./model-selection-resolve.js";
@@ -140,28 +136,7 @@ export function resolveImageFallbackCandidates(
     modelOverride?: string;
   } & ModelManifestNormalizationContext,
 ): ModelFallbackCandidate[] {
-  const primary = resolveAgentModelPrimaryValue(params.cfg?.agents?.defaults?.imageModel);
-  let defaultProvider = DEFAULT_PROVIDER;
-  if (primary?.trim()) {
-    const primaryAliasIndex = buildModelAliasIndex({
-      cfg: params.cfg ?? {},
-      defaultProvider: DEFAULT_PROVIDER,
-      manifestPlugins: params.manifestPlugins,
-    });
-    const resolvedPrimary = resolveModelRefFromString({
-      cfg: params.cfg,
-      raw: primary,
-      defaultProvider: DEFAULT_PROVIDER,
-      aliasIndex: primaryAliasIndex,
-      manifestPlugins: params.manifestPlugins,
-    });
-    defaultProvider = resolvedPrimary?.ref.provider || DEFAULT_PROVIDER;
-  }
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg ?? {},
-    defaultProvider,
-    manifestPlugins: params.manifestPlugins,
-  });
+  const { primary, defaultProvider, aliasIndex } = resolveImageModelSelection(params);
   const { candidates, addCandidate } = createModelCandidateCollector();
 
   const addRaw = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
@@ -292,28 +267,11 @@ function resolveFallbackCandidateModelProviderCacheParts(cfg: OpenClawConfig | u
 function resolveFallbackCandidatesUncached(
   params: ModelCandidateChainParams,
 ): ModelFallbackCandidate[] {
-  const primary = params.cfg
-    ? resolveConfiguredModelRef({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        defaultProvider: DEFAULT_PROVIDER,
-        allowPluginNormalization: false,
-        manifestPlugins: params.manifestPlugins,
-      })
-    : undefined;
-  const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
+  const { primary, defaultProvider, allowPluginModelAliases, aliasIndex } =
+    resolveFallbackModelSelection(params);
   const providerRaw = normalizeOptionalString(params.provider) || defaultProvider;
   const modelRaw = normalizeOptionalString(params.model) || primary?.model;
-  const allowPluginModelAliases =
-    params.allowPluginNormalization !== false && params.cfg?.plugins?.enabled !== false;
   const requestedRouteResolution = params.requestedRouteResolution ?? "raw";
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg ?? {},
-    agentId: params.agentId,
-    defaultProvider,
-    allowPluginNormalization: allowPluginModelAliases,
-    manifestPlugins: params.manifestPlugins,
-  });
   const { candidates, addCandidate } = createModelCandidateCollector();
   if (modelRaw) {
     const normalizedPrimary =

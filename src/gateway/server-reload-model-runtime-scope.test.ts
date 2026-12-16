@@ -142,6 +142,27 @@ it.each([
   expect(reload.refreshContextWindows).toBe(false);
 });
 
+it.each(["explicit", "inherited", "cleared", "image"] as const)(
+  "uses the executing provider and scope for %s fallback aliases",
+  (mode) => {
+    const model = { primary: "audit/main", fallbacks: ["audit/quick"] };
+    const config = (alias: string): OpenClawConfig => {
+      const models = { backup: { alias } };
+      if (mode === "image") {
+        return { agents: { defaults: { imageModel: model, models } } };
+      }
+      const worker: AgentEntryConfig = { models };
+      if (mode !== "inherited") {
+        worker.model = mode === "cleared" ? { fallbacks: [] } : model;
+      }
+      return { agents: { defaults: { model }, entries: { worker } } };
+    };
+    const reload = prepareReload(config("quick"), config("renamed"));
+    expect(reload.refreshContextWindows).toBe(mode !== "cleared");
+    expect(reload.scope.preservePluginGenerations === true).toBe(mode === "cleared");
+  },
+);
+
 it("retains native inventory when a worker shadows the renamed default alias", () => {
   const config = (alias: string): OpenClawConfig => ({
     agents: {
