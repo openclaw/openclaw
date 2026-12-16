@@ -298,25 +298,38 @@ describe("shared question panel", () => {
     expect(onSubmit).toHaveBeenCalledWith({ parts: ["washer", "custom-spacer", "custom-gasket"] });
   });
 
-  it("does not automatically load remote form thumbnails", async () => {
-    drawGateway(
-      gatewayPrompt({
-        questions: [
-          {
-            questionId: "part",
-            header: "Part",
-            question: "Choose a part",
-            presentation: "form",
-            options: [{ label: "Washer", thumbnail: "https://example.com/washer.png" }],
-          },
-        ],
-      }),
-    );
+  it("does not load remote thumbnails and retires only the link when its URL changes", async () => {
+    const draw = (thumbnail: string) =>
+      drawGateway(
+        gatewayPrompt({
+          questions: [
+            {
+              questionId: "part",
+              header: "Part",
+              question: "Choose a part",
+              presentation: "form",
+              options: [{ label: "Washer", thumbnail }],
+            },
+          ],
+        }),
+      );
+    draw("https://example.com/washer.png");
     await panelIn(container);
     expect(container.querySelector("img")).toBeNull();
     const link = container.querySelector<HTMLAnchorElement>(".chat-question-panel__external-image");
     expect(link?.href).toBe("https://example.com/washer.png");
     expect(link?.rel).toBe("noreferrer noopener");
+    const option = container.querySelector('[data-option-index="0"]');
+    link!.focus();
+    draw("https://example.com/washer.png");
+    expect(document.activeElement).toBe(link);
+    draw("https://example.com/replacement.png");
+    expect(link!.isConnected).toBe(false);
+    expect(
+      container.querySelector<HTMLAnchorElement>(".chat-question-panel__external-image")?.href,
+    ).toBe("https://example.com/replacement.png");
+    expect(container.querySelector('[data-option-index="0"]')).toBe(option);
+    expect(container.querySelector("img")).toBeNull();
   });
 
   it("keeps the current answer and preview buttons only within the same question", async () => {

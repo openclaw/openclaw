@@ -118,17 +118,19 @@ export function QuestionOptions(props: {
                     </span>
                     {index() < 9 && <Kbd keys={index() + 1} />}
                   </button>
-                  {option().thumbnail && !option().thumbnail?.startsWith("data:") && (
-                    <a
-                      class="chat-question-panel__external-image"
-                      href={option().thumbnail}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                    >
-                      {t("chat.externalImage.notLoaded")}: {option().label} —{" "}
-                      {t("chat.externalImage.open")}
-                    </a>
-                  )}
+                  <Show when={!option().thumbnail?.startsWith("data:") && option().thumbnail} keyed>
+                    {(url) => (
+                      <a
+                        class="chat-question-panel__external-image"
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        {t("chat.externalImage.notLoaded")}: {option().label} —{" "}
+                        {t("chat.externalImage.open")}
+                      </a>
+                    )}
+                  </Show>
                 </>
               );
             }}
