@@ -3,6 +3,7 @@ package ai.openclaw.releasevalidation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.RectF
@@ -112,6 +113,7 @@ internal class ReleaseValidationUi(
     label: String,
     attempts: Int = 36,
     reacquire: Boolean = false,
+    restoringWearHistory: Boolean = false,
   ): UiObject2 {
     fun visibleTarget(): UiObject2? =
       try {
@@ -123,18 +125,23 @@ internal class ReleaseValidationUi(
         null
       }
 
-    // Wear rechecks the same reply after stream settlement. Let Compose replace the
-    // row before swiping away from it, borrowing from the final lookup budget.
-    val reacquireMillis = if (reacquire) 2_000L else 0L
-    if (reacquire) {
+    // Let Compose restore history or replace the streaming row before scrolling.
+    // Borrow from the final exact lookup rather than extending the deadline.
+    val reacquireMillis = if (reacquire || restoringWearHistory) 2_000L else 0L
+    if (reacquireMillis > 0) {
       device.wait(Condition<UiDevice, UiObject2?> { visibleTarget() }, reacquireMillis)?.let { return it }
     }
+    val finalForwardStart = 22
+    var jumped = false
     repeat(attempts) { index ->
       visibleTarget()?.let { return it }
-      if (index == 0 && jumpToLatestIfAvailable()) {
+      // History arriving during the backward sweep can expose New ↓ after launch.
+      val checkLatest = index == 0 || (restoringWearHistory && !jumped && index == finalForwardStart)
+      if (checkLatest && jumpToLatestIfAvailable()) {
+        jumped = true
         device.waitForIdle(500)
       } else {
-        swipe(forward = index < 6 || index >= 22)
+        swipe(forward = index < 6 || index >= finalForwardStart)
       }
     }
     return requireObject(selector, label, 5_000L - reacquireMillis)
@@ -174,6 +181,8 @@ internal class ReleaseValidationUi(
       By.pkg(candidatePackage).text(marker),
       "Candidate assistant reply was not visible: $marker",
       reacquire = lastReplyMarker == marker,
+      restoringWearHistory =
+        lastReplyMarker == null && context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH),
     ).also { lastReplyMarker = marker }
 
   fun capture(name: String) {
