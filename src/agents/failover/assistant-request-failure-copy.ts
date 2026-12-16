@@ -334,6 +334,7 @@ export function appendProviderErrorDetail(
   if (
     typeof raw !== "string" ||
     !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
+    code === "selected_auth_profile_unavailable" ||
     renderAssistantRequestFailureCopy({ code }) ||
     classifySpecificProviderAccessFailure({
       message: raw,
