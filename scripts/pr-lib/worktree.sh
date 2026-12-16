@@ -862,6 +862,8 @@ gc_finalized_task() (
 # Explicit selections authorize these current refs, not a historical branch
 # incarnation inferred from its reserved name or retained ancestry.
 gc_orphan_pr_refs() (
+  # Deletion must preserve physical history, independent of local replacements.
+  export GIT_NO_REPLACE_OBJECTS=1
   local dry_run="$1" pr="$2" expected="$3"
   shift 3
   local root existing lock_ref="" lock_oid=""

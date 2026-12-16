@@ -23,14 +23,17 @@ ancestry do not prove historical ownership or detect recreation at the same OID.
 The command requires an exact accepted version-1 `merged`, `commented`, or
 `complete` receipt and the matching live merged PR. Version-2 resource retention,
 uncertain outcomes, present checkouts, damaged metadata, branches held by checkout,
-rebase or bisect operations,
-and any selected branch configuration refuse cleanup. Configured branches need
+rebase or bisect operations, and any selected branch configuration (including
+linked-worktree settings) refuse cleanup. Configured branches need
 their owning workflow; this command never removes their configuration.
 
 All selected refs must be direct commits at the selected OIDs and retained through
-the receipt. One atomic transaction removes the complete set after rechecking
-the receipt, operation ownership, native absence and branch guards with the ref
-locks held. Already-absent selections are verified absent in that transaction for
+the receipt's physical history, without Git replacements. One atomic transaction
+removes the complete set after rechecking the receipt, operation ownership, native
+absence and branch guards with the ref locks held. Already-absent selections are
+verified absent in that transaction for
 safe retries. Dry-run changes no refs or operation locks. The outcome and workflow
 binding stay unchanged; finish delayed completion with the current outcome OID.
+If the transaction outcome is uncertain, inspect all selected refs before retrying;
+the command does not claim preservation after requesting commit.
 This mode cannot be combined with [finalized-task selections](/reference/scripts/pr-tooling#finalized-task-closeout).

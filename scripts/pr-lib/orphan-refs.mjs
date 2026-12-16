@@ -113,8 +113,11 @@ function inspect() {
   }
   const worktrees = git("worktree", "list", "--porcelain", "-z").split("\0");
   const operations = operationBranches(state.common);
-  const config = git("config", "--null", "--list")
-    .split("\0")
+  const config = worktrees
+    .filter((entry) => entry.startsWith("worktree "))
+    .flatMap((entry) =>
+      git("-C", entry.slice("worktree ".length), "config", "--null", "--list").split("\0"),
+    )
     .map((row) => row.split("\n", 1)[0]);
   return selected.map((selection) => {
     const [ref, expected] = selection.split("=");
@@ -140,6 +143,7 @@ function inspect() {
   });
 }
 
+let commitRequested = false;
 async function remove(refs) {
   const child = spawn(gitBin, ["-C", root, "update-ref", "--no-deref", "--stdin"], {
     env,
@@ -167,6 +171,7 @@ async function remove(refs) {
     // All selected names, including absent retries, are locked before the
     // final receipt, operation, checkout, configuration and ancestry checks.
     inspect();
+    commitRequested = true;
     await send("commit", "commit: ok");
   } finally {
     // EOF aborts a prepared transaction on refusal; always join its Git child.
@@ -189,6 +194,8 @@ try {
     );
   }
 } catch (error) {
-  console.error(`Preserving orphan refs: ${error.message}`);
+  console.error(
+    `${commitRequested ? "Orphan-ref outcome is uncertain; inspect the selected refs before retrying" : "Preserving orphan refs"}: ${error.message}`,
+  );
   process.exitCode = 1;
 }

@@ -193,6 +193,58 @@ throw Error("Unexpected GitHub call: " + args.join(" "));
 }
 
 describePosix("scripts/pr orphan-ref recovery", () => {
+  it("refuses retention supplied only by replacement history", async ({ f }) => {
+    const unretained = f.git(
+      "commit-tree",
+      f.git("rev-parse", `${f.head}^{tree}`),
+      "-m",
+      "test: unretained tip",
+    );
+    f.git("update-ref", "refs/heads/temp/pr-42", unretained);
+    f.git("replace", "--graft", f.head, f.base, unretained);
+    f.git("merge-base", "--is-ancestor", unretained, f.outcome);
+    const before = f.refs();
+    const result = await f.run(
+      [],
+      {},
+      f.args.map((arg) =>
+        arg.startsWith("refs/heads/temp/pr-42=") ? `refs/heads/temp/pr-42=${unretained}` : arg,
+      ),
+    );
+    expect(result.status, result.output).not.toBe(0);
+    expect(f.refs()).toBe(before);
+  });
+
+  it("reports uncertainty when Git commits but its acknowledgment is lost", async ({ f }) => {
+    const shim = join(f.bin, "selected-git");
+    writeFileSync(
+      shim,
+      `#!${process.execPath}
+const cp=require("node:child_process"),rl=require("node:readline");
+const args=process.argv.slice(2);
+const transaction=args.includes("--stdin") && args.includes("update-ref");
+const child=cp.spawn("git",args,{stdio:transaction ? ["pipe","pipe","inherit"] : "inherit"});
+if(transaction) {
+ process.stdin.pipe(child.stdin);
+ rl.createInterface({input:child.stdout}).on("line",line=>{
+  if(line !== "commit: ok") console.log(line);
+  else { process.stdin.unpipe(child.stdin); child.stdin.end(); }
+ });
+}
+child.on("close",code=>process.exit(code ?? 1));
+`,
+      { mode: 0o755 },
+    );
+    const result = await f.run([], { OPENCLAW_PR_GIT: shim });
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain("Orphan-ref outcome is uncertain; inspect the selected refs");
+    expect(result.output).not.toContain("Preserving orphan refs");
+    for (const ref of ["pr-42", "pr-42-prep", "temp/pr-42"]) {
+      expect(f.refs()).not.toContain(`refs/heads/${ref} `);
+    }
+    f.preserved();
+  });
+
   it.for(["rebase", "bisect", "update-refs"])(
     "preserves branches reserved by a detached %s operation",
     async (operation, { f }) => {
@@ -258,11 +310,16 @@ fs.writeFileSync(file,fs.readFileSync(file,"utf8").replace(/^pick /m,"edit "));
     },
   );
 
-  it.for(["receipt", "configuration", "checkout", "operation", "rebase"])(
+  it.for(["receipt", "configuration", "linked-configuration", "checkout", "operation", "rebase"])(
     "aborts all prepared deletions when %s changes",
     async (fault, { f }) => {
       const hooks = join(f.root, "hooks");
       mkdirSync(hooks);
+      const other = join(f.repo, ".worktrees/other");
+      if (fault === "linked-configuration") {
+        f.git("worktree", "add", other, "pr-43");
+        f.git("config", "extensions.worktreeConfig", "true");
+      }
       const action =
         fault === "rebase"
           ? `fs.mkdirSync(${JSON.stringify(join(f.repo, ".git/rebase-merge"))}); fs.writeFileSync(${JSON.stringify(join(f.repo, ".git/rebase-merge/head-name"))}, "refs/heads/pr-42-prep\\n");`
@@ -270,9 +327,11 @@ fs.writeFileSync(file,fs.readFileSync(file,"utf8").replace(/^pick /m,"edit "));
             ? `git("update-ref", ${JSON.stringify(f.outcomeRef)}, ${JSON.stringify(f.base)});`
             : fault === "configuration"
               ? 'git("config", "branch.temp/pr-42.description", "new owner");'
-              : fault === "operation"
-                ? `git("update-ref", "refs/openclaw/pr-operation-locks/42", ${JSON.stringify(f.base)});`
-                : `fs.mkdirSync(${JSON.stringify(join(f.repo, ".worktrees/pr-42"))}, {recursive:true});`;
+              : fault === "linked-configuration"
+                ? `git("-C", ${JSON.stringify(other)}, "config", "--worktree", "branch.temp/pr-42.description", "new owner");`
+                : fault === "operation"
+                  ? `git("update-ref", "refs/openclaw/pr-operation-locks/42", ${JSON.stringify(f.base)});`
+                  : `fs.mkdirSync(${JSON.stringify(join(f.repo, ".worktrees/pr-42"))}, {recursive:true});`;
       writeFileSync(
         join(hooks, "reference-transaction"),
         `#!${process.execPath}
@@ -324,6 +383,7 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
     "symbolic",
     "dangling-symbolic",
     "configured",
+    "linked-config",
     "checked-out",
     "damaged-admin",
     "present",
@@ -341,6 +401,13 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
     }
     if (fault === "configured") {
       f.git("config", "branch.temp/pr-42.description", "owner notes");
+    }
+    if (fault === "linked-config") {
+      const other = join(f.repo, ".worktrees/other");
+      f.git("worktree", "add", other, "pr-43");
+      f.git("config", "extensions.worktreeConfig", "true");
+      f.git("-C", other, "config", "--worktree", "branch.temp/pr-42.description", "owner notes");
+      expect(f.git("config", "--list")).not.toContain("branch.temp/pr-42.description");
     }
     if (fault === "checked-out") {
       f.git("worktree", "add", join(f.repo, ".worktrees/other"), "temp/pr-42");
