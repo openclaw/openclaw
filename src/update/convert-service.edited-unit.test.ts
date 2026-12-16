@@ -13,7 +13,10 @@ it.each([
   ["converted", ""],
   ["stage-failed", "previous definition was restored: Error: failed after staging"],
   ["not-inspected", "daemon reload is pending"],
-  ["path-escaped", "ExecStart could not be changed in place"],
+  ["quoted-path", ""],
+  ["backup-section", ""],
+  ["comment-backslash", ""],
+  ["split-key", ""],
 ] as const)("changes only ExecStart in an edited systemd unit (%s)", async (outcome, refusal) => {
   const f = await fixture("linux");
   const runningRoot = path.join(f.env.HOME!, "lib/node_modules/openclaw");
@@ -31,11 +34,17 @@ it.each([
     .replace("Description=OpenClaw Gateway", "Description=My gateway")
     .replace(
       "ExecStart=",
-      "# mine\nIOAccounting=yes\nEnvironment=A=1 \\\n# why B\nB=2\nRestartStpes=5\nEnvironmentFile=/etc/my.env\nExecStart=\nExecStart=",
+      `# mine\nIOAccounting=yes\nEnvironment=A=1 \\\n# why B\nB=2\nRestartStpes=5\nEnvironmentFile=/etc/my.env\nExecStart=\n${outcome === "comment-backslash" ? "# old \\\n" : ""}ExecStart${outcome === "split-key" ? " \\\n" : ""}=`,
     );
-  const original = edited
-    .replace("dist/index.js", outcome === "path-escaped" ? "dist/\\index.js" : "dist/index.js")
+  const tail =
+    outcome === "backup-section" ? `[X-Backup]\n${edited.match(/^ExecStart=.+$/mu)![0]}\n` : "";
+  const original = (edited + tail)
+    .replace(` ${entry} `, outcome === "quoted-path" ? ` '${entry}' ` : ` ${entry} `)
     .replaceAll("\n", "\r\n");
+  // Only the entry token changes; %t, \x20 and %h stay as the operator wrote them.
+  const converted = original
+    .replace(outcome === "quoted-path" ? `'${entry}'` : entry, launcher)
+    .replace("ExecStart \\\r\n=", "ExecStart=");
   await fs.writeFile(f.sourcePath, original);
   if (outcome === "not-inspected") {
     f.command.reloadPending = true;
@@ -53,9 +62,9 @@ it.each([
   );
   const warn = vi.fn();
   const staged = stageReleaseService({ runningRoot, launcher, env: f.env, warn });
-  if (outcome === "converted") {
+  if (!refusal) {
     await staged;
-    expect(await fs.readFile(f.sourcePath, "utf8")).toBe(original.replace(entry, launcher));
+    expect(await fs.readFile(f.sourcePath, "utf8")).toBe(converted);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("Service.RestartStpes contains an unrecognized setting."),
     );

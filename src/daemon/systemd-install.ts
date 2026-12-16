@@ -78,10 +78,9 @@ import {
   buildSystemdUnit,
   preserveSystemdUnitPolicy,
   parseSystemdEnvAssignments,
-  parseSystemdExecStart,
   renderSystemdEnvAssignment,
+  replaceSystemdServiceExecStart,
   splitSystemdLogicalLines,
-  systemdEscapeArg,
 } from "./systemd-unit.js";
 
 const SYSTEMD_GATEWAY_CREDENTIAL_KEYS = new Set([
@@ -357,27 +356,13 @@ async function writeSystemdUnit(
       };
       const publish = async () => {
         if (definitionTransaction?.execStartOnly) {
-          const edited = existingUnit?.contents.toString("utf8") ?? "";
-          const start = edited.search(/^[ \t]*ExecStart[ \t]*=(?![^]*^[ \t]*ExecStart[ \t]*=)/mu);
-          const readWords = (text: string) =>
-            parseSystemdExecStart(
-              (splitSystemdLogicalLines(text)[0] ?? "").replace(/^[^=]*=/u, "").trim(),
-            );
-          let launch = edited.slice(start);
-          const words = readWords(launch);
-          for (const [index, argument] of programArguments.entries()) {
-            const word = words[index] ?? "";
-            if (expandSystemdSpecifier(word, env) !== argument) {
-              launch = launch.replace(systemdEscapeArg(word), () =>
-                systemdEscapeArg(argument.replaceAll("%", "%%")),
-              );
-            }
-          }
-          const written = readWords(launch).map((word) => expandSystemdSpecifier(word, env));
-          if (written.join("\0") !== programArguments.join("\0")) {
-            throw new Error("ExecStart could not be changed in place");
-          }
-          return await publishUnit(edited.slice(0, start) + launch);
+          return await publishUnit(
+            replaceSystemdServiceExecStart(
+              existingUnit?.contents.toString("utf8") ?? "",
+              programArguments,
+              (word) => expandSystemdSpecifier(word, env),
+            ),
+          );
         }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
