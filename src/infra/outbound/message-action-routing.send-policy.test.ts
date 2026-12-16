@@ -100,9 +100,14 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
-  it.each([88, "88"])(
-    "checks the effective Telegram send topic before dispatch for %s",
-    async (threadId) => {
+  it.each([
+    {action:"send", args:{threadId:88}}, {action:"send",args:{threadId:"88"}},
+    {action:"poll", args:{threadId:77,messageThreadId:"88"}},
+    {action:"poll", args:{threadId:"77",message_thread_id:88}},
+    {action:"sticker",args:{messageThreadId:88,fileId:"fixture-sticker"}},
+  ] as const)(
+    "checks the effective native Telegram $action topic before dispatch for $args",
+    async ({action, args}) => {
       const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
         pluginId: "telegram",
         artifactBasename: "api.ts",
@@ -111,25 +116,27 @@ describe("runMessageAction core send routing", () => {
         createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
       );
       const target = "-1001:topic:77";
-      await expect(
-        runMessageAction({
+      const invoke = (currentThread:string) => runMessageAction({
           cfg: {
             channels: { telegram: { botToken: "123:test" } },
             tools: { message: { crossContext: { allowWithinProvider: false } } },
           },
-          action: "send",
-          params: { channel: "telegram", target, threadId, message: "threaded" },
+          action,
+          params: { channel: "telegram", target, ...args,...(action==="poll"?{pollQuestion:"Ready?",pollOption:["Yes","No"]}:{message:"threaded"}) },
           toolContext: {
             currentChannelProvider: "telegram",
-            currentChannelId: target,
-            currentThreadTs: "77",
+            currentChannelId: "-1001:topic:"+currentThread,
+            currentThreadTs: currentThread,
           },
           dryRun: true,
-        }),
-      ).rejects.toMatchObject({
+        });
+      await expect(invoke("77")).rejects.toMatchObject({
         reasonCode: "message_cross_context_denied",
         policyRef: "message-cross-context:target",
       });
+      if (action==="poll") {
+        await expect(invoke("88")).resolves.toMatchObject({kind:"poll",dryRun:true});
+      }
     },
   );
 

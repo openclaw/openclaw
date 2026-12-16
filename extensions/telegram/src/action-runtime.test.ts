@@ -95,6 +95,11 @@ describe("Telegram registered action authority and input contracts", () => {
       custom_emoji_id: String(9000 + id),
     }));
 
+  it.each(["messageThreadId","message_thread_id"])("delivers a native Telegram poll using %s before threadId",async (key)=>{
+    await invoke("poll",{...pollInput,to:"-1001:topic:77",threadId:77,[key]:"88"});
+    expect(requests).toEqual([{method:"sendPoll",fields:expect.objectContaining({chat_id:"-1001",message_thread_id:"88"})}]);
+  });
+
   it("uploads media using the selected agent without a producing session", async () => {
     cfg.agents = { ownership: "explicit", entries: { main: {}, ops: {} } };
     cfg.bindings = [{ agentId: "ops", match: { channel: "telegram", accountId: "default" } }];
