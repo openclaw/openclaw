@@ -62,6 +62,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", canonicalModelId: "gemini-3.5-flash", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_3_6_FLASH",
+    "extensions/google/model-profiles/gemini-3-6-flash.yml",
+    { provider: "google", canonicalModelId: "gemini-3.6-flash", defaultThinkingLevels: ["medium"] },
+  ],
+  [
     "GOOGLE_GEMINI_3_7_FLASH",
     "extensions/google/model-profiles/gemini-3-7-flash.yml",
     { provider: "google", canonicalModelId: "gemini-3.7-flash", defaultThinkingLevels: ["medium"] },

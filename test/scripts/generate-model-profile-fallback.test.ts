@@ -251,6 +251,7 @@ function setBuiltinLevel(plugin: string, leafName: string, level: string) {
 it.each([
   ["google", "gemini-4-argon", "high"],
   ["google", "gemini-3-5-flash", "off"],
+  ["google", "gemini-3-6-flash", "high"],
   ["minimax", "m3", "max"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
