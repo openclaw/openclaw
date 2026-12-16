@@ -1,7 +1,7 @@
 import { createReplyDispatcher } from "openclaw/plugin-sdk/reply-runtime";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createFeishuReplyDispatcher } from "./reply-dispatcher.js";
-import { installReplyRuntime } from "./reply-dispatcher.test-support.js";
+import { blockReplyParams, installReplyRuntime } from "./reply-dispatcher.test-support.js";
 import { getFeishuRuntime } from "./runtime.js";
 
 const { createMessage, uploadImage } = vi.hoisted(() => ({
@@ -47,22 +47,12 @@ it.each(["off", "partial"] as const)(
       fileName: "chart.png",
       contentType: "image/png",
     });
-    const plan = createFeishuReplyDispatcher({
-      cfg: {
-        channels: {
-          feishu: {
-            appId: "test-app",
-            appSecret: "test-secret",
-            renderMode: "auto",
-            streaming: { mode, block: { enabled: false } },
-          },
-        },
-      },
-      agentId: "agent",
-      chatId: "oc_chat",
-      sendTarget: "oc_chat",
-      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
-    });
+    const plan = createFeishuReplyDispatcher(
+      blockReplyParams({
+        renderMode: "auto",
+        streaming: { mode, block: { enabled: false } },
+      }),
+    );
     const dispatcher = createReplyDispatcher({ ...plan.dispatcherOptions, ...plan.delivery });
     dispatcher.sendBlockReply({ text: "Chart ready", mediaUrl: "https://example.com/chart.png" });
     dispatcher.markComplete();
