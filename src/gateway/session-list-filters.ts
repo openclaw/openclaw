@@ -752,6 +752,9 @@ export function filterSessionEntries(
     }
     if (agentActivity && params.agentActivityFor && entry.archivedAt === undefined) {
       mergeAgentActivity(agentActivity, params.agentActivityFor(key));
+      if (opts.activeOnly) {
+        (agentActivity.get(target.agentId)!.activeKeys ??= []).push(storeKey);
+      }
     }
     if (activityPulse) {
       const agentId = target.agentId;

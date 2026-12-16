@@ -396,7 +396,7 @@ function withRunningAgents(
   workingCandidates: () => ReadonlySet<string> | undefined,
   isWorking: (key: string) => boolean,
 ) {
-  if (!selection.agentActivity?.length) {
+  if (filters.opts.activeOnly || !selection.agentActivity?.length) {
     return selection;
   }
   const candidates = workingCandidates();
