@@ -670,6 +670,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let tokensBefore: Double?
         let tokensAfter: Double?
         var catalogSource: Bool?
+        var catalogTruncated: Bool?
         var importedFrom: String?
         var senderIdentity: AnyCodable?
         var senderId: String?
@@ -722,6 +723,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     let sourceMetadata: SourceMetadata?
+    var isCatalogTruncated: Bool {
+        self.sourceMetadata?.catalogSource == true && self.sourceMetadata?.catalogTruncated == true
+    }
+
     var senderLabel: String?
     var senderSession: AnyCodable?
     public internal(set) var model: String?
@@ -1141,6 +1146,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     tokensBefore: self.historyMarker?.tokensBefore,
                     tokensAfter: self.historyMarker?.tokensAfter,
                     catalogSource: self.sourceMetadata?.catalogSource,
+                    catalogTruncated: self.sourceMetadata?.catalogTruncated,
                     importedFrom: self.sourceMetadata?.importedFrom,
                     senderIdentity: self.sourceMetadata?.senderIdentity,
                     senderId: self.sourceMetadata?.senderId,
@@ -1207,6 +1213,7 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.tokensBefore = try container.decodeIfPresent(Double.self, forKey: .tokensBefore)
         self.tokensAfter = try container.decodeIfPresent(Double.self, forKey: .tokensAfter)
         self.catalogSource = try? container.decodeIfPresent(Bool.self, forKey: .catalogSource)
+        self.catalogTruncated = try? container.decodeIfPresent(Bool.self, forKey: .catalogTruncated)
         self.importedFrom = try? container.decodeIfPresent(String.self, forKey: .importedFrom)
         self.senderIdentity = try container.decodeIfPresent(AnyCodable.self, forKey: .senderIdentity)
         // Optional attribution must not make an otherwise readable history or cache row fail decoding.

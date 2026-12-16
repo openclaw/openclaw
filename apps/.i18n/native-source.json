@@ -6826,6 +6826,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.799cac119604d02e","source":"Failed"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.1372c4e00bc12ef9","source":"Gateway restarted mid-reply. The agent was asked to finish the response."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.215b1994977e90e1","source":"It returns to the composer. Later messages leave this chat."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.6dfc494af2204c5d","source":"Output truncated"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.400ecf8ff04dbe70","source":"Preparing audio…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.573011054ba1de40","source":"Reasoning"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.ff2a29a2803bd00a","source":"Rewind"},

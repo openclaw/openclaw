@@ -1009,6 +1009,17 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "restart-notices-open")
     }
 
+    func testCatalogTruncation() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "catalog-truncation"),
+            additionalArguments: ["--openclaw-catalog-truncation-fixture", "--openclaw-no-reactions-fixture"])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["Which tools did that session have?"].waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "catalog-truncation")
+        XCTAssertTrue(app.staticTexts["Output truncated"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Output truncated"].exists)
+    }
+
     func testSystemNoticesExpandAndCollapseWithoutLosingTheirBody() throws {
         self.launchApp(
             for: ScreenshotTarget(
