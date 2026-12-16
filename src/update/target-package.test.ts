@@ -63,19 +63,23 @@ it("reads release metadata with the npm beside the selected Node", async () => {
   expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm));
 });
 
-it("reads the public registry directly when npm is not installed", async () => {
-  npmView.mockClear();
-  resolveExecutablePath.mockReturnValueOnce(undefined);
-  http.intercept({
-    url: "https://registry.npmjs.org/openclaw/latest",
-    reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },
-  });
-  await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
-    spec: "openclaw@2026.12.4",
-    engines: { node: ">=24" },
-  });
-  expect(npmView).not.toHaveBeenCalled();
-});
+// Bun always reads through npm, so the direct registry fallback only exists under Node.
+it.skipIf(process.versions.bun)(
+  "reads the public registry directly when npm is not installed",
+  async () => {
+    npmView.mockClear();
+    resolveExecutablePath.mockReturnValueOnce(undefined);
+    http.intercept({
+      url: "https://registry.npmjs.org/openclaw/latest",
+      reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },
+    });
+    await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
+      spec: "openclaw@2026.12.4",
+      engines: { node: ">=24" },
+    });
+    expect(npmView).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ", "latest"])(
   "refuses registry version %s before it becomes a package spec",
