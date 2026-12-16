@@ -254,8 +254,6 @@ export async function startCronScheduler(
     stopConfigWatch();
     stopPushbackWatch();
   };
-  const current = () =>
-    connections.get(state) === connection && schedulerGenerationIsLive(state, generation);
   let started = false;
   try {
     await connection.lease?.ready;
@@ -275,7 +273,7 @@ export async function startCronScheduler(
         requests: getCronRunQueueRequests(state),
       },
     });
-    if (!current()) {
+    if (connections.get(state) !== connection || !schedulerGenerationIsLive(state, generation)) {
       return false;
     }
     const requests = adoptCronRunRequests(
@@ -288,11 +286,7 @@ export async function startCronScheduler(
     started = true;
     state.schedulerStarted = true;
     const publishedRevision = await publish(state, result, observedRevision);
-    await locked(state, async () => {
-      if (current()) {
-        await launchCronRunQueueResult(state, result, context, publishedRevision);
-      }
-    });
+    await locked(state, () => launchCronRunQueueResult(state, result, context, publishedRevision));
     if (!waitForStartupRuns) {
       return true;
     }
