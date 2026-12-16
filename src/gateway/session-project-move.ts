@@ -1,4 +1,5 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import type { WorktreeCapacityRefusal } from "../agents/worktrees/errors.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
@@ -46,7 +47,11 @@ const log = createSubsystemLogger("gateway/project-move");
 export class ProjectMoveDeclinedError extends Error {
   constructor(
     message: string,
-    readonly reason?: "project-unavailable" | "carry-checkout" | SessionWorkspaceBlocker["kind"],
+    readonly reason?:
+      | "project-unavailable"
+      | "carry-checkout"
+      | SessionWorkspaceBlocker["kind"]
+      | WorktreeCapacityRefusal,
   ) {
     super(message);
   }
@@ -224,7 +229,7 @@ export async function moveSessionIntoProject(params: {
             : undefined,
         });
         if (!prepared.ok) {
-          throw new ProjectMoveDeclinedError(prepared.error.message);
+          throw new ProjectMoveDeclinedError(prepared.error.message, prepared.capacityRefusal);
         }
         const worktree = prepared.value.worktree;
         if (!worktree) {

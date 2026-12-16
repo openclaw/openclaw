@@ -4,6 +4,9 @@ import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import * as admittedContext from "../agents/admitted-run-context.js";
 import { requireGit } from "../agents/worktrees/git.js";
+import { readLiveWorktreeRunLeaseScopes } from "../agents/worktrees/registry-read.js";
+import { worktreeRunLeaseScope } from "../agents/worktrees/run-lease-owner.js";
+import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import * as terminalPty from "../process/terminal-pty.js";
@@ -343,5 +346,150 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
       ]);
     },
     { tools: { profile: "minimal", alsoAllow: ["session_project"] } },
+  );
+});
+
+it("explains an active-run capacity refusal in saved chat without moving the conversation", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, providerReplies, state }) => {
+      const repository = path.join(state.root, "capacity-project");
+      await fs.mkdir(repository);
+      await requireGit(repository, ["init", "-b", "main"]);
+      await requireGit(repository, [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Project base",
+      ]);
+      const project = await sender.request<{ id: string }>(
+        "projects.register",
+        { path: repository, name: "Capacity project" },
+        { signal },
+      );
+      const { key: ownerKey } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Capacity owner", projectId: project.id, worktree: true },
+        { signal },
+      );
+      const { key: sessionKey } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Move at capacity" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey };
+      const owner = { agentId: "main", sessionKey: ownerKey };
+      const ownerWorktreeId = loadSessionEntryReadOnly(owner)!.worktree!.id;
+      const send = (scope: typeof target, message: string, idempotencyKey: string) =>
+        sender.request("chat.send", { ...scope, message, idempotencyKey }, { signal });
+      const readHistory = () =>
+        sender.request<{
+          sessionId: string;
+          messages: Array<{
+            role: string;
+            customType?: string;
+            content?: { type: string; text?: string }[];
+          }>;
+        }>("chat.history", target, { signal });
+      const notices = (history: Awaited<ReturnType<typeof readHistory>>) =>
+        history.messages
+          .filter((message) => message.role === "assistant")
+          .flatMap((message) => message.content ?? [])
+          .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []));
+      const { sessionId } = await readHistory();
+      const release = Promise.withResolvers<void>();
+      let holding = false;
+      const active = () => readLiveWorktreeRunLeaseScopes(process.env);
+      let moveRequests = 0;
+      const holdPrompt = "Hold the synthetic capacity lease.";
+      const movePrompt = "Move this conversation to Capacity project.";
+      const followup = "Please reply here without moving the conversation.";
+      const followupAnswer = "Still here in the original conversation.";
+      providerReplies.reply = (body, response) => {
+        if (body.includes(holdPrompt)) {
+          holding = true;
+          void release.promise.then(() => {
+            if (!response.destroyed) {
+              writeOpenAiResponsesText(response, {
+                text: "The fixture run finished.",
+                messageId: "capacity-owner",
+                responseId: "capacity-owner",
+              });
+            }
+          });
+          return;
+        }
+        if (body.includes(movePrompt) && !body.includes(followup)) {
+          moveRequests++;
+          writeToolCall(response, "session_project", { action: "move", projectId: project.id });
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: followupAnswer,
+          messageId: "capacity-follow-up",
+          responseId: "capacity-follow-up",
+        });
+      };
+      const enqueue = sessionEvents.enqueueSessionEventForHost;
+      using continuation = vi
+        .spyOn(sessionEvents, "enqueueSessionEventForHost")
+        .mockImplementation((text, options) => {
+          if (options.source === "tool_handoff") {
+            throw new Error("Fixture could not enqueue the continuation");
+          }
+          return enqueue(text, options);
+        });
+      using commit = vi.spyOn(workspaceCommit, "commitPreparedSessionWorkspace");
+      let ownerLease: Awaited<ReturnType<typeof acquireWorktreeRunLease>> | undefined;
+      try {
+        await send(owner, holdPrompt, "capacity-owner-run");
+        await expect.poll(() => holding, { timeout: 20_000 }).toBe(true);
+        // The loopback provider keeps this run active while the fixture retains its checkout.
+        ownerLease = await acquireWorktreeRunLease(ownerWorktreeId);
+        await expect
+          .poll(active, { timeout: 20_000 })
+          .toContain(worktreeRunLeaseScope(ownerWorktreeId));
+        await send(target, movePrompt, "capacity-project-move");
+        await expect
+          .poll(async () => notices(await readHistory()), { timeout: 20_000 })
+          .not.toEqual([]);
+        const refused = await readHistory();
+        expect(refused.sessionId).toBe(sessionId);
+        expect(
+          refused.messages.some((message) => message.customType === "openclaw.project-move"),
+        ).toBe(false);
+        expect(continuation).toHaveBeenCalledOnce();
+        expect(continuation.mock.calls[0]?.[0]).toContain("Wait for active runs to finish");
+        expect(continuation.mock.calls[0]?.[0]).toContain(ownerKey);
+        expect(moveRequests).toBe(1);
+        expect(commit).not.toHaveBeenCalled();
+        expect(loadSessionEntryReadOnly(target)?.projectId).toBeUndefined();
+        expect(await active()).toContain(worktreeRunLeaseScope(ownerWorktreeId));
+        await send(target, followup, "capacity-ordinary-follow-up");
+        await expect
+          .poll(async () => notices(await readHistory()), { timeout: 20_000 })
+          .toEqual([...notices(refused), followupAnswer]);
+        const followedUp = await readHistory();
+        expect(followedUp.sessionId).toBe(sessionId);
+        expect(loadSessionEntryReadOnly(target)?.projectId).toBeUndefined();
+        expect(loadSessionEntryReadOnly(owner)?.worktree?.id).toBe(ownerWorktreeId);
+        expect(await active()).toContain(worktreeRunLeaseScope(ownerWorktreeId));
+        expect(moveRequests).toBe(1);
+        expect(commit).not.toHaveBeenCalled();
+        expect(notices(refused)).toEqual([
+          "This conversation didn’t move. The limit for project checkouts was reached. Wait for active work to finish before asking to move again.",
+        ]);
+      } finally {
+        release.resolve();
+        await ownerLease?.release();
+      }
+    },
+    { worktreeMaxCount: 1, tools: { profile: "minimal", alsoAllow: ["session_project"] } },
   );
 });

@@ -24,6 +24,12 @@ const BLOCKER_NEXT_STEP = {
   child: "Wait for its background task to finish",
   terminal: "Close its open terminal",
   "other-run": "Wait for the other request in this chat to finish",
+  "capacity-active-runs":
+    "The limit for project checkouts was reached. Wait for active work to finish",
+  "capacity-cleanup":
+    "The limit for project checkouts was reached. Ask whoever manages OpenClaw to free up capacity",
+  "capacity-pending":
+    "A project checkout is still reserved. Wait for a slot to open, or ask whoever manages OpenClaw to check it",
 };
 
 const DESCRIPTION =
