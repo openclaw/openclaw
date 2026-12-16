@@ -280,24 +280,6 @@ export function replaysWholeHistory(params: {
   );
 }
 
-function previousHandoffExchange(
-  messages: readonly AgentMessage[],
-  answers: (message: AgentMessage) => boolean,
-) {
-  const last = messages.findLastIndex(
-    (message) => messageRoute(message) !== undefined && answers(message),
-  );
-  if (last < 0) {
-    return undefined;
-  }
-  const request = messages
-    .slice(0, last)
-    .findLast(
-      (message) => message.role === "user" && !isLateMedia(message) && !isSteeredTurnInput(message),
-    );
-  return { route: messageRoute(messages[last]!), request };
-}
-
 /** A view's copy of an earlier reply drops the usage it measured against another prefix. */
 function withoutContextUsage(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant" || !message.usage?.contextUsage) {
@@ -934,8 +916,12 @@ export function selectSwitchView(params: {
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const exchange = previousHandoffExchange(messages.slice(first, historyEnd), replayedAnswers);
-  const lastModel = exchange?.route;
+  const lastAnswer = messages
+    .slice(first, historyEnd)
+    .findLastIndex((message) => messageRoute(message) !== undefined && replayedAnswers(message));
+  const exchange =
+    lastAnswer < 0 ? undefined : turns.findLast((turn) => turn.start <= first + lastAnswer);
+  const lastModel = exchange && messageRoute(messages[first + lastAnswer]!);
   const previousModel = lastModel === route ? undefined : lastModel;
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   const pointerMessage = (text: string): AgentMessage => ({
@@ -1039,7 +1025,7 @@ export function selectSwitchView(params: {
               ? {
                   anchor: {
                     ...selection.anchor,
-                    exchangeEntryId: exchange?.request && params.entryId(exchange.request),
+                    exchangeEntryId: exchange && params.entryId(messages[exchange.start]!),
                   },
                 }
               : {}),

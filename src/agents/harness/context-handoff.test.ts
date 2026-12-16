@@ -287,6 +287,22 @@ it.each(["silent reply", "heartbeat"])(
   },
 );
 
+it("keeps both segments of the previous request when the goal would displace one", () => {
+  const segments = [userTurn("first segment"), userTurn("second segment")];
+  const history = [
+    userTurn("goal"),
+    reply(A, "x".repeat(25000)),
+    ...segments,
+    reply(A, "visible answer"),
+  ];
+  const handoff = viewOf(history, B)!;
+  const reloaded = projectWindow(
+    [...history, userTurn("switch"), withContextHandoff(reply(B, "answer"), handoff.record!)],
+    5,
+  );
+  expect(reloaded.slice(0, 2)).toEqual(segments);
+});
+
 it("keeps the preceding exchange when a mixed fallback uses the last four slots", () => {
   const history = [
     userTurn("goal"),
