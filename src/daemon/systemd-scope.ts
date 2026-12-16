@@ -423,6 +423,36 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
 const systemdInstallationSelector =
   /^(?:OPENCLAW|CLAWDBOT)_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/u;
 
+async function hasUnverifiedSystemdGatewayDotEnv(
+  env: GatewayServiceEnv,
+  home: string,
+): Promise<boolean> {
+  const accountHome = () => home;
+  const stateEnvPath = path.join(resolveStateDir(env, accountHome), ".env");
+  const trustedEnvPaths = new Set([
+    stateEnvPath,
+    path.join(resolveConfigDir(env, accountHome), ".env"),
+    resolveGatewayDotEnvPath(stateEnvPath, home),
+  ]);
+  for (const filePath of trustedEnvPaths) {
+    if (!filePath || !(await fs.lstat(filePath).catch(ignoreMissingPath))) {
+      continue;
+    }
+    const parsed = await readDotEnvFileAsync({ filePath });
+    if (
+      !parsed ||
+      parsed.entries.some(
+        ({ key }) =>
+          GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()) ||
+          systemdInstallationSelector.test(`${key.toUpperCase()}=`),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function assertSystemdGatewayInstallationIdentity(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
@@ -463,6 +493,9 @@ export async function assertSystemdGatewayInstallationIdentity(
     ) {
       throw new Error(inspectionFailed);
     }
+  }
+  if (await hasUnverifiedSystemdGatewayDotEnv(command.environment, os.userInfo().homedir)) {
+    throw new Error(inspectionFailed);
   }
 }
 
@@ -645,30 +678,8 @@ export async function resolveLegacySystemdUninstallTarget(
   ) {
     return retained;
   }
-  if (defaultGateway) {
-    const accountHome = () => home;
-    const stateEnvPath = path.join(resolveStateDir(serviceEnv, accountHome), ".env");
-    const trustedEnvPaths = new Set([
-      stateEnvPath,
-      path.join(resolveConfigDir(serviceEnv, accountHome), ".env"),
-      resolveGatewayDotEnvPath(stateEnvPath, home),
-    ]);
-    for (const filePath of trustedEnvPaths) {
-      if (!filePath || !(await fs.lstat(filePath).catch(ignoreMissingPath))) {
-        continue;
-      }
-      const parsed = await readDotEnvFileAsync({ filePath });
-      if (
-        !parsed ||
-        parsed.entries.some(
-          ({ key }) =>
-            GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()) ||
-            systemdInstallationSelector.test(`${key.toUpperCase()}=`),
-        )
-      ) {
-        return retained;
-      }
-    }
+  if (defaultGateway && (await hasUnverifiedSystemdGatewayDotEnv(serviceEnv, home))) {
+    return retained;
   }
   let startedAt: number | undefined;
   if (unit.activestate !== "inactive") {

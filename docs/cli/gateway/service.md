@@ -30,12 +30,14 @@ does not export the same configuration directory. For a named profile, the curre
 
 Before stopping or removing a legacy-named Gateway, uninstall checks that its saved
 profile and installation paths match the selected installation. A unit belonging
-to another installation
-is left unchanged. If the user service manager supplies profile or installation
-settings that the unit does not explicitly pin, uninstall leaves the service
-unchanged because its installation identity cannot be confirmed. Legacy services
-using runtime `--env-file` options are also left unchanged because those files
-can select a different installation.
+to another installation is left unchanged. If the user service manager supplies
+profile or installation settings that the unit does not explicitly pin, uninstall
+leaves the service unchanged because its installation identity cannot be confirmed.
+Legacy services using runtime `--env-file` options are also left unchanged because
+those files can select a different installation. Trusted `.env` files that can
+select a different profile, state directory, or config file also cause refusal.
+Both `gateway uninstall` and `uninstall --service` perform these checks before
+stopping a Linux Gateway.
 
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.

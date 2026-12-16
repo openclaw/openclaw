@@ -58,6 +58,9 @@ describe("uninstallCommand", () => {
   it.each(["isAbsent", "isLoaded", "stop", "uninstall", "nix"] as const)(
     "preserves user data when gateway teardown is blocked by %s",
     async (failure) => {
+      using _ = vi
+        .spyOn(process, "platform", "get")
+        .mockReturnValue(failure === "stop" ? "darwin" : "linux");
       if (failure === "nix") {
         setCleanupNixMode(true);
       } else {
@@ -72,6 +75,9 @@ describe("uninstallCommand", () => {
       if (failure === "nix") {
         expect(gatewayService.stop).not.toHaveBeenCalled();
         expect(gatewayService.uninstall).not.toHaveBeenCalled();
+      }
+      if (failure === "uninstall") {
+        expect(gatewayService.stop).not.toHaveBeenCalled();
       }
     },
   );
