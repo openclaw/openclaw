@@ -304,6 +304,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "kimi", model: "k3-256k", scope: "catalog" },
   ],
   [
+    "KIMI_K3_1_PRO",
+    "extensions/kimi-coding/model-profiles/k3-1-pro.yml",
+    { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
     { selector: { canonicalModelId: "glm-5.2" } },

@@ -55,6 +55,22 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     defaultThinkingLevel: "high",
   },
   {
+    profileId: "openclaw/kimi-k3-1-pro",
+    pluginId: "kimi",
+    provider: "kimi",
+    model: "k3.1-pro",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
+  {
+    profileId: "openclaw/kimi-k3-1-pro",
+    pluginId: "kimi",
+    provider: "kimi",
+    model: "k3.1-pro-highspeed",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
+  {
     profileId: "openclaw/mistral-medium-3-5",
     pluginId: "mistral",
     provider: "mistral",
