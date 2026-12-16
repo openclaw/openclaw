@@ -58,7 +58,10 @@ export function projectPluginContributions(
           }
           return run();
         });
-        target.channels.push(...channels.map((entry) => wrap(entry)));
+        // Core-owned lookup metadata stays readable after the borrowed view retires.
+        for (const entry of channels) {
+          target.channels.push({ ...wrap(entry), channelAliases: entry.channelAliases });
+        }
       }
     } else {
       projectArray<{ pluginId?: string }>(source[key], target?.[key], owns);
