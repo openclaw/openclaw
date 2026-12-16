@@ -68,6 +68,73 @@ it.each([false, true])(
   },
 );
 
+const extraContent = { extra_content: { google: { thought_signature: "SIG-OPAQUE-ABC==" } } };
+const providerFields = { provider_specific_fields: { thought_signature: "SIG-OPAQUE-ABC==" } };
+
+it.each([
+  { name: "extra_content", received: extraContent, replayed: extraContent },
+  { name: "provider_specific_fields", received: providerFields, replayed: providerFields },
+  { name: "extra_content after a model switch", received: extraContent, switchModel: true },
+])(
+  "replays a custom provider's thought signature: $name",
+  async ({ received, replayed, switchModel }) => {
+    const call = (id: string) => ({
+      id,
+      type: "function",
+      function: { name: "weather", arguments: "{}" },
+    });
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    await withServer(
+      (_request, response, body) => {
+        requests.push(JSON.parse(body));
+        startSse(response);
+        writeSse(
+          response,
+          requests.length === 1
+            ? makeCompletionsChunk(
+                {
+                  tool_calls: [
+                    { index: 0, ...call("call_berlin"), ...received },
+                    { index: 1, ...call("call_paris") },
+                  ],
+                },
+                "tool_calls",
+              )
+            : makeCompletionsChunk({ content: "Sunny." }, "stop"),
+        );
+        response.end("data: [DONE]\n\n");
+      },
+      async (baseUrl) => {
+        const model = makeCompletionsModel({
+          id: "gemini-3-flash-preview",
+          provider: "custom-gateway",
+          baseUrl,
+        });
+        const context: Context = {
+          messages: [{ role: "user", content: "Compare the weather.", timestamp: 1 }],
+          tools: [{ name: "weather", description: "", parameters: { type: "object" } }],
+        };
+        const stream = createOpenAICompletionsTransportStreamFn();
+        const options = { apiKey: "synthetic-key" };
+        const first = await (await stream(model, context, options)).result();
+        expect(first.stopReason).toBe("toolUse");
+        context.messages.push(
+          first,
+          makeTextToolResult("call_berlin", "weather", "sunny", false, 2),
+          makeTextToolResult("call_paris", "weather", "cloudy", false, 3),
+        );
+        const second = await (
+          await stream(switchModel ? { ...model, id: "other-model" } : model, context, options)
+        ).result();
+        expect(second.stopReason).toBe("stop");
+        expect(
+          requests[1]?.messages.find((message) => message.role === "assistant")?.tool_calls,
+        ).toStrictEqual([{ ...call("call_berlin"), ...replayed }, call("call_paris")]);
+      },
+    );
+  },
+);
+
 describe.each(["managed", "direct"] as const)("%s", (mode) => {
   it("continues after an undeclared tool returns an error without assistant prefill", async () => {
     const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];

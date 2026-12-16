@@ -276,6 +276,26 @@ describe("worker transcript provider replay", () => {
     ).toBe(type === "text");
   });
 
+  it("keeps the field a tool call's thought signature arrived in", () => {
+    const message = assistantWithReplay();
+    message.content = [
+      {
+        type: "toolCall",
+        id: "call_weather",
+        name: "weather",
+        arguments: {},
+        thoughtSignature: "SIG-OPAQUE-ABC==",
+        thoughtSignatureField: "extra_content",
+      },
+    ];
+    const result = toWorkerTranscriptMessage(message, "transcript");
+    if (!result || result.kind !== "complete" || result.message.role !== "assistant") {
+      throw new Error("expected projected assistant message");
+    }
+    expect(result.message.content).toEqual(message.content);
+    expect(Value.Check(WorkerTranscriptMessageSchema, result.message)).toBe(true);
+  });
+
   it.each([
     {
       name: "raw UTF-8 data over the replay field budget",
