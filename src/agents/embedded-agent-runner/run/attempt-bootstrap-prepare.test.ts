@@ -100,10 +100,14 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
     const calls: string[] = [];
     const replacement = "HOOK:" + "s".repeat(4995);
     const hook: InternalHookHandler = (event) => {
-      if (!isAgentBootstrapEvent(event)) return;
+      if (!isAgentBootstrapEvent(event)) {
+        return;
+      }
       const ctx = event.context;
       calls.push(ctx.workspaceDir);
-      if (ctx.workspaceDir !== root) return;
+      if (ctx.workspaceDir !== root) {
+        return;
+      }
       ctx.bootstrapFiles = ctx.bootstrapFiles.map((file) =>
         file.name === "SOUL.md"
           ? { name: file.name, path: "./SOUL.md", missing: false, content: replacement }
