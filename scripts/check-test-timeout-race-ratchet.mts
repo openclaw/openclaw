@@ -40,25 +40,26 @@ export function countTestTimeoutRaceReferences(
     throw new Error(`${filePath}:${line}: ${diagnostic.text}`);
   }
   const names = new Set(TIMEOUT_NAMES);
-  const collectAliases = (node: ts.Node): void => {
-    if (ts.isImportSpecifier(node) && TIMEOUT_NAMES.has((node.propertyName ?? node.name).text)) {
-      names.add(node.name.text);
-    }
-    node.forEachChild(collectAliases);
-  };
-  collectAliases(sourceFile);
-
-  let count = 0;
+  const references = new Map<string, number>();
   const visit = (node: ts.Node): void => {
     if (ts.isImportSpecifier(node)) {
+      if (TIMEOUT_NAMES.has((node.propertyName ?? node.name).text)) {
+        names.add(node.name.text);
+      }
       return;
     }
-    if (ts.isIdentifier(node) && names.has(node.text)) {
-      count += 1;
+    if (ts.isIdentifier(node)) {
+      const name = node.text;
+      references.set(name, (references.get(name) ?? 0) + 1);
     }
     node.forEachChild(visit);
   };
   visit(sourceFile);
+  // Resolve aliases after visiting so references before their imports still count.
+  let count = 0;
+  for (const name of names) {
+    count += references.get(name) ?? 0;
+  }
   return count;
 }
 

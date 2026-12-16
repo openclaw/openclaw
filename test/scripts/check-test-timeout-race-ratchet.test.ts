@@ -29,6 +29,11 @@ it("counts references and imported aliases without counting import specifiers or
     ["withTestTimeout(work, 100); raceWithTimeoutResult(work, 100, null);", 2],
     ["withTestTimeout<string>(work, 100);", 1],
     ['import { withTestTimeout as race } from "./promise.js"; race(work, 100);', 1],
+    ['race(work); import { withTestTimeout as race } from "./promise.js";', 1],
+    [
+      'declare module "fixture" { import { withTestTimeout as race } from "helpers"; export const saved: typeof race; }',
+      1,
+    ],
     ["function raceWithTimeoutResult() {} raceWithTimeoutResult();", 2],
     ['export { withTestTimeout, raceWithTimeoutResult as race } from "./promise.js";', 2],
     ["const withTestTimeout = testPromises.withTestTimeout; const race = withTestTimeout;", 3],
@@ -39,6 +44,17 @@ it("counts references and imported aliases without counting import specifiers or
     expect(count(source), source).toBe(expected);
   }
   expect(() => count("withTestTimeout(", "broken.ts")).toThrow(/^broken.ts:1: /u);
+});
+
+it("counts aliases and references in one syntax-tree traversal", () => {
+  using parser = createNativeTypeScriptParser();
+  const source = parser.parseSourceFile(
+    "fixture.ts",
+    'race(work); import { withTestTimeout as race } from "./promise.js";',
+  );
+  const traversal = vi.spyOn(source, "forEachChild");
+  expect(countTestTimeoutRaceReferences("fixture.ts", source, parser)).toBe(1);
+  expect(traversal).toHaveBeenCalledTimes(1);
 });
 
 it("bounds native snapshot preparation across a full batch and overflow", () => {
