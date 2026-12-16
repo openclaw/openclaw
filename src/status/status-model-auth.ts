@@ -42,10 +42,11 @@ async function resolveClaudeCliStatusAuth(
     sessionProfileSource: resolveSessionAuthProfileOverrideSource(params.sessionEntry),
   });
   try {
-    const { selection, store } = await readCliExecutionAuthSelection({
+    const account = await readCliExecutionAuthSelection({
       config: params.cfg,
       agentDir: params.agentDir,
       cliExecutionProvider: "claude-cli",
+      subscriptionOnly: params.sessionEntry?.subscriptionOnly,
       authProfileProvider: provider,
       readinessMode: "read-only",
       metadataSnapshot: params.owner?.metadataSnapshot,
@@ -55,10 +56,13 @@ async function resolveClaudeCliStatusAuth(
         authProfileIdSource: preference.source,
       },
     });
-    if (selection?.kind !== "stored") {
+    if (account?.selection?.kind !== "stored") {
       return { authLabel: "native (claude-cli)", requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID };
     }
-    const { profileId } = selection;
+    const {
+      store,
+      selection: { profileId },
+    } = account;
     const mode = store.profiles[profileId]?.type;
     const label = isUserModelAuthProfileId(profileId)
       ? "personal account"

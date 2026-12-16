@@ -130,9 +130,16 @@ export function selectCliExecutionAuthProfile(params: {
 export async function readCliExecutionAuthSelection(
   params: Omit<Parameters<typeof selectCliExecutionAuthProfile>[0], "store"> & {
     agentDir: string;
+    subscriptionOnly?: boolean;
     loadAuthProfileStoreForRuntimeAsync?: typeof loadAuthProfileStoreForRuntimeAsync;
   },
 ) {
+  if (params.subscriptionOnly) {
+    if (params.cliExecutionProvider !== CLAUDE_CLI_PROVIDER_ID) {
+      throw new CliExecutionAuthProfileError("This subscription requires Claude Code.");
+    }
+    return undefined;
+  }
   const loadStore =
     params.loadAuthProfileStoreForRuntimeAsync ??
     (await import("./auth-profiles/store-runtime.js")).loadAuthProfileStoreForRuntimeAsync;
@@ -152,18 +159,12 @@ export async function readCliExecutionAuthSelection(
 export async function resolveCliExecutionAuthSelection(
   params: Parameters<typeof readCliExecutionAuthSelection>[0],
 ) {
-  return (await readCliExecutionAuthSelection(params)).selection;
+  return (await readCliExecutionAuthSelection(params))?.selection;
 }
 
 export async function resolveCliExecutionAuthProfileId(
-  params: Parameters<typeof resolveCliExecutionAuthSelection>[0] & { subscriptionOnly?: boolean },
+  params: Parameters<typeof resolveCliExecutionAuthSelection>[0],
 ): Promise<string | undefined> {
-  if (params.subscriptionOnly) {
-    if (params.cliExecutionProvider !== CLAUDE_CLI_PROVIDER_ID) {
-      throw new CliExecutionAuthProfileError("This subscription requires Claude Code.");
-    }
-    return undefined;
-  }
   const selection = await resolveCliExecutionAuthSelection(params);
   return selection?.kind === "stored" ? selection.profileId : undefined;
 }
