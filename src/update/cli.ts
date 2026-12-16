@@ -24,6 +24,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
@@ -32,7 +33,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -427,7 +428,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record = (await followRun(record.runId, connection, logProgress, deadline)) ?? record;
+        record =
+          (await followRun(record.runId, connection, logProgress, deadline, record)) ?? record;
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -659,8 +661,18 @@ async function followRun(
   connection: RestartConnection,
   logProgress: (record: UpdateRunRecord) => void,
   deadline: ReleaseUpdateDeadline,
+  prepared?: UpdateRunRecord,
 ): Promise<UpdateRunRecord | undefined> {
-  let record: UpdateRunRecord | undefined;
+  let record = prepared;
+  let rollback: string | undefined;
+  const readTrialPhase = async () => {
+    const trial = await readTrial().catch(() => undefined);
+    if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {
+      rollback = `${trial.outcome?.reason ?? "new build failed to start"}; the previous release was restored`;
+      deadline.at = Math.min(deadline.at, Date.now() + GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS);
+    }
+    return trial === null ? "none" : (trial?.phase ?? "unreadable");
+  };
   const interrupt = new AbortController();
   const finished = createDeferredCore();
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
@@ -679,7 +691,7 @@ async function followRun(
               timeoutMs: 10_000,
               signal: interrupt.signal,
             })
-          ).run ?? undefined;
+          ).run ?? prepared;
       } catch (error) {
         interrupt.signal.throwIfAborted();
         if (error === deadline.expired) {
@@ -695,8 +707,8 @@ async function followRun(
         }
         const lock = await readUpdateLock().catch(() => null);
         // A dead preparer with no active trial exited before any restart; failed reads keep polling.
-        const trial = lock?.dead ? await readTrial().catch(() => undefined) : undefined;
-        if (trial === null || trial?.phase === "committed" || trial?.phase === "rolled-back") {
+        const phase = await readTrialPhase();
+        if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
           throw new Error(
             `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
             { cause: error },
@@ -712,6 +724,11 @@ async function followRun(
       await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
         signal: interrupt.signal,
       }).catch(() => interrupt.signal.throwIfAborted());
+    }
+    await readTrialPhase();
+    if (record && rollback) {
+      finishUpdateRunRecord(record, { status: "failed", reason: rollback });
+      record.verification = { rollbackOutcome: { status: "succeeded", reason: rollback } };
     }
     return record;
   } finally {
