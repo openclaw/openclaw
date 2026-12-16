@@ -73,11 +73,18 @@ describe("telegram thread bindings", () => {
     const accountId = "default";
     await createManager({
       accountId,
-      cfg:{channels:{telegram:{botToken:"123456:fixture",actions:{createForumTopic:false}}}},
+      cfg: {
+        channels: {
+          telegram: { botToken: "123456:fixture", actions: { createForumTopic: false } },
+        },
+      },
     });
-    await expect(bind(accountId,"agent:main:subagent:disabled",{
-      conversation:conversationFor(accountId,"-100200300"),placement:"child",
-    })).rejects.toThrow(/createForumTopic/);
+    await expect(
+      bind(accountId, "agent:main:subagent:disabled", {
+        conversation: conversationFor(accountId, "-100200300"),
+        placement: "child",
+      }),
+    ).rejects.toThrow(/createForumTopic/);
     expect(createForumTopicMock).not.toHaveBeenCalled();
   });
 

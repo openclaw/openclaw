@@ -338,8 +338,10 @@ async function initializeThreadBindingManager(
         let nativeTopicCreated = false;
 
         if (placement === "child") {
-          if (!createTelegramActionGate({cfg:params.cfg,accountId})("createForumTopic")) {
-            throw new Error("Enable actions.createForumTopic for this Telegram account before creating a child topic.");
+          if (!createTelegramActionGate({ cfg: params.cfg, accountId })("createForumTopic")) {
+            throw new Error(
+              "Enable actions.createForumTopic for this Telegram account before creating a child topic.",
+            );
           }
           const rawConversationId = prepared.conversation.conversationId?.trim() ?? "";
           const rawParent = prepared.conversation.parentConversationId?.trim() ?? "";
