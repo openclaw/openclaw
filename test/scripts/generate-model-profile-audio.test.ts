@@ -51,6 +51,11 @@ const talk = [
   "extensions/studio/model-profiles/talk.yml",
   { provider: "speaker", task: "realtime", classId: "openclaw:talk", mode: "conversation" },
 ] as const satisfies ProfileSource;
+const duplex = [
+  talk[0],
+  talk[1],
+  { ...talk[2], audio: "pcm16-mono" },
+] as const satisfies ProfileSource;
 const stt = [
   "STT",
   "extensions/studio/model-profiles/stt.yml",
@@ -111,6 +116,11 @@ const turnDetection = {
   silenceDurationMs: 750,
 };
 const realtime = { mode: "conversation", voice: "sapphire", turnDetection };
+const duplexAudio = {
+  mode: "conversation",
+  inputAudio: { encoding: "pcm16", sampleRateHz: 24000, channels: 1 },
+  outputAudio: { encoding: "pcm16", sampleRateHz: 24000, channels: 1 },
+};
 const endpointing = { mode: "streaming", segmentation: { mode: "endpointing", endpointingMs: 0 } };
 
 function resource(name: string, overrides: Record<string, unknown>) {
@@ -557,6 +567,90 @@ it("emits only the selected conversation fields for the manifest voice alias", a
 } as const;`);
 });
 
+it.each([
+  [24000, 24000],
+  [8000, 48000],
+  [16000, 32000],
+])("projects leaf-owned mono PCM audio at %i/%i Hz", async (inputRate, outputRate) => {
+  const defaults = {
+    inputAudio: { ...duplexAudio.inputAudio, sampleRateHz: inputRate },
+    outputAudio: { ...duplexAudio.outputAudio, sampleRateHz: outputRate },
+  };
+  const settings = { mode: "conversation", ...defaults };
+  const outputs = await generateStream(duplex, settings);
+  expect(projectedDefaults(outputs, duplex)).toEqual(defaults);
+  await expect(generateStream(talk, settings)).rejects.toThrow("Unsupported audio defaults");
+});
+
+it.each(["inputAudio", "outputAudio"] as const)(
+  "rejects unsupported duplex %s defaults",
+  async (field) => {
+    for (const audio of [
+      undefined,
+      { ...duplexAudio[field], encoding: "g711_ulaw", sampleRateHz: 8000 },
+      { ...duplexAudio[field], channels: 2 },
+      { ...duplexAudio[field], sampleRateHz: 7999 },
+      { ...duplexAudio[field], sampleRateHz: 48001 },
+    ]) {
+      await expect(generateStream(duplex, { ...duplexAudio, [field]: audio })).rejects.toThrow(
+        "Unsupported realtime audio defaults",
+      );
+    }
+    for (const audio of [
+      { ...duplexAudio[field], encoding: "pcm_f32le" },
+      { ...duplexAudio[field], sampleRateHz: 24000.5 },
+      { ...duplexAudio[field], channels: undefined },
+    ]) {
+      await expect(generateStream(duplex, { ...duplexAudio, [field]: audio })).rejects.toThrow(
+        "Invalid Agent Profile v2",
+      );
+    }
+  },
+);
+
+it.each(["mode", "inputAudio", "outputAudio"])(
+  "requires the complete duplex %s to originate in the leaf",
+  async (field) => {
+    const leaf = Object.fromEntries(Object.entries(duplexAudio).filter(([key]) => key !== field));
+    await expect(generateStream(duplex, leaf, { parent: duplexAudio })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  },
+);
+
+it.each([
+  { voice: "sapphire" },
+  { turnDetection },
+  { inputTranscriptionModel: "transcribe-test" },
+  { noiseReduction: null },
+  { prompt: { text: "Ignored guidance." } },
+  { mode: "delegation" },
+])("rejects unconsumed duplex conversation fields: %j", async (fields) => {
+  await expect(generateStream(duplex, { ...duplexAudio, ...fields })).rejects.toThrow(
+    "Unsupported audio defaults",
+  );
+});
+
+it.each([{ turnDetection: null }, { turnDetection: { mode: "none" } }])(
+  "does not encode native no-VAD policy as portable realtime data: %j",
+  async (fields) => {
+    await expect(generateStream(duplex, { ...duplexAudio, ...fields })).rejects.toThrow(
+      "Invalid Agent Profile v2",
+    );
+  },
+);
+
+it.each([{ audio: "unknown" }, { inputTranscriptionModel: true }, { interruptResponse: true }])(
+  "rejects unsupported duplex association fields: %j",
+  async (fields) => {
+    const association = { ...duplex[2] };
+    Object.assign(association, fields);
+    await expect(
+      generateStream(duplex, duplexAudio, { inventory: [[duplex[0], duplex[1], association]] }),
+    ).rejects.toThrow("Unsupported realtime audio association");
+  },
+);
+
 it("emits endpointing alone for a streaming recognizer that owns its input format", async () => {
   const outputs = await generateStream(stt, endpointing);
   expect(outputs.get("extensions/studio/model-profiles/stt.generated.ts")).toContain(
@@ -612,6 +706,7 @@ it("requires canonical resolved modes and valid numeric bounds", async () => {
 
 it.each([
   { source: talk, settings: realtime },
+  { source: duplex, settings: duplexAudio },
   { source: stt, settings: endpointing },
   { source: inputOnly, settings: streamingInput },
   { source: batch, settings: batchPrompt },
