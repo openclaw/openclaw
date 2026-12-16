@@ -17,6 +17,10 @@ import {
   ANTHROPIC_SERVER_SIDE_FALLBACKS,
 } from "../providers/anthropic-server-fallback.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
+import {
+  matchesGoogleVertexHost,
+  resolveGoogleVertexOrigin,
+} from "../providers/google-vertex-endpoint.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import {
   splitSystemPromptCacheBoundaryForWire,
@@ -25,6 +29,11 @@ import {
   stripSystemPromptCacheBoundary,
   stripSystemPromptRelocatableBoundary,
 } from "../utils/system-prompt-cache-boundary.js";
+import {
+  DEFAULT_ANTHROPIC_BASE_URL,
+  resolveAnthropicBaseUrl,
+  resolveAnthropicMessagesUrl,
+} from "./anthropic-endpoint.js";
 import { resolveProviderEndpoint, resolveProviderRequestCapabilities } from "./host-policy.js";
 import { parsePositiveInteger } from "./transport-utils.js";
 
@@ -53,17 +62,9 @@ const ANTHROPIC_CACHE_CONTROL_LIMIT = 4;
 const ANTHROPIC_PUBLIC = {
   provider: "anthropic",
   endpointClass: "anthropic-public",
-  hostname: "api.anthropic.com",
+  hostname: new URL(DEFAULT_ANTHROPIC_BASE_URL).hostname,
 };
 const ANTHROPIC_VERTEX = { provider: "anthropic-vertex", endpointClass: "google-vertex" };
-const VERTEX_HOST_BY_REGION = new Map([
-  ["global", "aiplatform.googleapis.com"],
-  ["us", "aiplatform.us.rep.googleapis.com"],
-  ["eu", "aiplatform.eu.rep.googleapis.com"],
-]);
-const VERTEX_FIXED_HOSTS = new Set(VERTEX_HOST_BY_REGION.values());
-const VERTEX_REGIONAL_SUFFIX = "-aiplatform.googleapis.com";
-
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
 type AnthropicPayloadPolicy = ReturnType<typeof resolveAnthropicPayloadPolicy>;
 
@@ -104,22 +105,11 @@ export function isAnthropicServerToolClearingEnabled(
   );
 }
 
-function defaultAnthropicBaseUrl(): string {
-  return process.env.ANTHROPIC_BASE_URL?.trim() || `https://${ANTHROPIC_PUBLIC.hostname}`;
-}
-
-function resolveCacheAuthority(url: URL) {
-  if (url.hostname === ANTHROPIC_PUBLIC.hostname) {
-    return ANTHROPIC_PUBLIC;
-  }
-  return VERTEX_FIXED_HOSTS.has(url.hostname) || url.hostname.endsWith(VERTEX_REGIONAL_SUFFIX)
-    ? ANTHROPIC_VERTEX
-    : undefined;
-}
-
 function isLongTtlEligibleEndpoint(baseUrl: string | undefined): boolean {
   const url = typeof baseUrl === "string" && URL.parse(baseUrl);
-  return Boolean(url && resolveCacheAuthority(url));
+  return Boolean(
+    url && (url.hostname === ANTHROPIC_PUBLIC.hostname || matchesGoogleVertexHost(url.hostname)),
+  );
 }
 
 export function resolveAnthropicEphemeralCacheControl(
@@ -143,7 +133,7 @@ export function resolveAnthropicCacheOptions(
 ) {
   const isFireworks = model.provider === "fireworks";
   const supportsLongCacheRetention = model.compat?.supportsLongCacheRetention ?? !isFireworks;
-  const baseUrl = model.baseUrl?.trim() || defaultAnthropicBaseUrl();
+  const baseUrl = resolveAnthropicBaseUrl(model.baseUrl);
   const cacheControl = resolveAnthropicEphemeralCacheControl(baseUrl, cacheRetention);
   return {
     cacheControl:
@@ -152,15 +142,8 @@ export function resolveAnthropicCacheOptions(
   };
 }
 
-function nativeCacheEndpoint(baseUrl: string | undefined) {
-  const url = baseUrl && URL.parse(baseUrl);
-  return url &&
-    url.protocol === "https:" &&
-    !url.port &&
-    url.href === url.origin + url.pathname &&
-    /^\/(?:v1\/?)?$/.test(url.pathname)
-    ? url
-    : undefined;
+function sdkRequestRoot(baseUrl: string): string | undefined {
+  return URL.parse(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/")?.href;
 }
 
 function supportsProfileCacheRetention(
@@ -175,31 +158,28 @@ function supportsProfileCacheRetention(
   ) {
     return false;
   }
-  const endpoint = nativeCacheEndpoint(
-    model.provider === ANTHROPIC_PUBLIC.provider
-      ? model.baseUrl || defaultAnthropicBaseUrl()
-      : model.baseUrl,
-  );
-  if (!endpoint) {
-    return false;
-  }
   const { endpointClass } = resolveProviderEndpoint(model);
-  const owner = resolveCacheAuthority(endpoint);
-  if (
-    !owner ||
-    owner.provider !== model.provider ||
-    (endpointClass !== "default" && endpointClass !== owner.endpointClass)
-  ) {
-    return false;
-  }
-  if (owner === ANTHROPIC_PUBLIC) {
+  if (model.provider === ANTHROPIC_PUBLIC.provider) {
+    if (endpointClass !== "default" && endpointClass !== ANTHROPIC_PUBLIC.endpointClass) {
+      return false;
+    }
+    if (managed) {
+      return (
+        URL.parse(resolveAnthropicMessagesUrl(model.baseUrl))?.href ===
+        DEFAULT_ANTHROPIC_BASE_URL + "/v1/messages"
+      );
+    }
+    const baseUrl = model.baseUrl ?? process.env.ANTHROPIC_BASE_URL?.trim();
+    const root = DEFAULT_ANTHROPIC_BASE_URL + "/";
     return (
-      (managed || endpoint.pathname === "/") &&
-      (!client || nativeCacheEndpoint(client.baseURL)?.href === endpoint.href)
+      sdkRequestRoot(baseUrl || DEFAULT_ANTHROPIC_BASE_URL) === root &&
+      (!client || sdkRequestRoot(client.baseURL) === root)
     );
   }
   if (
     managed ||
+    model.provider !== ANTHROPIC_VERTEX.provider ||
+    (endpointClass !== "default" && endpointClass !== ANTHROPIC_VERTEX.endpointClass) ||
     !client ||
     !("region" in client) ||
     typeof client.region !== "string" ||
@@ -207,10 +187,10 @@ function supportsProfileCacheRetention(
   ) {
     return false;
   }
-  const { region } = client;
-  const host = VERTEX_HOST_BY_REGION.get(region) ?? region + VERTEX_REGIONAL_SUFFIX;
-  const target = nativeCacheEndpoint(client.baseURL);
-  return endpoint.hostname === host && target?.hostname === host && target.pathname !== "/";
+  const origin = resolveGoogleVertexOrigin(client.region);
+  const modelUrl = URL.parse(model.baseUrl)?.href.replace(/\/+$/, "");
+  const target = sdkRequestRoot(client.baseURL);
+  return (modelUrl === origin || modelUrl === origin + "/v1") && target === origin + "/v1/";
 }
 
 export function resolveAnthropicRequestCache(

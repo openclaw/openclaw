@@ -220,6 +220,7 @@ describe("Anthropic cache checkpoint transport parity", () => {
     ["OAuth", oauth, true],
     ["custom URL", { model: { baseUrl: proxy } }, false],
     ["custom path", { model: { baseUrl: "https://api.anthropic.com/proxy" } }, false],
+    ["custom query", { model: { baseUrl: "https://api.anthropic.com?proxy=1" } }, false],
     ["custom scheme", { model: { baseUrl: "http://api.anthropic.com" } }, false],
     ["custom port", { model: { baseUrl: "https://api.anthropic.com:444" } }, false],
     ["standalone", { endpointClass: "default" }, true],
@@ -250,19 +251,41 @@ describe("Anthropic cache checkpoint transport parity", () => {
     }
   });
 
+  const origin = "https://api.anthropic.com";
+  const messagesUrl = `${origin}/v1/messages`;
   it.each([
-    ["provider", "https://api.anthropic.com", "/v1/messages", true],
-    ["provider", "https://api.anthropic.com/v1", "/v1/v1/messages", false],
-    ["transport", "https://api.anthropic.com/v1", "/v1/messages", true],
-  ] as const)("checks the %s request destination for %s", async (path, baseUrl, expected, long) => {
+    ["provider", origin, messagesUrl, true],
+    ["provider", "https://API.ANTHROPIC.COM:443/", messagesUrl, true],
+    ["provider", `${origin}/v1`, `${origin}/v1/v1/messages`, false],
+    ["provider", `${origin}//`, `${origin}//v1/messages`, false],
+    ["provider", `${origin}/ `, `${origin}/%20/v1/messages`, false],
+    ["provider", `${origin}/v1//`, `${origin}/v1//v1/messages`, false],
+    ["provider", "", messagesUrl, true],
+    ["provider", undefined, `${proxy}/v1/messages`, false],
+    ["transport", `${origin}/v1`, messagesUrl, true],
+    ["transport", `${origin}//`, messagesUrl, true],
+    ["transport", `${origin}/ `, messagesUrl, true],
+    ["transport", `${origin}/v1//`, messagesUrl, true],
+    ["transport", "https://API.ANTHROPIC.COM:443/v1/", messagesUrl, true],
+    ["transport", `${origin}/v1/.`, `${origin}/v1/v1/messages`, false],
+    ["transport", "", `${proxy}/messages`, false],
+    ["transport", undefined, `${proxy}/messages`, false],
+  ] as const)("checks the %s destination for %s", async (path, baseUrl, expected, native) => {
     vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
-    const { url, payload } = await captureAnthropicRequest(path, {
-      model: { baseUrl },
-      cacheRetentionDefault: "long",
-    });
-    expect(url).toBe(`https://api.anthropic.com${expected}`);
-    expect(markers(payload)).toHaveLength(3);
-    expectControls(markers(payload), long);
+    vi.stubEnv("ANTHROPIC_BASE_URL", proxy);
+    for (const cacheRetentionDefault of ["long", "none"] as const) {
+      const { url, payload, headers } = await captureAnthropicRequest(path, {
+        model: { baseUrl, compat: { sendSessionAffinityHeaders: true } },
+        endpointClass: baseUrl ? undefined : "default",
+        cacheRetentionDefault,
+        sessionId: "conversation",
+      });
+      const disabled = native && cacheRetentionDefault === "none";
+      expect(url).toBe(expected);
+      expect(markers(payload)).toHaveLength(disabled ? 0 : 3);
+      expectControls(markers(payload), native && cacheRetentionDefault === "long");
+      expect(headers.get("x-session-affinity")).toBe(disabled ? null : "conversation");
+    }
   });
 
   it.each([
@@ -295,14 +318,20 @@ describe("Anthropic cache checkpoint transport parity", () => {
     ["eu", "aiplatform.eu.rep.googleapis.com", true],
     ["us-east5", "us-east5-aiplatform.googleapis.com", true],
     ["us.east5", "us.east5-aiplatform.googleapis.com", false],
+    ["us", "us-aiplatform.googleapis.com", false],
     ["us", "aiplatform.eu.rep.googleapis.com", false],
   ] as const)("prepares Vertex %s on %s for a matching client", async (region, host, long) => {
     vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
     const baseUrl = `https://${host}`;
-    const model = { ...anthropicModel, provider: "anthropic-vertex", baseUrl };
     const initialHost = getAiTransportHost();
-    for (const [endpointClass, baseURL, expected] of [
+    for (const [endpointClass, baseURL, expected, modelUrl = baseUrl, profile = "provider"] of [
       ["google-vertex", `${baseUrl}/v1`, long],
+      ["google-vertex", `${baseUrl}/v1`, long, `${baseUrl}//`],
+      ["google-vertex", `${baseUrl}/v1/`, long, `${baseUrl}/v1/`],
+      ["google-vertex", `${baseUrl}/v1//`, false, `${baseUrl}/v1//`],
+      ["google-vertex", `${baseUrl}/v1 `, false],
+      ["google-vertex", `${baseUrl}/v1`, false, baseUrl, "transport"],
+      ["google-vertex", "https://us-east1-aiplatform.googleapis.com/v1", false],
       ["custom", `${baseUrl}/v1`, false],
       ["google-vertex", "", false],
       ["google-vertex", proxy, false],
@@ -317,10 +346,10 @@ describe("Anthropic cache checkpoint transport parity", () => {
       });
       const client = Object.assign(new Anthropic({ apiKey: "test" }), { region, baseURL });
       const { params } = await buildAnthropicRequest(
-        model,
+        { ...anthropicModel, provider: "anthropic-vertex", baseUrl: modelUrl },
         context,
         { cacheRetentionDefault: "long", client },
-        "provider",
+        profile,
         false,
         false,
       );
