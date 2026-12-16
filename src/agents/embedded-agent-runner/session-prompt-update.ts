@@ -11,9 +11,10 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 
 export const SYSTEM_PROMPT_UPDATE_HEADER =
   "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.";
+export const WORKSPACE_PERMISSIONS_HEADING = "## Workspace permissions";
 
 export function buildSessionPermissionNotice(mode: SessionPermissionMode | undefined): string {
-  return `## Workspace permissions\nThe current workspace permission mode is ${mode ?? "configured defaults"}. Continue the current task with these tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`;
+  return `${WORKSPACE_PERMISSIONS_HEADING}\nThe current workspace permission mode is ${mode ?? "configured defaults"}. Continue the current task with these tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`;
 }
 
 export function retireUserRowPromptUpdates(

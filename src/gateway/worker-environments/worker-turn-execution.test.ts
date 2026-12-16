@@ -19,6 +19,7 @@ import {
 import { copyAgentToolMetadata } from "../../agents/agent-tool-metadata.js";
 import * as agentTools from "../../agents/agent-tools.async.js";
 import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { buildSessionPermissionNotice } from "../../agents/embedded-agent-runner/session-prompt-update.js";
 import { projectRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { isRecordedModelFallbackStop } from "../../agents/model-fallback-stop.js";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
@@ -246,7 +247,7 @@ describe("worker turn execution", () => {
 
   it("measures and sends unchanged snapshots when launch fitting drops their only carrier", async () => {
     await seedActivePlacement();
-    const input = turn("worker-snapshots");
+    const input = { ...turn("worker-snapshots"), permissionMode: "workspace" as const };
     onTestFinished(() => input.preparedRunAdmission.close());
     const snapshots = [
       {
@@ -254,6 +255,7 @@ describe("worker turn execution", () => {
         text: `${RUN_GRANTED_TOOLS_HEADING}\n- skill_library (core): Manage skills`,
       },
       { kind: "conversation-data" as const, text: "## Active Subagents\nnone" },
+      { kind: "runtime-instruction" as const, text: buildSessionPermissionNotice("workspace") },
     ];
     const manager = await openSessionManager();
     await manager.appendMessageAsync(makeAgentUserMessage({ content: "Earlier request" }));
@@ -292,9 +294,11 @@ describe("worker turn execution", () => {
     expect(first.initialMessages.some((message) => message.role === "custom")).toBe(true);
     expect(first.runtimeContext).not.toContainEqual(snapshots[0]);
     expect(first.runtimeContext).not.toContainEqual(snapshots[1]);
+    expect(first.runtimeContext).not.toContainEqual(snapshots[2]);
     const { assignment } = launchTurn.mock.calls[0]![0].plan;
     expect(assignment.initialMessages).toHaveLength(1);
     expect(assignment.runtimeContext).toEqual(expect.arrayContaining(snapshots));
+    expect(assignment.prompt).not.toContain("permission mode is workspace");
     expect(measureLaunchTurn.mock.calls.at(-1)![0].assignment.runtimeContext).toEqual(
       assignment.runtimeContext,
     );

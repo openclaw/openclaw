@@ -300,7 +300,6 @@ export async function prepareWorkerTurnPrompt(params: {
       routeKey,
       systemPrompt: systemPromptText,
       entries,
-      permissionNotice: buildSessionPermissionNotice(turn.permissionMode),
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });
     params.history = retireUserRowPromptUpdates(params.history, entries, pinned.restart);
@@ -334,7 +333,12 @@ export async function prepareWorkerTurnPrompt(params: {
     sessionAgentId: agentId,
     systemPromptText,
     systemPromptReport: prompt.systemPromptReport,
-    systemPromptRuntimeContextFragments: prompt.runtimeContextFragments,
+    systemPromptRuntimeContextFragments: isRawModelRun
+      ? prompt.runtimeContextFragments
+      : [
+          ...prompt.runtimeContextFragments,
+          { kind: "runtime-instruction", text: buildSessionPermissionNotice(turn.permissionMode) },
+        ],
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
   });
   const history = context.hookMessagesForCurrentPrompt;
