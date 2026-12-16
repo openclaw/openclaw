@@ -129,7 +129,7 @@ function inspect() {
         "config",
         "--name-only",
         "--get-regexp",
-        `^branch\\.(pr-${pr}(-prep)?|temp/pr-${pr})\\.`,
+        `^branch\\.(pr-${pr}(-prep)?|temp/pr-${pr})\\.[^.]+$`,
       ],
       { env, encoding: "utf8" },
     );

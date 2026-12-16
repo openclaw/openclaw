@@ -235,6 +235,18 @@ describePosix("scripts/pr orphan-ref recovery", () => {
     f.preserved();
   });
 
+  it("preserves a configured dotted sibling while removing the exact selections", async ({ f }) => {
+    f.git("branch", "pr-42.backup", f.head);
+    f.git("config", "branch.pr-42.backup.remote", "origin");
+    const config = readFileSync(join(f.repo, ".git/config"), "utf8");
+    const result = await f.run();
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain("removed refs/heads/pr-42");
+    expect(f.git("rev-parse", "pr-42.backup")).toBe(f.head);
+    expect(readFileSync(join(f.repo, ".git/config"), "utf8")).toBe(config);
+    f.preserved();
+  });
+
   it("reports uncertainty when Git commits but its acknowledgment is lost", async ({ f }) => {
     const shim = join(f.bin, "selected-git");
     writeFileSync(
@@ -412,6 +424,7 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
     "configured",
     "linked-config",
     "inherited-git-dir",
+    "inherited-git-config",
     "checked-out",
     "damaged-admin",
     "present",
@@ -430,7 +443,7 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
     if (fault === "configured") {
       f.git("config", "branch.temp/pr-42.description", "owner notes");
     }
-    if (fault === "linked-config" || fault === "inherited-git-dir") {
+    if (["linked-config", "inherited-git-dir", "inherited-git-config"].includes(fault)) {
       const other = join(f.repo, ".worktrees/other");
       f.git("worktree", "add", other, "pr-43");
       f.git("config", "extensions.worktreeConfig", "true");
@@ -454,7 +467,11 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
     const before = f.refs();
     const result = await f.run(
       [],
-      fault === "inherited-git-dir" ? { GIT_DIR: join(f.repo, ".git") } : {},
+      fault === "inherited-git-dir"
+        ? { GIT_DIR: join(f.repo, ".git") }
+        : fault === "inherited-git-config"
+          ? { GIT_CONFIG: join(f.repo, ".git/config") }
+          : {},
     );
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).not.toContain("removed refs/heads/");
