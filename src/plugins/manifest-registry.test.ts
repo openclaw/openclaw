@@ -771,6 +771,33 @@ describe("loadPluginManifestRegistry", () => {
     expect(configs["safe-chat"]?.schema).toEqual(schema);
   });
 
+  it("accepts an omitted provider catalog entry without a discovery warning", () => {
+    const dir = makePluginDir("static-provider", { providers: ["static-provider"] });
+    const registry = loadSingleCandidateRegistry("static-provider", dir, "bundled");
+    expect(registry.plugins).toHaveLength(1);
+    expect(registry.plugins[0]?.providerDiscoverySource).toBeUndefined();
+    expectNoRegistryDiagnosticContains(registry, "providerCatalogEntry");
+  });
+
+  it.each([null, "", "   ", false])(
+    "reports an invalid provider catalog declaration %j instead of treating it as absent",
+    (providerCatalogEntry) => {
+      const dir = makePluginDir("static-provider", {
+        providers: ["static-provider"],
+        providerCatalogEntry,
+      });
+      const registry = loadSingleCandidateRegistry("static-provider", dir, "bundled");
+      expect(registry.plugins).toHaveLength(1);
+      expect(registry.plugins[0]?.providerDiscoverySource).toBeUndefined();
+      expectDiagnosticFields(registry, {
+        level: "warn",
+        pluginId: "static-provider",
+        source: path.join(dir, "openclaw.plugin.json"),
+        messageIncludes: "providerCatalogEntry must resolve inside the plugin root",
+      });
+    },
+  );
+
   it("falls back provider catalog source from .ts to emitted .js files", () => {
     const dir = makePluginDir("anthropic-vertex", {
       providers: ["anthropic-vertex"],

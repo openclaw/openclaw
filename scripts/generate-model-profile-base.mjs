@@ -446,22 +446,34 @@ export async function generateModelProfileModules(sources = profileSources) {
     const manifestPath = posix.join(posix.dirname(source), "../openclaw.plugin.json");
     const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
     const manifest = JSON.parse(original);
+    const { providerCatalogEntry } = manifest;
+    const keys = [manifest.id, provider, ...models];
+    if (providerCatalogEntry !== undefined) {
+      keys.push(providerCatalogEntry);
+    }
+    const catalogs = manifest.modelCatalog?.providers;
+    const providerKeys = Object.keys(catalogs ?? {}).filter(
+      (key) => key.trim().toLowerCase() === provider,
+    );
     const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
       !defaultThinkingLevel ||
-      !manifest.id ||
-      !manifest.providerCatalogEntry ||
-      !manifest.providers?.includes(provider)
+      keys.some((key) => typeof key !== "string" || !key || key.trim() !== key) ||
+      !Array.isArray(manifest.providers) ||
+      !manifest.providers.includes(provider) ||
+      providerKeys.length !== 1 ||
+      providerKeys[0] !== provider ||
+      !Array.isArray(catalogs[provider]?.models)
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
     let changed = false;
     for (const model of models) {
-      const rows = manifest.modelCatalog?.providers?.[provider]?.models?.filter(
-        (row) => row.id === model,
+      const rows = catalogs[provider].models.filter(
+        (row) => typeof row?.id === "string" && row.id.trim() === model,
       );
-      if (rows?.length !== 1) {
+      if (rows.length !== 1 || rows[0].id !== model) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       if (
@@ -477,7 +489,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       manifestDefaults.push({
         profileId: `${namespace}/${name}`,
         pluginId: manifest.id,
-        providerCatalogEntry: manifest.providerCatalogEntry,
+        providerCatalogEntry,
         provider,
         model,
         defaultThinkingLevel,
