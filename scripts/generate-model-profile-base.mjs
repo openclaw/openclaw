@@ -547,7 +547,7 @@ export async function generateModelProfileModules(sources = profileSources) {
 
   const manifestDefaults = [];
   const profileTargets = new Set();
-  const providerProfiles = [];
+  const providerProfiles = new Map();
   for (const { exportStem, source, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
     const hostTarget = `${profileDir}/${name}.generated.ts`;
@@ -624,7 +624,10 @@ export async function generateModelProfileModules(sources = profileSources) {
         ].join("\n"),
       );
     } else {
-      providerProfiles.push(declaration);
+      if (providerProfiles.has(exportStem)) {
+        throw new Error(`Duplicate model profile export ${exportStem} from ${source}`);
+      }
+      providerProfiles.set(exportStem, declaration);
     }
     if (!manifestDefault || !("model" in manifestDefault)) {
       continue;
@@ -697,14 +700,18 @@ export async function generateModelProfileModules(sources = profileSources) {
     );
   }
 
-  if (providerProfiles.length) {
+  if (providerProfiles.size) {
+    const target = `${profileDir}/providers.generated.ts`;
+    if (outputs.has(target)) {
+      throw new Error(`Duplicate model profile output ${target}`);
+    }
     outputs.set(
-      `${profileDir}/providers.generated.ts`,
+      target,
       [
         header,
         'import type { AgentProfileV2Resource } from "agentprofiles";',
         "",
-        ...providerProfiles,
+        ...providerProfiles.values(),
       ].join("\n"),
     );
   }

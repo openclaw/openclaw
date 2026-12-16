@@ -743,24 +743,49 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
   );
 });
 
-it("rejects distinct namespaced profiles targeting the same chat module", async () => {
-  const entries = ["first", "second"].map((namespace) => {
-    const source = `extensions/${namespace}/model-profiles/chat.yml`;
+it.each([
+  {
+    collision: "per-profile output targets",
+    inputs: [
+      ["FIRST", "extensions/first/model-profiles/chat.yml"],
+      ["SECOND", "extensions/second/model-profiles/chat.yml"],
+    ],
+    error:
+      "Duplicate model profile output src/agents/model-profiles/chat.generated.ts from extensions/second/model-profiles/chat.yml",
+  },
+  {
+    collision: "the aggregate and a standalone core profile",
+    inputs: [
+      ["FIRST", "src/agents/model-profiles/providers.yml"],
+      ["SECOND", "extensions/second/model-profiles/chat.yml"],
+    ],
+    error: "Duplicate model profile output src/agents/model-profiles/providers.generated.ts",
+  },
+  {
+    collision: "provider export names",
+    inputs: [
+      ["SHARED", "extensions/first/model-profiles/first.yml"],
+      ["SHARED", "extensions/second/model-profiles/second.yml"],
+    ],
+    error: "Duplicate model profile export SHARED from extensions/second/model-profiles/second.yml",
+  },
+] as const)("rejects collisions in $collision", async ({ inputs, error }) => {
+  const entries = inputs.map(([exportStem, source], index) => {
+    const namespace = index === 0 ? "first" : "second";
+    const name = source.slice(source.lastIndexOf("/") + 1, -4);
     files.set(
       new URL(source, root).href,
       JSON.stringify(
         resource("chat", {
-          metadata: { namespace, name: "chat" },
+          metadata: { namespace, name },
           extends: "openclaw/base",
           spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
         }),
       ),
     );
-    return [namespace.toUpperCase(), source] as const;
+    return [exportStem, source] as const;
   });
-  await expect(generateAudio({}, entries)).rejects.toThrow(
-    "Duplicate model profile output src/agents/model-profiles/chat.generated.ts from extensions/second/model-profiles/chat.yml",
-  );
+  await expect(generateAudio({}, entries)).rejects.toThrow(error);
 });
 
 function projectedDefaults(outputs: Map<string, string>, source: ProfileSource): unknown {
