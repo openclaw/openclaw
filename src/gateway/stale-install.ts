@@ -15,10 +15,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
-import {
-  LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
-  PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
-} from "../../scripts/lib/package-lifecycle-marker.mjs";
+import { isPackageLifecyclePending } from "../../scripts/lib/package-lifecycle-marker.mjs";
 import { formatCliCommand } from "../cli/command-format.js";
 import {
   resolveOpenClawInstallationRootSync,
@@ -267,20 +264,6 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
       observer.legacyTrialCheck = undefined;
     });
   return observer.legacyTrialCheck;
-}
-
-/** Postinstall removes these markers once npm has written the whole package. */
-async function isPackageLifecyclePending(root: string): Promise<boolean> {
-  for (const marker of [
-    PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
-    LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
-  ]) {
-    try {
-      await fs.access(path.join(root, marker));
-      return true;
-    } catch {}
-  }
-  return false;
 }
 
 async function readInstalledIdentity(root: string): Promise<InstallationIdentity | undefined> {
