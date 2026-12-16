@@ -365,7 +365,7 @@ openclaw channels status --probe
 | `--no-workspace-suggestions`    | Disable workspace memory/search suggestions.                                                                                                                                                                                                          |
 | `--yes`                         | Accept defaults and enter repair maintenance without prompting.                                                                                                                                                                                       |
 | `--repair` / `--fix`            | Apply recommended repairs while coordinating maintenance with the matching managed Gateway (`--fix` is an alias). Refresh outdated Linux policy and reconcile eligible running-service installation drift; preserve stopped launchers and stop state. |
-| `--replace-model <json>`        | With `--fix` or `--repair`, explicitly replace a retiring Daybreak alias with a specific OpenAI model and Access program. Repeat for both aliases; see below.                                                                                         |
+| `--replace-model <json>`        | With `--fix` or `--repair`, explicitly replace a deprecated Daybreak alias with a specific OpenAI model and Access program. Repeat for both aliases; see below.                                                                                       |
 | `--force`                       | Allow aggressive repair choices. Alone, remains guided; with `--fix`, `--repair`, or `--yes`, uses the same policy-refresh and installation-drift rules.                                                                                              |
 | `--non-interactive`             | Run without prompts; safe automatic migrations still apply. Combine with `--fix`, `--repair`, or `--yes` to enter repair maintenance.                                                                                                                 |
 | `--client-credentials`          | Prepare client credentials, their required source schema, and pending local service-runtime intent migration. Requires `--repair` or `--fix` with `--non-interactive`; optionally accepts `--json`.                                                   |
@@ -478,9 +478,10 @@ flow. Pre-June `oauth.json` requires the documented [2026.9.5 bridge upgrade](/i
 
 ## Daybreak alias migration
 
-The Blue/Red aliases retire on October 28, 2026. Doctor does not infer their
-successors. First check the specific model IDs and Access programs approved for
-your account, then inventory the references:
+The [Blue and Red aliases](/providers/openai/models#daybreak-alias-retirement)
+are deprecated. Doctor leaves your selections unchanged until you choose a
+specific model ID and Access program available to your account. Start with
+a read-only inventory.
 
 ```bash
 openclaw doctor --lint --only openai/daybreak-alias-retirement
@@ -494,7 +495,7 @@ openclaw doctor --fix --replace-model '{"from":"openai/gpt-daybreak-blue-latest"
 ```
 
 Repeat `--replace-model` for Red if needed. Both references must use the
-`openai/` provider; the source must be a retiring Blue/Red alias, and the
+`openai/` provider; the source must be a deprecated Blue/Red alias, and the
 target must not be either alias. Choose `standard`, `daybreak_blue`, or
 `daybreak_red` explicitly. This selects request behavior, not account entitlement.
 It neither changes account pins nor grants Daybreak access.

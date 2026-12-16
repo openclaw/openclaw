@@ -59,6 +59,12 @@ Node executor, a cell from a sandboxed session, including one created by a
 still runs in the Gateway process. Use QuickJS on Gateways where untrusted
 people can start sessions on the built-in runtime.
 
+Invited [session participants](/gateway/operator-scopes) use Code Mode only
+under QuickJS. Their cells reach tools only through the bridge, which refuses
+any call outside the participant's tool list. Under Node, or when the selected
+QuickJS executor is unavailable, participant turns run without Code Mode, and
+the session owner's turns keep it.
+
 ## Set the executor
 
 In the web interface, open **Settings → Agents & Tools → Labs** and use

@@ -2,6 +2,7 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
+import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
@@ -165,6 +166,7 @@ function NoticeModel(props: {
       );
     }),
   );
+  const maker = () => modelMakerIconHint(catalogEntry() ?? { id: reference()?.model });
   const name = createMemo(() => {
     const entry = catalogEntry();
     return entry?.name.trim() || entry?.alias?.trim() || reference()?.model || props.value;
@@ -173,6 +175,7 @@ function NoticeModel(props: {
     <ProviderBrandIcon
       provider={provider()}
       presentation={catalogEntry()}
+      family={maker()}
       class="chat-divider__icon"
     />
   );
@@ -187,6 +190,7 @@ function NoticeModel(props: {
             <ModelProviderIcon
               provider={provider()}
               presentation={catalogEntry()}
+              family={maker()}
               class="chat-divider__icon"
             />
           </Loading>
@@ -229,6 +233,11 @@ function ModelChangeLabel(props: {
   );
 }
 
+// A recorded handoff carries its inline sizes, or its hover detail when no sizes are known.
+function isHandoff(item: ChatNoticeProps["item"]) {
+  return Boolean(item.handoffMetric || item.handoffDetail);
+}
+
 function OrdinaryNotice(props: ChatNoticeProps) {
   return (
     <div
@@ -243,16 +252,23 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     >
       <Show when={props.item.label}>
         <SystemLine
-          icon={props.item.modelChange && !props.item.handoffDetail ? undefined : props.item.icon}
+          icon={props.item.modelChange && !isHandoff(props.item) ? undefined : props.item.icon}
           label={props.item.label!}
-          metric={props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined}
+          metric={
+            [
+              props.item.handoffMetric,
+              props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined,
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
           title={props.item.handoffDetail}
         >
           <Show when={props.item.modelChange} fallback={props.item.label}>
             {(change) => (
               <ModelChangeLabel
                 change={change()}
-                handoff={Boolean(props.item.handoffDetail)}
+                handoff={isHandoff(props.item)}
                 catalog={props.modelCatalog}
               />
             )}

@@ -1005,7 +1005,9 @@ describe("matrix monitor handler draft streaming", () => {
   );
 
   registerMatrixPreviewDeliveryTests({
-    createStreamingHarness,
+    startStreaming,
+    startVisiblePreview: () => startPreview("Visible preview", { streaming: "partial" }),
+    sendPreview,
     createMockMatrixDeliveryResult: deliveryResult,
     acceptMatrixReply,
     sendSingleTextMessageMatrixMock: sendDraftMock,

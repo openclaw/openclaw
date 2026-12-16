@@ -116,6 +116,8 @@ host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
 entries and stages an owned user service's launcher definition with a backup.
 System-owned service definitions keep their forwarding entries.
+`openclaw update --dry-run` before the first conversion lists the managed release
+and the forwarding entry it will add.
 
 Installing a newer package with `npm i -g openclaw@<version>` after conversion
 replaces the npm package, not a running Gateway. Run `openclaw update`, or use
@@ -1174,6 +1176,11 @@ containing the managed-helper authority fix, subsequent updates started through
 `update.run` or `/update` use the corrected updater. The fix applies to updates
 **from** the fixed version; it does not repair the 2026.9.4 macOS handoff in place.
 </Note>
+
+Registry package updates read `stable`, `beta` and `--tag` metadata with
+`npm view`, so the registry, scopes and credentials in `.npmrc` (for example a
+mirror) apply exactly as they do when `npm pack` downloads the package.
+`extended-stable` selection still reads the public npm registry.
 
 Registry package updates inspect the exact target's Node requirement before
 staging or running package lifecycle scripts. An incompatible Gateway runtime

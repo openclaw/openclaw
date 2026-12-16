@@ -995,13 +995,6 @@
         {
           "group": "Testning och CI",
           "pages": [
-            "sv/reference/test",
-            {
-              "group": "Tester",
-              "pages": [
-                "sv/reference/test/local"
-              ]
-            },
             {
               "group": "CI",
               "pages": [

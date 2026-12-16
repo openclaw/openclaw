@@ -161,7 +161,6 @@ import {
   readSessionToolReservations,
   readSessionToolSnapshot,
 } from "../session-prompt-state.js";
-import { SYSTEM_PROMPT_UPDATE_HEADER } from "../session-prompt-update.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
@@ -875,7 +874,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     ],
   ] as const)(
-    "pins the session prompt on %s %s (%s) without in-history system messages",
+    "replaces the session prompt on %s %s (%s) in its system instructions",
     async (provider, id, api, baseUrl) => {
       const fixture = createHistoryFixture();
       const model = makeProviderModelFixture({ provider, id, api, baseUrl });
@@ -895,8 +894,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(userTurn);
       const sendTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const next = await sendTurn.prepareSystemPromptUpdate!("## Tooling\n- exec");
-      expect(next.systemPrompt).toBe(admitted.systemPrompt);
-      expect(next.update?.content).toContain("## Tooling\n- exec");
+      expect(next).toMatchObject({ restart: true, systemPrompt: "## Tooling\n- exec" });
+      expect(next).not.toHaveProperty("update");
     },
   );
 
@@ -905,9 +904,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     const first = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
     const prompt = await first.prepareSystemPromptUpdate!("## Policy\nUnsent update");
     expectDefined(prompt.commit, "in-history prompt commit")();
-    expect(first.sessionPromptState.pendingSystemPrompt?.renderedPrefix).toBe(
-      "## Policy\nUnsent update",
-    );
+    expect(first.sessionPromptState.pendingSystemPrompt?.prefix).toBe("## Policy\nUnsent update");
 
     const getBranch = vi.spyOn(fixture.sessionManager, sessionManagerReadTranscriptBranch);
     try {
@@ -1017,7 +1014,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     "re-pins the current rendering after a route retirement is %s",
     async (interruption) => {
       const fixture = createHistoryFixture([]);
-      const { entries, agentState, recordUpdate } = fixture;
+      const { entries, agentState } = fixture;
       let interruptRetirement = false;
       const appendCustomEntryAsync = async (customType: string, data: unknown) => {
         if (interruptRetirement && interruption === "append-rejected") {
@@ -1038,10 +1035,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await persistSessionSystemPrompt(firstRuntime.sessionPromptState, appendCustomEntryAsync);
       const changed = await firstRuntime.prepareSystemPromptUpdate!("## Policy\nB", true);
       expectDefined(changed.commit, "in-history prompt commit")();
-      recordUpdate(changed.update!);
-      agentState.messages.push(changed.update!);
       await persistSessionSystemPrompt(firstRuntime.sessionPromptState, appendCustomEntryAsync);
-      expect(changed.systemPrompt).toBe("## Policy\nA");
+      expect(changed).toMatchObject({ restart: true, systemPrompt: "## Policy\nB" });
 
       fixture.input.attempt.modelId = "route-S";
       const secondRuntime = await fixture.prepare();
@@ -1058,7 +1053,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const resumed = await resumedRuntime.prepareSystemPromptUpdate!("## Policy\nB", true);
       expect(resumed).toMatchObject({ restart: true });
       expect(resumed.systemPrompt).toBe("## Policy\nB");
-      expect(resumed.update).toBeUndefined();
       expect(agentState.messages).toEqual([]);
       expectDefined(resumed.commit, "in-history prompt commit")();
       await persistSessionSystemPrompt(resumedRuntime.sessionPromptState, appendCustomEntryAsync);
@@ -1072,7 +1066,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   it.each(["cachePrewarm", "cachedReply"] as const)(
     "preserves quoted update headings when a pinned %s reads earlier notes",
     async (kind) => {
-      const notes = `Pasted notes\n\n${SYSTEM_PROMPT_UPDATE_HEADER}\n\nKeep the April renewal.`;
+      const notes =
+        "Pasted notes\n\nSystem prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\nKeep the April renewal.";
       const row = expectDefined(
         prepareModelPromptProjection(
           { role: "user", content: "Summarize the attached notes", timestamp: 1 },
@@ -1123,9 +1118,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     fixture.input.attempt.modelId = "other-model";
     const switched = await fixture.prepare();
     expect(switched.agentSession.activeSession.messages).toEqual([row]);
-    await expect(switched.prepareSystemPromptUpdate!("## Policy\nB")).rejects.toThrow(
-      "Unsupported or invalid user-turn model prompt projection",
-    );
+    expect(await switched.prepareSystemPromptUpdate!("## Policy\nB")).toMatchObject({
+      restart: true,
+      systemPrompt: "## Policy\nB",
+    });
+    expect(switched.agentSession.activeSession.messages).toEqual([row]);
   });
 
   it("sizes the same bounded prefix at a switch and on a pinned prewarm after a retry", async () => {
@@ -1140,7 +1137,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       true,
     );
     changed.commit?.();
-    const update = expectDefined(changed.update, "policy update");
+    const update = buildSystemUpdateMessage(
+      "## Policy\n" + "C".repeat(70_000),
+      "prompt-update",
+      false,
+    );
     fixture.recordUpdate(update);
     const goal = { role: "user" as const, content: "Original goal", timestamp: 1 };
     const previous = makeAssistantMessageFixture({
@@ -1199,39 +1200,37 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     ]);
   });
 
-  it("keeps permission admission retryable and restores a fresh rendering of the pinned policy", async () => {
+  it("keeps permission admission retryable and sends the notice once in the system prompt", async () => {
     const runtimeContext = buildRuntimeContextCustomMessage("Retained turn facts")!;
     const fixture = createHistoryFixture([
       runtimeContext,
       buildSystemUpdateMessage("Retired override", "prompt-update", false),
     ]);
-    const { entries, agentState, recordUpdate, persist } = fixture;
+    const { entries, agentState, persist } = fixture;
     const permissionNotice = "## Permission change\nWrite access was removed.";
-    const prompt = "## Tools\nread";
+    const tools = "## Tools\nread";
+    const prompt = `${tools}\n\n${permissionNotice}`;
     const runtime = await fixture.prepare();
     const prepare = runtime.prepareSystemPromptUpdate!;
-    const first = await prepare(prompt, true, permissionNotice);
-    expect(first.update?.content).toBe(permissionNotice);
+    expect((await prepare(prompt, true, permissionNotice)).systemPrompt).toBe(prompt);
     expect(agentState.messages).toEqual([runtimeContext]);
 
     const retry = await prepare(prompt, true, permissionNotice);
-    expect(retry.update?.content).toBe(permissionNotice);
-    expectDefined(retry.commit, "in-history prompt commit")();
-    recordUpdate(retry.update!);
+    expect(retry.systemPrompt).toBe(prompt);
+    expectDefined(retry.commit, "prompt commit")();
     await persist(runtime);
-    expect(buildSessionContext(entries).messages).toContainEqual(
-      expect.objectContaining({ role: "custom", content: permissionNotice }),
-    );
-    expect((await prepare(prompt, true, permissionNotice)).update).toBeUndefined();
+    expect(JSON.stringify(buildSessionContext(entries).messages)).not.toContain(permissionNotice);
+    expect(await prepare(prompt, true, permissionNotice)).toMatchObject({
+      restart: false,
+      systemPrompt: prompt,
+    });
+    expect(await prepare(tools, true)).toMatchObject({ restart: false, systemPrompt: prompt });
 
-    const pinned = retry.systemPrompt;
     const restricted = await prepare("## Tools\nNo tools are available.");
-    expectDefined(restricted.commit, "in-history prompt commit")();
+    expectDefined(restricted.commit, "prompt commit")();
     await persist(runtime);
-    expect((await prepare(pinned)).update).toBeUndefined();
-    const restored = await prepare(pinned, true);
-    expect(restored.systemPrompt).toBe(pinned);
-    expect(restored.update?.content).toContain("## Tools\nread");
+    expect(restricted.systemPrompt).toBe("## Tools\nNo tools are available.");
+    expect(await prepare(tools, true)).toMatchObject({ restart: true, systemPrompt: tools });
   });
 
   it("prepares the session runtime in ownership-safe order and keeps prompt state live", async () => {
@@ -1978,8 +1977,9 @@ describe("saved MCP aliases", () => {
       const tools = weatherTools(calls, rawNames);
       input.toolCatalog = await build(tools, directSearch);
       const { toolSearchCatalogRef, toolSearchConfig, toolSearchRuntimeConfig } = input.toolBase;
+      let preparedSystemPrompt: ReturnType<typeof prepareEmbeddedAttemptSystemPrompt> | undefined;
       input.prepareSystemPrompt = (getUsageRanking, readTurnInstructionReferenceSupport) =>
-        prepareEmbeddedAttemptSystemPrompt({
+        (preparedSystemPrompt = prepareEmbeddedAttemptSystemPrompt({
           attempt: input.attempt,
           setup: input.setup,
           activeContextEngine: undefined,
@@ -1996,7 +1996,7 @@ describe("saved MCP aliases", () => {
           toolSearchCatalogRef,
           toolSearchConfig,
           toolSearchRuntimeConfig,
-        });
+        }));
       const runtime = await fixture.prepare();
       const { initialSystemPrompt, clientToolPreparation } =
         mocks.prepareAgentSession.mock.calls.at(-1)![0];
@@ -2029,7 +2029,11 @@ describe("saved MCP aliases", () => {
       const direct = listed.find((t) => t.name === alias)!;
       expect(getPluginToolMeta(direct)?.mcp?.toolName).toBe("weather.probe");
       await direct.execute("probe", {});
-      const prompt = await runtime.prepareSystemPromptUpdate!(initialSystemPrompt);
+      const refresh = await expectDefined(
+        (await expectDefined(preparedSystemPrompt, "prepared system prompt")).prepareToolPrompt,
+        "tool prompt",
+      )(listed);
+      const prompt = await runtime.prepareSystemPromptUpdate!(refresh(initialSystemPrompt), true);
       prompt.commit?.();
       await fixture.persist(runtime);
       return {
@@ -2042,7 +2046,12 @@ describe("saved MCP aliases", () => {
       };
     };
     const initial = await render("weather.probe");
-    expect(await render("weather-probe", "weather.probe")).toEqual(initial);
+    const restored = await render("weather-probe", "weather.probe");
+    expect(restored.definitions).toEqual(initial.definitions);
+    expect(restored.prompt).toContain("- mcp:weather:weather__weather-probe: weather-probe\n");
+    expect(
+      restored.prompt.replace(/### Deferred Tool Schemas\n[\s\S]*?(?=A Tools section)/, ""),
+    ).toBe(initial.prompt);
     expect(calls).toEqual(["weather.probe", "weather.probe"]);
   });
 });

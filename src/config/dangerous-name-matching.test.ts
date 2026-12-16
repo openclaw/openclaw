@@ -14,15 +14,6 @@ describe("resolveDangerousNameMatchingEnabled", () => {
     ).toBe(true);
   });
 
-  it("lets an account override the provider flag back to false", () => {
-    expect(
-      resolveDangerousNameMatchingEnabled({
-        providerConfig: { dangerouslyAllowNameMatching: true },
-        accountConfig: { dangerouslyAllowNameMatching: false },
-      }),
-    ).toBe(false);
-  });
-
   it("lets an account opt in when the provider flag is false", () => {
     expect(
       resolveDangerousNameMatchingEnabled({

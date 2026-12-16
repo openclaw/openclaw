@@ -297,11 +297,12 @@ describe("renderChatComposer controls", () => {
     expect(button(view.container, t("chat.composer.dictationCapability")).disabled).toBe(true);
   });
 
-  it("offers Steer only for eligible queued messages during an active run", async () => {
+  it("allows explicit Steer on paused messages but skips them on empty Enter", async () => {
     const onQueueSteer = vi.fn();
     const { container } = renderComposer({
       ...activeRun(),
       onQueueSteer,
+      pausedQueueIds: new Set(["queued-1", "waiting-idle-1"]),
       queue: [
         queued("queued-1"),
         queued("pending-1", { createdAt: 2, pendingRunId: "run-1" }),
@@ -315,6 +316,8 @@ describe("renderChatComposer controls", () => {
       expect(buttons).toHaveLength(2);
       return buttons;
     });
+    pressComposerEnter(container);
+    expect(onQueueSteer).not.toHaveBeenCalled();
     steer[0]?.click();
     steer[1]?.click();
     expect(onQueueSteer.mock.calls).toEqual([["queued-1"], ["waiting-idle-1"]]);
@@ -326,7 +329,9 @@ describe("renderChatComposer controls", () => {
     const { container, onSend } = renderComposer({
       ...activeRun(),
       onQueueSteer,
+      pausedQueueIds: new Set(["paused"]),
       queue: [
+        queued("paused", { createdAt: 5, sendState: "waiting-idle" }),
         queued("later", { createdAt: 30, sessionKey: "main" }),
         queued("pending-unscoped", { createdAt: 10 }),
         queued("failed", { createdAt: 2, sessionKey: "main", sendState: "failed" }),
