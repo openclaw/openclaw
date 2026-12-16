@@ -354,6 +354,14 @@ const suite = createControlUiE2eSuite({
             delivery: { mode: "none" },
             state: {},
           });
+          jobs.push({
+            ...jobs[0]!,
+            id: "owner-opt-in",
+            name: "Review scheduled checks",
+            ownerProfileId: profiles[1],
+            sessionTarget: "isolated",
+            state: { proactiveOptInPending: true },
+          });
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -388,6 +396,30 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
+  it("lets the assigned non-admin owner answer a paused check from the Inbox", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const owner = await context.newPage();
+    await owner.goto(new URL("automations", urls[1]).toString());
+    await waitForControlUiGatewayReady(owner);
+    expect(
+      await evaluateControlUiContext(owner, (app) => app.gateway.snapshot.hello?.auth.scopes),
+    ).not.toContain("operator.admin");
+    const inbox = owner.locator(".sidebar-issues-button:visible").first();
+    await inbox.click();
+    const question = owner.getByText("Paused after update. Turn this Proactive check back on?");
+    await question.click();
+    await owner.getByRole("button", { name: "Keep off", exact: true }).click();
+    await expect
+      .poll(
+        async () =>
+          (await rpc<CronJob>(owner, "cron.get", { id: "owner-opt-in" })).state
+            .proactiveOptInPending,
+      )
+      .toBeUndefined();
+    await inbox.click();
+    await expect.poll(() => question.count()).toBe(0);
+  }, 60000);
+
   it("edits an assigned automation from another person’s chat with a normal send invitation", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const admin = await context.newPage();
