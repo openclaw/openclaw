@@ -2,7 +2,7 @@
 
 ## OpenAI Codex app-server protocol
 
-OpenClaw adapts schemas exported by the [Codex v0.172.0 app-server protocol](https://github.com/openai/codex/tree/rust-v0.172.0/codex-rs/app-server-protocol).
+OpenClaw adapts schemas from the [Codex app-server protocol](https://github.com/openai/codex/tree/rust-v0.177.3/codex-rs/app-server-protocol).
 In `src/app-server/protocol-generated/json/`, OpenClaw compacts eight schema
 roots, collects their definitions in `v2/CodexAppServerProtocolDefinitions.json`,
 and rewrites references to that shared file. The plugin generates its protocol
@@ -10,8 +10,8 @@ validators from these schemas.
 
 The protocol material is licensed under the Apache License, Version 2.0. The
 [full license included with this package](licenses/openai-codex-LICENSE.txt) is
-copied from the [upstream LICENSE](https://github.com/openai/codex/blob/rust-v0.172.0/LICENSE).
-The attribution from the [upstream NOTICE](https://github.com/openai/codex/blob/rust-v0.172.0/NOTICE)
+copied from the [upstream LICENSE](https://github.com/openai/codex/blob/rust-v0.177.3/LICENSE).
+The attribution from the [upstream NOTICE](https://github.com/openai/codex/blob/rust-v0.177.3/NOTICE)
 that pertains to the protocol is:
 
 ```text
@@ -22,7 +22,7 @@ Copyright 2025 OpenAI
 ## TypeBox
 
 The standalone validator in `src/app-server/protocol-validators.generated.js` includes code from
-[TypeBox](https://github.com/sinclairzx81/typebox/tree/1.4.3). Its [license](https://github.com/sinclairzx81/typebox/blob/1.4.3/license) follows.
+[TypeBox](https://github.com/sinclairzx81/typebox/tree/1.4.5). Its [license](https://github.com/sinclairzx81/typebox/blob/1.4.5/license) follows.
 
 TypeBox
 
