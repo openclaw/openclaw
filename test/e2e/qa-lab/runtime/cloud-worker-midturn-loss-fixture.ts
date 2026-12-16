@@ -297,8 +297,8 @@ export async function startMidturnProvider(
         }
         execOutput = deniedExecOutput;
         const visibleDenial =
-          execOutput.split("\n", 1)[0] ===
-          "Exec denied (SYSTEM_RUN_DENIED: approval cannot safely bind this command): printf WORKER_EXEC_ESCAPED > worker-exec-escaped.txt";
+          execOutput.includes("SYSTEM_RUN_DENIED") &&
+          execOutput.includes("exec needs command review");
         const outsideRejected = /escape|outside|containment|workspace/iu.test(outsideWriteOutput);
         writeCompletedAssistant(
           response,
