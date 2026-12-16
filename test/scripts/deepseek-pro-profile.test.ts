@@ -56,6 +56,11 @@ const repoRoot = path.resolve(import.meta.dirname, "../..");
 const pluginRoot = path.join(repoRoot, "extensions/deepseek");
 const catalogProfiles = [
   {
+    modelId: "deepseek-v4-flash-vision-exp",
+    profileId: "openclaw/deepseek-v4-flash-vision-exp",
+    profileFile: "model-profiles/v4-flash-vision-exp.yml",
+  },
+  {
     modelId: "deepseek-v4-pro",
     profileId: "openclaw/deepseek-v4-pro",
     profileFile: "model-profiles/v4-pro.yml",
@@ -252,6 +257,7 @@ async function liveRows(provider: ProviderPlugin) {
   const previews = [
     "deepseek-v4-flash-preview",
     "deepseek-v4-pro-preview",
+    "deepseek-v4-flash-vision-exp-preview",
     "deepseek-flash-preview",
     "deepseek-flash:preview",
     "DEEPSEEK-FLASH",
@@ -293,7 +299,7 @@ async function liveRows(provider: ProviderPlugin) {
   return rows;
 }
 
-it("carries the admitted V4 Pro and Flash defaults through each catalog to the request", async () => {
+it("carries the admitted V4 Pro, Flash and legacy vision defaults through each catalog to the request", async () => {
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const discovery = discoverOpenClawPlugins({
