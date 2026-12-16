@@ -704,7 +704,9 @@ export async function executeWorkerTurn(
               ...(inferencePlacement === "worker" ? { inference: "runtime-local" } : {}),
               inferenceOptions: reasoning ? { reasoning } : {},
               systemPrompt: promptContext.systemPromptText,
-              runtimeContext: promptContext.runtimeContextForHistory?.(windowedMessages),
+              ...(promptContext.runtimeContextForHistory
+                ? { runtimeContext: promptContext.runtimeContextForHistory(windowedMessages) }
+                : {}),
               initialMessages: windowedMessages,
               transcript: {
                 baseLeafId,
