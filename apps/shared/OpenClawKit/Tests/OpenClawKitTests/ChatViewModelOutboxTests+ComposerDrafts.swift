@@ -492,6 +492,7 @@ extension ChatViewModelOutboxTests {
         switch recovery {
         case .removeLastFile:
             vm.switchSession(to: intermediate)
+            #expect(vm.isNewChatDraft)
             await settleComposerDraft(vm)
             #expect(vm.input == "first caption")
             #expect(vm.attachments.isEmpty)

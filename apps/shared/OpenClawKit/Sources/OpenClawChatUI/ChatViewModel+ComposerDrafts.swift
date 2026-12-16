@@ -25,7 +25,7 @@ extension OpenClawChatViewModel {
         var pendingText: (revision: UInt64, text: String, isWriting: Bool)?
         var savedRevision: UInt64?
         /// Switch-away saves still in flight or failed; their text stays in `draftsBySession`.
-        var unsavedDrafts: [String: (revision: UInt64, move: DraftStorage?)] = [:]
+        var unsavedDrafts: [String: (revision: UInt64, move: NewChatComposer?)] = [:]
         /// Restored text newer than the stored row, which it replaces when the load lands.
         var replacesStoredDraftKey: String?
         var insertingAttachmentIDs: Set<OpenClawPendingAttachment.ID> = []
@@ -33,6 +33,7 @@ extension OpenClawChatViewModel {
     }
 
     struct NewChatComposer {
+        let draft: NewChatDraft?
         let input: String
         let excerpt: OpenClawChatReplyTarget?
         let mentions: [ChatMentionPick]
@@ -43,6 +44,7 @@ extension OpenClawChatViewModel {
 
     var newChatComposer: NewChatComposer {
         NewChatComposer(
+            draft: self.newChatDraft,
             input: self.input,
             excerpt: self.replyTarget?.isExcerpt == true ? self.replyTarget : nil,
             mentions: self.composerMentionPicks,
@@ -52,15 +54,29 @@ extension OpenClawChatViewModel {
     }
 
     public func inheritNewChatDraft(from previous: OpenClawChatViewModel) {
-        guard previous.isTransportDetached, !self.isTransportDetached,
-              let draft = previous.newChatDraft, draft.key == self.sessionKey else { return }
-        self.newChatDraft = draft
-        if previous.isNewChatDraft, previous.sessionKey == self.sessionKey {
-            self.restoreNewChatComposer(previous.newChatComposer)
+        guard previous.isTransportDetached, !self.isTransportDetached else { return }
+        for (key, pending) in previous.composerDraftSync.unsavedDrafts {
+            guard let move = pending.move, move.storage.key != key else { continue }
+            self.composerDraftSync.unsavedDrafts[key] = pending
+        }
+        if previous.sessionKey != self.sessionKey, let key = previous.composerDraftKey,
+           previous.composerDraftStorage.key != key
+        {
+            let move = previous.newChatComposer
+            self.composerDraftSync.unsavedDrafts[key] = (move.revision, move)
+        }
+        if let pending = self.composerDraftSync.unsavedDrafts.removeValue(forKey: self.sessionKey)?.move {
+            self.restoreNewChatComposer(pending)
+        } else if let draft = previous.newChatDraft, draft.key == self.sessionKey {
+            self.newChatDraft = draft
+            if previous.isNewChatDraft, previous.sessionKey == self.sessionKey {
+                self.restoreNewChatComposer(previous.newChatComposer)
+            }
         }
     }
 
     func restoreNewChatComposer(_ composer: NewChatComposer) {
+        if composer.draft?.key == self.sessionKey { self.newChatDraft = composer.draft }
         self.replyTarget = composer.excerpt
         self.applyComposerDraft(text: composer.input, attachments: composer.attachments)
         self.sessionPresence.mentionPicks = composer.mentions
@@ -137,7 +153,7 @@ extension OpenClawChatViewModel {
             } else {
                 self.draftsBySession[pending.key] = pending.text
             }
-            let move = self.composerDraftStorage.key == pending.key ? nil : self.composerDraftStorage
+            let move = self.composerDraftStorage.key == pending.key ? nil : self.newChatComposer
             self.composerDraftSync.unsavedDrafts[pending.key] = (pending.revision, move)
         }
         self.resetComposerDraftBinding()

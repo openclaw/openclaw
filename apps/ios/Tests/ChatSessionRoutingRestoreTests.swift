@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -290,6 +291,63 @@ struct ChatSessionRoutingRestoreTests {
         #expect(saved.text == caption)
         #expect(saved.attachments.map(\.attachment.fileName) == files)
         #expect(await store.loadComposerDraft(key: originalKey) == .empty)
+    }
+
+    @Test @MainActor func `pending caption follows its draft across model replacements`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        owner.sync(appModel: app)
+        let store = try #require(app.makeChatOfflineStore())
+        let draft = try #require(owner.viewModel)
+        try #require(draft.startNewChatDraft(agentID: "main"))
+        await draft.composerDraftSync.load?.value
+        let source = draft.sessionKey
+        draft.input = "original caption"
+        draft.attachments.append(.init(
+            url: nil, data: Data([1]), fileName: "brief.txt", mimeType: "text/plain", preview: nil))
+        await draft.persistComposerDraft()
+        try await store.databases.stateQueue.write { db in
+            try db.execute(sql: """
+            CREATE TEMP TRIGGER reject_move BEFORE INSERT ON composer_drafts
+            BEGIN SELECT RAISE(ABORT, 'draft write failed'); END
+            """)
+        }
+        try #require(draft.startNewChatDraft(agentID: "reviewer"))
+        owner.sync(appModel: app)
+        let reviewer = try #require(owner.viewModel)
+        let destination = reviewer.sessionKey
+        try reviewer.removeAttachment(#require(reviewer.attachments.first?.id))
+        reviewer.input = "updated caption"
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "composer", senderLabel: "Writer")
+        reviewer.replyTarget = excerpt
+        await reviewer.persistComposerDraft()
+        app.focusChatSession("agent:main:other")
+        owner.sync(appModel: app)
+        await reviewer.composerDraftWrites?.value
+        #expect(owner.viewModel?.sessionKey == "agent:main:other")
+        #expect(owner.viewModel?.input == "")
+        try await store.databases.stateQueue.write { db in
+            try db.execute(sql: "DROP TRIGGER temp.reject_move")
+        }
+        app.focusChatSession(destination)
+        owner.sync(appModel: app)
+        let restored = try #require(owner.viewModel)
+        await restored.composerDraftSync.load?.value
+        #expect(restored.input == "updated caption")
+        #expect(restored.isNewChatDraft)
+        #expect(restored.replyTarget == excerpt)
+        #expect(restored.attachments.isEmpty)
+        await restored.persistComposerDraft()
+        #expect(await store.loadComposerDraft(key: destination)?.text == "updated caption")
+        #expect(await store.loadComposerDraft(key: source) == .empty)
     }
 
     @Test @MainActor func `selecting the open conversation cancels a pending switch`() async throws {

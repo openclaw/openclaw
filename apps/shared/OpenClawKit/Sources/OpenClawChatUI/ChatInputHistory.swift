@@ -418,12 +418,12 @@ extension OpenClawChatViewModel {
     func prepareComposerForSessionSwitch(
         to nextSessionKey: String,
         agentID: String? = nil,
-        carryingDraft: Bool = false)
+        newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil)
     {
         let currentKey = self.visibleComposerKey
         let nextKey = self.composerSessionKey(for: nextSessionKey, agentID: agentID)
         if nextKey != currentKey { self.leaveSuggestionDraftSource(currentKey) }
-        if carryingDraft {
+        if newChat?.composer != nil {
             self.resetComposerDraftBinding()
         } else if self.composerDraftKey != nil {
             self.unbindComposerDraft()
@@ -452,6 +452,7 @@ extension OpenClawChatViewModel {
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
         self.savedReplyTargetsBySession[currentKey] = self.replyTarget
+        if let newChat { self.newChatDraft = newChat.draft }
     }
 
     func restoreComposerAfterSessionSwitch() {
@@ -465,10 +466,8 @@ extension OpenClawChatViewModel {
         // draft; text from an unsaved switch-away replaces the stored row.
         self.applyRecalledInput(self.draftsBySession.removeValue(forKey: key) ?? "", advancesRevision: false)
         if let pending = self.composerDraftSync.unsavedDrafts.removeValue(forKey: key) {
-            if let storage = pending.move, storage.key != key {
-                self.composerDraftStorage = storage
-                self.composerDraftKey = key
-                self.flushComposerDraftText()
+            if let move = pending.move {
+                self.restoreNewChatComposer(move)
                 return
             }
             self.composerDraftSync.replacesStoredDraftKey = key
