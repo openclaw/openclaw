@@ -200,6 +200,7 @@ export function createLocalBrowserLoopbackPreparation(params: BrowserLoopbackPar
             policy.kind === "needs-approvals"
               ? await prepareExecApprovalsCurrentRead(
                   captureOpenClawStateWorkerContext({ env: shared.env }),
+                  shared.refreshStateReadAdmission,
                 )
               : undefined;
           shared.assertCurrent();
