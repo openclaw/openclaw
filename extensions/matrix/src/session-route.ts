@@ -5,7 +5,7 @@ import {
   type ChannelOutboundSessionRouteParams,
 } from "openclaw/plugin-sdk/channel-core";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
+import { parseThreadSessionSuffix, resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveMatrixAccountConfig } from "./matrix/account-config.js";
 import { resolveDefaultMatrixAccountId } from "./matrix/accounts.js";
@@ -17,11 +17,39 @@ import {
 } from "./matrix/target-ids.js";
 
 const loadMatrixSharedClient = createLazyRuntimeModule(() => import("./matrix/client/shared.js"));
+const loadMatrixInboundRoute = createLazyRuntimeModule(() => import("./matrix/monitor/route.js"));
 
-async function hasMoreThanTwoJoinedMembers(accountId: string, roomId: string): Promise<boolean> {
+async function routesRepliesToRoomSession(params: {
+  cfg: ChannelOutboundSessionRouteParams["cfg"];
+  accountId: string;
+  roomId: string;
+  threadId?: string | number;
+  sessionKey: string;
+}): Promise<boolean> {
   const { findStartedSharedMatrixClient } = await loadMatrixSharedClient();
-  const joined = findStartedSharedMatrixClient(accountId)?.getSyncedJoinedMemberCount(roomId);
-  return (joined ?? 0) > 2;
+  const client = findStartedSharedMatrixClient(params.accountId);
+  if ((client?.getSyncedJoinedMemberCount(params.roomId) ?? 0) <= 2) {
+    return false;
+  }
+  const { resolveMatrixInboundRouteAsync } = await loadMatrixInboundRoute();
+  try {
+    const inbound = await resolveMatrixInboundRouteAsync({
+      cfg: params.cfg,
+      accountId: params.accountId,
+      roomId: params.roomId,
+      threadId: params.threadId === undefined ? undefined : String(params.threadId),
+      senderId: "",
+      isDirectMessage: false,
+      resolveAgentRoute,
+    });
+    return (
+      inbound.bindingOwnerAvailable &&
+      !inbound.pluginId &&
+      inbound.route.sessionKey === params.sessionKey
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
@@ -82,12 +110,6 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
   const from = target.kind === "user" ? `matrix:${target.id}` : `matrix:channel:${target.id}`;
   const to = `room:${roomScopedDmId ?? target.id}`;
 
-  const roomSessionExact =
-    target.kind === "room" &&
-    isMatrixRoomId(target.id) &&
-    (dmSessionScope === "per-room" ||
-      (await hasMoreThanTwoJoinedMembers(effectiveAccountId, target.id)));
-
   const baseRoute = buildChannelOutboundSessionRoute({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -95,7 +117,7 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     accountId: effectiveAccountId,
     recipientSessionExact:
       target.kind === "room"
-        ? roomSessionExact
+        ? dmSessionScope === "per-room" && isMatrixRoomId(target.id)
         : dmSessionScope === "per-user"
           ? isMatrixQualifiedUserId(target.id)
           : roomScopedDmId !== undefined,
@@ -104,7 +126,7 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     from,
     to,
   });
-  return buildThreadAwareOutboundSessionRoute({
+  const outboundRoute = buildThreadAwareOutboundSessionRoute({
     route: baseRoute,
     replyToId: params.replyToId,
     threadId: params.threadId,
@@ -114,4 +136,16 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     canRecoverCurrentThread: ({ route }) =>
       route.peer.kind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
   });
+  return target.kind === "room" &&
+    dmSessionScope === "per-user" &&
+    isMatrixRoomId(target.id) &&
+    (await routesRepliesToRoomSession({
+      cfg: params.cfg,
+      accountId: effectiveAccountId,
+      roomId: target.id,
+      threadId: outboundRoute.threadId,
+      sessionKey: outboundRoute.sessionKey,
+    }))
+    ? { ...outboundRoute, recipientSessionExact: true }
+    : outboundRoute;
 }
