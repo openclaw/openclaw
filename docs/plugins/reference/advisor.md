@@ -61,9 +61,10 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 ```
 
 - `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
-  of work in an active run. Once Advisor observes an admitted run event, it
-  schedules the deadline without needing another tool event. Runs shorter than
-  this are not reviewed.
+  of a task. A task starts with a user message and includes every run that
+  continues it, such as the agent resuming after a background command or a
+  subagent finishes. Waiting counts toward the interval, but a review only runs
+  while the agent is working; an overdue review runs when work resumes.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
   many tool calls in a conversation.
 - `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in
@@ -73,14 +74,17 @@ Set both triggers to `0` to turn reviews off.
 
 Behavior and limits:
 
-- Each review attempt, including a failed attempt, resets the interval. Time
-  does not accumulate across runs. Scheduled deadlines can produce more model
-  calls during event-free active work than waiting for another tool event.
+- Each review attempt, including a failed attempt, resets the interval. A
+  review cancelled because the run ended is retried when work resumes. A new
+  user message starts a new task and a new interval.
+- The task lives in memory: session reset, an aborted run, plugin stop or a
+  Gateway restart ends it, and later work is reviewed from the next user
+  message.
 
 - User-triggered runs are reviewed, including subagent runs, each in its own
   session. Heartbeat and cron runs are not, but subagents they spawn are, like
-  any other subagent.
-- After a correction steers a run, later reviews in that run are told what was
+  any other subagent. A heartbeat run does not end or restart the task.
+- After a correction steers a run, later reviews in that task are told what was
   already said and stay quiet unless they find a different problem.
 - A due review waits until every running tool call has its result, so the fork
   never sees a missing or synthetic tool outcome. A stalled call delays the

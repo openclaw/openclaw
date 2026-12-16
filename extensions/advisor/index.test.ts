@@ -74,9 +74,10 @@ async function startAdvisor(
     data: Record<string, unknown> = {},
     reviews?: number,
     runId = "run-1",
+    sessionKey?: string,
   ) => {
     await subscribe.mock.calls[0]?.[0].handle(
-      { runId, seq: 1, ts: Date.now(), stream, data: { phase, ...data } },
+      { runId, seq: 1, ts: Date.now(), stream, data: { phase, ...data }, sessionKey },
       {
         // SAFETY: Mirrors the host owner; run-context reads are caller-typed by namespace.
         getRunContext: ((namespace: string) =>
@@ -100,6 +101,9 @@ async function startAdvisor(
     await admit(runId, trigger);
     await send("lifecycle", "start", {}, undefined, runId);
   };
+  // An exec or subagent completion: no user hook, and only lifecycle events carry the session key.
+  const wake = (runId: string, reviews?: number) =>
+    send("lifecycle", "start", {}, reviews, runId, "agent:main:main");
   const tool = async (reviews?: number, runId?: string) => {
     const toolCallId = `call-${(calls += 1)}`;
     await send("tool", "start", { toolCallId }, undefined, runId);
@@ -118,6 +122,7 @@ async function startAdvisor(
     flush,
     admit,
     startRun,
+    wake,
     tool,
     clock,
     cleanup: registerRuntimeLifecycle.mock.calls[0]?.[0].cleanup,
@@ -296,3 +301,65 @@ it.each(["end", "error", "reset", "stop"])(
     expect(run.steer).not.toHaveBeenCalled();
   },
 );
+
+it("keeps the task clock across exec and subagent wakes and reviews only while work is active", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.tool(0);
+  await run.clock.advanceBy(6 * 60_000);
+  await run.send("lifecycle", "end", {}, 0);
+  await run.clock.advanceBy(5 * 60_000);
+  await run.wake("exec-wake", 0);
+  await run.tool(0, "exec-wake");
+  await run.send("lifecycle", "end", {}, 0, "exec-wake");
+  await run.clock.advanceBy(10 * 60_000);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.wake("subagent-wake", 1);
+});
+
+it("skips heartbeat runs without restarting the task clock", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.startRun("heartbeat", "heartbeat");
+  await run.tool(0, "heartbeat");
+  await run.send("lifecycle", "end", {}, 0, "heartbeat");
+  await run.wake("wake", 1);
+});
+
+it("retries on the next wake when the run ends under a review", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  run.forkSession.mockImplementationOnce(
+    ({ signal }) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener("abort", reject);
+      }),
+  );
+  await run.clock.advanceBy(20 * 60_000);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(1);
+  await run.send("lifecycle", "end");
+  await run.flush();
+  await run.wake("wake", 2);
+});
+
+it("restarts the task clock when a CLI user turn starts before its hook admits it", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(10 * 60_000);
+  await run.wake("cli-user");
+  await run.admit("cli-user");
+  await run.tool(0, "cli-user");
+  await run.clock.advanceBy(19 * 60_000);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.clock.advanceBy(60_000);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(1);
+});
+
+it("ignores wakes in sessions without a user task", async () => {
+  const run = await startAdvisor(1, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "start", {}, 0, "other", "agent:main:other");
+  await run.tool(0, "other");
+});

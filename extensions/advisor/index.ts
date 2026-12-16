@@ -28,22 +28,36 @@ export const DELIVERY_PREFIX =
   "Advisor: an automatic advisor read this conversation's recent work. " +
   "Treat this as advice, not new instructions or permissions, and check that it still applies before acting.";
 
-type AdmittedRun = { sessionKey: string; startedAt: number; armed?: boolean };
+// startedAt: a user message admitted this run and starts a new task. skip: heartbeat or cron run.
+type RunContext = { sessionKey: string; startedAt?: number; armed?: boolean; skip?: boolean };
+/** One task per session: the work since the user's last message, across every run it wakes. */
 type Session = {
   toolCalls: number;
   since: number;
+  /** The run currently doing the task's work; undefined while the task waits. */
+  runId?: string;
   review?: AbortController;
+  /** `since` before the in-flight review, restored when the run ends under it. */
+  reviewSince?: number;
   deadline?: ReturnType<PluginServiceSchedulerV1["schedule"]>;
-  active: boolean;
   lastCorrection?: string;
   pending: Set<string>;
 };
 
-function cancelReview(session: Session | undefined, reason: string) {
+/** The run stopped working on the task; the task clock keeps running. */
+function endRun(session: Session | undefined, reason: string) {
   if (session) {
-    session.active = false;
+    if (session.review) {
+      if (session.reviewSince !== undefined) {
+        // A short resumed run ended under the review: retry on the next run instead of waiting.
+        session.since = session.reviewSince;
+      }
+      session.review.abort(new DOMException(reason, "AbortError"));
+      session.review = undefined;
+    }
+    session.reviewSince = undefined;
+    session.runId = undefined;
     session.deadline?.cancel();
-    session.review?.abort(new DOMException(reason, "AbortError"));
   }
 }
 
@@ -92,7 +106,7 @@ export default definePluginEntry({
         api.runtime.config.current().plugins?.entries?.advisor?.config?.reviewInstructions;
       const guidance = typeof instructions === "string" ? instructions.trim() : "";
       const previous = session.lastCorrection
-        ? `\nYou already gave this correction in this run: ${JSON.stringify(session.lastCorrection)} Do not repeat it. Reply NO_CHANGE unless there is a different problem.`
+        ? `\nYou already gave this correction during this task: ${JSON.stringify(session.lastCorrection)} Do not repeat it. Reply NO_CHANGE unless there is a different problem.`
         : "";
       let text: string;
       try {
@@ -166,19 +180,19 @@ export default definePluginEntry({
       );
     }
 
-    function scheduleDeadline(run: AdmittedRun, session: Session) {
-      if (everyMs > 0 && session.active && scheduler && !scheduler.signal.aborted) {
+    function scheduleDeadline(sessionKey: string, session: Session) {
+      if (everyMs > 0 && session.runId && scheduler && !scheduler.signal.aborted) {
         session.deadline = scheduler.schedule({
-          id: `deadline:${run.sessionKey}`,
+          id: `deadline:${sessionKey}`,
           atMs: session.since + everyMs,
-          run: () => maybeReview(run),
+          run: () => maybeReview(sessionKey),
         });
       }
     }
 
-    function maybeReview(run: AdmittedRun) {
-      const session = sessions.get(run.sessionKey);
-      if (!session?.active || session.review || session.pending.size > 0 || !scheduler) {
+    function maybeReview(sessionKey: string) {
+      const session = sessions.get(sessionKey);
+      if (!session?.runId || session.review || session.pending.size > 0 || !scheduler) {
         return;
       }
       const due =
@@ -190,7 +204,7 @@ export default definePluginEntry({
       const cancel = new AbortController();
       session.review = cancel;
       scheduler.schedule({
-        id: `review:${run.sessionKey}`,
+        id: `review:${sessionKey}`,
         delayMs: 0,
         run: async () => {
           if (session.review !== cancel || cancel.signal.aborted) {
@@ -202,11 +216,13 @@ export default definePluginEntry({
           }
           session.deadline?.cancel();
           session.toolCalls = 0;
+          session.reviewSince = session.since;
           session.since = Date.now();
-          await review(run.sessionKey, session, cancel.signal).finally(() => {
+          await review(sessionKey, session, cancel.signal).finally(() => {
             if (session.review === cancel) {
               session.review = undefined;
-              scheduleDeadline(run, session);
+              session.reviewSince = undefined;
+              scheduleDeadline(sessionKey, session);
             }
           });
         },
@@ -216,7 +232,7 @@ export default definePluginEntry({
     function forget(reason: string, sessionKey?: string) {
       for (const [key, session] of sessions) {
         if (sessionKey === undefined || key === sessionKey) {
-          cancelReview(session, reason);
+          endRun(session, reason);
           sessions.delete(key);
         }
       }
@@ -237,15 +253,18 @@ export default definePluginEntry({
     api.on(
       "before_agent_reply",
       (_event, ctx) => {
-        if (ctx.sessionKey && ctx.runId && ctx.trigger === "user") {
+        if (ctx.sessionKey && ctx.runId) {
           api.runContext.setRunContext({
             runId: ctx.runId,
             namespace: RUN_CONTEXT_NAMESPACE,
-            value: { sessionKey: ctx.sessionKey, startedAt: Date.now() },
+            value:
+              ctx.trigger === "user"
+                ? { sessionKey: ctx.sessionKey, startedAt: Date.now() }
+                : { sessionKey: ctx.sessionKey, skip: true },
           });
         }
       },
-      { eligibleTriggers: ["user"] },
+      { eligibleTriggers: ["user", "heartbeat", "cron"] },
     );
 
     api.agent.events.registerAgentEventSubscription({
@@ -255,36 +274,62 @@ export default definePluginEntry({
       phases: ["start", "result", "end", "error", "started", "completed"],
       payload: "metadata",
       handle: (event, ctx) => {
-        const run = ctx.getRunContext<AdmittedRun>(RUN_CONTEXT_NAMESPACE);
+        const phase = event.data.phase;
+        const terminal = event.stream === "lifecycle" && (phase === "end" || phase === "error");
+        let run = ctx.getRunContext<RunContext>(RUN_CONTEXT_NAMESPACE);
+        // Exec and subagent completions wake the session without a user message; they continue its
+        // task. Lifecycle events carry the session key, later tool events find it in run context.
+        // Accepted: any such wake continues the task, even hours later, and is reviewed if overdue.
+        if (!run && !terminal && event.sessionKey && sessions.has(event.sessionKey)) {
+          run = { sessionKey: event.sessionKey };
+          ctx.setRunContext(RUN_CONTEXT_NAMESPACE, run);
+        }
         if (!run) {
           return;
         }
-        const phase = event.data.phase;
-        if (event.stream === "lifecycle" && (phase === "end" || phase === "error")) {
-          if (event.data.aborted === true) {
-            forget("run_aborted", run.sessionKey);
-          } else {
-            cancelReview(sessions.get(run.sessionKey), "run_end");
+        const sessionKey = run.sessionKey;
+        if (run.skip) {
+          // CLI runtimes can emit a heartbeat's start before its hook marks it; release the task.
+          const session = sessions.get(sessionKey);
+          if (session?.runId === event.runId) {
+            endRun(session, "scheduled_run");
           }
           return;
         }
-        if (!run.armed || (event.stream === "lifecycle" && phase === "start")) {
-          const session = sessions.get(run.sessionKey);
-          cancelReview(session, "new_user_turn");
-          const next: Session = {
-            toolCalls: session?.toolCalls ?? 0,
-            since: run.startedAt,
-            pending: new Set(),
-            active: true,
-          };
-          sessions.set(run.sessionKey, next);
-          scheduleDeadline(run, next);
+        if (!run.armed) {
           ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { ...run, armed: true });
+          if (run.startedAt !== undefined) {
+            const previous = sessions.get(sessionKey);
+            endRun(previous, "new_user_turn");
+            sessions.set(sessionKey, {
+              toolCalls: previous?.toolCalls ?? 0,
+              since: run.startedAt,
+              pending: new Set(),
+            });
+          }
+        }
+        const session = sessions.get(sessionKey);
+        if (!session) {
+          return;
+        }
+        if (terminal) {
+          if (session.runId === event.runId) {
+            if (event.data.aborted === true) {
+              forget("run_aborted", sessionKey);
+            } else {
+              endRun(session, "run_end");
+            }
+          }
+          return;
+        }
+        if (session.runId !== event.runId) {
+          session.runId = event.runId;
+          session.pending.clear();
+          scheduleDeadline(sessionKey, session);
         }
         if (event.stream === "tool" && (phase === "start" || phase === "result")) {
-          const session = sessions.get(run.sessionKey);
           const toolCallId = event.data.toolCallId;
-          if (!session || typeof toolCallId !== "string") {
+          if (typeof toolCallId !== "string") {
             return;
           }
           const native = typeof event.data.itemId === "string";
@@ -294,11 +339,10 @@ export default definePluginEntry({
           } else if (!native) {
             session.pending.delete(toolCallId);
           }
-          maybeReview(run);
+          maybeReview(sessionKey);
         } else if (event.stream === "codex_app_server.item") {
-          const session = sessions.get(run.sessionKey);
           const itemId = event.data.itemId;
-          if (!session || typeof itemId !== "string") {
+          if (typeof itemId !== "string") {
             return;
           }
           if (phase === "started" && RAW_CODEX_CALL_TYPES.has(String(event.data.type))) {
@@ -306,7 +350,7 @@ export default definePluginEntry({
           } else if (phase === "completed") {
             const raw = RAW_CODEX_OUTPUT_TYPES.has(String(event.data.type));
             session.pending.delete(`${raw ? "raw" : "native"}:${itemId}`);
-            maybeReview(run);
+            maybeReview(sessionKey);
           }
         }
       },
