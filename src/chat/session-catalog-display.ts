@@ -63,6 +63,7 @@ function rawText(raw: unknown, keys: string[]): string | undefined {
 
 export function projectCatalogItemForDisplay(
   item: CatalogDisplayItem,
+  mode: "catalog" | "history" | "full" = "catalog",
 ): Record<string, unknown> | null {
   const tool = item.type === "toolCall" || item.type === "toolResult";
   const toolName = typeof item.toolName === "string" ? item.toolName.trim() : "";
@@ -86,12 +87,15 @@ export function projectCatalogItemForDisplay(
   } else if (item.type === "toolCall") {
     text ??= rawText(item.raw, ["command", "name", "tool", "title", "query"]);
   }
+  const preservedResult = item.type === "toolResult" && mode !== "catalog" && Boolean(item.id);
   const displayTruncated =
-    tool && Boolean(text && text.length > CATALOG_TOOL_RESULT_PREVIEW_MAX_CHARS);
-  if (tool && text) {
+    tool &&
+    !(preservedResult && mode === "full") &&
+    Boolean(text && text.length > CATALOG_TOOL_RESULT_PREVIEW_MAX_CHARS);
+  if (displayTruncated && text) {
     text = bound(text);
   }
-  const catalogTruncated = item.truncated === true || displayTruncated;
+  const catalogTruncated = item.truncated === true || (displayTruncated && !preservedResult);
   if (!tool && catalogTruncated && !text) {
     text = "…";
   }
@@ -142,7 +146,11 @@ export function projectCatalogItemForDisplay(
     role: item.type === "userMessage" ? "user" : "assistant",
     ...(typeof item.phase === "string" ? { phase: item.phase } : {}),
     ...(item.activity !== undefined ? { activity: [item.activity] } : {}),
-    __openclaw: { catalogSource: true, ...(catalogTruncated ? { catalogTruncated: true } : {}) },
+    __openclaw: {
+      catalogSource: true,
+      ...(catalogTruncated ? { catalogTruncated: true } : {}),
+      ...(displayTruncated && preservedResult ? { truncated: true, reason: "display-cap" } : {}),
+    },
     content,
   };
 }
@@ -155,7 +163,10 @@ function unwrapImportFrame(text: string): string {
   return match?.groups ? (match.groups.label ?? "") + match.groups.body : text;
 }
 
-export function projectPreservedCatalogMessageForDisplay(message: unknown): unknown[] {
+export function projectPreservedCatalogMessageForDisplay(
+  message: unknown,
+  mode: "history" | "full" = "history",
+): unknown[] {
   const record = asOptionalRecord(message);
   const metadata = asOptionalRecord(record?.["__openclaw"]);
   const facts = asOptionalRecord(metadata?.catalogDisplay);
@@ -176,12 +187,15 @@ export function projectPreservedCatalogMessageForDisplay(message: unknown): unkn
   const { catalogDisplay: _facts, idempotencyKey: _retry, ...retainedMetadata } = metadata;
   const { idempotencyKey: _key, stopReason: _stop, ...envelope } = record;
   const id = readStringField(metadata, "id") ?? readStringField(record, "messageId");
-  const projected = projectCatalogItemForDisplay({
-    ...facts,
-    type: facts.type,
-    ...(id ? { id } : {}),
-    text: facts.emptyText === true ? "" : unwrapImportFrame(source),
-  });
+  const projected = projectCatalogItemForDisplay(
+    {
+      ...facts,
+      type: facts.type,
+      ...(id ? { id } : {}),
+      text: facts.emptyText === true ? "" : unwrapImportFrame(source),
+    },
+    mode,
+  );
   return projected
     ? [
         {

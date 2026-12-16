@@ -50,6 +50,19 @@ extension OpenClawChatGatewayTransport {
         try await self.requestChatGateway(request)
     }
 
+    public func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
+        let target = self.sessionTarget(for: sessionKey, overrideAgentID: nil)
+        let request = OpenClawChatGatewayRequests.fullMessage(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            messageID: messageID,
+            maxChars: nil)
+        let data = try await self.requestChatGateway(request)
+        let result = try JSONDecoder().decode(FullMessageResponse.self, from: data)
+        guard result.ok, let message = result.message, message.transcriptMessageID == messageID else { return nil }
+        return message
+    }
+
     public func abortRun(sessionKey: String, runId: String) async throws {
         let target = self.sessionTarget(for: sessionKey, overrideAgentID: nil)
         let request = OpenClawChatGatewayRequests.abortRun(
@@ -217,4 +230,9 @@ extension OpenClawChatGatewayTransport {
             leafEntryId: leafEntryId)
         _ = try await self.requestChatSessionAction(request)
     }
+}
+
+private struct FullMessageResponse: Decodable {
+    let ok: Bool
+    let message: OpenClawChatMessage?
 }

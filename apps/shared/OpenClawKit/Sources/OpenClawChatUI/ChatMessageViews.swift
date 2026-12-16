@@ -714,15 +714,19 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     }
 }
 
-#if os(iOS)
 struct ChatCatalogCutoffLabel: View {
     var body: some View {
+        #if os(iOS)
         ChatToolRowLabel(symbol: "text.append") {
             Text("Output truncated")
         }
+        #else
+        Text("Output truncated").font(OpenClawChatTypography.caption).foregroundStyle(.secondary)
+        #endif
     }
 }
 
+#if os(iOS)
 private struct ChatPluginReceiptRow: View {
     let name: String
     let failed: Bool
