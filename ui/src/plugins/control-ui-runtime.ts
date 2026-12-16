@@ -358,12 +358,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           this.startGrantRenewal();
         }
       }
-      for (const [surface, choice] of this.recoveringChoices) {
-        const next = installed.get(choice.pluginId);
-        if (!next || choice.deliveryIdentity !== controlUiPluginDeliveryIdentity(next)) {
-          this.recoveringChoices.delete(surface);
-        }
-      }
       const activations = catalog.plugins
         .filter((descriptor) => installed.has(descriptor.pluginId))
         .map((descriptor) =>
@@ -376,6 +370,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             : this.activate(descriptor, client, current),
         );
       this.loadingCatalog = null;
+      this.releaseUnavailableChoices();
       this.publish();
       for (const report of await Promise.all(activations)) {
         if (report) {
@@ -518,13 +513,13 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         }
       }
       for (const [surface, choice] of this.recoveringChoices) {
-        if (choice.pluginId !== descriptor.pluginId) {
+        if (
+          choice.pluginId !== descriptor.pluginId ||
+          choice.deliveryIdentity !== complete.deliveryIdentity
+        ) {
           continue;
         }
         this.recoveringChoices.delete(surface);
-        if (choice.deliveryIdentity !== complete.deliveryIdentity) {
-          continue;
-        }
         const id = choice.key.slice(descriptor.pluginId.length + 1);
         const replacement = complete.contributions.replacements.get(id);
         if (replacement?.value.surface === surface) {
@@ -557,11 +552,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.loadingOwners.delete(owner);
       this.disposeOwner(owner);
       if (current()) {
-        for (const [surface, choice] of this.recoveringChoices) {
-          if (choice.pluginId === descriptor.pluginId && !this.isLoading(choice.pluginId)) {
-            this.recoveringChoices.delete(surface);
-          }
-        }
+        this.releaseUnavailableChoices();
         this.reportError(descriptor.pluginId, error);
         this.publish();
         return {
@@ -740,6 +731,19 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
     }
     owner.disposers.clear();
+  }
+
+  private releaseUnavailableChoices(): void {
+    for (const [surface, choice] of this.recoveringChoices) {
+      const loading = [...this.loadingOwners].some(
+        (owner) =>
+          owner.descriptor.pluginId === choice.pluginId &&
+          owner.deliveryIdentity === choice.deliveryIdentity,
+      );
+      if (!loading) {
+        this.recoveringChoices.delete(surface);
+      }
+    }
   }
 
   private clearSelections(signal: AbortSignal): void {

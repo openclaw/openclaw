@@ -243,7 +243,7 @@ it("retries a confirmed view after a failed first recovery catalog request", asy
   expect(runtime.selectedReplacement("workspace")?.key).toBe("review/personal");
 });
 
-it.each(["bundled first", "gateway first", "bundled failed"])(
+it.each(["bundled first", "reversed catalog", "gateway first", "bundled failed"])(
   "transfers a choice only within one delivery source during recovery (%s)",
   async (order) => {
     const { runtime, client, request, sync } = startRecoveryRuntime();
@@ -255,7 +255,9 @@ it.each(["bundled first", "gateway first", "bundled failed"])(
       bundledDistribution: { packageName: "@openclaw/review", packageVersion: "1.0.0" },
     };
     packaged.push({ ...bundled, entry: "/assets/review.js", imports: [] });
-    request.mockResolvedValueOnce(catalog([gateway, bundled]));
+    request.mockResolvedValueOnce(
+      catalog(order === "reversed catalog" ? [bundled, gateway] : [gateway, bundled]),
+    );
     const pending = createDeferred();
     onTestFinished(() => pending.resolve());
     initializeWith(async (host, owner) => {
@@ -277,16 +279,15 @@ it.each(["bundled first", "gateway first", "bundled failed"])(
         expect(runtime.errors).toContainEqual(diagnostic("Bundled view unavailable")),
       );
     } else {
-      await vi.waitFor(() =>
-        expect(runtime.selectedReplacement("workspace")?.key).toBe(
-          order === "bundled first" ? "review/custom" : "review/personal",
-        ),
+      await vi.waitFor(() => expect(runtime.registrations("replacements")).toHaveLength(2));
+      expect(runtime.selectedReplacement("workspace")?.key).toBe(
+        order === "gateway first" ? "review/personal" : undefined,
       );
     }
     pending.resolve();
     await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
     expect(runtime.selectedReplacement("workspace")?.key).toBe(
-      order === "bundled failed" ? "review/personal" : "review/custom",
+      order === "gateway first" ? "review/custom" : "review/personal",
     );
   },
 );
