@@ -169,7 +169,7 @@ const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
 const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
-const workerYieldWakes = new WeakMap<ProcessSession, AbortSignal>();
+const yieldOwners = new WeakMap<ProcessSession, AbortSignal>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
@@ -299,7 +299,7 @@ function queueProcessChange(session: ProcessSession) {
 }
 
 export function canAwaitWorkerCommand(session: ProcessSession, assignment?: AbortSignal) {
-  const owner = workerYieldWakes.get(session);
+  const owner = yieldOwners.get(session);
   return !owner || owner === assignment;
 }
 
@@ -323,8 +323,8 @@ export function waitForExecYieldWake(
       session.yieldWakeListeners?.delete(listener);
       pending.delete(session);
     }
-    if (workerYieldWakes.get(session) === signal) {
-      workerYieldWakes.delete(session);
+    if (yieldOwners.get(session) === signal) {
+      yieldOwners.delete(session);
     }
   };
   const finish = (outcome: boolean | "silent") => {
@@ -360,9 +360,7 @@ export function waitForExecYieldWake(
         finish(allDelivered && terminal);
       }
     };
-    if (waitFor === "all") {
-      workerYieldWakes.set(session, signal);
-    }
+    yieldOwners.set(session, signal);
     pending.set(session, listener);
     session.yieldWakeListeners ??= new Set();
     session.yieldWakeListeners.add(listener);
@@ -429,7 +427,7 @@ function detachYieldWaiter(session: ProcessSession) {
 }
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
-  if (workerYieldWakes.has(session)) {
+  if (yieldOwners.has(session)) {
     return;
   }
   detachYieldWaiter(session);

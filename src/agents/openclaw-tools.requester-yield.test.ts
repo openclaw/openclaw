@@ -226,33 +226,40 @@ function watcherTool(options: NonNullable<Parameters<typeof createOpenClawCoding
 }
 
 describe("requester yield ownership", () => {
-  it("keeps a second assignment active when only a different worker request has an exit wake", async () => {
-    const key = "agent:main:dashboard:shared-worker";
-    const command = Object.assign(backgroundProcess(key), {
-      agentId: "main",
-      notifySessionTarget: { sessionKey: key, sessionId: "worker", generation: "worker" },
-      exitWakeAfterYield: true as const,
-      processActivity: {
-        deadlineAtMs: Date.now() + 60000,
-        resultSettled: false,
-        lastOutputAtMs: Date.now(),
-      },
-    });
-    await markProcessAwaitedByYield(command, "first");
-    const wait = waitForExecYieldWake("first", key, new AbortController().signal, "all");
-    try {
-      expect(wait).toBeDefined();
-      const tool = createYieldToolForTurn({
-        requesterSessionKey: key,
-        requesterTurnRunId: "second",
-        onYield: vi.fn(),
+  it.each(["first", "all"] as const)(
+    "keeps a second assignment active while another request owns the %s exit wait",
+    async (mode) => {
+      const key = "agent:main:dashboard:shared-worker";
+      const command = Object.assign(backgroundProcess(key), {
+        agentId: "main",
+        notifySessionTarget: { sessionKey: key, sessionId: "worker", generation: "worker" },
+        exitWakeAfterYield: true as const,
+        processActivity: {
+          deadlineAtMs: Date.now() + 60000,
+          resultSettled: false,
+          lastOutputAtMs: Date.now(),
+        },
       });
-      await expectYield(tool, "nothing_pending");
-    } finally {
-      settleNotifyOnExit(command);
-      deleteSession(command.id);
-    }
-  });
+      await markProcessAwaitedByYield(command, "first");
+      const cancellation = new AbortController();
+      const wait = waitForExecYieldWake("first", key, cancellation.signal, mode);
+      try {
+        expect(wait).toBeDefined();
+        const tool = createYieldToolForTurn({
+          requesterSessionKey: key,
+          requesterTurnRunId: "second",
+          onYield: vi.fn(),
+        });
+        await expectYield(tool, "nothing_pending");
+        cancellation.abort();
+        await expectYield(tool, "yielded");
+        expect(command.yieldWaiterRunId).toBe("second");
+      } finally {
+        settleNotifyOnExit(command);
+        deleteSession(command.id);
+      }
+    },
+  );
   beforeEach(async () => {
     await resetSubagentRegistryForTests();
     resetProcessRegistryForTests();
