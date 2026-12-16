@@ -113,7 +113,6 @@ function readSessionEntryPage(
   snapshots: DeferredSnapshots,
   allowOversizedRow = false,
 ): ListPage {
-  assertCanonicalSqliteSessionKeysCurrent(database);
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
     cleanup,
@@ -399,9 +398,10 @@ export function readSessionEntryList(
         ) {
           return { entries: [], source, revision, unchanged: true as const };
         }
-        const page = runSqliteReadSnapshotSync(database.db, () =>
-          readSessionEntryPage(database, scope, snapshots),
-        );
+        const page = runSqliteReadSnapshotSync(database.db, () => {
+          assertCanonicalSqliteSessionKeysCurrent(database);
+          return readSessionEntryPage(database, scope, snapshots);
+        });
         return {
           ...page,
           source,
@@ -444,6 +444,8 @@ export function readSessionStoreProjection(
       }
       const snapshot = beginEngineStoreReadSnapshot(database.db);
       try {
+        control.throwIfCancelled();
+        assertCanonicalSqliteSessionKeysCurrent(database);
         const scope: ListScope = {
           agentId,
           storePath: path,
