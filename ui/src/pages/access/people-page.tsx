@@ -30,6 +30,7 @@ import { memberName, removalNote, roleName } from "./people-format.ts";
 import { createPeopleMotion } from "./people-motion.ts";
 import { OperationError } from "./people-operation-error.tsx";
 import { observePeople } from "./people-refresh.ts";
+import { guestCodeModeAgents, switchableQuickjsAgents } from "./people-roles.ts";
 import { Members, PendingRequests, type RemovedMemberNotice } from "./people-sections.tsx";
 import { RecoveryUses } from "./recovery-uses.tsx";
 import type { SandboxSetup } from "./sandbox-role-notice.tsx";
@@ -246,6 +247,20 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   };
 
   const switchToQuickjs: QuickjsSwitch = async (agentIds) => {
+    await observer?.refresh();
+    const roles = state()?.link.roles ?? [];
+    const switchable = new Set(switchableQuickjsAgents(roles));
+    if (disposed || !agentIds.every((agentId) => switchable.has(agentId))) {
+      const quickjsUnavailable = guestCodeModeAgents(roles).some(
+        (agent) => agent.reason === "node_executor" && agent.quickjsUnavailable !== undefined,
+      );
+      return {
+        saved: false,
+        error: roleText(
+          quickjsUnavailable ? "codeModeSwitchQuickjsUnavailable" : "codeModeSwitchAgentsChanged",
+        ),
+      };
+    }
     const result = await host.config.patch((base) => {
       const raw = quickjsExecutorPatch(base, agentIds);
       return raw ? { raw } : { error: roleText("codeModeSwitchAgentsChanged") };

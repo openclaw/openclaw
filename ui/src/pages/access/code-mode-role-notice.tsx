@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import "../../components/modal-dialog.tsx";
 import { roleText } from "./access-text.ts";
-import { guestCodeModeAgents } from "./people-roles.ts";
+import { guestCodeModeAgents, switchableQuickjsAgents } from "./people-roles.ts";
 import type { Role } from "./types.ts";
 
 export type QuickjsSwitch = (
@@ -11,14 +11,18 @@ export type QuickjsSwitch = (
 export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: QuickjsSwitch }) {
   const agents = createMemo(() => guestCodeModeAgents(props.roles));
   const nodeAgents = createMemo(() =>
-    agents().flatMap((agent) => (agent.reason === "node_executor" ? [agent.agentId] : [])),
+    agents().flatMap((agent) => (agent.reason === "node_executor" ? [agent] : [])),
+  );
+  const switchable = createMemo(() => switchableQuickjsAgents(props.roles));
+  const quickjsUnavailable = createMemo(
+    () => nodeAgents().find((agent) => agent.quickjsUnavailable !== undefined)?.quickjsUnavailable,
   );
   const [confirming, setConfirming] = createSignal<readonly string[] | null>(null);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const open = () => {
     setError(null);
-    setConfirming(nodeAgents());
+    setConfirming(switchable());
   };
   const close = (event?: Event) => {
     if (saving()) {
@@ -59,6 +63,13 @@ export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: Qui
           <Show when={nodeAgents().length > 0}>
             <p class="ocid-access__hint">{roleText("codeModeNodeBody")}</p>
           </Show>
+          <Show when={quickjsUnavailable()}>
+            {(detail) => (
+              <p class="ocid-access__hint">
+                {roleText("codeModeQuickjsCannotLoad", { detail: detail() })}
+              </p>
+            )}
+          </Show>
           <For each={agents()} keyed={(agent) => agent.agentId}>
             {(agent) => {
               const unavailable = () => {
@@ -80,7 +91,7 @@ export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: Qui
             }}
           </For>
         </div>
-        <Show when={props.switchToQuickjs && nodeAgents().length > 0}>
+        <Show when={props.switchToQuickjs && switchable().length > 0}>
           <button type="button" class="btn btn--sm" onClick={open}>
             {roleText("codeModeSwitch")}
           </button>

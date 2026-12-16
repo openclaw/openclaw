@@ -39,6 +39,14 @@ export function guestCodeModeAgents(roles: Role[]) {
   return [...agents.values()];
 }
 
+export function switchableQuickjsAgents(roles: Role[]) {
+  return guestCodeModeAgents(roles).flatMap((agent) =>
+    agent.reason === "node_executor" && agent.quickjsUnavailable === undefined
+      ? [agent.agentId]
+      : [],
+  );
+}
+
 export function grantableRoles(roles: Role[]) {
   return definedRoles(roles).filter((role) => role.sandbox?.ready !== false);
 }

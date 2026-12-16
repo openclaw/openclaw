@@ -93,12 +93,10 @@ export async function readOwnerLinkStatus(params: {
             requiresSandbox && sandboxReadiness
               ? await sandboxReadiness(definition.agents)
               : undefined;
-          const { others, maxInvitedAccess } = definition.sessions;
-          const guestsSend =
-            (others === "invited" || maxInvitedAccess !== undefined) &&
-            (maxInvitedAccess ?? "send") === "send";
           const codeMode =
-            guestsSend && codeModeReadiness ? codeModeReadiness(cfg, definition.agents) : undefined;
+            definition.sessions.maxInvitedAccess === "send" && codeModeReadiness
+              ? codeModeReadiness(cfg, definition.agents)
+              : undefined;
           const role: {
             name: string;
             defined: true;

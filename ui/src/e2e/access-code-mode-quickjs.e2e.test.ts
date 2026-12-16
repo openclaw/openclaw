@@ -97,7 +97,7 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" },
       async ({ page }) => {
-        const { gateway, link, publish } = await openAccess(page, [
+        const { gateway, publish } = await openAccess(page, [
           "operator.admin",
           "operator.read",
           "operator.write",
@@ -123,12 +123,6 @@ suite.define(() => {
         await capture(page, dialog, "after-modal");
 
         const reads = (await gateway.getRequests("openclawId.people")).length;
-        await gateway.setMethodResponse("openclawId.people", {
-          link: link({
-            ready: false,
-            agents: [{ agentId: "main", reason: "quickjs_unavailable", detail: unavailable }],
-          }),
-        });
         await dialog.getByRole("button", { name: "Switch to QuickJS", exact: true }).click();
         await expect.poll(() => gateway.getRequests("config.patch")).toHaveLength(1);
         const request = (await gateway.getRequests("config.patch"))[0];
@@ -140,12 +134,56 @@ suite.define(() => {
         });
         expect(request.params.baseHash).toBe("config-hash-1");
         await expect.poll(() => dialog.count()).toBe(0);
-        expect((await gateway.getRequests("openclawId.people")).length).toBeGreaterThan(reads);
+        expect((await gateway.getRequests("openclawId.people")).length).toBeGreaterThanOrEqual(
+          reads + 2,
+        );
+        await publish({
+          ready: false,
+          agents: [{ agentId: "main", reason: "quickjs_unavailable", detail: unavailable }],
+        });
         await expect
           .poll(() => notice.textContent())
           .toContain(`QuickJS is selected for main but can't load: ${unavailable}`);
         expect(await notice.getByRole("button").count()).toBe(0);
         await capture(page, form, "after-quickjs-unavailable");
+      },
+    );
+  });
+
+  it("rechecks QuickJS before saving and keeps Node when it can't load", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const { gateway, link, publish } = await openAccess(page, [
+          "operator.admin",
+          "operator.read",
+          "operator.write",
+        ]);
+        const form = page.locator(".ocid-access__form").first();
+        await publish({ ready: false, agents: [{ agentId: "main", reason: "node_executor" }] });
+        const notice = page.locator(".ocid-access__code-mode-notice");
+        await notice.getByRole("button", { name: "Switch to QuickJS…", exact: true }).click();
+        const dialog = page.locator("openclaw-modal-dialog .ocid-code-mode-dialog");
+        await dialog.waitFor();
+        await gateway.setMethodResponse("openclawId.people", {
+          link: link({
+            ready: false,
+            agents: [{ agentId: "main", reason: "node_executor", quickjsUnavailable: unavailable }],
+          }),
+        });
+        await dialog.getByRole("button", { name: "Switch to QuickJS", exact: true }).click();
+        await expect
+          .poll(() => dialog.locator("[role=alert]").textContent())
+          .toContain("QuickJS can't load on this Gateway right now, so nothing was saved");
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+        await capture(page, dialog, "after-refused-switch");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect.poll(() => dialog.count()).toBe(0);
+        await expect
+          .poll(() => notice.textContent())
+          .toContain(`QuickJS can't load on this Gateway, so switching isn't offered`);
+        expect(await notice.getByRole("button").count()).toBe(0);
+        await capture(page, form, "after-quickjs-cannot-load");
       },
     );
   });

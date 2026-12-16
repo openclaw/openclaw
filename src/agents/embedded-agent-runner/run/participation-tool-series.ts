@@ -22,7 +22,7 @@ type ParticipationCodeModeAttempt = {
   toolBindings?: Readonly<Record<string, unknown>>;
 };
 
-export type ParticipantCodeModeBlocker =
+type ParticipantCodeModeBlocker =
   | { reason: "node_executor" }
   | { reason: "quickjs_unavailable"; detail: string };
 

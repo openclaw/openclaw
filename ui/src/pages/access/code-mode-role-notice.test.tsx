@@ -98,6 +98,29 @@ it("shows the notice without an action to viewers who cannot write config", () =
   expect(container.querySelector(".ocid-access__code-mode-notice button")).toBeNull();
 });
 
+it("offers no switch and explains why when QuickJS can't load", () => {
+  const switchToQuickjs = vi.fn<QuickjsSwitch>();
+  const { container } = mountSolid(() => (
+    <CodeModeRoleNotice
+      roles={[
+        guest([
+          {
+            agentId: "main",
+            reason: "node_executor",
+            quickjsUnavailable: "QuickJS plugin disabled.",
+          },
+        ]),
+      ]}
+      switchToQuickjs={switchToQuickjs}
+    />
+  ));
+  flush();
+  expect(container.textContent).toContain(
+    "QuickJS can't load on this Gateway, so switching isn't offered and these agents keep Node: QuickJS plugin disabled.",
+  );
+  expect(container.querySelector(".ocid-access__code-mode-notice button")).toBeNull();
+});
+
 it.each([
   [undefined, { executor: "quickjs" }],
   [{ timeoutMs: 5000, executor: "node" }, { executor: "quickjs" }],

@@ -51,6 +51,10 @@ const enAccess = {
     codeModeSwitchConfirm: "Switch to QuickJS",
     codeModeSwitching: "Switching…",
     codeModeSwitchFailed: "The config wasn't saved. Try again.",
+    codeModeQuickjsCannotLoad:
+      "QuickJS can't load on this Gateway, so switching isn't offered and these agents keep Node: {detail}",
+    codeModeSwitchQuickjsUnavailable:
+      "QuickJS can't load on this Gateway right now, so nothing was saved and your agents keep Node. Close this to see why.",
     codeModeSwitchAgentsChanged:
       "These agents changed since this page loaded. Close this and check again before switching.",
     noRoles:

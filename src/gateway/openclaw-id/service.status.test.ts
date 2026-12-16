@@ -323,7 +323,7 @@ it("keeps ordinary owner authority reads independent of sandbox engine probes", 
 
 const guestCodeMode = async (
   config: Record<string, unknown>,
-  maxInvitedAccess = "send" as const,
+  sessions: { maxInvitedAccess?: "read" | "send" } = { maxInvitedAccess: "send" },
   agents: "*" | string[] = "*",
 ) => {
   setRuntimeConfigSnapshot({
@@ -332,7 +332,7 @@ const guestCodeMode = async (
       roles: {
         definitions: {
           guest: {
-            sessions: { others: "invited", maxInvitedAccess },
+            sessions: { others: "invited", ...sessions },
             agents,
             scopes: ["operator.sessions.read"],
           },
@@ -393,15 +393,38 @@ it("reports a configured QuickJS executor that cannot load, with the reason", as
   });
 });
 
-it("omits guest Code Mode readiness for roles whose guests cannot send", async () => {
-  expect(await guestCodeMode({ tools: { codeMode: { enabled: true } } }, "read")).toBeUndefined();
+it.each([[{ maxInvitedAccess: "read" as const }], [{}]])(
+  "omits guest Code Mode readiness unless the role's invited ceiling is Send (%j)",
+  async (sessions) => {
+    expect(
+      await guestCodeMode({ tools: { codeMode: { enabled: true } } }, sessions),
+    ).toBeUndefined();
+  },
+);
+
+it("reports when QuickJS cannot load for an agent still on Node", async () => {
+  expect(
+    await guestCodeMode({
+      tools: { codeMode: { enabled: true } },
+      plugins: { entries: { "code-mode-quickjs": { enabled: false } } },
+    }),
+  ).toEqual({
+    ready: false,
+    agents: [
+      {
+        agentId: "main",
+        reason: "node_executor",
+        quickjsUnavailable: expect.stringContaining('Code Mode executor "quickjs" is unavailable'),
+      },
+    ],
+  });
 });
 
 it("reports only configured agents a role allows, by their normalized ids", async () => {
   expect(
     await guestCodeMode(
       { tools: { codeMode: { enabled: true } }, agents: { entries: { Main: {} } } },
-      "send",
+      { maxInvitedAccess: "send" },
       ["retired", "Main"],
     ),
   ).toEqual({ ready: false, agents: [{ agentId: "main", reason: "node_executor" }] });

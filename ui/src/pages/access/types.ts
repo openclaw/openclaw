@@ -86,7 +86,7 @@ type RoleSandboxReadiness =
     };
 
 export type GuestCodeModeAgent =
-  | { agentId: string; reason: "node_executor" }
+  | { agentId: string; reason: "node_executor"; quickjsUnavailable?: string }
   | { agentId: string; reason: "quickjs_unavailable"; detail: string };
 
 type RoleCodeModeReadiness = { ready: true } | { ready: false; agents: GuestCodeModeAgent[] };
