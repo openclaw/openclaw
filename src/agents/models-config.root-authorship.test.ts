@@ -385,6 +385,48 @@ it("reads an older plugin cache and preserves its models across an unrelated ref
   expect(readCatalog(providers).find("fixture", "extra")).toMatchObject(route);
 });
 
+it.each(["legacy", "with stored defaults"] as const)(
+  "keeps a supported effort when an override exceeds the saved catalog limits (%s)",
+  async (format) => {
+    const id = "gpt-5.1";
+    const route = { baseUrl: native.baseUrl, api: "openai-responses" } as const;
+    const listed = modelDefinition(id, {
+      compat: {
+        defaultThinkingLevel: "high",
+        supportedReasoningEfforts: ["low", "medium", "high"],
+      },
+      thinkingLevelMap: { high: "medium" },
+    });
+    const configured = modelDefinition(id, { thinkingLevelMap: { high: "max" } });
+    const saved =
+      format === "legacy" ? listed : { ...listed, thinkingLevelMap: configured.thinkingLevelMap };
+    await replacePersistedPluginModelCatalogs({
+      agentDir,
+      pluginCatalogWrites: {
+        "plugins/catalog-owner/catalog.json": JSON.stringify({
+          generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+          providers: { fixture: { ...route, models: [saved] } },
+          pluginModelDefaults: format === "legacy" ? undefined : { fixture: { [id]: listed } },
+        }),
+      },
+    });
+    const providers = { fixture: { ...route, models: [configured] }, custom: manualProvider };
+    const expected = { id, compat: listed.compat, thinkingLevelMap: { high: "medium" } };
+    expect(readCatalog(providers).find("fixture", id)).toMatchObject(expected);
+    await refresh(providers, "custom");
+    const [catalog] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+    assert(catalog);
+    expect(JSON.parse(catalog.contents)).toMatchObject({
+      providers: { fixture: { models: [expected] } },
+      pluginModelDefaults: { fixture: { [id]: expected } },
+    });
+    expect(readCatalog(providers).find("fixture", id)).toMatchObject(expected);
+    const withoutOverride = readCatalog({ fixture: { ...route, models: [] } });
+    expect(withoutOverride.find("fixture", id)).toMatchObject(expected);
+    expect(configured.thinkingLevelMap).toEqual({ high: "max" });
+  },
+);
+
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {
   discoverProviders.mockResolvedValue([discovery(native, ["fixture-alias"])]);
 

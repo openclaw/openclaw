@@ -55,7 +55,7 @@ function configVariants(source: OpenClawConfig, fixture: ReturnType<typeof creat
 function createCatalogFixture(
   route: { api: NonNullable<ModelProviderConfig["api"]>; baseUrl: string } = catalogRoute,
   id = configuredModel.id,
-  thinking?: Pick<ModelDefinitionConfig, "reasoning" | "compat">,
+  thinking?: Pick<ModelDefinitionConfig, "reasoning" | "compat" | "thinkingLevelMap">,
 ) {
   const catalogModel = {
     ...makeProviderModelFixture({
@@ -294,6 +294,49 @@ describe("model route compatibility", () => {
     },
   );
 
+  it.each(["max", "low"])(
+    "checks %s against inherited model effort without an alias",
+    async (replacement) => {
+      const id = "gpt-5.1";
+      const fixture = createCatalogFixture(catalogRoute, id, {
+        reasoning: true,
+        thinkingLevelMap: { high: "medium" },
+        compat: {
+          defaultThinkingLevel: "high",
+          supportedReasoningEfforts: ["low", "medium", "high"],
+        },
+      });
+      const source = providerConfig(catalogRoute, [
+        { ...configuredModel, id, reasoning: true, thinkingLevelMap: { high: replacement } },
+      ]);
+      const effort = replacement === "max" ? "medium" : "low";
+      for (const config of configVariants(source, fixture)) {
+        const resolved = await resolveModelAsync(provider, id, undefined, config, {
+          ...createResolutionOptions(config, fixture),
+          ...createEmptyAgentDiscoveryStores(),
+          authProfileMode: "api_key",
+          skipProviderRuntimeHooks: true,
+        });
+        expect(resolved.error).toBeUndefined();
+        expect(resolved.modelRegistry.find(provider, id)).toBeUndefined();
+        const model = resolved.model!;
+        expect(model.thinkingLevelMap?.high).toBe(effort);
+        expect(extractModelCompat(model)?.reasoningEffortMap).toBeUndefined();
+        const context = { messages: [] };
+        const direct = { model: id, input: [], stream: true as const };
+        applyCommonResponsesParams(direct, model, context, { reasoningEffort: "high" });
+        for (const request of [
+          direct,
+          buildOpenAIResponsesParams(model, context, { reasoning: "high" }),
+        ]) {
+          const { body } = serializeModelRequestBody(request);
+          const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+          expect(payload).toMatchObject({ model: id, reasoning: { effort } });
+        }
+      }
+    },
+  );
+
   it.each([
     {
       baseUrl: customRoute.baseUrl,
@@ -387,14 +430,14 @@ describe("model route compatibility", () => {
     );
     options.modelRegistry.registerProvider(provider, {
       ...catalogRoute,
-      models: merged.models.map(({ id, reasoning, compat, thinkingLevelMap }) => ({
-        ...fixture.catalogModel,
-        ...catalogRoute,
-        id,
-        reasoning,
-        compat,
-        thinkingLevelMap,
-      })),
+      models: merged.models.map(({ id, reasoning, compat, thinkingLevelMap }) =>
+        Object.assign({}, fixture.catalogModel, catalogRoute, {
+          id,
+          reasoning,
+          compat,
+          thinkingLevelMap,
+        }),
+      ),
     });
     const resolved = await resolveModelAsync(provider, authored.id, undefined, config, {
       ...options,

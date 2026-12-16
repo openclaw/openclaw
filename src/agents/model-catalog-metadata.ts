@@ -108,10 +108,15 @@ function mergeThinkingFields(
         if (value === null) {
           return true;
         }
+        const previous = inherited?.[level];
         if (
           !request ||
-          inherited?.[level] === null ||
-          (offered?.length && !offered.includes(level))
+          previous === null ||
+          (offered?.length && !offered.includes(level)) ||
+          (typeof previous === "string" &&
+            typeof value === "string" &&
+            !request.accepts(level, value) &&
+            request.accepts(level, previous))
         ) {
           return false;
         }

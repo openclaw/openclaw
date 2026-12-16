@@ -172,6 +172,33 @@ describe("models-config merge", () => {
     expect(merged.models[0]?.compat?.reasoningEffortMap).toEqual({ high: "medium" });
   });
 
+  it.each([
+    ["medium", "max", "medium"],
+    ["medium", "low", "low"],
+    ["medium", null, null],
+    ["retired", "max", "max"],
+  ] as const)(
+    "checks inherited model mapping %s before applying %s",
+    (previous, replacement, expected) => {
+      const id = "gpt-5.1";
+      const listed = model({
+        id,
+        compat: {
+          thinkingLevels: ["high", "max"],
+          supportedReasoningEfforts: ["low", "medium", "high"],
+        },
+        thinkingLevelMap: { high: previous, max: previous },
+      });
+      const authored = model({ id, thinkingLevelMap: { high: replacement, max: replacement } });
+      const merged = merge.mergeProviderModels(
+        provider({ models: [listed] }),
+        provider({ models: [authored] }),
+      );
+      expect(merged.models[0]?.thinkingLevelMap).toEqual({ high: expected, max: expected });
+      expect(listed.thinkingLevelMap).toEqual({ high: previous, max: previous });
+    },
+  );
+
   const completions = { api: "openai-completions" } as const;
   it.each<[string, ProviderOverrides, ReturnType<typeof model>["compat"], boolean]>([
     ["custom Responses", {}, {}, true],
