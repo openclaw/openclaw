@@ -34,7 +34,6 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
-  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
@@ -240,7 +239,6 @@ export type CronServiceDeps = {
       CronRunDeliveryResult & {
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
-        scriptEvidence?: CronScriptEvidence;
       }
   >;
   runSessionEvent?: (params: {

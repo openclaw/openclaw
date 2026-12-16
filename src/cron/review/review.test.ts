@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
+import type { CronStoredJob } from "../types.js";
+import {
+  buildCronReviewPrompt,
+  cronAgentReviewedRecently,
+  CRON_REVIEW_INTERVAL_MS,
+  isCronReviewCandidate,
+  parseCronReviewOffer,
+} from "./review.js";
+
+function job(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
+  const base = createDueIsolatedJob({ id: "disk", nowMs: 0, nextRunAtMs: 0 });
+  return {
+    ...base,
+    schedule: { kind: "every", everyMs: 3_600_000, anchorMs: 0 },
+    payload: { kind: "agentTurn", message: "Check disk usage; say so above 85%." },
+    ...overrides,
+  };
+}
+
+describe("isCronReviewCandidate", () => {
+  it("accepts an enabled recurring agent turn that was never reviewed", () => {
+    expect(isCronReviewCandidate(job())).toBe(true);
+  });
+
+  it("skips disabled, one-shot and non-agent jobs", () => {
+    expect(isCronReviewCandidate(job({ enabled: false }))).toBe(false);
+    expect(
+      isCronReviewCandidate(job({ schedule: { kind: "at", at: "2026-12-17T00:00:00Z" } })),
+    ).toBe(false);
+    expect(isCronReviewCandidate(job({ payload: { kind: "script", script: "return {};" } }))).toBe(
+      false,
+    );
+  });
+
+  it("skips a definition it already reviewed, and any job with a pending offer", () => {
+    const current = job();
+    const configRevision = resolveCronJobConfigRevision(current);
+    const reviewed = job({ state: { review: { reviewedAtMs: 1, configRevision } } });
+    expect(isCronReviewCandidate(reviewed)).toBe(false);
+    const edited = job({
+      payload: { kind: "agentTurn", message: "Check disk usage hourly." },
+      state: { review: { reviewedAtMs: 1, configRevision } },
+    });
+    expect(isCronReviewCandidate(edited)).toBe(true);
+    const pending = job({
+      payload: { kind: "agentTurn", message: "Check disk usage hourly." },
+      state: {
+        review: {
+          reviewedAtMs: 1,
+          configRevision: "older",
+          offer: { kind: "prompt", message: "x", reason: "y" },
+        },
+      },
+    });
+    expect(isCronReviewCandidate(pending)).toBe(false);
+  });
+});
+
+it("allows one review per agent per day", () => {
+  const now = 10 * CRON_REVIEW_INTERVAL_MS;
+  const reviewedAt = (reviewedAtMs: number) => ({
+    state: { review: { reviewedAtMs, configRevision: "r" } },
+  });
+  expect(cronAgentReviewedRecently([{ state: {} }], now)).toBe(false);
+  expect(cronAgentReviewedRecently([reviewedAt(now - 1_000)], now)).toBe(true);
+  expect(cronAgentReviewedRecently([reviewedAt(now - CRON_REVIEW_INTERVAL_MS)], now)).toBe(false);
+});
+
+describe("parseCronReviewOffer", () => {
+  const accepts = () => true;
+
+  it("reads a script offer, including from a fenced block after other text", () => {
+    const text = [
+      "I tested the command; it is deterministic.",
+      "```json",
+      JSON.stringify({ kind: "script", script: " return {}; ", reason: "Same steps." }),
+      "```",
+    ].join("\n");
+    expect(parseCronReviewOffer(text, job(), accepts)).toEqual({
+      kind: "script",
+      script: "return {};",
+      reason: "Same steps.",
+    });
+  });
+
+  it("drops a script the Gateway would not save", () => {
+    const text = JSON.stringify({ kind: "script", script: "return {};", reason: "Same." });
+    expect(parseCronReviewOffer(text, job(), () => false)).toBeUndefined();
+  });
+
+  it("reads a prompt offer but not one that repeats the current instructions", () => {
+    const current = job();
+    const offer = (message: string) =>
+      parseCronReviewOffer(
+        JSON.stringify({ kind: "prompt", message, reason: "Less noise." }),
+        current,
+        accepts,
+      );
+    expect(offer("Only report changes above 85%.")).toEqual({
+      kind: "prompt",
+      message: "Only report changes above 85%.",
+      reason: "Less noise.",
+    });
+    expect(offer(" Check disk usage; say so above 85%. ")).toBeUndefined();
+  });
+
+  it("returns nothing for none, a missing reason or unreadable text", () => {
+    expect(
+      parseCronReviewOffer('{"kind":"none","reason":"Fine."}', job(), accepts),
+    ).toBeUndefined();
+    expect(parseCronReviewOffer('{"kind":"prompt","message":"x"}', job(), accepts)).toBeUndefined();
+    expect(parseCronReviewOffer("Looks good to me.", job(), accepts)).toBeUndefined();
+  });
+});
+
+describe("buildCronReviewPrompt", () => {
+  const runs = [
+    {
+      ts: 2,
+      jobId: "disk",
+      action: "finished" as const,
+      status: "ok" as const,
+      summary: "Disk usage is 62%.",
+      usage: { total_tokens: 15_000 },
+    },
+  ];
+
+  it("includes the definition and recent runs", () => {
+    const prompt = buildCronReviewPrompt(job(), runs);
+    expect(prompt).toContain("Check disk usage; say so above 85%.");
+    expect(prompt).toContain("every 60 minutes");
+    expect(prompt).toContain("15000 tokens: Disk usage is 62%.");
+    expect(prompt).toContain('{"kind":"script"');
+  });
+
+  it("offers no script when the automation's tools exclude exec", () => {
+    const readOnly = job({
+      payload: { kind: "agentTurn", message: "Summarize my inbox.", toolsAllow: ["read"] },
+    });
+    expect(buildCronReviewPrompt(readOnly, runs)).not.toContain('"script"');
+  });
+});
