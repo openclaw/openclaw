@@ -1,4 +1,4 @@
-import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
+import { sanitizeExecApprovalDisplayText } from "../../infra/exec-approval-text-sanitize.js";
 import {
   PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
   PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
@@ -30,7 +30,7 @@ export function formatPermissionApprovalDescription(
 function formatToolInputPreview(toolInput: Record<string, unknown>): string | undefined {
   const command = readOptionalNonEmptyString(toolInput.command);
   if (command) {
-    return `Command: ${truncateRelayText(sanitizeApprovalText(command), 240)}`;
+    return `Command: ${truncateRelayText(sanitizeApprovalLines(command), 240)}`;
   }
   const keys = Object.keys(toolInput).map(sanitizeApprovalText).filter(Boolean).toSorted();
   if (!keys.length) {
@@ -41,10 +41,19 @@ function formatToolInputPreview(toolInput: Record<string, unknown>): string | un
   return `Input keys: ${shownKeys}${omitted}`;
 }
 
+// An allowed request runs these values unchanged, so escape control and format characters in
+// place. Deleting a terminal sequence or folding a line break would hide text that still runs.
 function sanitizeApprovalText(value: string): string {
-  return stripAnsi(value)
-    .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ")
-    .replace(/\s+/g, " ")
+  return sanitizeExecApprovalDisplayText(value).trim();
+}
+
+// Line breaks stay card lines, one character each, so more of a command fits the preview.
+// Only the block edges are trimmed: indentation on later lines can be part of the command.
+function sanitizeApprovalLines(value: string): string {
+  return value
+    .split("\n")
+    .map((line) => sanitizeExecApprovalDisplayText(line))
+    .join("\n")
     .trim();
 }
 
@@ -55,7 +64,7 @@ export function formatHarnessApprovalPresentation(input: { title: string; descri
   return {
     title: truncateRelayText(sanitizeApprovalText(input.title), PLUGIN_APPROVAL_TITLE_MAX_LENGTH),
     description: truncateRelayText(
-      input.description.split("\n").map(sanitizeApprovalText).join("\n"),
+      sanitizeApprovalLines(input.description),
       PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
     ),
   };

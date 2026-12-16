@@ -33,6 +33,7 @@ import { ProviderCatalog } from "./provider-catalog.tsx";
 import {
   ApiKeyInput,
   configMutationDisabled,
+  createKeyReplacement,
   ProviderRow,
   UnconnectedProviderRow,
 } from "./provider-row.tsx";
@@ -46,6 +47,9 @@ function AddProvider(props: ModelProvidersViewProps) {
   const displayLabel = useProviderDisplayLabel();
   const busy = () => Boolean(props.busy.add);
   const disabled = () => configMutationDisabled(props) || busy();
+  const replacement = createKeyReplacement(props, () =>
+    props.addProviderOpen && !props.addStartChat ? props.addProviderId : "",
+  );
   const provider = () =>
     props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
   return (
@@ -75,11 +79,15 @@ function AddProvider(props: ModelProvidersViewProps) {
               onClick={() => props.onAddProviderToggle()}
             />
             <div class="oc-dialog__description">
-              <p>{t("modelProviders.credentials.label", { agent: props.credentialAgentLabel })}</p>
+              <p>
+                {replacement.label() ??
+                  t("modelProviders.credentials.label", { agent: props.credentialAgentLabel })}
+              </p>
             </div>
           </div>
           <div class="oc-dialog__body model-setup-wizard__body">
             <Show when={!props.addStartChat}>
+              {replacement.picker(disabled())}
               <ApiKeyInput
                 value={props.addProviderKey}
                 disabled={disabled()}
@@ -98,14 +106,23 @@ function AddProvider(props: ModelProvidersViewProps) {
               fallback={
                 <button
                   class="btn primary"
-                  disabled={disabled() || !props.addProviderId || !props.addProviderKey.trim()}
-                  onClick={() => props.onAddProvider(props.modelRequired)}
+                  disabled={
+                    disabled() ||
+                    replacement.needsChoice() ||
+                    !props.addProviderId ||
+                    !props.addProviderKey.trim()
+                  }
+                  onClick={() => props.onAddProvider(props.modelRequired, replacement.profileId())}
                 >
                   {props.busy["check:add"]
                     ? t("modelProviders.apiKey.checking")
                     : busy()
                       ? t("modelProviders.saving")
-                      : t("modelProviders.add.save")}
+                      : t(
+                          replacement.label()
+                            ? "modelProviders.apiKey.replaceNamed"
+                            : "modelProviders.add.save",
+                        )}
                 </button>
               }
             >

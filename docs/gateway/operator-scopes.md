@@ -551,6 +551,23 @@ search or `dispatch_action` are refused rather than held.
 - **Allow once** runs that exact call, with those arguments, in the participant's
   turn. The participant's permission mode, file root, and other restrictions
   still apply, and the next call to the tool is held again.
+- **Allow for this session** runs that exact call and also lets this participant
+  use this tool on their later messages in this session. It takes effect from
+  the participant's next message. Inputs already queued or running, and
+  subagents already started, keep the tools they were admitted with, so a
+  further call to the tool in the same turn is refused with
+  `participation.access: "granted"` and does not open another request. The
+  grant only lifts the participant's invitation limit for that tool. Sender,
+  group, agent and owner-only tool policy still apply, as do the participant's
+  permission mode, file root and exec limits. It isn't offered for tools that
+  carry their own authority: Gateway owner-only tools, `session_project`,
+  `automations` and `github_publish`. Those requests offer only Allow once
+  and Deny. Because the grant covers the tool rather than one set of arguments,
+  a `before_tool_call` hook that changes the call's arguments doesn't open a
+  second request, but the changed call still has to fit the operations the
+  participant's other policies admit. The Control UI and the terminal UI offer
+  **Allow for this session**; the iPhone and Android apps offer Allow once and
+  Deny.
 - **Deny** returns a refusal, and the call does not run.
 - With no answer within two minutes, the call returns a refusal saying access
   was requested with no response. The expired request stays in approval history
@@ -563,8 +580,18 @@ search or `dispatch_action` are refused rather than held.
 
 These refusals have `participation.status: "requestable"` and a
 `participation.access` of `denied`, `no_response`, `no_reviewer`, `pending`,
-`cancelled`, or `unavailable`, plus the request's `approvalId` when there is
-one. Agent tool policy and each tool's authorization checks
+`granted`, `cancelled`, or `unavailable`, plus the request's `approvalId` when
+there is one.
+
+Session grants appear in Session details under People as **Allowed for this
+session**, with each tool and who allowed it. The session creator and session
+administrators can **Revoke** a grant there or with
+`session.members.revokeToolGrant`; `session.members.listEvidence` returns the
+grants as `toolGrants`. Revoking stops that participant's running work that was
+admitted with the tool, and their next message no longer has it. Grants end when the participant is removed or lowered
+below send access, when the session is reset, and when the session gets a new
+transcript. They are not copied to forks. Inviting the participant again does
+not restore them. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
