@@ -411,7 +411,7 @@ esac
     await expect(fs.readFile(`${local}.bak`, "utf8")).resolves.toBe(browser);
   });
 
-  it.each(["chromium", "wrapper", "client", "broken-runtime"])(
+  it.each(["chromium", "wrapper", "client", "broken-runtime", "shell-gateway", "shell-chromium"])(
     "respects the effective %s override on a marked legacy Gateway",
     async (kind) => {
       env = { ...env, OPENCLAW_PROFILE: "browser" };
@@ -422,19 +422,27 @@ esac
       await fs.writeFile(`${unitPath}.bak`, definition);
       const dropIn = path.join(`${unitPath}.d`, "override.conf");
       await fs.mkdir(path.dirname(dropIn));
-      const argv =
-        kind === "chromium"
+      const shellCommand =
+        kind === "shell-gateway"
+          ? "/usr/bin/openclaw gateway run"
+          : kind === "shell-chromium"
+            ? "/snap/bin/chromium --headless"
+            : undefined;
+      const argv = shellCommand
+        ? ["/bin/sh", "-c", shellCommand]
+        : kind === "chromium"
           ? ["/snap/bin/chromium", "--headless", "--remote-debugging-port=18800"]
           : kind === "client"
             ? ["/opt/company/secrets-shim", "gateway", "status"]
             : kind === "broken-runtime"
               ? ["/missing/node", "/missing/openclaw/dist/index.js", "gateway"]
               : ["/opt/company/secrets-shim", "gateway", "run", "--port", "18800"];
-      const override = `[Service]\nExecStart=\nExecStart=${argv.join(" ")}\n`;
+      const commandLine = shellCommand ? `/bin/sh -c '${shellCommand}'` : argv.join(" ");
+      const override = `[Service]\nExecStart=\nExecStart=${commandLine}\n`;
       await fs.writeFile(dropIn, override);
       await fragmentCommand(unitName, unitPath, undefined, argv, [dropIn]);
 
-      const removable = kind === "wrapper" || kind === "broken-runtime";
+      const removable = kind === "wrapper" || kind === "broken-runtime" || kind === "shell-gateway";
       const removal = uninstallSystemdService({ env, stdout: captureOutput().stdout });
       if (removable) {
         await removal;

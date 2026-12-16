@@ -33,8 +33,8 @@ import {
 } from "./constants.js";
 import {
   detectGatewayLauncherMarker,
-  hasGatewaySubcommandArg,
   hasGatewayServiceMarker,
+  resolveGatewayCommand,
 } from "./inspect-markers.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
@@ -783,11 +783,10 @@ async function readLegacySystemdGatewayTarget(
     return null;
   }
   const marked = hasGatewayServiceMarker(environment);
-  const entry = resolveServiceEntrypointIndex(programArguments);
+  const invocation = resolveGatewayCommand(programArguments);
   if (
-    entry === undefined ||
-    !hasGatewaySubcommandArg(programArguments) ||
-    !isForegroundGatewayRunArgv(["node", ...programArguments.slice(entry)]) ||
+    !invocation ||
+    !isForegroundGatewayRunArgv(invocation.argv) ||
     (!marked &&
       (await detectGatewayLauncherMarker("linux", programArguments, command?.workingDirectory)) !==
         "openclaw")
