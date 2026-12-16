@@ -5454,9 +5454,11 @@ Mention storage SQL now lives only in `mention-inbox-store.worker.ts`. The
 synchronous `MentionInbox.list`, `dismiss`, `recordCommittedInput`, and
 `invalidate` signatures remain deprecated SDK members, but their native
 persistence implementation is retired. List and dismiss return `UNAVAILABLE`.
-Invalidation throws a migration error. Recording queues the worker operation
-after commit and returns without waiting for it. A rollback discards the queued
-work. Use `recordCommittedInputAsync` to confirm completion, as bundled callers do.
+Invalidation throws a migration error. Inside a managed write transaction on
+the Inbox database connection, recording waits for commit and rollback discards
+the request. Otherwise recording starts immediately, even inside a transaction on
+another connection. After the source message commits, await
+`recordCommittedInputAsync` to confirm completion.
 Removing the native writer also removes the host's native-revision arbitration.
 One FIFO applies acknowledged worker receipts,
 while the worker's revision CAS still reconciles other in-process Inbox owners.
@@ -6849,7 +6851,8 @@ closes either database owner. Unknown outcomes are never replayed.
 Deprecated Mention Inbox signatures stay until a separately announced ordinary
 stable release. `validateRecipients` still validates synchronously. `list` and
 `dismiss` return `UNAVAILABLE`, and `invalidate` throws. `recordCommittedInput`
-queues work after any enclosing transaction commits. Use the
+defers work only inside a managed transaction on the Inbox database connection.
+After the source message commits, use the
 [awaited Mention Inbox methods](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations)
 to confirm completion. Schemas, stored bytes, retention, permissions, and update
 behavior are unchanged.
