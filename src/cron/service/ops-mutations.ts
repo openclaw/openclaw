@@ -328,15 +328,15 @@ async function updateLoadedJob(params: {
     mutation,
     mutationSnapshot,
     (previousJob, nextJob) => {
-      const failureAccountRoute = (job: CronJob) =>
+      const failureAccountRoute = (routeJob: CronJob) =>
         resolveFailureAlert(
           { deps: state.deps },
           {
-            ...job,
+            ...routeJob,
             delivery:
-              job.delivery?.mode === "none"
-                ? { ...job.delivery, mode: "announce" }
-                : job.delivery,
+              routeJob.delivery?.mode === "none"
+                ? { ...routeJob.delivery, mode: "announce" }
+                : routeJob.delivery,
           },
         );
       if (
@@ -382,7 +382,7 @@ async function updateLoadedJob(params: {
       ) {
         mutation.patch = {
           ...mutation.patch,
-          failureAlert: { ...(patch.failureAlert || {}), accountId: null },
+          failureAlert: { ...patch.failureAlert, accountId: null },
         };
       }
     },
