@@ -158,6 +158,16 @@ const profileSources = /** @type {const} */ ([
     { provider: "openai", task: "speech-synthesis", outputFormats: ["mp3", "opus", "wav"] },
   ],
   [
+    "ANTHROPIC_API_KEY",
+    "extensions/anthropic/model-profiles/api-key-cache.yml",
+    {
+      provider: "anthropic",
+      classId: "openclaw:anthropic-api-key-config",
+      fallback: "cacheRetention",
+      configOnly: true,
+    },
+  ],
+  [
     "ANTHROPIC_OPUS_55",
     "extensions/anthropic/model-profiles/opus-5-5.yml",
     { selector: { classId: "openclaw:anthropic-opus-5-5" } },
@@ -259,6 +269,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "moonshot", model: "kimi-k3", scope: "catalog" },
   ],
   [
+    "MOONSHOT_KIMI_K3_1_PRO",
+    "extensions/moonshot/model-profiles/kimi-k3-1-pro.yml",
+    { provider: "moonshot", model: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"], scope: "catalog" },
+  ],
+  [
     "PARTICLE_1",
     "extensions/particle/model-profiles/particle-1.yml",
     { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },
@@ -284,6 +299,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "kimi", model: "k3", scope: "catalog" },
   ],
   [
+    "KIMI_K3_256K",
+    "extensions/kimi-coding/model-profiles/k3-256k.yml",
+    { provider: "kimi", model: "k3-256k", scope: "catalog" },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
     { selector: { canonicalModelId: "glm-5.2" } },
@@ -306,6 +326,15 @@ const profileSources = /** @type {const} */ ([
     "MISTRAL_MEDIUM_3_5",
     "extensions/mistral/model-profiles/medium-3-5.yml",
     { provider: "mistral", model: "mistral-medium-3-5", scope: "catalog" },
+  ],
+  [
+    "MISTRAL_SMALL_4",
+    "extensions/mistral/model-profiles/small-4.yml",
+    {
+      provider: "mistral",
+      model: ["mistral-small-latest", "mistral-small-2603"],
+      scope: "catalog",
+    },
   ],
   [
     "VOLCENGINE_SPEECH",
@@ -416,6 +445,11 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: "mimo-v2.6-flash" } },
   ],
   [
+    "XIAOMI_MIMO_2_5",
+    "extensions/xiaomi/model-profiles/mimo-2-5.yml",
+    { selector: { canonicalModelId: "mimo-v2.5" } },
+  ],
+  [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
     { selector: { canonicalModelId: "qwen4-max" } },
@@ -506,6 +540,11 @@ const profileSources = /** @type {const} */ ([
     "DEEPSEEK_V4_PRO",
     "extensions/deepseek/model-profiles/v4-pro.yml",
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ],
+  [
+    "TENCENT_TOKENHUB_HY4",
+    "extensions/tencent/model-profiles/tokenhub-hy4.yml",
+    { provider: "tencent-tokenhub", model: ["hy4", "hy4-flash"], scope: "catalog" },
   ],
   [
     "DEEPSEEK_FLASH",
@@ -1047,8 +1086,9 @@ export async function generateModelProfileModules(sources = profileSources) {
             ].join("\n"),
           ),
         );
-        // Audio consumers use only the scalar table. Chat fallbacks also need the host profile.
-        if (audio) {
+        // Config materialization and audio consumers run outside model selection.
+        // Publishing their scalar as a selectable chat profile would change routing.
+        if (audio || manifestDefault.configOnly) {
           continue;
         }
       }
@@ -1069,7 +1109,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       ].join("\n"),
     );
     // The shared GPT-5 prompt class is bound by the host. Only the full inventory
-    // can replace the plugin table, and audio-only entries have already returned.
+    // can replace the plugin table. Plugin-only defaults have already returned.
     if (sources === profileSources && exportStem !== "GPT5") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginImports.push(`import { ${symbol} } from "./${name}.generated.js";`);

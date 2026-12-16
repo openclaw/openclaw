@@ -186,8 +186,10 @@ it("advertises thinking profiles for MiMo reasoning models only", async () => {
 });
 
 it.each([
+  ["xiaomi", "mimo-v2.5"],
   ["xiaomi", "mimo-v2.6-pro"],
   ["xiaomi", "mimo-v2.6-flash"],
+  ["xiaomi-token-plan", "mimo-v2.5"],
   ["xiaomi-token-plan", "mimo-v2.6-pro"],
   ["xiaomi-token-plan", "mimo-v2.6-flash"],
 ])("accepts profile intent only for the exact %s/%s route", async (provider, modelId) => {
@@ -210,7 +212,7 @@ it.each([
     { modelId: "MIMO-V2.6-FLASH" },
     { modelId: "mimo-v2.6-pro-ultraspeed" },
     { modelId: "mimo-v2.5-pro" },
-    { modelId: "mimo-v2.5" },
+    { modelId: "MIMO-V2.5" },
     { agentRuntime: "fixture-native" },
     { agentRuntime: undefined },
     { api: "openai-responses" },
