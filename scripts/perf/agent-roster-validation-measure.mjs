@@ -7,6 +7,7 @@ import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -88,12 +89,7 @@ try {
       descriptors = 0;
       const profiler = values.mode === "allocation" ? new Session() : undefined;
       if (profiler) {
-        profiler.connect();
-        await profiler.post("HeapProfiler.startSampling", {
-          samplingInterval: 16384,
-          includeObjectsCollectedByMajorGC: true,
-          includeObjectsCollectedByMinorGC: true,
-        });
+        await startCollectedHeapSampling(profiler, 16384);
       }
       const pauses = [];
       const observer = new PerformanceObserver((list) => pauses.push(...list.getEntries()));

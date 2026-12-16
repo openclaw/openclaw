@@ -323,6 +323,7 @@ export type ReplyRunCompletionObservation = {
 
 export type ReplyRunAdmissionBarrier = {
   settled: Promise<void>;
+  subscribeSettled: (listener: () => void) => () => void;
   source: ReplyRunAdmissionSource;
   sources: Map<OpenClawAgentDatabaseIdentity | undefined, ReplyRunAdmissionSource>;
 };

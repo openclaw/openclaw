@@ -72,6 +72,9 @@ suite.define(() => {
           if (target === "side chat") {
             foreground = side;
           }
+          await expect
+            .poll(() => foreground.evaluate((element) => document.activeElement === element))
+            .toBe(true);
           expect
             .soft(await main.evaluate((element) => document.activeElement === element))
             .toBe(target === "main composer");

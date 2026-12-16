@@ -11,6 +11,7 @@ import webPush from "web-push";
 import { prepareWebPushNotificationSender } from "../../src/infra/push-web.js";
 import { resolveSystemBin } from "../../src/infra/resolve-system-bin.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
 const { values } = parseArgs({
   options: {
@@ -86,10 +87,7 @@ try {
     );
     const [key, cert] = await Promise.all([fs.readFile(keyPath), fs.readFile(certPath)]);
     server.setSecureContext({ key, cert });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
+    await listenOnLoopback(server);
     const address = server.address();
     if (!address || typeof address === "string") {
       throw new Error("Missing HTTPS listener address");
