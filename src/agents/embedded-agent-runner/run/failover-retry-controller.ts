@@ -125,6 +125,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
   let attemptedAuth: ReturnType<PreparedRuntime["getApiKeyInfo"]> = null;
   let rateLimitProfileRotations = 0;
   const retries = input.retryState ?? createProviderRetryState();
+  const hasFallback = fallbackConfigured && params.isFinalFallbackAttempt !== true;
+  if (!hasFallback) {
+    retries.sharedTpmFallback = false;
+  }
   let transientRetryBudget: number | undefined;
   let providerRequestTimeoutExplicit = false;
   let rateLimitRetriesExhausted: number | undefined;
@@ -381,8 +385,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const rateLimit = retry.reason === "rate_limit";
       retries.sharedTpmFallback =
         rateLimit &&
-        fallbackConfigured &&
-        params.isFinalFallbackAttempt !== true &&
+        hasFallback &&
         retry.failoverEligible !== false &&
         (retries.sharedTpmFallback || hasOrganizationTpmRateLimitEvidence(retry.message));
       if (rateLimit && hasLongWindowRateLimitEvidence(retry.message)) {
@@ -440,10 +443,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const nowMs = monotonicNow();
-      const noFallbackAvailable =
-        !fallbackConfigured ||
-        params.isFinalFallbackAttempt === true ||
-        retry.failoverEligible === false;
+      const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
       if (
         noFallbackAvailable &&
         retries.transientRetryWindowStartMs !== null &&
