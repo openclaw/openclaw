@@ -8,6 +8,7 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import {
   parseInspectedSandboxMounts,
   resolveDockerSourceNamespace,
+  SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE,
   translateSandboxMountSources,
   type InspectedSandboxMount,
 } from "./docker-mount-source.js";
@@ -38,7 +39,7 @@ async function execMountInspection(engine: SandboxContainerEngine, args: string[
   const deadline = AbortSignal.timeout(5_000);
   return await execContainer(engine, args, { signal: deadline }).catch((error: unknown) => {
     if (deadline.aborted && isAbortError(error)) {
-      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
+      throw new Error(SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE, { cause: error });
     }
     throw error;
   });

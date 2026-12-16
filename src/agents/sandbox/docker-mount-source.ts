@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
@@ -17,6 +18,9 @@ export type InspectedSandboxMount = {
   destination: string;
   writable: boolean;
 };
+
+export const SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE =
+  "Sandbox container mount inspection timed out.";
 
 const SELF_INSPECT_TIMEOUT_MS = 5_000;
 const MAX_SELF_CANDIDATES = 8;
@@ -153,6 +157,9 @@ async function discoverSourceNamespace(
     }
   } catch (error) {
     lastError = error;
+  }
+  if (signal.aborted && isAbortError(lastError)) {
+    throw new Error(SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE, { cause: lastError });
   }
   throw new Error(
     "Cannot resolve sandbox bind sources from this Gateway container. Connect Docker to the daemon that runs the Gateway and make its container inspectable, then restart the Gateway. A hostname alone cannot establish container identity.",

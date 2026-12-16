@@ -20,6 +20,7 @@ vi.mock("./docker-mount-source.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./docker-mount-source.js")>();
   return {
     parseInspectedSandboxMounts: actual.parseInspectedSandboxMounts,
+    SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE: actual.SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE,
     translateSandboxMountSources: actual.translateSandboxMountSources,
     resolveDockerSourceNamespace: vi.fn(),
   };
@@ -342,8 +343,12 @@ it.each([
   },
 ])("distinguishes a $name timeout from an unrelated command abort", async ({ run }) => {
   const deadline = new AbortController();
+  const expiredEngineDeadline = new AbortController();
   using timeout = vi.spyOn(AbortSignal, "timeout");
-  timeout.mockReturnValueOnce(deadline.signal);
+  timeout
+    .mockReturnValueOnce(deadline.signal)
+    .mockReturnValueOnce(new AbortController().signal)
+    .mockReturnValueOnce(expiredEngineDeadline.signal);
   const aborted = new DOMException("Aborted", "AbortError");
   const engineFailure = new Error("container engine unavailable");
   vi.mocked(execContainer)
@@ -353,7 +358,10 @@ it.each([
       throw aborted;
     })
     .mockRejectedValueOnce(aborted)
-    .mockRejectedValueOnce(engineFailure);
+    .mockImplementationOnce(async () => {
+      expiredEngineDeadline.abort();
+      throw engineFailure;
+    });
   await expect(run()).rejects.toMatchObject({
     message: "Sandbox container mount inspection timed out.",
     cause: aborted,
