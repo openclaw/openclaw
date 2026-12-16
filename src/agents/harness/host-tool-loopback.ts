@@ -305,6 +305,7 @@ export async function openHarnessToolLoopback(params: {
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,
       tools,
+      runtimeToolsAllowPolicy,
       promptBuildRestrictsTools: params.selection !== undefined,
       hostOwnedTools: hostOwnedTools ?? [],
       nativeAuthorityAllowed: false,

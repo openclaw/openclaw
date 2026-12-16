@@ -11,10 +11,8 @@ import {
   toOpenAICompatibleRealtimeAudioFormat,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { XAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
-  XAI_REALTIME_DEFAULT_PREFIX_PADDING_MS,
-  XAI_REALTIME_DEFAULT_SILENCE_DURATION_MS,
-  XAI_REALTIME_DEFAULT_VAD_THRESHOLD,
   XAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS,
   type XaiRealtimeSessionUpdate,
@@ -159,18 +157,19 @@ export abstract class XaiRealtimeVoiceProtocol {
 
   protected buildSessionUpdate(): XaiRealtimeSessionUpdate {
     const cfg = this.config;
+    const { voice, turnDetection } = XAI_REALTIME_CONVERSATION_DEFAULTS;
     const format = toOpenAICompatibleRealtimeAudioFormat(this.audioFormat);
     return {
       type: "session.update",
       session: {
         instructions: cfg.instructions,
-        voice: cfg.voice ?? "eve",
+        voice: cfg.voice ?? voice,
         output_modalities: ["audio"],
         turn_detection: {
           type: "server_vad",
-          threshold: cfg.vadThreshold ?? XAI_REALTIME_DEFAULT_VAD_THRESHOLD,
-          prefix_padding_ms: cfg.prefixPaddingMs ?? XAI_REALTIME_DEFAULT_PREFIX_PADDING_MS,
-          silence_duration_ms: cfg.silenceDurationMs ?? XAI_REALTIME_DEFAULT_SILENCE_DURATION_MS,
+          threshold: cfg.vadThreshold ?? turnDetection.threshold,
+          prefix_padding_ms: cfg.prefixPaddingMs ?? turnDetection.prefixPaddingMs,
+          silence_duration_ms: cfg.silenceDurationMs ?? turnDetection.silenceDurationMs,
         },
         audio: {
           input: {

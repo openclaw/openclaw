@@ -528,6 +528,54 @@ describe("runCopilotAttempt", () => {
     },
   );
 
+  it("reuses Fusion's standard tier until the effective model tier changes", async () => {
+    const sdk = makeFakeSdk();
+    const harness = createCopilotAgentHarness({ pool: makeFakePool(sdk) });
+    const run = async (runId: string, modelTier?: string, configuredTier?: string) => {
+      const params = makeParams({
+        runId,
+        model: makeCopilotModel({
+          id: "fusion",
+          ...(modelTier ? { params: { fusionTier: modelTier } } : {}),
+        }),
+        config: configuredTier
+          ? {
+              agents: {
+                defaults: {
+                  models: { "github-copilot/fusion": { params: { fusionTier: configuredTier } } },
+                },
+              },
+            }
+          : {},
+      });
+      const result = await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
+        harness.runAttempt(admitted),
+      );
+      expect(result).toMatchObject({ terminal: { kind: "ok" } });
+    };
+
+    try {
+      await run("omitted");
+      expect(requireCreateSessionConfig(sdk)).toMatchObject({
+        model: "fusion",
+        capi: { fusionTier: "standard" },
+      });
+      await run("configured", "high", "standard");
+      expect(sdk.resumeSession).toHaveBeenCalledExactlyOnceWith(
+        "sess-1",
+        expect.objectContaining({ model: "fusion", capi: { fusionTier: "standard" } }),
+      );
+      await run("model-only", "high");
+      expect(sdk.resumeSession).toHaveBeenCalledOnce();
+      expect(sdk.createSession).toHaveBeenCalledTimes(2);
+      expect(sdk.createSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: "fusion", capi: { fusionTier: "high" } }),
+      );
+    } finally {
+      await harness.dispose?.();
+    }
+  });
+
   it.each(["provider headers", "prepared header auth", "token auth"] as const)(
     "preserves BYOK %s in the pool, session, and model request",
     async (mode) => {
@@ -624,14 +672,27 @@ describe("runCopilotAttempt", () => {
     },
   );
 
-  it.each(["native Fusion", "BYOK"] as const)(
-    "prepares and resumes a %s session with the current reasoning effort",
-    async (route) => {
+  it.each([
+    { route: "native Fusion", source: "reasoningEffort" },
+    { route: "BYOK", source: "reasoningEffort" },
+    { route: "native Fusion", source: "thinkLevel" },
+    { route: "BYOK", source: "thinkLevel" },
+  ] as const)(
+    "prepares and resumes a $route session with the current effort from $source",
+    async ({ route, source }) => {
       const native = route === "native Fusion";
       const sdk = makeFakeSdk();
       const pool = makeFakePool(sdk);
       const harness = createCopilotAgentHarness({ pool });
+      const llmOutput = vi.fn();
+      installHooks({ llm_output: llmOutput });
       const run = async (runId: string, reasoningEffort: "low" | "high") => {
+        const support =
+          source === "reasoningEffort"
+            ? {}
+            : native
+              ? { baseUrl: "", compat: { supportsReasoningEffort: true } }
+              : { compat: { supportedReasoningEfforts: ["low", "high"] } };
         const params = makeParams({
           auth: {
             gitHubToken: "fixture-copilot-token",
@@ -646,16 +707,22 @@ describe("runCopilotAttempt", () => {
           },
           extraSystemPrompt: "Fixture conversation instructions.",
           model: native
-            ? makeCopilotModel({ id: "fusion" })
+            ? makeCopilotModel({ id: "fusion", ...support })
             : makeCopilotModel({
                 id: "Fusion",
                 provider: "custom-openai",
                 baseUrl: "https://api.example.test/v1",
+                ...support,
               }),
           ...(!native
             ? { resolvedApiKey: "fixture-byok-token", authProfileId: "custom-openai:fixture" }
             : {}),
-          reasoningEffort,
+          ...(source === "thinkLevel"
+            ? {
+                thinkLevel: reasoningEffort,
+                ...(runId === "resume" ? { requestedThinkLevel: "max" as const } : {}),
+              }
+            : { reasoningEffort }),
           runId,
         });
         return await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
@@ -676,6 +743,8 @@ describe("runCopilotAttempt", () => {
         const resumed = requireResumeSessionConfig(sdk);
         expect(created.reasoningEffort).toBe("low");
         expect(resumed.reasoningEffort).toBe("high");
+        expectHook(llmOutput, { runId: "start", reasoningEffort: "low" });
+        expectHook(llmOutput, { runId: "resume", reasoningEffort: "high" });
         expect(created.systemMessage).toEqual({
           mode: "append",
           content: expect.stringContaining(
@@ -708,6 +777,52 @@ describe("runCopilotAttempt", () => {
       } finally {
         await harness.dispose?.();
       }
+    },
+  );
+
+  it("keeps an explicit Copilot effort ahead of the host thinking level", async () => {
+    const { sdk, run } = makeAttempt();
+    await run({
+      model: makeCopilotModel({ compat: { supportsReasoningEffort: true } }),
+      reasoningEffort: "xhigh",
+      thinkLevel: "medium",
+    });
+    expect(requireCreateSessionConfig(sdk).reasoningEffort).toBe("xhigh");
+  });
+
+  const adjustable = { compat: { supportsReasoningEffort: true } };
+  it.each([
+    ["supported", "medium", adjustable, "medium"],
+    ["extended", "xhigh", adjustable, "xhigh"],
+    ["omitted", undefined, adjustable, undefined],
+    ["off", "off", adjustable, undefined],
+    ["unsupported", "max", adjustable, undefined],
+    ["unknown support", "high", {}, undefined],
+    [
+      "disabled",
+      "high",
+      { compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["high"] } },
+      undefined,
+    ],
+    [
+      "empty list",
+      "high",
+      { compat: { supportsReasoningEffort: true, supportedReasoningEfforts: [] } },
+      undefined,
+    ],
+    ["unlisted", "high", { compat: { supportedReasoningEfforts: ["low"] } }, undefined],
+    ["excluded", "high", { ...adjustable, thinkingLevelMap: { high: null } }, undefined],
+  ] satisfies [
+    string,
+    AgentHarnessAttemptParams["thinkLevel"] | undefined,
+    Parameters<typeof makeCopilotModel>[0],
+    AttemptParamsLike["reasoningEffort"],
+  ][])(
+    "respects SDK effort support for %s thinking",
+    async (_name, thinkLevel, model, expected) => {
+      const { sdk, run } = makeAttempt();
+      await run({ model: makeCopilotModel(model), thinkLevel });
+      expect(requireCreateSessionConfig(sdk).reasoningEffort).toBe(expected);
     },
   );
 
@@ -2175,6 +2290,8 @@ describe("runCopilotAttempt", () => {
           hooksConfig: { onPreToolUse: nativeHook },
           infiniteSessionConfig: { enabled: true },
           initialReplayState: { replayInvalid: true, sdkSessionId: "sdk-settled-session" },
+          model: makeCopilotModel({ compat: { supportsReasoningEffort: true } }),
+          thinkLevel: "high",
           onAgentEvent,
           onAssistantDelta,
           permissionPolicy: permissivePolicy,
@@ -2200,6 +2317,7 @@ describe("runCopilotAttempt", () => {
         expect.objectContaining({ mode: "empty" }),
       );
       const cfg = requireResumeSessionConfig(sdk);
+      expect(cfg.reasoningEffort).toBeUndefined();
       expect(cfg).toMatchObject({
         availableTools: [],
         coauthorEnabled: false,

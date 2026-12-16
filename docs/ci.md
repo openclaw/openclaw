@@ -14,6 +14,10 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](/ci/routing-costs#blacksmith-physical-allocation).
 
+Windows whole-file packing isolates the measured worker-deployment bottleneck
+within the existing five-row cap. Its current estimate and the passing source
+runs are recorded in [CI capacity](/ci/capacity).
+
 The five core lint stripes assign UI to stripe 4 so the Gateway and UI checks do
 not share the same row. All other targets keep their existing stripe assignment.
 The planner and executor use the same selector; three-stripe and seven-stripe
@@ -40,6 +44,14 @@ With Boat selected, the dependency publisher also seeds Blacksmith's pnpm store
 for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromium,
 and code warming. It uses the existing 2-class runner and 20-minute deadline;
 Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
+
+The standalone Testbox artifact-build workflow skips PRs limited to
+`scripts/lib/ci-node-test-plan.mts` and other paths outside its trigger. The planner
+does not run in the Testbox build or setup; listed build and setup inputs still
+trigger the workflow, including mixed PRs. The root and UI TypeScript configs
+and the AI package build config are explicit inputs. Manual dispatch and main CI
+coverage remain unchanged. Revisit this exact-file exclusion if the planner
+becomes a build or setup dependency.
 
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained

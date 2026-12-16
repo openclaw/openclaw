@@ -85,9 +85,18 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
   );
 
   const ctx = catalogContext();
+  const captured = buildDeepSeekProvider(ctx.manifestModelDefaults);
+  expect(captured.models).toStrictEqual(
+    original.map((row) =>
+      row.id === "deepseek-v4-flash"
+        ? { ...row, compat: { ...row.compat, defaultThinkingLevel: "low" } }
+        : row,
+    ),
+  );
   const provider = await registerSingleProviderPlugin(deepseekPlugin);
   for (const hook of [provider.staticCatalog, discovery.staticCatalog]) {
     const result = await hook!.run(ctx);
+    expect(result && "provider" in result && result.provider).toStrictEqual(captured);
     expect(
       result && "provider" in result && result.provider.models[0]?.compat?.defaultThinkingLevel,
     ).toBe("low");
@@ -146,6 +155,27 @@ it("retains strict authenticated discovery and metadata with captured defaults",
     },
   ]);
   expect(release).toHaveBeenCalledOnce();
+});
+
+it("applies the captured Flash default only to the exact listed model", async () => {
+  const expected = {
+    "deepseek-v4-flash": "low",
+    "DEEPSEEK-V4-FLASH": "high",
+    "deepseek-v4-flash:preview": "high",
+    "deepseek-v4-flash-preview": "high",
+  };
+  catalogFetch.mockResolvedValue({
+    response: Response.json({ data: Object.keys(expected).map((id) => ({ id })) }),
+    finalUrl: "https://api.deepseek.com/models",
+    release: async () => {},
+  });
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  const result = await provider.catalog!.run(catalogContext());
+  const models = result && "provider" in result ? result.provider.models : [];
+  const levels = Object.fromEntries(
+    models.map(({ id, compat }) => [id, compat?.defaultThinkingLevel]),
+  );
+  expect(levels).toEqual(expected);
 });
 
 it("does not discover outside its provider scope or without credentials", async () => {

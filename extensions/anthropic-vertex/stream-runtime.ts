@@ -116,6 +116,9 @@ export function createAnthropicVertexStreamFn(
       ...reply,
       signal: options?.signal,
       cacheRetention: options?.cacheRetention,
+      ...(options?.cacheRetentionDefault !== undefined
+        ? { cacheRetentionDefault: options.cacheRetentionDefault }
+        : {}),
       sessionId: options?.sessionId,
       headers: options?.headers,
       onPayload: options?.onPayload,

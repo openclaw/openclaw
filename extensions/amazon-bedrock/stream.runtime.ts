@@ -355,7 +355,11 @@ function streamBedrock(
       options.signal?.throwIfAborted();
       client = await createBedrockStreamClient(model, options, transport);
       const cachePolicy = resolveBedrockPromptCachePolicy(model);
-      const cacheRetention = resolveBedrockCacheRetention(cachePolicy, options.cacheRetention);
+      const cacheRetention = resolveBedrockCacheRetention(
+        cachePolicy,
+        options,
+        transport ? undefined : model,
+      );
       const cachePoint = resolveBedrockCachePoint(cachePolicy, cacheRetention);
       const additionalModelRequestFields = buildAdditionalModelRequestFields(model, options);
       const thinking = asOptionalRecord(asOptionalRecord(additionalModelRequestFields)?.thinking);
