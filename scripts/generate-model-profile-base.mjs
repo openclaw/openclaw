@@ -1072,7 +1072,9 @@ export async function generateModelProfileModules(sources = profileSources) {
         "defaultThinkingLevels" in manifestDefault &&
         !manifestDefault.defaultThinkingLevels.some((level) => level === value)
       ) {
-        throw new Error(`Unsupported default thinking level for ${resolved.profileId}: ${value}`);
+        throw new Error(
+          `Unsupported default thinking level for ${resolved.profileId}: ${JSON.stringify(value)}`,
+        );
       }
       if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly) {
         const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
