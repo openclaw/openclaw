@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import { automationJobResultId } from "../../chat/automation-job-result.js";
 import { hasPluginCommandScheduleCreation } from "../../cron/plugin-command-creation.js";
 import type { CronStreamExecApprovalReceipt } from "../../cron/stream-exec-authority.js";
+import { readAutomationCreationPlans } from "../../infra/agent-run-registry.automation.js";
 import {
   automationSlotAtPosition,
   readAutomationCreationEvent,
@@ -43,11 +44,15 @@ export function cronMutationResult(
   });
 }
 
-export function createCronCreationPlans(onePlanPerTurn = false) {
-  let declared: AutomationCreationPlan | undefined;
-  const pending = new Map<string, Set<string>>();
+export function createCronCreationPlans(onePlanPerTurn = false, runId?: string) {
+  const local: { declared?: AutomationCreationPlan; pending: Map<string, Set<string>> } = {
+    pending: new Map(),
+  };
+  const state = () => readAutomationCreationPlans(runId) ?? local;
   return {
     declare(explicitSlots: unknown, names?: unknown) {
+      const current = state();
+      const { declared, pending } = current;
       let slots = explicitSlots;
       if (names !== undefined) {
         if (
@@ -86,7 +91,7 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
         );
       }
       if (onePlanPerTurn) {
-        declared = plan;
+        current.declared = plan;
       }
       if (pending.size >= 64) {
         const oldest = pending.keys().next();
@@ -98,6 +103,7 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
       return plan;
     },
     bindAdd(params: Record<string, unknown>) {
+      const { declared, pending } = state();
       let { planId, slotId } = params;
       if (planId === undefined && slotId === undefined) {
         if (!onePlanPerTurn || hasPluginCommandScheduleCreation()) {
