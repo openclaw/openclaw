@@ -13,12 +13,10 @@ the Gateway and adds a **Reports** tab to the [Control UI](/web/control-ui).
 Reports include activity counts, per-person history, source warnings, and
 optional model-written summaries.
 
-Team Reports is an official external package: it is not part of the core
-`openclaw` npm package and is installed on demand from ClawHub or npm. Source
-checkouts of the repository load it directly from `extensions/team-reports`.
+Team Reports is an official external package, installed from ClawHub or npm.
 It stays disabled until you enable it. Report pages use Gateway
-authentication. Their default HTTP route is `/plugins/team-reports/`; the Control UI
-tab opens at `/reports`, prefixed by any configured Control UI base path.
+authentication at `/plugins/team-reports/` by default; the Control UI tab opens
+at `/reports`, prefixed by any configured Control UI base path.
 
 ## Before you begin
 
@@ -28,8 +26,7 @@ token can access. For Discord, use a bot token with access to the selected
 guild, channels, threads, and message history. Only explicitly configured
 channels and their threads count.
 
-Fine-grained GitHub tokens are supported. Issue searches always specify
-`is:issue` or `is:pull-request`, with merge searches limited to pull requests.
+Fine-grained GitHub tokens are supported.
 
 Model-written summaries use an agent's configured model and credentials. The
 evidence sent to that model can include repository activity and opted-in
@@ -38,8 +35,7 @@ fixed-template text and no summary model calls.
 
 ## Install and enable Team Reports
 
-Install the package unless you run the Gateway from a source checkout, which
-already contains it:
+Install the package (a source checkout already contains it):
 
 ```bash
 openclaw plugins install @openclaw/team-reports
@@ -78,50 +74,34 @@ See [Secret management](/gateway/secrets) for other secret providers. If you
 use `plugins.allow`, include `team-reports` in that list.
 
 Plugin configuration changes apply automatically with the default hybrid reload
-mode. If the Gateway is offline, start it with its configured secrets available.
-If you changed its process environment, restart it with the updated environment.
-Then check the plugin:
+mode. If you changed the Gateway's process environment, restart it with the
+updated environment. Then check the plugin:
 
 ```bash
 openclaw team-reports status --json
 openclaw dashboard
 ```
 
-Report storage initializes in the background without delaying Gateway connections.
-Reports requests wait for storage readiness; initialization failures appear in
-plugin service health. Shutdown joins initialization before closing storage.
-
-Startup does not trigger a report job. The first scheduled run collects yesterday's
-closed report and today's partial report, plus the day before startup when that run
-falls after the next UTC midnight, reusing healthy closed daily reports from
-the same organization scope. This also recovers partially failed runs without
-recollecting accepted closed days. Manual generation still refreshes the requested
-day. Week and month reports use stored daily activity.
-Collection and aggregation run in workers, with bounded batches staged in the
-plugin's SQLite connection. Scratch activity disappears when that connection closes;
-accepted report history and retention are unchanged.
-
-Status shows the run, stored periods, next scheduled times, and source warnings.
-To request a report immediately, use:
+Startup does not trigger a report job. The first scheduled run collects
+yesterday's closed report and today's partial report, and catches up on missed
+closed days. Week and month reports use stored daily activity. Status shows the
+run, stored periods, next scheduled times, and source warnings. To request a
+report immediately, use:
 
 ```bash
 openclaw team-reports generate --intraday
 ```
 
-Generation returns a run ID after recording the run, before collection and summarization finish. Check
+Generation returns a run ID before collection and summarization finish. Check
 `status` for the result, then open **Reports** in the Control UI.
 
 ## Read reports in the Control UI
 
 The **Reports** tab appears for an enabled plugin and a Control UI connection
-with `operator.read`. It embeds the report page in a sandboxed frame. The
-Gateway supplies and renews a scoped authentication cookie; no Gateway token
-is added to report URLs.
-
-Every report route requires `operator.read`; `operator.write` and `operator.admin`
-also satisfy that requirement. The Control UI tab grants `operator.read` through
-its scoped cookie. The CLI's Gateway RPC methods already declare their required
-read or generation scopes.
+with `operator.read`. It embeds the report page in a sandboxed frame,
+authenticated by a scoped cookie; no Gateway token is added to report URLs.
+Every report route requires `operator.read`; `operator.write` and
+`operator.admin` also satisfy it.
 
 Use HTTPS, [Tailscale Serve](/gateway/tailscale), or a browser-trusted loopback
 origin. Plain HTTP on a LAN hostname cannot authenticate the frame. Browsers
@@ -135,65 +115,31 @@ still applies there.
 ### Work sessions
 
 The overview shows recent **Work sessions** on this Gateway. Open **All work
-sessions** (or **Work sessions** in the report navigation) to page through the
-current session list. Each entry links to the conversation and shows its current
-owner, run status, and project when present. Sessions are ordered by recent activity.
+sessions** to page through them. Each entry links to the conversation and shows
+its current owner, run status, and project. Each person's history page and
+member section also shows **Current work / owned sessions**, with **All owned
+sessions** for the full list.
 
-Each person’s history page and each member section in daily, weekly, and monthly
-reports also shows **Current work / owned sessions**, including when filtering a
-report by person. These direct conversation links reflect current ownership, not
-the historical report window. **All owned sessions** opens a paginated directory
-filtered to that member before pagination. **Back to @member** returns to their
-profile. When you return to People from a member you opened there, Reports
-keeps your **Hide quiet** setting and returns you to that member’s card.
-
-Members are matched case-insensitively using their configured and report GitHub
+Members are matched case-insensitively by their configured and report GitHub
 aliases against linked GitHub identities on Gateway profiles. Merged profiles
 resolve to their primary owner. Unlinked or ambiguous identities are labeled
-separately from a linked member with no sessions visible to you. Display names
-are never used to infer ownership.
+separately. Display names are never used to infer ownership.
 
-The list is read when you open or refresh the page, using your existing session
-permissions. Archived, incognito, automation, system, and hidden subagent sessions
-are excluded. Session owners are not guessed from GitHub handles or display names.
-This is a current-work view, not a historical contribution count: it does not
-change daily totals, model summaries, Markdown or JSON exports, or stored report
-history. Session transcripts are not copied into the reports database.
+The list uses your existing session permissions. Archived, incognito,
+automation, system, and hidden subagent sessions are excluded. It shows current
+work only: it does not change daily totals, summaries, exports, or stored
+report history, and transcripts are not copied into the reports database. If
+session discovery fails, the page shows **Work sessions unavailable** while
+stored reports remain usable.
 
-Inside the Control UI, selecting a session opens its chat through the host
-navigation. Outside the embedded tab, session links are ordinary Control UI
-links. If session discovery fails, the page shows **Work sessions unavailable**
-while stored reports remain usable.
-
-Pages mirror the maintainer report site layout: a banner and activity dateline,
-latest-period quick cards, day/week/month history, people timelines, and a
-per-person calendar. The generation panel shows scheduler and source health.
-Closed and partial periods remain distinct, with coverage and summary warnings
-alongside the report.
-
-The theme choice follows you through in-tab navigation via the page fragment
-(`#theme=light` or `#theme=dark`). Inside the sandboxed Reports tab, it lasts for
-that visit. It persists per browser only where storage is available, such as in
-a separate window. Pages choose the theme from the fragment first, then browser
-storage when available, then the operating system's light or dark preference,
-independently of the Control UI theme.
-
-Relative times and open-day countdowns refresh with a small
-inline script that the Content Security Policy allows by nonce. The same script
-enables history toggles, member filtering, and the quiet-member switch. Pages
-still work without JavaScript: all history rows and members remain available,
-and timestamps have server-rendered fallbacks.
-
-The crab artwork and icon are served from the plugin's own `assets` route under
-the same authentication and scope checks as report pages. Those assets use a
-private one-day cache; report pages and exports remain uncached.
-
-Roster members and other GitHub actors show GitHub avatars from
-`avatars.githubusercontent.com`, using the primary GitHub login. Images load
-lazily without sending a referrer. Initials remain visible when an image cannot
-load; invalid logins use initials only. Display names and Discord IDs are never
-used to construct avatar URLs. The pages bundle their styles and use system
-fonts, so no external stylesheets, web fonts, or scripts are needed.
+Pages include latest-period cards, day/week/month history, people timelines,
+and a per-person calendar. The generation panel shows scheduler and source
+health. Closed and partial periods remain distinct, with coverage and summary
+warnings. The theme follows `#theme=light` or `#theme=dark` in the URL, then
+browser storage, then the operating system preference. Pages work without
+JavaScript. Roster members show GitHub avatars from
+`avatars.githubusercontent.com`, loaded without a referrer, with initials as a
+fallback.
 
 ## Configuration
 
@@ -216,11 +162,7 @@ restarting the Gateway with the updated environment.
 | `schedule`        | defaults below            | UTC collection times and aggregate refreshes.                                                                                                                                                                                                                          |
 | `retention.days`  | `400`                     | Remove stored reports older than this many days after closed-day runs; `0` keeps all history.                                                                                                                                                                          |
 
-`peopleFile` supports symlinks to regular JSON files. FIFOs and other special
-files fail the regular-file check without waiting for a writer. Replace the
-input with a regular roster file before reloading the plugin.
-The file must contain valid UTF-8. If its encoding is invalid, correct the source
-file and reload the plugin; the rejected file is left unchanged.
+`peopleFile` must be a regular file (or a symlink to one) with valid UTF-8.
 
 ### GitHub
 
@@ -234,11 +176,9 @@ file and reload the plugin; the rejected file is left unchanged.
 | `github.apiBaseUrl`                 | `"https://api.github.com"` | HTTPS API base URL; set this for GitHub Enterprise Server.                                                                                |
 | `github.ignoreCommentPatterns`      | `[]`                       | Regular expression source strings. Matching issue comments and PR review comments are excluded. Invalid patterns are rejected.            |
 
-The configured HTTPS API origin is trusted for private-network access, including
-GitHub Enterprise Server. Trust is limited to that scheme, host, and port.
-Redirects and pagination outside the configured API base remain blocked, as do
-cloud metadata targets. Other Team Reports sources keep their existing network
-policy.
+The configured HTTPS API origin (scheme, host, and port) is trusted for
+private-network access, including GitHub Enterprise Server. Redirects and
+pagination outside it remain blocked.
 
 ### Discord
 
@@ -342,12 +282,11 @@ repositories and channels, selected activity items, and opted-in excerpts.
 They describe observed activity rather than infer performance, employment,
 or private facts. Quiet members remain in the report with a low-activity note.
 
-The plugin validates the model's JSON response and retries once to repair
-invalid output or missing members. If the retry fails, it keeps the collected
-report and shows fixed-template summaries with a visible fallback banner.
-The output budget scales with roster size; failed model attempts include a bounded, credential-free reason in the report, Markdown export, latest-day status, and Gateway logs.
-Unchanged evidence reuses the stored summary instead of making another model
-call. Collection is stored before summarization, which may take several minutes.
+If the model returns invalid output after one repair attempt, the report keeps
+the collected data and shows fixed-template summaries with a fallback banner.
+The failure reason appears in the report, Markdown export, status, and Gateway
+logs. Unchanged evidence reuses the stored summary. Summarization may take
+several minutes after collection.
 
 ### Schedule
 
@@ -360,21 +299,12 @@ call. Collection is stored before summarization, which may take several minutes.
 | `schedule.weekly`             | `true`    | Refresh the current ISO week aggregate after daily collection.                                                       |
 | `schedule.monthly`            | `true`    | Refresh the current month aggregate after daily collection.                                                          |
 
-To retain report readers without automatic collection, set `schedule.enabled: false`.
-Status reports `scheduleEnabled: false` and an empty `nextDue` object. Manual
-`generate` commands can still collect a requested day and refresh its configured
-weekly and monthly aggregates. This setting does not disable the plugin or change
-its source credential requirements.
+With `schedule.enabled: false`, status reports `scheduleEnabled: false` and an
+empty `nextDue` object; manual `generate` still works.
 
-Only one run executes at a time. Scheduled work waits for an active run;
-manual generation is rejected while another run is active. Runs have a
-45-minute deadline. Automatic collection waits at least five minutes after the
-service starts. Intraday boundaries inside that window are skipped; a closed-day
-run due inside the window waits until its end. Later runs keep their usual cadence.
-Stopping the service cancels its timers and waits up to
-30 seconds for active work, then cancels remote collection and summarization.
-Any database operation already in progress and the final run outcome finish
-before storage closes.
+Only one run executes at a time; manual generation is rejected while another
+run is active. Runs have a 45-minute deadline. Automatic collection waits at
+least five minutes after the service starts.
 
 ## Understand report windows and counts
 
@@ -387,8 +317,6 @@ an event.
 Weekly and monthly reports sum stored daily reports. They do not recollect
 the same period from the APIs. Missing days produce source warnings; generate
 the missing daily reports before relying on an aggregate's completeness.
-Closed-day runs also finish the week or month containing yesterday when the
-UTC date crosses a period boundary.
 
 GitHub merge activity is credited to the person who merged the PR. Commits
 credit the author and each mapped coauthor once per person. Identical comments
@@ -406,9 +334,8 @@ eight per person. A person is active when either their GitHub or Discord
 count is nonzero.
 
 Reports keep at most 200 GitHub items and eight Discord excerpts per person,
-with at most 80 aggregate top items. Stored report JSON is capped at 2 MiB;
-item lists are truncated using fixed rules, keeping newest items first, and
-the report indicates truncation. Counts can therefore exceed displayed items.
+and 80 aggregate top items. Stored report JSON is capped at 2 MiB; truncated
+lists keep the newest items and are marked, so counts can exceed displayed items.
 
 ## CLI and exports
 
@@ -429,10 +356,8 @@ With no date or `--intraday`, generation selects yesterday. `--intraday`
 selects today; `--date` accepts a past day or today. Today's report remains
 partial. Future dates, or combining `--intraday` with a past date, are rejected.
 
-The **Reports** sidebar tab opens `/reports` inside the Control UI shell, with any
-configured Control UI base path prepended. Pinning `basePath: "/reports"` shadows
-the root-mounted Control UI `/reports` page, so the sidebar falls back to the
-generic `/plugin?plugin=team-reports&id=team-reports` tab URL.
+Setting `basePath: "/reports"` shadows the Control UI `/reports` page, so the
+sidebar uses the generic `/plugin?plugin=team-reports&id=team-reports` tab URL.
 
 With the default `basePath`, authenticated readers can use:
 
@@ -453,17 +378,16 @@ Report and export routes accept only `GET` and `HEAD` and send `Cache-Control: p
 no-store`. Use the CLI or authenticated Gateway method to generate reports;
 reading a report page does not trigger collection.
 
-Reports and run records live in the plugin-owned database at
-`<state-dir>/plugins/team-reports/team-reports.sqlite`. The plugin closes it
-when disabled or restarted. Retention runs after closed-day generation;
-set `retention.days: 0` to preserve all report history.
+Reports and run records live in
+`<state-dir>/plugins/team-reports/team-reports.sqlite`. Retention runs after
+closed-day generation.
 
 ## Troubleshooting
 
 **The Reports tab is missing or unavailable.** Confirm the plugin is enabled,
 allowed by `plugins.allow` if present, and the Control UI session has
-`operator.read`. Config changes automatically reload the plugin. If it remains
-unavailable after fixing its configuration, run `openclaw plugins reload team-reports`.
+`operator.read`. If it remains unavailable after fixing its configuration, run
+`openclaw plugins reload team-reports`.
 For an unavailable frame, check HTTPS or trusted loopback access and third-party-cookie policy.
 
 **There are no reports yet.** Run `openclaw team-reports status --json`. The first
@@ -480,24 +404,17 @@ or rate limits recover, then refresh aggregates. After rotating a file, exec, or
 store secret, run `openclaw plugins reload team-reports`; environment changes
 require a Gateway restart with the updated environment.
 
-Repository advisories are optional. An advisory request returning HTTP 403 or
-404 counts toward `advisoriesSkipped` in the GitHub source stats without adding
-a warning or marking the day stale. Rate-limit responses still wait and retry;
-other advisory failures retain their warnings.
+Repository advisories that return HTTP 403 or 404 count toward
+`advisoriesSkipped` in GitHub source stats without a warning.
 
 Discord collection includes active and archived threads, including forum and
 media posts. Private archives require `MANAGE_THREADS` and
-`READ_MESSAGE_HISTORY`; if Discord returns HTTP 403, collection falls back to
-private threads the bot has joined, using `READ_MESSAGE_HISTORY`.
-If both private-archive endpoints return HTTP 403, the channel counts toward
-`privateArchivesSkipped` in Discord source stats without a warning or stale
-status; other failures retain their warnings.
-Private threads the bot cannot access are outside the report's coverage.
+`READ_MESSAGE_HISTORY`; otherwise only private threads the bot has joined are
+read. If both private-archive endpoints return HTTP 403, the channel counts
+toward `privateArchivesSkipped` without a warning.
 
-Long runs emit `team-reports:` progress lines in the Gateway log when roster,
-repository, issue-search, commit, comment/advisory, and Discord collection stages
-finish. These lines contain counts and the commit strategy, without tokens or
-message content.
+Long runs log `team-reports:` progress lines with stage counts in the Gateway
+log.
 
 **A member is missing or Discord activity is unmatched.** Check the GitHub
 team roster and identity entries. Put aliases in the same `github` array,
@@ -511,8 +428,7 @@ LLM policy. A requested model needs `llm.allowModelOverride: true` outside
 unavailable, or returns invalid output.
 
 **Generation says a run is already active.** Inspect `status` and wait for
-that run's outcome. The scheduler prevents overlapping collection, and each
-run is bounded by its deadline.
+that run's outcome.
 
 See also: [plugin configuration](/tools/plugin),
 [Control UI](/web/control-ui), and [Secret management](/gateway/secrets).

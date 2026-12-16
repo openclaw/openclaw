@@ -1899,10 +1899,12 @@
                       "plugins/beam",
                       "plugins/cloudflare",
                       "plugins/geolocation",
+                      "plugins/github",
                       "plugins/logbook",
                       "plugins/mcp-relay",
                       "plugins/oc-path",
                       "plugins/session-share",
+                      "plugins/team-reports",
                       "plugins/workboard",
                       "plugins/zalouser"
                     ]
