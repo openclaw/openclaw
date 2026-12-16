@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { Route } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createControlUiE2eSuite } from "../../ui/src/e2e/control-ui-e2e-suite.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
@@ -109,6 +110,9 @@ suite.define(() => {
       it(
         id,
         async () => {
+          const requests = new Set<Promise<void>>();
+          const requestErrors: unknown[] = [];
+          let closing = false;
           try {
             await suite.withPage(
               {
@@ -124,9 +128,9 @@ suite.define(() => {
               async ({ page }) => {
                 const pageErrors: string[] = [];
                 page.on("pageerror", (error) => pageErrors.push(error.message));
-                await page.route("**/*", async (route) => {
+                const proxyAsset = async (route: Route) => {
                   const url = new URL(route.request().url());
-                  if (url.origin !== captureOrigin) {
+                  if (closing || url.origin !== captureOrigin) {
                     await route.abort();
                     return;
                   }
@@ -150,6 +154,20 @@ suite.define(() => {
                   } else {
                     await route.fulfill({ response });
                   }
+                };
+                await page.route("**/*", (route) => {
+                  const pending = proxyAsset(route);
+                  requests.add(pending);
+                  void pending.then(
+                    () => {
+                      requests.delete(pending);
+                    },
+                    (error: unknown) => {
+                      requestErrors.push(error);
+                      requests.delete(pending);
+                    },
+                  );
+                  return pending;
                 });
                 await page.clock.setFixedTime(fixedTime);
                 await page.addInitScript(() => {
@@ -176,7 +194,6 @@ suite.define(() => {
                   await waitForControlUiRoute(page, { routeId: scene.route });
                 }
                 const content = page.locator(scene.ready).first();
-                await content.waitFor();
                 await page.evaluate(({ rtl, scale }) => {
                   if (rtl) {
                     document.documentElement.dir = "rtl";
@@ -189,6 +206,7 @@ suite.define(() => {
                   await page.addStyleTag({ content: stylesheet });
                 }
                 await scene.prepare?.(page, gateway);
+                await content.waitFor();
                 if (scene.route === "new-session") {
                   await page.evaluate(() => {
                     window.dispatchEvent(new CustomEvent("parity-frame-time", { detail: 3_000 }));
@@ -231,6 +249,15 @@ suite.define(() => {
                   width: profile.width,
                   height: profile.height,
                 });
+              },
+              async () => {
+                closing = true;
+                while (requests.size) {
+                  await Promise.allSettled(requests);
+                }
+                if (requestErrors.length) {
+                  throw new AggregateError(requestErrors, "Parity asset requests failed");
+                }
               },
             );
           } catch (error) {
