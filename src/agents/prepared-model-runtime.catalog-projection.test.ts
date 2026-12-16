@@ -47,6 +47,12 @@ it.each(["merge", "replace"] as const)(
       readers.push(getPluginRuntimeGenerationRegistry());
       return ["canonical", "captured"].map((id) => ({ id, name: id, provider: "custom" }));
     });
+    let initialReadCount: number | undefined;
+    mocks.runPreparedModelCatalogWorker.mockImplementationOnce(async () => {
+      // The default Gateway starts provider discovery immediately after static publication.
+      initialReadCount = readers.length;
+      return { entries: [], routeVariants: [] };
+    });
     const policy = vi
       .spyOn(providerPolicy, "resolveDirectBundledProviderPolicySurface")
       .mockImplementation((provider) =>
@@ -66,19 +72,20 @@ it.each(["merge", "replace"] as const)(
             catalogMode: "static",
           }),
       );
+      const owner = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
+      await owner.loadFullModelCatalog!({ changedOnly: true });
+      expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledOnce();
+      expect(initialReadCount).toBe(mode === "merge" ? 1 : 0);
+      expect(readers).toHaveLength(mode === "merge" ? 2 : 0);
+      expect(owner.pluginRegistry).not.toBe(ambient);
+      expect(readers.every((registry) => registry === owner.pluginRegistry)).toBe(true);
+      for (const rows of [owner.modelCatalog.entries, owner.modelCatalog.routeVariants]) {
+        expect(rows.filter(({ id }) => id === "legacy" || id === "canonical")).toHaveLength(1);
+        expect(rows.some(({ name }) => name === "Configured")).toBe(true);
+        expect(rows.some(({ id }) => id === "captured")).toBe(mode === "merge");
+      }
     } finally {
       policy.mockRestore();
-    }
-    const owner = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
-    expect(readers).toHaveLength(mode === "merge" ? 1 : 0);
-    if (mode === "merge") {
-      expect(readers[0]).toBe(owner.pluginRegistry);
-      expect(readers[0]).not.toBe(ambient);
-    }
-    for (const rows of [owner.modelCatalog.entries, owner.modelCatalog.routeVariants]) {
-      expect(rows.filter(({ id }) => id === "legacy" || id === "canonical")).toHaveLength(1);
-      expect(rows.some(({ name }) => name === "Configured")).toBe(true);
-      expect(rows.some(({ id }) => id === "captured")).toBe(mode === "merge");
     }
   },
 );
