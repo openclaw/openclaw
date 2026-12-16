@@ -238,7 +238,10 @@ export async function runProviderEntry(params: {
       Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
     );
     const headerNames = Object.keys(
-      resolveMediaRequestHeaders(sectionRequest, entry.request?.auth ?? sectionRequest.auth) ?? {},
+      resolveMediaRequestHeaders(
+        entry.request?.auth ?? sectionRequest.auth,
+        sectionRequest.headers,
+      ) ?? {},
     ).filter((name) => !entryHeaders.has(name.toLowerCase()));
     const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
     return {
@@ -343,8 +346,8 @@ export async function runProviderEntry(params: {
             entry,
             Object.keys(
               resolveMediaRequestHeaders(
-                entry.request,
                 entry.request.auth ?? sectionRequest?.auth,
+                entry.request.headers,
               ) ?? {},
             ),
             capability !== "audio" && entry.request.auth?.mode === "authorization-bearer",

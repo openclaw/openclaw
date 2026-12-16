@@ -12,6 +12,7 @@ import {
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { ConfiguredProviderRequest } from "../config/types.provider-request.js";
 import { parseSecretRef, type SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
@@ -57,22 +58,20 @@ export async function resolveAudioModelBearerEntry(
 }
 
 export function resolveMediaRequestHeaders(
-  request: MediaUnderstandingModelConfig["request"],
-  auth = request?.auth,
+  auth: ConfiguredProviderRequest["auth"],
+  ...headerSets: Array<ConfiguredProviderRequest["headers"]>
 ) {
-  const authHeader =
-    auth?.mode === "authorization-bearer"
-      ? "authorization"
-      : auth?.mode === "header"
-        ? auth.headerName.trim().toLowerCase()
-        : undefined;
-  return authHeader
-    ? Object.fromEntries(
-        Object.entries(request?.headers ?? {}).filter(
-          ([name]) => name.toLowerCase() !== authHeader,
-        ),
-      )
-    : request?.headers;
+  const headers = mergeProviderRequestHeaders(...headerSets);
+  if (!auth || auth.mode === "provider-default") {
+    return headers;
+  }
+  const authHeaders = new Set(["authorization"]);
+  if (auth.mode === "header") {
+    authHeaders.add(auth.headerName.trim().toLowerCase());
+  }
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).filter(([name]) => !authHeaders.has(name.toLowerCase())),
+  );
 }
 
 export function resolveProviderRequestContext(params: {
@@ -98,20 +97,16 @@ export function resolveProviderRequestContext(params: {
   const effectiveAuth = params.entry.request?.auth ?? params.config?.request?.auth;
   const modelRequest = sanitizeConfiguredProviderRequest({
     ...params.entry.request,
-    headers: resolveMediaRequestHeaders(params.entry.request, effectiveAuth),
+    headers: undefined,
   });
   const request = mergeModelProviderRequestOverrides(
     sanitizeConfiguredModelProviderRequest(providerConfig?.request),
     sanitizeConfiguredProviderRequest({
       ...params.config?.request,
       headers: resolveMediaRequestHeaders(
-        {
-          headers: mergeProviderRequestHeaders(
-            params.config?.request?.headers,
-            params.entry.request?.headers,
-          ),
-        },
         effectiveAuth,
+        params.config?.request?.headers,
+        params.entry.request?.headers,
       ),
       auth: modelRequest?.auth ?? params.config?.request?.auth,
     }),

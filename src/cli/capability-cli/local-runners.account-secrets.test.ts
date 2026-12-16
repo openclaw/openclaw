@@ -309,13 +309,17 @@ it.each([
               id: "UNSET_MEDIA_TEST_TOKEN",
             },
             "X-Empty": "   ",
+            "x-proxy-key": "stale-model-header",
             "X-Proxy-Key":
               header === "literal" ? apiKey : { source: "env" as const, provider: "default", id },
           },
-          auth: {
-            mode: "authorization-bearer" as const,
-            token: { source: "env" as const, provider: "default", id },
-          },
+          auth:
+            header === "literal"
+              ? { mode: "header" as const, headerName: "X-Auth-Key", value: apiKey }
+              : {
+                  mode: "authorization-bearer" as const,
+                  token: { source: "env" as const, provider: "default", id },
+                },
         },
       });
       const cfg: OpenClawConfig = {
@@ -368,7 +372,11 @@ it.each([
       );
       const understand = async ({ request }: VideoDescriptionRequest) => {
         expect(request?.headers).toEqual({ "X-Proxy-Key": apiKey, "X-Inherited": apiKey });
-        expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
+        expect(request?.auth).toEqual(
+          header === "literal"
+            ? { mode: "header", headerName: "X-Auth-Key", value: apiKey }
+            : { mode: "authorization-bearer", token: apiKey },
+        );
         expect(request?.tls).toEqual({ ca: "fixture-section-ca" });
         return { text: "fixture media text" };
       };
