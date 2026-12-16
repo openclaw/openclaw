@@ -15,8 +15,8 @@ model matrix, CLI backends, ACP, media providers, and credential handling.
 This page is an index. The live testing kit is documented on six pages, one
 per reader job. Open the page that matches your task.
 
-| Page                                                                                        | Read it when                                                                   |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Page                                                                                     | Read it when                                                                   |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | [Quick live smokes and the Android node sweep](testing-live/quick-smokes.md)             | You want a fast ad hoc smoke or an Android node sweep.                         |
 | [Live model smoke (profile keys)](testing-live/model-smoke.md)                           | You are smoking a provider or model through the direct and gateway layers.     |
 | [CLI backend and APNs lanes](testing-live/cli-backends.md)                               | You are driving a local CLI backend, or checking APNs proxy reachability.      |

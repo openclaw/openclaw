@@ -25,8 +25,8 @@ This page covers the regular test suites and Docker/Parallels runners. [QA-speci
 This page is an index. The testing kit is documented on six pages, one per
 reader job. Open the page that matches your task.
 
-| Page                                                                | Read it when                                                                        |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Page                                                             | Read it when                                                                        |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | [Test suites and commands](testing/suites.md)                    | You need to pick a suite, a command, or the offline regression checks.              |
 | [Live and Docker/Parallels workflows](testing/live-workflows.md) | You are debugging a real provider or model through a live Docker or Parallels lane. |
 | [Docker test runners](testing/docker.md)                         | You want the Docker "works in Linux" lanes, their scheduler, and their env vars.    |
