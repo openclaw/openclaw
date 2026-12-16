@@ -164,7 +164,7 @@ const profileSources = /** @type {const} */ ([
       provider: "anthropic",
       classId: "openclaw:anthropic-api-key-config",
       fallback: "cacheRetention",
-      configOnly: true,
+      pluginOnly: true,
     },
   ],
   [
@@ -231,6 +231,16 @@ const profileSources = /** @type {const} */ ([
       provider: "amazon-bedrock",
       classId: "openclaw:amazon-bedrock-claude-cache",
       fallback: "cacheRetention",
+    },
+  ],
+  [
+    "MANTLE_CLAUDE",
+    "extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml",
+    {
+      provider: "amazon-bedrock-mantle",
+      classId: "openclaw:mantle-claude-effort",
+      defaultThinkingLevels: ["low", "medium", "high"],
+      pluginOnly: true,
     },
   ],
   [
@@ -1077,19 +1087,25 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
       const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
-      if ("defaultThinkingLevels" in manifestDefault) {
-        const { value } = chatFallback(resolved, "defaultThinkingLevel");
-        if (!manifestDefault.defaultThinkingLevels.some((level) => level === value)) {
-          throw new Error(`Unsupported default thinking level for ${resolved.profileId}: ${value}`);
-        }
-      } else {
+      const { suffix, value } = audio
+        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
+        : chatFallback(
+            resolved,
+            "fallback" in manifestDefault ? manifestDefault.fallback : "defaultThinkingLevel",
+          );
+      if (
+        "defaultThinkingLevels" in manifestDefault &&
+        !manifestDefault.defaultThinkingLevels.some((level) => level === value)
+      ) {
+        throw new Error(
+          `Unsupported default thinking level for ${resolved.profileId}: ${JSON.stringify(value)}`,
+        );
+      }
+      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly) {
         const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
         if (outputs.has(target)) {
           throw new Error(`Duplicate model profile output ${target} from ${source}`);
         }
-        const { suffix, value } = audio
-          ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
-          : chatFallback(resolved, manifestDefault.fallback);
         outputs.set(
           target,
           await formatDefaultTable(
@@ -1101,9 +1117,9 @@ export async function generateModelProfileModules(sources = profileSources) {
             ].join("\n"),
           ),
         );
-        // Config materialization and audio consumers run outside model selection.
+        // Config, transport and audio consumers run outside model selection.
         // Publishing their scalar as a selectable chat profile would change routing.
-        if (audio || manifestDefault.configOnly) {
+        if (audio || manifestDefault.pluginOnly) {
           continue;
         }
       }
