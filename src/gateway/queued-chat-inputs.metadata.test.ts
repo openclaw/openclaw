@@ -40,6 +40,7 @@ import {
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
+import { handleTrustedInternalChatSend } from "./server-methods/chat-send-handler.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
@@ -370,12 +371,33 @@ it("retries relinquished startup input after a post-staging authority outage exa
   expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
 });
 
-it.each(["allowed", "missing source", "different sender", "revoked device"] as const)(
+it.each(["allowed", "worker opening", "different sender", "revoked device"] as const)(
   "readmits queued input through its original requester source: %s",
   async (change) => {
     const created = await createFixture();
     await using fixture = created.fixture;
-    expectStarted(await fixture.send());
+    if (change === "worker opening") {
+      fixture.client.internal!.agentToolCaller = {
+        agentId: "research",
+        sessionKey: "agent:research:dashboard:parent",
+        workerMessageOwner: created.profile.id,
+      };
+      expectStarted(
+        await fixture.send(
+          undefined,
+          undefined,
+          {
+            ...fixture.params,
+            systemInputProvenance: { kind: "external_user" },
+            suppressCommandInterpretation: true,
+          },
+          (request) =>
+            handleTrustedInternalChatSend(request, undefined, { stageCreatedInput: true }),
+        ),
+      );
+    } else {
+      expectStarted(await fixture.send());
+    }
     const retained = await retireOriginalInputs(fixture);
     const inputId = retained.queuedInputIds[0]!;
     if (change === "revoked device") {
@@ -385,10 +407,13 @@ it.each(["allowed", "missing source", "different sender", "revoked device"] as c
       agentId: fixture.scope.agentId,
       path: retained.target.storePath,
     });
-    if (change === "missing source") {
-      database.db
-        .prepare("UPDATE session_pending_inputs SET origin_source_json = NULL WHERE input_id = ?")
-        .run(inputId);
+    if (change === "worker opening") {
+      const [row] = (await readSessionQueuedInputPage(retained.target)).rows;
+      expect(JSON.parse(row!.message_json)).toMatchObject({
+        __openclaw: { senderIdentity: { type: "profile", id: created.profile.id } },
+        provenance: { kind: "external_user" },
+      });
+      expect(row!.origin_source_json).toBeNull();
     } else if (change === "different sender") {
       const [row] = (await readSessionQueuedInputPage(retained.target)).rows;
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row!.origin_source_json!));
@@ -420,7 +445,7 @@ it.each(["allowed", "missing source", "different sender", "revoked device"] as c
       {
         id: inputId,
         state: "cancelled",
-        ...(change === "missing source" ? { endCause: "restart-unrecoverable" } : {}),
+        ...(change === "worker opening" ? { endCause: "restart-unrecoverable" } : {}),
         ...(change === "revoked device" ? { endCause: "revoked" } : {}),
       },
     ]);

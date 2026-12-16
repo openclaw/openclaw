@@ -69,7 +69,7 @@ import {
   runWithGatewayToolCleanupContext,
   type InProcessGatewayCaller,
 } from "./in-process-gateway.js";
-import { resolveWorkerMessageOwner } from "./sessions-operator-authority.js";
+import { resolveWorkerMessageOwner } from "./sessions-message-owner.js";
 import { startVisibleCloudSession } from "./sessions-spawn-cloud.js";
 import type { VisibleSessionSpawnParams } from "./sessions-spawn-options.js";
 import {

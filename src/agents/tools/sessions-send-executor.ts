@@ -47,7 +47,7 @@ import {
   resolveSessionToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
-import { resolveWorkerMessageOwner } from "./sessions-operator-authority.js";
+import { resolveWorkerMessageOwner } from "./sessions-message-owner.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import { sendFailure } from "./sessions-send-helpers.js";

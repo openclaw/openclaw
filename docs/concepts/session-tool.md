@@ -124,7 +124,15 @@ needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-
 proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
 
+<a id="let-one-agent-start-sessions-as-you" />
+
 ### Let one agent message its workers as you
+
+**Upgrading from the beta?** Before upgrading, remove
+`--dangerously-allow-sessions-as-user` and its agent ID from your Gateway
+startup command or service. The Gateway rejects that option. Remove `asUser`
+from saved `sessions_create` calls. The old option allowed top-level creation.
+Enable the new option only if you want the agent to write as you.
 
 **Dangerous.** The worker sees the agent's words as yours. Its prompt, chat history
 and later turns give no indication that the agent wrote those messages.
@@ -143,8 +151,9 @@ responsible agent internally.
 
 Other agents, supervised tasks, unrelated chats, notifications and requests
 from a sandbox or another session keep their usual attribution. Steering the
-sending turn also disables the exception. Restart without the option to turn
-it off for future messages.
+sending turn disables the exception for subsequent tool calls. If a restart
+interrupts a pending opening brief, ask the agent to send it again. Restart
+without the option to turn it off for future messages.
 
 The Gateway rejects unknown agents and agents recorded as created by another
 agent or a template. When the creation record is missing, your explicit choice
