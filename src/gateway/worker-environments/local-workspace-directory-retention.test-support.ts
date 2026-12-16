@@ -245,7 +245,7 @@ export async function proveCorruptRetiredBaselineRejected(
   const patch = (values: {
     baseline_json: string | null;
     baseline_ref: string | null;
-    tree_root_digest: string | null;
+    tree_root_digest: typeof original.tree_root_digest;
   }) =>
     withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
       store.update(store.get()!, values),
