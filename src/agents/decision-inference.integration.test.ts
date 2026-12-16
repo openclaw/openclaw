@@ -923,6 +923,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
     entries: {
       main: { modelProfile: "openclaw/base" },
       sage: {},
+      automatic: { modelProfile: "auto" },
       router: { decisionModel: `clawrouter/${routerModel}`, modelProfile: "auto" },
     },
   };
@@ -982,6 +983,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       result: { answers: { q: { answer: null, probabilityTrue: 0.51 } } },
     };
     await expect(run("main")).resolves.toMatchObject(abstention);
+    await expect(run("automatic")).resolves.toMatchObject(abstention);
     const resolve = vi
       .spyOn(builtIn, "resolveBuiltInModelProfile")
       .mockImplementation(
@@ -1000,12 +1002,14 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       content: "synthetic evidence",
       question: { id: "q", kind: "yesno", instructions: "q" },
     };
-    expect(requests).toStrictEqual([
+    const sageRequests = [
+      { url: sage, body },
       { url: sage, body },
       { url: sage, body: { ...body, reasoning: "on" } },
       { url: sage, body: { ...body, reasoning: "off" } },
       { url: sage, body: { ...body, reasoning: "auto" } },
-    ]);
+    ];
+    expect(requests).toStrictEqual(sageRequests);
 
     resolve.mockImplementation(
       decisionProfiles(
@@ -1026,7 +1030,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
         { profileId: "fixture/decision", reason: "fixture/decision:missing:wireModelId" },
       ],
     });
-    expect(requests.slice(4)).toStrictEqual([
+    expect(requests.slice(sageRequests.length)).toStrictEqual([
       { url: router + "/catalog", body: undefined },
       {
         url: router + "/native/openai/v1/decisions",
