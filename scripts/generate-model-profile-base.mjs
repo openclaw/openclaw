@@ -26,7 +26,7 @@ const profileSources = /** @type {const} */ ([
   [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis" },
+    { provider: "azure-speech", task: "speech-synthesis", language: true },
   ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
