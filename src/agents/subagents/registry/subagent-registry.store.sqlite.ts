@@ -84,6 +84,7 @@ function readSubagentRegistryRows(
       "requester_session_key",
       ...parentStoreColumns(db),
       "created_at",
+      "owner_lineage_id",
     ])
     .select(
       projection === "full" ? "payload_json" : subagentMaintenancePayload(db).as("payload_json"),
@@ -409,7 +410,7 @@ export function loadSubagentSessionListRunsFromSqlite(
     row.run_id = row.run_id.trim();
     row.child_session_key = row.child_session_key.trim();
     row.requester_session_key = row.requester_session_key.trim();
-    const entry = rowToSubagentRunRecord(row);
+    const entry = rowToSubagentRunRecord({ ...row, owner_lineage_id: null });
     if (entry) {
       runs.set(entry.runId, projectSubagentRunForSessionList(entry));
     }

@@ -407,6 +407,7 @@ export function bindDeliveryQueueEntry(
       enqueued_at: params.entry.enqueuedAt,
       updated_at: now,
       failed_at: status === "failed" ? now : null,
+      owner_lineage_id: null,
     },
   };
 }

@@ -252,13 +252,13 @@ function createPluginHandler(
         payload: {
           channel: params.channel,
           to: params.to,
-          kind: route.kind,
+          kind: "kind" in route ? route.kind : undefined,
           text: "text" in route ? route.text : undefined,
           mediaUrl: "mediaUrl" in route ? route.mediaUrl : undefined,
         },
         routeHint: {
           agentId: params.agentId,
-          sessionKey: params.session?.key,
+          sessionKey: params.sessionKey,
         },
       });
       return send().then(

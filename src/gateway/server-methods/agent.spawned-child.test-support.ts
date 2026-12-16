@@ -223,6 +223,7 @@ export function seedReleasedYieldedSubagentRun(params: {
           requester_store_path: storePath,
           controller_store_path: storePath,
           created_at: 1,
+          owner_lineage_id: null,
           payload_json: JSON.stringify({
             runId: previousRunId,
             taskRunId: previousRunId,

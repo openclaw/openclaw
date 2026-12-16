@@ -9,7 +9,7 @@ export function extractStateContinuationLineageSchemaSql(
   schema: string = OPENCLAW_STATE_SCHEMA_SQL,
 ): string {
   const start = schema.indexOf(BEGIN_MARKER);
-  const end = schema.indexOf(END_MARKER, start >= 0 ? start : 0);
+  const end = schema.indexOf(END_MARKER, Math.max(start, 0));
   if (start < 0 || end < 0) {
     throw new Error("Canonical state schema markers are missing for continuation lineage state");
   }
@@ -43,16 +43,15 @@ export const stateContinuationLineageMigration = {
     if (previousVersion >= 43) {
       return false;
     }
-    let changed = false;
     if (tableExists(db, "delivery_queue_entries")) {
-      changed = ensureColumn(db, "delivery_queue_entries", "owner_lineage_id TEXT") || changed;
+      ensureColumn(db, "delivery_queue_entries", "owner_lineage_id TEXT");
     }
     if (tableExists(db, "subagent_runs")) {
-      changed = ensureColumn(db, "subagent_runs", "owner_lineage_id TEXT") || changed;
+      ensureColumn(db, "subagent_runs", "owner_lineage_id TEXT");
     }
     if (tableExists(db, "continuation_records")) {
-      changed = ensureColumn(db, "continuation_records", "owner_lineage_id TEXT") || changed;
-      changed = ensureColumn(db, "continuation_records", "obligation_state TEXT") || changed;
+      ensureColumn(db, "continuation_records", "owner_lineage_id TEXT");
+      ensureColumn(db, "continuation_records", "obligation_state TEXT");
       db.exec(`
         UPDATE continuation_records
         SET
@@ -68,7 +67,6 @@ export const stateContinuationLineageMigration = {
           END
         WHERE obligation_state IS NULL;
       `);
-      changed = true;
     }
     db.exec(extractStateContinuationLineageSchemaSql());
     return true;
@@ -103,7 +101,7 @@ export function withLegacyContinuationLineage(schema: string): string {
   let out = schema;
   // SQLite reverse transform
   const start = out.indexOf(`\n${BEGIN_MARKER}`);
-  const end = out.indexOf(END_MARKER, start >= 0 ? start : 0);
+  const end = out.indexOf(END_MARKER, Math.max(start, 0));
   if (start >= 0 && end >= 0) {
     const afterEnd = end + END_MARKER.length;
     out = out.slice(0, start) + out.slice(out.startsWith("\n", afterEnd) ? afterEnd + 1 : afterEnd);

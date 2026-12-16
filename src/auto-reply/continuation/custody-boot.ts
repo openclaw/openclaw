@@ -191,7 +191,7 @@ function discoverAgentStoresForContinuationBoot(
     const agentId = path.basename(path.dirname(path.dirname(configuredPath))) || "main";
     addStore(agentId, configuredPath);
   }
-  return [...byPath.values()].sort((a, b) => a.dbPath.localeCompare(b.dbPath));
+  return [...byPath.values()].toSorted((a, b) => a.dbPath.localeCompare(b.dbPath));
 }
 
 export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = process.env): {

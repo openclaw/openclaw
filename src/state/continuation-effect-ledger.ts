@@ -176,8 +176,8 @@ export function claimContinuationEffectOperation(
       return { admitted: false, reason: "invalid_contributor_set" };
     }
     if (params.frozenContextEntryIds) {
-      const expected = [...new Set(params.frozenContextEntryIds)].sort().join(",");
-      const actual = [...new Set(params.entryIds)].sort().join(",");
+      const expected = [...new Set(params.frozenContextEntryIds)].toSorted().join(",");
+      const actual = [...new Set(params.entryIds)].toSorted().join(",");
       if (expected !== actual) {
         return { admitted: false, reason: "invalid_contributor_set" };
       }
@@ -238,7 +238,7 @@ export function claimContinuationEffectOperation(
         ).run(
           pendingActionId,
           params.turnRunId,
-          params.entryIds[0],
+          params.entryIds[0] ?? "",
           params.effectKind,
           params.conflictScopeKey,
           params.payloadDigestSha256,
@@ -289,7 +289,7 @@ export function claimContinuationEffectOperation(
        VALUES (?, ?, ?)`,
     );
     for (let i = 0; i < params.entryIds.length; i++) {
-      insertEntry.run(opId, params.rootEntryIds[i], params.entryIds[i]);
+      insertEntry.run(opId, params.rootEntryIds[i] ?? "", params.entryIds[i] ?? "");
     }
 
     // Atomically consume ALL matching grants (changes === 1 for each, else throw & rollback!)

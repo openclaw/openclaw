@@ -73,6 +73,7 @@ import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-a
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
@@ -237,7 +238,7 @@ export async function loadAgentPortDescriptor(
     // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION ||
+      OPENCLAW_AGENT_SCHEMA_VERSION !== AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION ||
       ![
         27,
         28,

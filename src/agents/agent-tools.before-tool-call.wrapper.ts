@@ -646,13 +646,13 @@ export function wrapToolWithBeforeToolCallHook(
   };
   const executeWithHooks = wrappedTool.execute;
   const prepareExecution = createInternalExecutionPreparer(async (params, control) => {
-    const toolName = tool.name || "tool";
-    const continuationClaim = isProvenReadOnlyTool(toolName)
+    const claimToolName = tool.name || "tool";
+    const continuationClaim = isProvenReadOnlyTool(claimToolName)
       ? undefined
       : claimActiveContinuationEffect({
           effectKind: "tool",
-          conflictScopeKey: `tool:${toolName}`,
-          payload: { toolName, args: params.args },
+          conflictScopeKey: `tool:${claimToolName}`,
+          payload: { toolName: claimToolName, args: params.args },
           routeHint: {
             agentId: inputContext?.agentId,
             sessionKey: inputContext?.sessionKey,

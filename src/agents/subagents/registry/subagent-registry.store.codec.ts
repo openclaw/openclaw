@@ -99,6 +99,7 @@ export function bindSubagentRunRecord(entry: SubagentRunRecord): SubagentRunSqli
     requester_store_path: normalized.requesterStorePath ?? null,
     controller_store_path: normalized.controllerStorePath ?? null,
     created_at: normalized.createdAt,
+    owner_lineage_id: null,
     // Released readers require root execution/completion/delivery state. Hiding
     // the whole private record also excludes it from legacy mixed/nested summaries.
     // Downgrades may discard these rows, but cannot reinterpret them as public.

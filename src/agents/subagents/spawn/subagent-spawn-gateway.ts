@@ -176,7 +176,7 @@ async function dispatchSubagentGateway(
 
 async function dispatchSubagentGatewayAdmitted({
   params,
-  authorization,
+  authorization: _authorization,
   options,
   sessionSpawnContext,
   parentExecutionIdentityToken,

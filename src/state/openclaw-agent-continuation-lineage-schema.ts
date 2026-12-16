@@ -27,7 +27,7 @@ export function agentContinuationLineageSchemaSql(
   schema: string = OPENCLAW_AGENT_SCHEMA_SQL,
 ): string {
   const start = schema.indexOf(BEGIN_MARKER);
-  const end = schema.indexOf(END_MARKER, start >= 0 ? start : 0);
+  const end = schema.indexOf(END_MARKER, Math.max(start, 0));
   if (start < 0 || end < 0) {
     throw new Error("Canonical agent schema markers are missing for continuation lineage agent");
   }
@@ -48,13 +48,13 @@ export function planContinuationLineageStep(
 export function withoutAgentContinuationLineageSchema(schema: string): string {
   let out = schema;
   const start = out.indexOf(`\n${BEGIN_MARKER}`);
-  const end = out.indexOf(END_MARKER, start >= 0 ? start : 0);
+  const end = out.indexOf(END_MARKER, Math.max(start, 0));
   if (start >= 0 && end >= 0) {
     const afterEnd = end + END_MARKER.length;
     out = out.slice(0, start) + out.slice(out.startsWith("\n", afterEnd) ? afterEnd + 1 : afterEnd);
   }
   out = out
-    .replace(/,\n  owner_lineage_id TEXT\n\) STRICT;/g, "\n) STRICT;")
+    .replace(/,\n {2}owner_lineage_id TEXT\n\) STRICT;/g, "\n) STRICT;")
     .replace(
       "  navigation_valid INTEGER NOT NULL DEFAULT 1,\n  owner_lineage_id TEXT,\n  PRIMARY KEY (session_id, seq),",
       "  navigation_valid INTEGER NOT NULL DEFAULT 1,\n  PRIMARY KEY (session_id, seq),",
