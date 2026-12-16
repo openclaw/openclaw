@@ -268,6 +268,19 @@ it.each`
 
 const command = "printf %s hello\\ ";
 
+it.each([
+  ["--command-input", "report", "--system-event", "tick"],
+  ["--command-env", "MODE=demo", "--message", "run"],
+  ["--command-cwd", "/repo", "--script", "missing.js"],
+  ["--no-output-timeout-seconds", "3", "--message", "run"],
+  ["--output-max-bytes", "4096", "--message", "run"],
+])("rejects %s without a command payload", async (flag, value, payload, text) => {
+  await reject(
+    [...addArgs, "--every", "1h", payload, text, flag, value],
+    `${flag} requires --command or --command-argv`,
+  );
+});
+
 const streamArgs = ["--stream-command", '["node","events.mjs"]', "--message", "run"];
 it.each([
   ["--command-cwd", ["--every", "1m", "--command", "pwd"], "payload", " /repo "],
