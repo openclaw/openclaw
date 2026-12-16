@@ -151,7 +151,8 @@ it("discards only the reviewed private fallback and preserves other retained inp
   const scopeKey = storedChatOutboxScopeKey({ sessionKey: "agent:main:ordinary" });
   const privateScope = storedChatOutboxScopeKey({ sessionKey: "agent:main:private" });
   const pending = createDeferred<boolean>();
-  reviewUi.review.mockReturnValue(pending.promise);
+  const nextReview = createDeferred<boolean>();
+  reviewUi.review.mockReturnValueOnce(pending.promise).mockReturnValueOnce(nextReview.promise);
   const releaseOther = registerControlUiReloadGuard(
     () => false,
     () => undefined,
@@ -174,15 +175,29 @@ it("discards only the reviewed private fallback and preserves other retained inp
         sequence: 2,
         storageFailed: false,
       },
+      nextPrivate: {
+        message: "next private fallback",
+        attachments: [],
+        sequence: 3,
+        storageFailed: false,
+        incognito: true,
+      },
     },
   });
   expect(canReloadControlUiDocument(true)).toBe(false);
   expect(reviewUi.review).toHaveBeenCalledOnce();
   pending.resolve(true);
   await pending.promise;
+  expect(reviewUi.review).toHaveBeenLastCalledWith(
+    expect.objectContaining({ text: "next private fallback" }),
+  );
+  expect(canReloadControlUiDocument()).toBe(false);
+  nextReview.resolve(true);
+  await nextReview.promise;
   const retained = consume(handoff, owner, "p1", scopeKey);
   expect(retained?.message).toBe("ordinary input");
   expect(retained?.fallbacks[privateScope]).toBeUndefined();
+  expect(retained?.fallbacks.nextPrivate).toBeUndefined();
   expect(retained?.fallbacks.another?.message).toBe("unreviewed sibling");
   expect(getChatAttachmentDataUrl(shared)).not.toBeNull();
   expect(canReloadControlUiDocument()).toBe(false);

@@ -19,19 +19,21 @@ import { registerMcpManagementEnglish } from "../i18n/locales/en-mcp-management.
 import { configSettingId } from "../lib/config-setting-id.ts";
 import { resolveEditableSnapshotConfig } from "../lib/config/config-state-model.ts";
 import {
+  buildRemoveMcpServerPatch,
+  buildToggleMcpServerPatch,
+  linkedMcpServerName,
+  parseMcpTarget,
+} from "../lib/config/mcp-server-editor.ts";
+import {
   resolveReadMcpServerRuntime,
   type McpServerRuntime,
   type McpToolsRead,
 } from "../lib/config/mcp-server-status.ts";
 import {
   buildAddMcpServerPatch,
-  buildRemoveMcpServerPatch,
-  buildToggleMcpServerPatch,
   MCP_SERVER_NAME_PATTERN,
-  parseMcpTarget,
   patchMcpServers,
   summarizeMcpServers,
-  linkedMcpServerName,
   type McpServerSummary,
 } from "../lib/config/mcp-servers.ts";
 import { formatUiError } from "../lib/format-error.ts";

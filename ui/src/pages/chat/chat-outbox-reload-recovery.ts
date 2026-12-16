@@ -93,6 +93,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       releaseChatAttachmentPayloads(
         attachments.filter((attachment) => !retained.has(attachment.id)),
       );
+      active = undefined;
       await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reload });
     } catch {
       if (current()) {

@@ -72,7 +72,7 @@ it.each([
   },
 );
 
-it.each(["edit", "guard", "discard", "fallback"] as const)(
+it.each(["edit", "guard", "discard", "fallback", "remaining fallback"] as const)(
   "keeps private-draft discard scoped during %s",
   async (scenario) => {
     const { state, dispose } = createControllerFixture();
@@ -90,14 +90,17 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
       ).toBe(true);
       expect(state.chatMessage).toBe("earlier prompt");
     }
-    if (scenario === "fallback") {
+    if (scenario === "fallback" || scenario === "remaining fallback") {
       const fallback = { message: "fallback", attachments: [] };
       storeChatComposerMemoryFallback(state, { sessionKey }, fallback);
-      state.chatMessage = "";
+      if (scenario === "fallback") {
+        state.chatMessage = "";
+      }
     }
     const pending = createDeferred<boolean>();
-    recovery.review.mockReturnValue(pending.promise);
-    const reload = vi.fn(async () => canReloadControlUiDocument());
+    const nextReview = createDeferred<boolean>();
+    recovery.review.mockReturnValueOnce(pending.promise).mockReturnValueOnce(nextReview.promise);
+    const reload = vi.fn(async () => canReloadControlUiDocument(true));
     state.captureComposerRecoveryReload = () => reload;
     const releaseOther = scenario === "guard" ? registerGuard(() => false, noop) : noop;
     onTestFinished(releaseOther);
@@ -114,11 +117,26 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     pending.resolve(true);
     await pending.promise;
     expect(state.chatMessage).toBe(scenario === "edit" ? "newer private edit" : "");
-    if (scenario === "fallback") {
+    if (scenario === "remaining fallback") {
+      expect(recovery.review).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "fallback" }),
+      );
+      expect(canReloadControlUiDocument()).toBe(false);
+      nextReview.resolve(true);
+      await nextReview.promise;
+      expect(recovery.toast).not.toHaveBeenCalled();
+    }
+    if (scenario === "fallback" || scenario === "remaining fallback") {
       expect(state.chatComposerFallbackByScope).toEqual({});
     }
     const outcomes = await Promise.all(reload.mock.results.map(({ value }) => value));
-    expect(outcomes).toEqual(scenario === "edit" ? [] : [scenario !== "guard"]);
+    expect(outcomes).toEqual(
+      scenario === "edit"
+        ? []
+        : scenario === "remaining fallback"
+          ? [false, true]
+          : [scenario !== "guard"],
+    );
     if (scenario === "edit") {
       expect(recovery.toast.mock.lastCall?.[0].message).toContain("draft changed");
     }

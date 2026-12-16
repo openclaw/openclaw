@@ -3,6 +3,7 @@ import type { McpServerForm } from "../../../components/mcp-server-form.ts";
 import { McpServersForm } from "../../../components/mcp-servers-form.tsx";
 import { SettingsSegmented } from "../../../components/solid/settings-ui.tsx";
 import { registerChatComposerMenuEnglish } from "../../../i18n/locales/en-chat-composer-menu.ts";
+import { parseMcpTarget } from "../../../lib/config/mcp-server-editor.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerChatComposerMenuEnglish);
@@ -16,7 +17,7 @@ export function ComposerAddServerDialog(props: {
   error: string | null;
   onScopeChange: (scope: "session" | "everywhere") => void;
   onCancel: () => void;
-  onSubmit: (form: McpServerForm) => void;
+  onSubmit: (form: McpServerForm, parseTarget: typeof parseMcpTarget) => void;
 }) {
   let nameInput!: HTMLInputElement;
   return (
@@ -69,7 +70,7 @@ export function ComposerAddServerDialog(props: {
             blockedReason={props.submitBlockedReason}
             autofocus
             error={props.error}
-            onSubmit={props.onSubmit}
+            onSubmit={(form) => props.onSubmit(form, parseMcpTarget)}
             onCancel={props.onCancel}
           />
         </div>

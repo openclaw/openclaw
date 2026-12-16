@@ -168,6 +168,7 @@ export function createChatAttachmentHandoff(
       }
       const retained = retainedPayloadIds();
       releaseChatAttachmentPayloads(attachments.filter((item) => !retained.has(item.id)));
+      activeReview = undefined;
       await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reloadOptions });
     } catch {
       if (current()) {

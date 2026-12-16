@@ -99,6 +99,7 @@ export class NewSessionDraft {
         }
         this.submission.attachmentDraft.reset();
         this.submission.setMessage("", []);
+        this.privateDraftReview = undefined;
         await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reloadOptions });
       } catch {
         if (currentOwner()) {
@@ -107,16 +108,16 @@ export class NewSessionDraft {
       } finally {
         if (this.privateDraftReview?.controller === controller) {
           this.privateDraftReview = undefined;
-        }
-        if (
-          controller.signal.reason === "draft-changed" &&
-          this.read().isConnected &&
-          this.read().context === context &&
-          context.gateway.connection === connection &&
-          context.gateway.snapshot.client === client &&
-          hasDraft()
-        ) {
-          showChanged();
+          if (
+            controller.signal.reason === "draft-changed" &&
+            this.read().isConnected &&
+            this.read().context === context &&
+            context.gateway.connection === connection &&
+            context.gateway.snapshot.client === client &&
+            hasDraft()
+          ) {
+            showChanged();
+          }
         }
       }
     };

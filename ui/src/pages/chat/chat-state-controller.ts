@@ -506,6 +506,7 @@ export function createChatState<TState extends ChatPageHost>(
         ],
       );
       publishStateEffects();
+      privateDraftReview = undefined;
       await retryReload?.();
     } catch {
       if (review.isCurrent()) {
@@ -514,21 +515,21 @@ export function createChatState<TState extends ChatPageHost>(
     } finally {
       if (privateDraftReview === review) {
         privateDraftReview = undefined;
-      }
-      if (
-        !review.isCurrent() &&
-        stateValue === state &&
-        state.client === owner.client &&
-        state.sessionKey === sessionKey &&
-        hasPrivateDraft(state)
-      ) {
-        showToast({
-          severity: "error",
-          actionPrimary: true,
-          message: t("chat.privateDraftReload.changed"),
-          actionLabel: t("chat.privateDraftReload.review"),
-          onAction: () => void reviewPrivateDraft(state),
-        });
+        if (
+          !review.isCurrent() &&
+          stateValue === state &&
+          state.client === owner.client &&
+          state.sessionKey === sessionKey &&
+          hasPrivateDraft(state)
+        ) {
+          showToast({
+            severity: "error",
+            actionPrimary: true,
+            message: t("chat.privateDraftReload.changed"),
+            actionLabel: t("chat.privateDraftReload.review"),
+            onAction: () => void reviewPrivateDraft(state),
+          });
+        }
       }
     }
   }

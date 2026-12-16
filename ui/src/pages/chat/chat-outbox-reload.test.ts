@@ -174,15 +174,20 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
     },
     true,
   );
-  review.mockResolvedValueOnce(true);
+  const nextReview = createDeferred<boolean>();
+  vi.mocked(retryStaleChunkReloadWhenReachable).mockImplementation(async () =>
+    canReloadControlUiDocument(true),
+  );
+  review.mockResolvedValueOnce(true).mockReturnValueOnce(nextReview.promise);
   await open();
   expect(owner.hasVolatile(host, item.id)).toBe(false);
   expect(retryStaleChunkReloadWhenReachable).toHaveBeenCalledOnce();
+  expect(review).toHaveBeenLastCalledWith(expect.objectContaining({ text: another.text }));
   expect(owner.hasVolatile(replacement, another.id)).toBe(true);
   expect(canReloadControlUiDocument()).toBe(false);
   expect(getChatAttachmentDataUrl(attachment)).not.toBeNull();
-  review.mockResolvedValueOnce(true);
-  await open();
+  nextReview.resolve(true);
+  await nextReview.promise;
   expect(owner.hasVolatile(replacement, another.id)).toBe(false);
   expect(canReloadControlUiDocument()).toBe(true);
   expect(getChatAttachmentDataUrl(attachment)).toBeNull();

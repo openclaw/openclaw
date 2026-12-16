@@ -195,9 +195,6 @@ const catalog = {
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
       reviewEdit: "Review edit",
       reloadBlocked: "Save or cancel your queued message edit before reloading.",
-      memoryOnlyReloadBlocked:
-        "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
-      memoryOnlyReview: "Review pending input",
       memoryOnlyTitle: "Unsent pending message",
       memoryOnlyDescription:
         "This pending message stays only in this tab. Copy its text or download its attachments before discarding the local copy to refresh. Discarding does not cancel a message already received by the Gateway.",
@@ -381,8 +378,6 @@ const catalog = {
       video: "Video",
     },
     privateDraftReload: {
-      blocked:
-        "This page can’t refresh while you have an unsent Incognito draft. Review the draft first.",
       review: "Review private draft",
       title: "Unsent Incognito draft",
       description:
