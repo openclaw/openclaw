@@ -74,6 +74,20 @@ const env = {
   OPENCLAW_NO_RESPAWN: "1",
   npm_config_update_notifier: "false",
 };
+const controllerStartTick = Number(
+  fs.readFileSync("/proc/self/stat", "utf8").split(")").at(-1).trim().split(/\s+/u)[19],
+);
+const chatMarker = {
+  schema: 1,
+  pid: process.pid,
+  startTick: controllerStartTick,
+  attemptedMonoUs: null,
+  acceptedMonoUs: null,
+};
+function publishChatMarker() {
+  fs.writeFileSync("/out/chat-marker.tmp", JSON.stringify(chatMarker), { mode: 0o600 });
+  fs.renameSync("/out/chat-marker.tmp", "/out/chat-marker.json");
+}
 let mock, gateway, client;
 let gatewayExit = null,
   mockExit = null;
@@ -302,9 +316,28 @@ try {
     caps: [],
     auth: { token: "public-isolated-fixture-token" },
   });
+  step("maintenance-barrier");
+  while (
+    !fs.existsSync("/out/maintenance-release.json") &&
+    mono() - origin < 300000000 &&
+    !gatewayExit
+  )
+    await sleep(100);
+  requireTrue(fs.existsSync("/out/maintenance-release.json"), "maintenance-barrier");
+  const release = JSON.parse(fs.readFileSync("/out/maintenance-release.json", "utf8"));
+  requireTrue(
+    release.schema === 1 &&
+      release.controller?.[0] === process.pid &&
+      release.controller?.[1] === controllerStartTick &&
+      release.barrier?.status === "released",
+    "maintenance-release-binding",
+  );
+  state.maintenanceBarrier = release.barrier;
   const sessionKey = "agent:main:arm-ca4-first-chat",
     runId = randomUUID();
   step("chat");
+  chatMarker.attemptedMonoUs = mono();
+  publishChatMarker();
   const accepted = await call("chat.send", {
     sessionKey,
     message: "Reply with exactly " + MARKER + " and no other text.",
@@ -312,7 +345,9 @@ try {
   });
   state.ack = accepted?.runId === runId && ["started", "accepted", "ok"].includes(accepted?.status);
   requireTrue(state.ack, "chat-ack");
-  state.ackMonoUs = mono();
+  chatMarker.acceptedMonoUs = mono();
+  publishChatMarker();
+  state.ackMonoUs = chatMarker.acceptedMonoUs;
   step("wait");
   const waited = await call("agent.wait", { runId, timeoutMs: 90000 }, 95000);
   state.waitStatus = ["ok", "error", "timeout"].indexOf(waited?.status) + 1;

@@ -2301,8 +2301,8 @@ jobs:
       target_sha: ${{ needs.resolve_target.outputs.tested_sha }}
 
   arm64_package_first_turn:
-    name: Synthetic installed-package first turn (ARM64)
-    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/arm64-package-child-fixed-20261216' && github.run_attempt == 1 && inputs.mode == 'arm64-package-first-turn' && inputs.target_ref == github.sha && inputs.live_openai_candidate != true && inputs.publish_reports != true }}
+    name: Synthetic first turn after maintenance barrier (ARM64)
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/arm64-maintenance-barrier-20261216' && github.run_attempt == 1 && inputs.mode == 'arm64-package-first-turn' && inputs.target_ref == github.sha && inputs.live_openai_candidate != true && inputs.publish_reports != true }}
     permissions:
       contents: read
       actions: read
@@ -2341,6 +2341,7 @@ jobs:
           set -euo pipefail
           python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/evaluate_test.py"
           python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/observer_test.py"
+          python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/maintenance_barrier_test.py"
           sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/run.py" \
             "$GITHUB_WORKSPACE/.artifacts/arm64-package-input/openclaw-current.tgz" \

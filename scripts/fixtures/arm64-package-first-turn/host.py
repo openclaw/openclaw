@@ -1,4 +1,5 @@
 import sys
+from maintenance_barrier import MaintenanceBarrier, chat_submission, process_presence, zero_oom
 ROOT=sys.argv[1]
 OWNER=sys.argv[2]
 CALIBRATE=False
@@ -71,6 +72,9 @@ def remember_command(observed,identity,cmd,mono_ms):
   # This is the first positive argv classification, not proof of an operation.
   observed.setdefault((identity[0],identity[2]),[*identity,mono_ms,command,sqlite])
 firstCommandObservations={}
+directUpdateObservations={}
+gatewayIdentity=None
+barrier=None
 identityMap={}
 def leader(p):
  try:
@@ -79,6 +83,11 @@ def leader(p):
   # Keep argv and birth together if a process disappears or its PID is reused mid-read.
   if int(q.joinpath('stat').read_text().rsplit(')',1)[1].split()[19])==identityMap[p][2]:
    remember_command(firstCommandObservations,identityMap[p],cmd,round(time.monotonic()*1000,3))
+   if classify_command(cmd)[0]==21 and gatewayIdentity is not None and int(fields[1])==gatewayIdentity[0]:
+    parent=pathlib.Path('/proc',fields[1]);parent_fields=parent.joinpath('stat').read_text().rsplit(')',1)[1].split()
+    confirmed=q.joinpath('stat').read_text().rsplit(')',1)[1].split()
+    if int(parent_fields[19])==gatewayIdentity[2] and int(confirmed[19])==identityMap[p][2] and int(confirmed[1])==gatewayIdentity[0]:
+     directUpdateObservations.setdefault((p,identityMap[p][2]),[*identityMap[p],*gatewayIdentity,round(time.monotonic()*1000,3)])
   role=1 if b'/opt/consumer/lib/node_modules/openclaw/openclaw.mjs' in cmd else 2 if b'sqlite' in cmd and b'session' in cmd else 3 if b'revision' in cmd else 4 if b'directory' in cmd and b'watch' in cmd else 5 if b'broker' in cmd else 6 if b'generation' in cmd else 7 if cmd.split(b'\0')[1:2]==[b'--version'] else 0
   return [int(s.get('NSpid','0').split()[-1]),int(fields[19]),int(pathlib.Path('/proc',fields[1],'status').read_text().split('NSpid:',1)[1].splitlines()[0].split()[-1]),role,int(s.get('VmRSS','0').split()[0]),int(s.get('RssAnon','0').split()[0]),int(s.get('RssFile','0').split()[0]),int(s.get('RssShmem','0').split()[0]),int(s.get('Threads','0')),int(b'--max-old-space-size=256' in cmd),int(b'--max-semi-space-size=4' in cmd)]
  except (OSError,ValueError,IndexError):return None
@@ -110,6 +119,17 @@ def resourceBroker(p):
    except OSError:pass
  except (OSError,ValueError,IndexError):pass
  return None
+controllerFields=pathlib.Path('/proc',str(pid),'stat').read_text().rsplit(')',1)[1].split()
+controllerStatus=dict(x.split(':',1) for x in pathlib.Path('/proc',str(pid),'status').read_text().splitlines())
+controllerIdentity=[pid,int(controllerStatus['NSpid'].split()[-1]),int(controllerFields[19])]
+def read_chat_submission():
+ try:
+  try:
+   with (OUT/'chat-marker.json').open('rb') as marker:raw=marker.read(2049)
+  except FileNotFoundError:raw=None
+  return chat_submission(raw,controllerIdentity)
+ except Exception as error:
+  return {'status':'unavailable','errorClass':type(error).__name__,'chatAttempted':None,'chatAccepted':None}
 smapsLast=-1;smapsRows=[];brokerResourceRows=[]
 startEpoch=time.time();started=time.monotonic();frames=[];stage='setup';released=False;listenerPid=None;admission=None;runFailure=None;harnessStop=None
 (OUT/'cgroups-ready').write_text('1')
@@ -127,6 +147,8 @@ try:
    (SVC/'cgroup.procs').write_text(str(launch));assert launch in ids(SVC)
    assert os.sched_getaffinity(launch)=={CPU}
    admission={'outer':{'memoryMax':num(CG/'memory.max'),'swapMax':num(CG/'memory.swap.max'),'cpuMax':(CG/'cpu.max').read_text().strip()},'service':{'memoryMax':num(SVC/'memory.max'),'swapMax':num(SVC/'memory.swap.max'),'cpuMax':(SVC/'cpu.max').read_text().strip()},'isolation':{'networkMode':c['HostConfig']['NetworkMode'],'capDrop':c['HostConfig']['CapDrop'],'readOnly':c['HostConfig']['ReadonlyRootfs']},'kernel':{'namespace':c['HostConfig']['CgroupnsMode'],'samplerAffinity':sorted(os.sched_getaffinity(0)),'serviceCpuset':(SVC/'cpuset.cpus.effective').read_text().strip() if (SVC/'cpuset.cpus.effective').exists() else None,'serviceOomGroup':num(SVC/'memory.oom.group')},'nodeHeapFlags':['--max-old-space-size=256','--max-semi-space-size=4'],'observerPreloads':0,'compiledPhaseProbes':False,'launcherNamespacePid':ns,'launcherHostBirth':int(pathlib.Path('/proc',str(launch),'stat').read_text().rsplit(')',1)[1].split()[19])}
+   gatewayIdentity=[launch,ns,launchInfo['birth']];barrier=MaintenanceBarrier(gatewayIdentity)
+   admission['controllerIdentity']=controllerIdentity
    (OUT/'admission.json').write_text(json.dumps(admission));(OUT/'release').write_text('1');released=True
   try:
    controllerState=json.loads((OUT/'state.json').read_text());stage=controllerState['stage'];ack=controllerState.get('ackMonoUs')
@@ -149,10 +171,26 @@ try:
   reason='oom' if any(observed[g][e].get(k,0)>0 for g in ('outer','service') for e in ('events','eventsLocal') for k in ('oom','oom_kill','oom_group_kill')) else 'outer-peak-cap' if observed['outer']['peak']>928*1024**2 else None
   if reason:
    harnessStop={'reason':reason,'monoMs':observed['monoMs'],'observedStage':stage};runFailure=reason;break
+  if barrier is not None:
+   listeners=[value for value in identityMap.values() if value[1]==listenerPid]
+   boundListener=listeners[0] if len(listeners)==1 else None
+   status=barrier.advance(observed['monoMs'],stage=='maintenance-barrier',boundListener,list(directUpdateObservations.values()),lambda identity:process_presence(identity,lambda host:pathlib.Path('/proc',str(host),'stat').read_text()),observed)
+   if status=='blocked':
+    runFailure='maintenance-'+barrier.reason;harnessStop={'reason':runFailure,'monoMs':observed['monoMs'],'observedStage':stage};break
+   if status=='qualified':
+    assert read_chat_submission()['status']=='absent'
+    releaseEvents={name:{'events':kv(group/'memory.events'),'eventsLocal':kv(group/'memory.events.local')} for name,group in (('outer',CG),('service',SVC))}
+    if not zero_oom(releaseEvents):
+     runFailure='oom-before-chat';harnessStop={'reason':runFailure,'monoMs':round(time.monotonic()*1000,3),'observedStage':stage};break
+    now=round(time.monotonic()*1000,3);grant=barrier.summary();grant.update(status='released',releasedMonoMs=now,releaseEvents=releaseEvents)
+    temporary=OUT/'maintenance-release.tmp'
+    with temporary.open('x') as output:output.write(json.dumps({'schema':1,'controller':controllerIdentity[1:],'barrier':grant}))
+    temporary.rename(OUT/'maintenance-release.json');barrier.mark_released(now,releaseEvents)
   if (OUT/'result.json').exists():break
   time.sleep(.25)
  else:runFailure='fixture-timeout'
 except Exception as e:runFailure=type(e).__name__
+if barrier is not None and runFailure:barrier.abort(runFailure)
 final=None
 try:final={'outer':grp(CG),'service':grp(SVC),'controller':grp(CTL)}
 except OSError:pass
@@ -168,6 +206,8 @@ except subprocess.TimeoutExpired:
  c2=json.loads(subprocess.check_output(['docker','container','inspect',cid]))[0];assert c2['Image']==B['image'] and c2['Config']['Labels']['openclaw.arm-cost']==OWNER
  subprocess.run(['docker','stop','--time','5',cid],check=True,stdout=subprocess.DEVNULL);dockerExit=int(subprocess.check_output(['docker','wait',cid],text=True).strip())
 c2=json.loads(subprocess.check_output(['docker','container','inspect',cid]))[0]
+assert c2['State']['Running'] is False
+chatSubmission=read_chat_submission()
 phaseData=(OUT/'phases.jsonl').read_bytes() if (OUT/'phases.jsonl').exists() else b''
 assert len(phaseData)<200000
 phaseRows=[];phaseInvalid=0
@@ -201,6 +241,9 @@ if f.exists():
  mockIngress=json.loads(raw);assert isinstance(mockIngress,list) and len(mockIngress)==4 and all(type(x)is int and 0<=x<2**53 for x in mockIngress) and mockIngress[0]==1
 manifest=json.loads((P/'manifest.json').read_text())
 receipt={'arm':ARM,'source':O['source'],'image':B['image'],'scope':'Installed npm package; synthetic Responses model with static custom-URL catalog; default UI, normal plugin discovery and original configured-picker ordering; no product hooks or overlays','boundaryRows':boundaryRows,'boundaryInvalid':boundaryInvalid,'boundaryBytes':boundaryBytes,'boundaryFiles':len(boundaryFiles),'boundaryManifest':json.loads((P/'phase-manifest.json').read_text()),'overlay':overlay,'mockIngress':mockIngress,'samplingMs':250,'firstCommandObservations':list(firstCommandObservations.values()),'commandObservationColumns':['hostPid','namespacePid','startTick','monoMs','commandEnum','sqliteSessionFlag'],'commandObservationScope':'first positive sampled argv classification per host PID and birth; absent classification is unknown; no operation attribution','manifest':manifest,'pluginStartupRows':pluginRows,'pluginStartupInvalid':pluginInvalid,'startupPhaseRows':phaseRows,'startupPhaseInvalid':phaseInvalid,'hostOriginMonoUs':round(started*1000000),'admission':admission,'controllerResult':result,'frames':frames,'final':final,'dockerExit':dockerExit,'dockerOOMKilled':c2['State']['OOMKilled'],'hostFailure':runFailure,'harnessStop':harnessStop,'listenerPid':listenerPid,'elapsedSeconds':time.monotonic()-started}
+receipt['maintenanceBarrier']=barrier.summary() if barrier is not None else None
+receipt['chatSubmission']=chatSubmission
+receipt['timingMode']='after-observed-maintenance-child'
 receipt['kernelEvidence']={'status':'not-requested'}
 if any(snapshot[g][e].get(k,0)>0 for snapshot in [*frames,*([final] if final else [])] for g in ('outer','service') for e in ('events','eventsLocal') for k in ('oom','oom_kill','oom_group_kill')):
  try:

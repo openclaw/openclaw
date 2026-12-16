@@ -20,7 +20,8 @@ CPUs. The Gateway launcher uses V8 old/semi-space limits of 256/4 MiB; that does
 not claim every worker inherits those flags.
 
 The fixed sequence is fresh state, Gateway readiness, authenticated WebSocket
-connection, correlated chat acknowledgement, correlated successful `agent.wait`,
+connection, the child-departure barrier described below, correlated chat
+acknowledgement, correlated successful `agent.wait`,
 persisted exact `ARM_CA4_EXPECTED_REPLY`, default UI HTML, configured model picker
 with `refresh:false`, then twelve successful health checks over at least 60 seconds.
 The listener's host PID, namespace PID and start tick must match a sampled
@@ -96,3 +97,27 @@ The runner image inventory lists systemd `255.4-1ubuntu8.19`; its
 defines the option contract. The corrected command was separately exercised as
 an empty query on an existing Linux systemd `259.5` installation, without another
 ARM or product trial.
+
+## Timing-only causal contrast
+
+This branch repeats the exact installed package from immediate-chat run
+[49815038118](https://github.com/openclaw/openclaw/actions/runs/49815038118),
+changing only when the first chat is attempted. After normal readiness and
+connection, the external observer must positively identify one direct Gateway
+child running `openclaw update plugins`. Its host PID, namespace PID, birth,
+parent identity and observation time are retained numerically.
+
+The controller waits until that exact process is absent in two fresh `/proc`
+samples at least 200 ms apart. A reused PID, unreadable identity, multiple matching
+children, changed listener or any OOM blocks chat. The original 300-second host
+timeout still applies. No process is paused, skipped or killed to satisfy the
+barrier. Departure does not prove successful plugin convergence.
+
+A controller-PID/birth-bound atomic marker distinguishes `chatAttempted` immediately
+before the RPC from `chatAccepted` after its correlated acknowledgement. The host
+retains these facts even when no terminal controller receipt exists. No marker
+and no barrier release establish that this fixture did not call `chat.send`.
+
+An OOM during the barrier is a pre-chat background-work outcome. It does not prove
+that a specific maintenance child caused the kill. This single contrast is not a
+comparative RSS benchmark, a real-provider acceptance result or a product fix.

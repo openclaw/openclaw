@@ -1,9 +1,18 @@
+from maintenance_barrier import valid_release
+
+
 def evaluate(receipt):
     controller = receipt.get('controllerResult') or {}
     admission = receipt.get('admission') or {}
     frames = receipt.get('frames') or []
     final = receipt.get('final') or {}
     gates = {}
+    barrier = receipt.get('maintenanceBarrier') or {}
+    submission = receipt.get('chatSubmission') or {}
+    gates['maintenanceBarrier'] = valid_release(barrier)
+    gates['chatAfterBarrier'] = gates['maintenanceBarrier'] and type(submission.get('attemptedMonoUs')) is int and submission['attemptedMonoUs'] >= barrier['releasedMonoMs'] * 1000
+    gates['chatAttempted'] = submission.get('status') == 'verified' and submission.get('chatAttempted') is True
+    gates['chatAccepted'] = submission.get('status') == 'verified' and submission.get('chatAccepted') is True
     gates['functional'] = controller.get('defaultMockFunctionalPass') is True
     gates['complete'] = controller.get('stage') == 'complete'
     gates['host'] = receipt.get('hostFailure') is None

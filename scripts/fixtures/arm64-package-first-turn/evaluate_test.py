@@ -23,10 +23,23 @@ def complete_receipt():
                                  'soakReady': 12, 'exactModelIngress': True},
             'admission': admission, 'frames': frames, 'final': copy.deepcopy(groups),
             'hostFailure': None, 'dockerExit': 0, 'dockerOOMKilled': False,
-            'overlay': [], 'boundaryManifest': {'instrumentedProductFiles': 0}}
+            'overlay': [], 'boundaryManifest': {'instrumentedProductFiles': 0},
+            'maintenanceBarrier': {'status': 'released', 'absenceMonoMs': [0, 250], 'startedMonoMs': 0, 'releasedMonoMs': 250, 'gateway': [101, 21, 1000], 'childObservation': [102, 22, 1100, 101, 21, 1000, 0], 'releaseEvents': copy.deepcopy(groups)},
+            'chatSubmission': {'status': 'verified', 'chatAttempted': True, 'chatAccepted': True, 'attemptedMonoUs': 300000}}
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_barrier_and_chat_acceptance_are_separate_gates(self):
+        receipt = complete_receipt()
+        receipt['chatSubmission']['chatAccepted'] = False
+        self.assertFalse(evaluate(receipt)['gates']['chatAccepted'])
+        receipt = complete_receipt()
+        receipt['chatSubmission']['attemptedMonoUs'] = 100
+        self.assertFalse(evaluate(receipt)['gates']['chatAfterBarrier'])
+        receipt = complete_receipt()
+        receipt['maintenanceBarrier']['status'] = 'waiting'
+        self.assertFalse(evaluate(receipt)['gates']['maintenanceBarrier'])
+
     def test_complete_synthetic_result_is_not_issue_acceptance(self):
         result = evaluate(complete_receipt())
         self.assertTrue(result['syntheticPass'])
