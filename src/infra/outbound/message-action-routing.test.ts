@@ -168,15 +168,20 @@ describe("runMessageAction plugin dispatch", () => {
     };
     const { prepareMessageRoute } = await import("./message-action-routing.js");
     const select = async (
-      action: "send" | "thread-close" | "sticker" | "topic-create",
+      action: "send" | "thread-close" | "thread-reopen" | "sticker" | "topic-create" | "topic-edit",
       target: string,
-      threadId?: number,
+      ids?: number | Record<string, number>,
       accountId?: string,
     ) => {
       const route = await prepareMessageRoute({
         input: { cfg, action, params: {}, dryRun: true },
         agentId: "alpha",
-        actionParams: { channel: "telegram", target, threadId, accountId },
+        actionParams: {
+          channel: "telegram",
+          target,
+          accountId,
+          ...(typeof ids === "number" ? { threadId: ids } : ids),
+        },
       });
       expect(route.params.accountId).toBe(route.accountId);
       return route.accountId;
@@ -188,6 +193,14 @@ describe("runMessageAction plugin dispatch", () => {
     expect(await select("send", "-1001:topic:88")).toBe("releases");
     expect(await select("send", "-1001", 88, "builds")).toBe("builds");
     expect(await select("topic-create", "-1001", 88)).toBe("parent");
+    expect.soft(await select("send", "-1001:77")).toBe("builds");
+    expect.soft(await select("send", "telegram:-1001:topic:88")).toBe("releases");
+    expect.soft(await select("thread-close", "-1001", { messageThreadId: 88 })).toBe("releases");
+    expect.soft(await select("thread-reopen", "-1001", { message_thread_id: 77 })).toBe("builds");
+    expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
+    await expect(
+      select("thread-close", "-1001", { messageThreadId: 88, threadId: 77 }),
+    ).rejects.toThrow("Select one Telegram forum topic");
   });
 
   it("posts to an unnamed Telegram group through a wildcard binding and refuses more-specific foreign destinations", async ({

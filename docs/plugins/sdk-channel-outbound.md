@@ -28,8 +28,10 @@ affected action in `threading.deliveryThreadIds`. For example, register
 `{ send: readTopicId, sticker: readTopicId }` if both actions deliver to a
 topic. A sticker action that only uses the channel address should omit
 that entry. Each parser receives the action arguments and returns the ID
-or `undefined` when absent. Core uses the same destination for policy and
-delivery. Keep automatic replies in `threading.resolveAutoThreadId`.
+or `undefined` when absent. Register explicit thread controls that accept
+native aliases too. Reject conflicting IDs in the parser before OpenClaw
+chooses an account. Core uses the same destination for account selection,
+policy and delivery. Keep automatic replies in `threading.resolveAutoThreadId`.
 
 ## Durable ingress monitors
 

@@ -65,12 +65,15 @@ export function resolveMessageAgentBinding(
   if (target) {
     addTargetCandidates(candidates, target, channel);
   }
-  const [peerId, ...exactPeerIdAliases] = candidates;
-  const parent =
+  const conversation =
     target && plugin.threading?.resolveCurrentChannelId
-      ? (plugin.conversationBindings?.resolveConversationRef?.({ conversationId: target })
-          ?.parentConversationId ?? parentTarget)
+      ? plugin.conversationBindings?.resolveConversationRef?.({ conversationId: target })
       : undefined;
+  if (conversation?.conversationId) {
+    addTargetCandidates(candidates, conversation.conversationId);
+  }
+  const [peerId, ...exactPeerIdAliases] = candidates;
+  const parent = conversation?.parentConversationId ?? parentTarget;
   let parentPeerIds: Set<string> | undefined;
   if (parent && parent !== target) {
     parentPeerIds = new Set();

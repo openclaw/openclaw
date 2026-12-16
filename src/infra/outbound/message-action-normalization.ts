@@ -90,7 +90,7 @@ export function normalizeMessageActionInput(params: {
     }
     delete normalizedArgs[alias];
   }
-  if (threadTarget === "delivery") {
+  if (explicitThread || threadTarget === "delivery") {
     const id = params.threading?.deliveryThreadIds?.[params.action]?.(normalizedArgs);
     if (id !== undefined) {
       normalizedArgs.threadId = id;
