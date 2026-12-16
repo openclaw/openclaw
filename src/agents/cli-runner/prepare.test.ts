@@ -2063,6 +2063,70 @@ describe("prepareCliRunContext", () => {
     );
   });
 
+  it("carries the route-dependent owner list with the turn, not in the Claude system prompt", async () => {
+    setCliBackendForPrepareTest({
+      prepareExecution: () => ({
+        async *execute() {
+          yield { type: "result" };
+        },
+      }),
+    });
+    const ownerSection =
+      "## Authorized Senders\nAllowlisted senders: 1234567890. Allowlisted != owner.";
+    const turn = (params: Parameters<typeof fixture.prepare>[0]) =>
+      fixture.prepare({ provider: "claude-cli", messageChannel: "telegram", ...params });
+    const web = await turn({ runId: "web" });
+    const routed = await turn({ runId: "routed", ownerNumbers: ["1234567890"] });
+    const webAgain = await turn({ runId: "web-again" });
+
+    expect(routed.systemPrompt).toBe(web.systemPrompt);
+    expect(webAgain.systemPrompt).toBe(web.systemPrompt);
+    expect(web.systemPrompt).not.toContain("## Authorized Senders");
+    expect(routed.promptContext?.appendContext).toContain(ownerSection);
+    expect(web.promptContext?.appendContext).not.toContain("## Authorized Senders");
+    expect(webAgain.promptContext?.appendContext).not.toContain("## Authorized Senders");
+  });
+
+  it("carries the turn's silent-reply guidance with the turn, not in the Claude system prompt", async () => {
+    setCliBackendForPrepareTest({
+      bundleMcp: true,
+      prepareExecution: () => ({
+        async *execute() {
+          yield { type: "result" };
+        },
+      }),
+    });
+    const config = createBundledMessageToolConfig();
+    const messageToolFinalLine = "- After a visible `message(send)`, reply with NO_REPLY alone";
+    const turn = (params: Parameters<typeof fixture.prepare>[0]) =>
+      fixture.prepare({
+        provider: "claude-cli",
+        messageChannel: "telegram",
+        sourceReplyDeliveryMode: "automatic",
+        config,
+        ...params,
+      });
+    const conversation = await turn({ runId: "conversation", silentReplyPromptMode: "none" });
+    const command = await turn({ runId: "command" });
+    const conversationAgain = await turn({ runId: "again", silentReplyPromptMode: "none" });
+
+    expect(command.systemPrompt).toBe(conversation.systemPrompt);
+    expect(conversationAgain.systemPrompt).toBe(conversation.systemPrompt);
+    expect(conversation.systemPrompt).toContain("### message tool");
+    expect(conversation.systemPrompt).not.toContain("## Silent Replies");
+    expect(conversation.systemPrompt).not.toContain(messageToolFinalLine);
+    expect(command.promptContext?.appendContext).toContain(
+      "## Silent Replies\nWith nothing to say, reply with exactly NO_REPLY",
+    );
+    expect(command.promptContext?.appendContext).toContain("or a default NO_REPLY.");
+    expect(command.promptContext?.appendContext).toContain(messageToolFinalLine);
+    expect(conversation.promptContext?.appendContext).not.toContain("With nothing to say");
+    expect(conversation.promptContext?.appendContext).not.toContain(messageToolFinalLine);
+    expect(conversation.promptContext?.appendContext).toContain(
+      "never raw metadata or a silent placeholder.",
+    );
+  });
+
   it.each([
     {
       name: "prefers current-turn metadata",
