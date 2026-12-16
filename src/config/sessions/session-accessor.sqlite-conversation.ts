@@ -231,9 +231,7 @@ export function upsertConversationIdentities(
     "metadata_json",
   ] as const;
   const fields = sqliteStringSetEntries(encoded).as("field");
-  const rows = executeSqliteQuerySync(
-    database.db,
-    db
+  const insert = db
       .insertInto("conversations")
       .columns([...columns, "created_at", "updated_at"])
       .expression((query) =>
@@ -277,9 +275,19 @@ export function upsertConversationIdentities(
               metadata_json: eb.ref("excluded.metadata_json"),
               updated_at: updatedAt,
             })),
-      )
-      .returningAll(),
-  ).rows;
+      );
+  if (preserveExisting) {
+    executeSqliteQuerySync(database.db, insert);
+    const current = executeSqliteQuerySync(
+      database.db,
+      db.selectFrom("conversations")
+        .innerJoin(fields, "field.value", "conversations.conversation_id")
+        .where((eb) => eb(eb("field.key", "%", columns.length), "=", 0))
+        .selectAll("conversations"),
+    ).rows;
+    return conversationPublication.stageRows(database, { catalogues: current });
+  }
+  const rows = executeSqliteQuerySync(database.db, insert.returningAll()).rows;
   return conversationPublication.stageRows(database, { catalogues: rows });
 }
 
