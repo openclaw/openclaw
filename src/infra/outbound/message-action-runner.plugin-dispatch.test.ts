@@ -585,7 +585,12 @@ describe("runMessageAction plugin dispatch", () => {
       ],
     ])("rejects a %s that loosens exec settings", async (_shape, params) => {
       const { pending, handleAction } = send(params);
-      await expect(pending).rejects.toThrow(/remove the \/exec directive/);
+      const error = await pending.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(String(error)).toMatch(/remove the \/exec directive/);
+      expect(String(error)).not.toMatch(/no \/exec|\/tidy/);
       expect(handleAction).not.toHaveBeenCalled();
     });
 

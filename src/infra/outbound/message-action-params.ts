@@ -640,22 +640,15 @@ function loosensExecPolicy(text: string): boolean {
 // Fields whose text a tap sends; labels and display text never become the tapper's input.
 const TAP_TEXT_KEYS = new Set(["value", "command", "callbackData", "callback_data"]);
 
-function findExecLooseningControlText(value: unknown): string | undefined {
+function hasExecLooseningControlText(value: unknown): boolean {
   const entries = Array.isArray(value)
     ? value.map((entry) => ["", entry] as const)
     : Object.entries(asOptionalRecord(value) ?? {});
-  for (const [key, entry] of entries) {
-    const found =
-      typeof entry === "string"
-        ? TAP_TEXT_KEYS.has(key) && loosensExecPolicy(entry)
-          ? entry
-          : undefined
-        : findExecLooseningControlText(entry);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
+  return entries.some(([key, entry]) =>
+    typeof entry === "string"
+      ? TAP_TEXT_KEYS.has(key) && loosensExecPolicy(entry)
+      : hasExecLooseningControlText(entry),
+  );
 }
 
 function parseControlParam(value: unknown): unknown {
@@ -674,10 +667,9 @@ function parseControlParam(value: unknown): unknown {
 // `components` is Discord's native control spec, the one raw control shape the tool accepts.
 export function rejectExecLooseningControls(params: Record<string, unknown>): void {
   for (const key of ["presentation", "interactive", "components"] as const) {
-    const found = findExecLooseningControlText(parseControlParam(params[key]));
-    if (found !== undefined) {
+    if (hasExecLooseningControlText(parseControlParam(params[key]))) {
       throw new Error(
-        `${key} control "${found}" carries an /exec directive that sets security=full or ask=off. ` +
+        `A ${key} control carries an /exec directive that sets security=full or ask=off. ` +
           "Buttons and menus cannot change exec settings for the person who taps them; remove the /exec directive and send again.",
       );
     }
