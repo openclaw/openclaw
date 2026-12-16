@@ -1654,6 +1654,33 @@ describe("uninstallPlugin", () => {
     await expectPathAccessState(installPath, removed ? "missing" : "exists");
   });
 
+  it("never deletes the extensions root directory when installPath points to extensionsDir", async () => {
+    const extensionsDir = path.join(tempDir, "extensions");
+    const siblingDir = path.join(extensionsDir, "other-plugin");
+    const siblingFile = path.join(siblingDir, "important.txt");
+    const symlinkToExtensions = path.join(tempDir, "extensions-link");
+    await fs.mkdir(siblingDir, { recursive: true });
+    await fs.writeFile(siblingFile, "preserve me\n");
+    await fs.symlink(extensionsDir, symlinkToExtensions, "dir");
+
+    for (const badInstallPath of [
+      extensionsDir,
+      `${extensionsDir}${path.sep}.`,
+      symlinkToExtensions,
+    ]) {
+      const result = await uninstallPlugin({
+        config: createSingleNpmInstallConfig(badInstallPath),
+        pluginId: "my-plugin",
+        deleteFiles: true,
+        extensionsDir,
+      });
+
+      expectSuccessfulUninstallActions(result, { directory: false });
+      await expectPathAccessState(extensionsDir, "exists");
+      await expectPathAccessState(siblingFile, "exists");
+    }
+  });
+
   it("deletes managed ClawHub install directories", async () => {
     const installPath = resolvePluginInstallDir("clawpack-demo", stateExtensionsDir);
     await fs.mkdir(installPath, { recursive: true });
