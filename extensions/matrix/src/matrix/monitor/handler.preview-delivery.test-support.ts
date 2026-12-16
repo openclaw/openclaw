@@ -19,6 +19,7 @@ type PreviewDeliveryHarness = {
     finish: () => Promise<void>;
     redactEventMock: Mock;
   }>;
+  startVisiblePreview: () => ReturnType<PreviewDeliveryHarness["startStreaming"]>;
   sendPreview: (opts: GetReplyOptions, text: string, expectedSends?: number) => Promise<void>;
   createMockMatrixDeliveryResult: (
     messageId?: string,
@@ -38,6 +39,7 @@ type PreviewDeliveryHarness = {
 export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarness) {
   const {
     startStreaming,
+    startVisiblePreview,
     sendPreview,
     createMockMatrixDeliveryResult,
     sendSingleTextMessageMatrixMock,
@@ -47,12 +49,6 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
     waitForMatrixState,
     mockCalls,
   } = harness;
-
-  async function startVisiblePreview() {
-    const stream = await startStreaming({ streaming: "partial" });
-    await sendPreview(stream.opts, "Visible preview");
-    return stream;
-  }
 
   it("retires a preview after source delivery and ignores late progress", async () => {
     const { opts, finish, redactEventMock } = await startStreaming({
