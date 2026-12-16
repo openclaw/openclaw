@@ -27,7 +27,7 @@ import {
   CardClassificationAnnouncement,
   CardLabelChip,
 } from "./view-card-content.tsx";
-import { openCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
+import { selectCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
 import { equalCardActions, WorkboardCardMenuTrigger } from "./view-card-menu.tsx";
 import { workboardViewState, type WorkboardProps } from "./view-helpers.tsx";
 import { getSessionStatus } from "./view-session-status.tsx";
@@ -94,10 +94,7 @@ export function WorkboardCardView(input: {
         : undefined,
     ),
   );
-  const showDetails = () => {
-    openCardDetails(state(), input.card);
-    input.workboard.onRequestUpdate?.();
-  };
+  const showDetails = () => selectCardDetails(input.workboard, input.card.id);
   const MoveAction = () => (
     <>
       {!action().archived && (action().writable || widget()) ? (

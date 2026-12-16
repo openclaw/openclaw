@@ -39,10 +39,10 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   const parsed = parseGroupKey(key);
   const isGroupSession = isGroupOrChannelDisplaySession(entry, parsed);
   const groupTitle = isGroupSession ? buildGroupDisplayTitle(entry ?? {}) : undefined;
-  if (groupTitle !== undefined) {
+  const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
+  if (groupTitle !== undefined && channel !== "x") {
     return groupTitle;
   }
-  const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
   const origin = sessionDeliveryOrigin(entry);
   const privateTelegramTopicTitle =
     channel === "telegram" &&
@@ -69,12 +69,16 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
           key,
         })
       : undefined;
+  // Older X rows cached the compact root token. Compare the exact fallback, not a name prefix.
   const storedDisplayName =
-    channel === "imessage" && isGroupSession && entry?.displayName === compactGroupFallback
+    (channel === "imessage" || channel === "x") &&
+    isGroupSession &&
+    entry?.displayName === compactGroupFallback
       ? undefined
       : entry?.displayName;
   const displayName =
     storedDisplayName ??
+    groupTitle ??
     entry?.autoLabel ??
     (channel === "imessage" ? undefined : compactGroupFallback);
   if (displayName !== undefined) {
@@ -111,6 +115,7 @@ export function resolveGatewaySessionKind(key: string, entry?: SessionEntry) {
 }
 
 type GatewaySessionRunState = {
+  directActive: boolean;
   subagent: ReturnType<SessionListRowContext["subagentRuns"]["getSessionDisplayFacts"]>;
   fields: Pick<
     GatewaySessionRow,
@@ -136,6 +141,8 @@ export type GatewaySessionRunStateCache = {
 export function projectGatewaySessionRunState(params: {
   key: string;
   projectRunProgress?: ReturnType<typeof prepareProjectedAgentRunProgressState>;
+  /** A recipient-scoped traversal replaces registry-wide descendant activity. */
+  visibleDescendantActivity?: boolean;
   /** Only immutable prepared entry/run facts may retain their presentation. */
   cache?: GatewaySessionRunStateCache;
   parsedKey?: ReturnType<typeof parseAgentSessionKey>;
@@ -151,9 +158,8 @@ export function projectGatewaySessionRunState(params: {
   const subagent = subagentRuns.getSessionDisplayFacts(key, now);
   const liveSubagentRunActive = subagent?.active === true;
   // Follow-up turns retain the child session while owning a different run from its original spawn.
-  const hasActiveSubagentRun =
+  const directActive =
     liveSubagentRunActive ||
-    subagentRuns.countActiveDescendantRuns(key) > 0 ||
     ((subagent !== null || entry?.spawnedBy !== undefined) &&
       rowContext?.projectedAgentRuns !== undefined &&
       (params.projectRunProgress
@@ -165,8 +171,12 @@ export function projectGatewaySessionRunState(params: {
               (params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey)
                 ?.agentId ?? "",
             index: rowContext.projectedAgentRuns,
-          })) !== undefined) ||
-    rowContext?.projectedSubagentActivity?.has(key) === true;
+          })) !== undefined);
+  const hasActiveSubagentRun =
+    directActive ||
+    (params.visibleDescendantActivity ??
+      (subagentRuns.countActiveDescendantRuns(key) > 0 ||
+        rowContext?.projectedSubagentActivity?.has(key) === true));
   // Clock views and live custody can change without a topology publication.
   // Compare their current facts before reusing an immutable projection.
   const previous = params.cache?.current;
@@ -176,6 +186,7 @@ export function projectGatewaySessionRunState(params: {
     previous.value.subagent?.identity === subagent?.identity &&
     previous.value.subagent?.active === subagent?.active &&
     previous.active === hasActiveSubagentRun &&
+    previous.value.directActive === directActive &&
     previous.value.subagent?.clock === subagent?.clock
   ) {
     return previous.value;
@@ -221,7 +232,7 @@ export function projectGatewaySessionRunState(params: {
       : (fields.runtimeMs ??
         (typeof fallbackEndedAt === "number" ? subagent.runtimeMs : undefined));
   }
-  const value = { subagent, fields };
+  const value = { directActive, subagent, fields };
   if (params.cache) {
     params.cache.current = {
       entry,
@@ -286,12 +297,41 @@ export function projectPreparedSessionChild(
   now: number,
   rowContext: NonNullable<Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"]>,
   hasActiveDescendantRun = false,
+  visibleOnly = false,
 ) {
   // A child paused on sessions_yield still owes its parent a result. Its own row keeps
   // hasActiveSubagentRun for live work, so readers can tell paused alone from waiting.
-  const { fields } = projectGatewaySessionRunState({ ...child, now, rowContext });
+  const { directActive, fields } = projectGatewaySessionRunState({
+    ...child,
+    now,
+    rowContext,
+    visibleDescendantActivity: visibleOnly ? hasActiveDescendantRun : undefined,
+  });
   const active =
-    hasActiveDescendantRun || fields.hasActiveSubagentRun || fields.subagentRunState === "paused";
+    hasActiveDescendantRun ||
+    fields.hasActiveSubagentRun ||
+    fields.subagentRunState === "paused" ||
+    (visibleOnly && rowContext.subagentRuns.retainsChildRun(parentKey, child.key));
+  return projectSessionChildContribution(
+    child,
+    parentKey,
+    now,
+    rowContext,
+    active,
+    directActive || fields.subagentRunState === "paused",
+  );
+}
+
+/** Link membership and propagation are identical for sidebar work and owner counts. */
+export function projectSessionChildContribution(
+  child: SessionChildLink,
+  parentKey: string,
+  now: number,
+  rowContext: Pick<SessionListRowContext, "subagentRuns">,
+  active: boolean,
+  directActive: boolean,
+) {
+  const propagates = active && shouldPropagateChildActivity(child.key, child.entry, parentKey);
   return {
     included: resolveSessionChildOwners({
       ...child,
@@ -299,6 +339,7 @@ export function projectPreparedSessionChild(
       subagentRuns: rowContext.subagentRuns,
       hasActiveRun: active,
     }).includes(parentKey),
-    active: active && shouldPropagateChildActivity(child.key, child.entry, parentKey),
+    active: propagates,
+    directActive: propagates && directActive,
   };
 }

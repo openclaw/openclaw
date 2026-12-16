@@ -31,12 +31,16 @@ import {
 } from "./deliver-payload.js";
 import {
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryResult,
   type OutboundPayloadDeliveryKind,
   type OutboundPayloadDeliveryOutcome,
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
-import { createDeliveryPlacementEvidenceRecorder } from "./delivery-placement-evidence.js";
+import {
+  createDeliveryPlacementEvidenceRecorder,
+  isConcreteDeliveryMessageId,
+} from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
   planOutboundMediaMessageUnits,
@@ -53,9 +57,7 @@ import { createReplyToDeliveryPolicy } from "./reply-policy.js";
 const log = createSubsystemLogger("outbound/deliver");
 
 function normalizePlatformIds(values: Array<string | undefined>): string[] {
-  return values
-    .map((value) => value?.trim())
-    .filter((id): id is string => Boolean(id && id !== "unknown" && id !== "suppressed"));
+  return values.map((value) => value?.trim()).filter(isConcreteDeliveryMessageId);
 }
 
 export async function deliverOutboundPayloadsCore(
@@ -75,7 +77,7 @@ export async function deliverOutboundPayloadsCore(
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
-  } = { placement: createDeliveryPlacementEvidenceRecorder() };
+  } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
     if (resolveReceiptSourceId(delivery) !== undefined) {
@@ -352,7 +354,7 @@ export async function deliverOutboundPayloadsCore(
     // A rejected adapter has no final return; never match its progress or
     // suppression disposition to a later logical payload.
     reportedResults.clear();
-    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder() };
+    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
     const payloadIndex = preparedEntry.sourceIndex;
     activeSourceIndex = payloadIndex;
     payloadSendStarted = false;
@@ -563,7 +565,7 @@ export async function deliverOutboundPayloadsCore(
           status: "sent",
           results: deliveredResults,
           ...(incompleteReason ? { incompleteReason } : {}),
-          reportedPlacement: payloadEvidence.placement.snapshot(),
+          reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
         // A partially delivered payload cannot prove what the destination showed.
         if (!incompleteReason) {
@@ -615,6 +617,7 @@ export async function deliverOutboundPayloadsCore(
           err = rejection;
         }
       }
+      const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {
@@ -633,7 +636,7 @@ export async function deliverOutboundPayloadsCore(
         sentBeforeError:
           failedPayloadResults.length > 0 ||
           payloadEvidence.suppressionReason === "adapter_returned_no_identity",
-        stage: "platform_send",
+        stage,
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
@@ -648,14 +651,14 @@ export async function deliverOutboundPayloadsCore(
           ? { messageId: failedPayloadResults.at(-1)!.messageId }
           : {}),
       });
-      if (!params.bestEffort) {
+      if (stage === "queue" || !params.bestEffort) {
         throw err instanceof OutboundDeliveryError
           ? err
           : new OutboundDeliveryError(formatErrorMessage(err), {
               cause: err,
               results,
               payloadOutcomes,
-              stage: "platform_send",
+              stage,
             });
       }
       params.onError?.(err, payloadSummary);

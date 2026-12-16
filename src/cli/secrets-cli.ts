@@ -72,7 +72,7 @@ async function readPlanFile(pathname: string): Promise<SecretsApplyPlan> {
   }
   if (!isSecretsApplyPlan(parsed)) {
     throw new Error(
-      `Invalid secrets plan file: ${pathname}. Generate a fresh plan with ${formatCliCommand("openclaw secrets configure --plan-out <path>")}.`,
+      `Invalid secrets plan file: ${pathname}. Scrub settings must be booleans inside plan.options. Generate a fresh plan with ${formatCliCommand("openclaw secrets configure --plan-out <path>")}.`,
     );
   }
   return parsed;

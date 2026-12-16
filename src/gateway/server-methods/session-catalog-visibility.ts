@@ -20,7 +20,10 @@ import { prepareSessionCreatorProfile } from "../session-creator.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { sharingIdentity } from "../session-sharing-policy.js";
 import { resolveSessionSharingRole, resolveSessionSharingTargetAsync } from "../session-sharing.js";
-import { createSessionCatalogRequestEntrySnapshot } from "./session-catalog-entry-snapshot.js";
+import {
+  createSessionCatalogRequestEntrySnapshot,
+  selectSessionCatalogEntryKeys,
+} from "./session-catalog-entry-snapshot.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 type SessionCatalogVisibility = { cacheKey: string } & (
@@ -211,7 +214,11 @@ export async function resolveSessionCatalogThreadVisibility(params: {
       cfg: config,
       fallbackAgentId: params.fallbackAgentId,
       projection,
-      sessionKeys: host.sessions.flatMap(({ sessionKey }) => (sessionKey ? [sessionKey] : [])),
+      selection: selectSessionCatalogEntryKeys(
+        config,
+        params.fallbackAgentId,
+        host.sessions.flatMap(({ sessionKey }) => (sessionKey ? [sessionKey] : [])),
+      ),
     });
     const instances = new Map();
     planningEntries.captureHostInstances(host, instances);

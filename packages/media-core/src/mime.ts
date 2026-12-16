@@ -47,6 +47,7 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/json": ".json",
   "application/yaml": ".yaml",
   "application/zip": ".zip",
+  "application/hwp+zip": ".hwpx",
   "application/gzip": ".gz",
   "application/x-tar": ".tar",
   "application/x-7z-compressed": ".7z",

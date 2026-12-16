@@ -183,11 +183,12 @@ it("reads a namespaced tab reference from the generic URL", () => {
   expect(pluginTabKey({ pluginId: "other", id: "logbook" })).not.toBe(pluginTabKey(ref));
 });
 
-it("gives Automations, Customize and Activity a sidebar section of their own", () => {
+it("gives Automations, Portals, Customize and Activity a sidebar section of their own", () => {
   expect(
     (
       [
         "cron",
+        "portals",
         "plugins",
         "skills",
         "skill-workshop",
@@ -199,6 +200,7 @@ it("gives Automations, Customize and Activity a sidebar section of their own", (
     ).map(sidebarSectionForRoute),
   ).toEqual([
     "automations",
+    "portals",
     "customize",
     "customize",
     "customize",
@@ -240,7 +242,8 @@ it("lets each page decide its sidebar: its section, Sessions, or none", () => {
   expect(sidebarViewForPage("sessions")).toBe("sessions");
   expect(sidebarViewForPage("worktrees")).toBe("sessions");
   expect(sidebarViewForPage("usage")).toBeUndefined();
-  expect(sidebarViewForPage("plugin", "knowledge/overview")).toBeUndefined();
+  expect(sidebarViewForPage("plugin")).toBeUndefined();
+  expect(sidebarViewForPage("plugin", true)).toBe("plugin");
   // Remote access belongs to the Users section.
-  expect(sidebarViewForPage("plugin", "openclaw-id-access/access")).toBe("online");
+  expect(sidebarViewForPage("access")).toBe("online");
 });

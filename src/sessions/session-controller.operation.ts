@@ -9,6 +9,7 @@ import {
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -123,6 +124,15 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       return;
     }
     ownerSettled = true;
+    if (operationsByUpstreamAbortSignal.get(operation.abortSignal) === operation) {
+      operationsByUpstreamAbortSignal.delete(operation.abortSignal);
+    }
+    if (
+      upstreamAbortSignal &&
+      operationsByUpstreamAbortSignal.get(upstreamAbortSignal) === operation
+    ) {
+      operationsByUpstreamAbortSignal.delete(upstreamAbortSignal);
+    }
     watchdog.close();
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
@@ -171,7 +181,14 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
 
   const apply = (event: ReplyOperationEvent) => {
     const transition = transitionReplyOperation(state, event);
+    const changedProgress =
+      (state.phase === "waiting_for_global_lane") !==
+        (transition.state.phase === "waiting_for_global_lane") ||
+      state.result !== transition.state.result;
     state = transition.state;
+    if (installed && changedProgress) {
+      notifyGatewayWorkMetricsChanged(owner.aliases);
+    }
     notifyBackendReady();
     for (const effect of transition.effects) {
       if (effect === "activity") {
@@ -514,6 +531,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
       updateFollowupAdmissionSessionId(operation);
       updateSuccessorAdmissionSessionId(operation, currentSessionId);
+      notifyGatewayWorkMetricsChanged(owner.aliases);
       markProgress("reply_operation:session_updated");
     },
     updateSessionKey(nextSessionKey, agentId, mailboxClaim) {

@@ -25,6 +25,10 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const configuredBun = process.env.OPENCLAW_BUN_PATH?.trim();
+const bunCommand = configuredBun || "bun";
+const hasBun =
+  Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
 function fixture(failSupport = false) {
   const root = tempDirs.make("standalone-support-");
@@ -174,6 +178,7 @@ describe("matched standalone support artifacts", () => {
         target: "bun",
         splitting: true,
         format: "esm",
+        packages: "external",
         external: ["external-package"],
         compile: {
           outfile: path.join(input.outputRoot, "openclaw"),
@@ -201,6 +206,29 @@ describe("matched standalone support artifacts", () => {
       );
       expect(supportOptions.compile.allowCodeFromDisk).toBeUndefined();
       expect(fs.existsSync(path.join(input.outputRoot, "compile-standalone.mjs"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || !hasBun)(
+    "keeps packages above the staging directory out of the executable",
+    async () => {
+      const input = fixture();
+      const tool = path.join(input.root, "node_modules/dev-tool");
+      fs.mkdirSync(tool, { recursive: true });
+      fs.writeFileSync(path.join(tool, "package.json"), '{"name":"dev-tool","main":"index.js"}');
+      fs.writeFileSync(path.join(tool, "index.js"), 'module.exports = "FROM_CHECKOUT";\n');
+      fs.appendFileSync(input.mainEntry, 'await import("dev-tool").catch(() => {});\n');
+      await compileStandaloneArtifacts(
+        compileOptions(input, {
+          bunExecutable: bunCommand,
+          mode: "jit",
+          compileFlags: [],
+          supportDestination: undefined,
+        }),
+      );
+      const executable = fs.readFileSync(path.join(input.outputRoot, "openclaw"));
+      expect(executable.includes("dev-tool")).toBe(true);
+      expect(executable.includes("FROM_CHECKOUT")).toBe(false);
     },
   );
 
@@ -233,6 +261,7 @@ describe("matched standalone support artifacts", () => {
         target: "bun",
         splitting: true,
         format: "esm",
+        packages: "external",
         external: ["external-package"],
         compile: {
           outfile: path.join(input.outputRoot, "openclaw"),

@@ -1,14 +1,9 @@
 import { randomUUID } from "node:crypto";
-import {
-  loadCodexBundleMcpThreadConfig,
-  type AgentHarnessSessionForkParams,
-  type AgentHarnessSessionDeletionParams,
+import type {
+  AgentHarnessSessionForkParams,
+  AgentHarnessSessionDeletionParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime";
-import {
-  buildCodexUserMcpServersThreadConfigPatchForRuntime,
-  resolveCodexMcpToolOverridesForAgent,
-} from "openclaw/plugin-sdk/codex-mcp-projection";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import { buildNativeHookRelayCommandPlan } from "openclaw/plugin-sdk/native-hook-relay-runtime";
@@ -46,10 +41,7 @@ import { isJsonObject, type CodexDynamicToolSpec } from "./protocol.js";
 import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
 import { readCodexAppServerClientDesktopGenerationFingerprint } from "./shared-client.js";
 import { isCodexDynamicToolExcluded } from "./shell-dynamic-tools.js";
-import {
-  fingerprintJsonObject,
-  fingerprintUserMcpServersConfigPatch,
-} from "./thread-fingerprints.js";
+import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import { buildDeveloperInstructions } from "./thread-prompt.js";
 import { buildCodexThreadConfiguration } from "./thread-requests.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
@@ -132,28 +124,6 @@ export async function prepareCanonicalCodexFork(params: {
     nativeProviderWebSearchSupport,
     webSearchAllowed,
   });
-  const toolOverrides = resolveCodexMcpToolOverridesForAgent(config, {
-    agentId: created.agentId,
-    toolOverrides: created.entry.toolOverrides,
-  });
-  const bundleMcp = await loadCodexBundleMcpThreadConfig({
-    workspaceDir,
-    agentId: created.agentId,
-    cfg: config,
-    toolOverrides,
-    preparationOnly: true,
-  });
-  assertCurrent();
-  if (bundleMcp.diagnostics.length) {
-    throw new Error("The child's MCP configuration could not be prepared completely.");
-  }
-  const userMcp = await buildCodexUserMcpServersThreadConfigPatchForRuntime(config, {
-    agentId: created.agentId,
-    agentDir: context.agentDir,
-    toolOverrides,
-    preparationOnly: true,
-  });
-  assertCurrent();
   // Creation has native tools and no scheduled run, so only configured app policy
   // needs preparation, including an explicit deny-all policy.
   const apps = shouldBuildCodexPluginThreadConfig(pluginConfig)
@@ -230,19 +200,13 @@ export async function prepareCanonicalCodexFork(params: {
     await assertCodexNativeHookRelayAllowed(context.client);
     assertCurrent();
   }
-  const reviewerConfig = await assertCodexModelBackedReviewerEffectiveConfig({
-    client: context.client,
-    approvalsReviewer: appServer.approvalsReviewer,
-    cwd,
-  });
-  // Only a spawn-scoped matcher needs to look up the fork's V2 namespace.
-  const needsSpawnNamespace = events.some(
-    (event) =>
-      relay.shouldRelayEvent(event) && relay.toolMatcherForEvent(event)?.includes("spawn_agent"),
-  );
+  // The fork's hook matchers follow its configured V2 tool namespace.
   const effectiveConfig =
-    reviewerConfig ??
-    (needsSpawnNamespace ? await readCodexEffectiveConfig(context.client, cwd, {}) : undefined);
+    (await assertCodexModelBackedReviewerEffectiveConfig({
+      client: context.client,
+      approvalsReviewer: appServer.approvalsReviewer,
+      cwd,
+    })) ?? (await readCodexEffectiveConfig(context.client, cwd, {}));
   assertCurrent();
   const workspaceInstructions = await prepareCodexWorkspaceDeveloperInstructions({
     config,
@@ -269,20 +233,14 @@ export async function prepareCanonicalCodexFork(params: {
   ]
     .filter(Boolean)
     .join("\n\n");
-  const bundleConfig = bundleMcp.configPatch;
-  if (bundleConfig && !isJsonObject(bundleConfig)) {
-    throw new Error("Invalid child MCP thread configuration");
-  }
   const threadConfig = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
-      bundleConfig,
-      userMcp,
       apps?.configPatch,
       appServer.networkProxy?.configPatch,
       buildCodexNativeHookRelayConfig({
         relay,
         nativeToolNames: buildCodexNativeToolNames(
-          effectiveConfig ? resolveCodexNativeModelInputTools(effectiveConfig.config) : undefined,
+          resolveCodexNativeModelInputTools(effectiveConfig.config),
         ),
         events,
         clearOmittedEvents: true,
@@ -329,8 +287,6 @@ export async function prepareCanonicalCodexFork(params: {
             disabledUserSkillPaths: nativeSkillIsolation.disabledUserSkillPaths,
           })
         : undefined,
-      userMcpServersFingerprint: fingerprintUserMcpServersConfigPatch(userMcp),
-      mcpServersFingerprint: bundleMcp.fingerprint,
       webSearchThreadConfigFingerprint: fingerprintJsonObject(webSearch.threadConfig),
       pluginAppsFingerprint: apps?.fingerprint,
       pluginAppsInputFingerprint: apps?.inputFingerprint,

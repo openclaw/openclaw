@@ -500,7 +500,7 @@ export async function prepareWorkspaceBuildGroup(
 }
 
 /** Record discovery scope before config projection or auth-owner publication can replace it. */
-export function preparedModelInventoryKey(input: PreparedModelRuntimeInput): string {
+export function preparedModelInventoryKeys(input: PreparedModelRuntimeInput) {
   const { models, auth, env } = input.config;
   const normalized = normalizePluginsConfig(input.config.plugins);
   // Normalized policy is shared and frozen; key absent plugin config as empty without mutating it.
@@ -513,16 +513,32 @@ export function preparedModelInventoryKey(input: PreparedModelRuntimeInput): str
       ]),
     ),
   };
-  return fingerprintPreparedRuntimeFacts({
+  const scope = fingerprintPreparedRuntimeFacts({
     ...input,
     config: { models, auth, env, plugins },
-    configuredModelRefs: collectConfiguredModelRefs(input.config),
     env: input.env ?? process.env,
     runtimePluginSelections: undefined,
     order:
       getPreparedRuntimeAuthProfileStoreSnapshotCore(input.agentDir, input.inheritedAuthDir)
         ?.order ?? {},
   });
+  const refs = collectConfiguredModelRefs(input.config);
+  const inventoryRefs = refs.filter((ref) => {
+    const entry = input.config.agents?.defaults?.models?.[ref.value];
+    return (
+      ref.path !== `agents.defaults.models.${ref.value}` ||
+      !entry ||
+      Object.keys(entry).some((key) => key !== "alias")
+    );
+  });
+  const attemptKey = fingerprintPreparedRuntimeFacts([scope, refs]);
+  return {
+    attemptKey,
+    inventoryKey:
+      inventoryRefs.length === refs.length
+        ? attemptKey
+        : fingerprintPreparedRuntimeFacts([scope, inventoryRefs]),
+  };
 }
 export async function prepareConfiguredRuntimeFactsBatch(params: {
   agentFacts: readonly PreparedModelRuntimeAgentFacts[];

@@ -10,6 +10,7 @@ import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   openProviderWebSocket,
+  redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
@@ -149,7 +150,8 @@ export async function transcribeDeepgramFluxAudio(params: {
   }
 
   const baseUrl = params.requestConfig.baseUrl;
-  const language = params.request.language;
+  const language = params.request.language?.trim() || undefined;
+  const languageHint = language === "auto" || language === "multi" ? undefined : language;
   const model = params.model;
   const queryOptions = params.request.query;
   const url = URL.parse(baseUrl);
@@ -175,9 +177,7 @@ export async function transcribeDeepgramFluxAudio(params: {
   const query = {
     ...queryOptions,
     language_hint:
-      model === "flux-general-multi"
-        ? (queryOptions?.language_hint ?? (language?.trim() || undefined))
-        : undefined,
+      model === "flux-general-multi" ? (queryOptions?.language_hint ?? languageHint) : undefined,
   };
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && DEEPGRAM_FLUX_QUERY_KEYS.has(key)) {
@@ -214,7 +214,11 @@ export async function transcribeDeepgramFluxAudio(params: {
       clearTimeout(timer);
       timer = undefined;
       if (outcome.error) {
-        reject(outcome.error);
+        const message = redactProviderResponseErrorText(
+          outcome.error.message,
+          params.requestConfig.headers,
+        );
+        reject(message === outcome.error.message ? outcome.error : new Error(message));
       } else {
         resolve(outcome.text ?? "");
       }

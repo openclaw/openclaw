@@ -127,7 +127,7 @@ function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boo
         value.every(
           (effort) =>
             typeof effort === "string" &&
-            /^(none|minimal|low|medium|high|xhigh|max|ultra)$/u.test(effort),
+            /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/u.test(effort),
         )
       );
     }

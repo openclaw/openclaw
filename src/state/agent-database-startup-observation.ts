@@ -56,6 +56,9 @@ export function createAgentDatabaseStartupObservation(
           ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
           : undefined;
         const selected = sessionKey ? recovery?.sessions.get(sessionKey) : recovery?.completion;
+        if (selected && sessionKey && !signal.aborted) {
+          recovery?.prioritize?.(sessionKey);
+        }
         return selected && recovery
           ? racePromiseWithAbortSignal(
               selected === recovery.completion
@@ -65,8 +68,8 @@ export function createAgentDatabaseStartupObservation(
             ).then(async () => {
               const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
               if (resume) {
-                await racePromiseWithAbortSignal(resume(), signal);
-                retireWhenComplete(key, recovery);
+                const replay = resume().then(() => retireWhenComplete(key, recovery));
+                await racePromiseWithAbortSignal(replay, signal);
               }
             })
           : undefined;

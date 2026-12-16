@@ -13,7 +13,14 @@ import {
   type Transport,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
+import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
+import {
+  collectRequestHeaderSecretValues,
+  createNormalizedSecretRedactor,
+} from "../infra/request-header-secrets.js";
+import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -259,7 +266,65 @@ function createSseEndpointObserver(onEndpoint: (data: string) => void) {
   };
 }
 
+/** Only known credentials on this connection are eligible, not token-looking identifiers. */
+export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
+  const values = new Set<string>();
+  for (const part of [url.href, url.pathname, ...url.pathname.split("/")]) {
+    if (isSecretValueRegisteredForRedaction(part)) {
+      values.add(part);
+    }
+    try {
+      const decoded = decodeURIComponent(part);
+      if (isSecretValueRegisteredForRedaction(decoded)) {
+        values.add(decoded);
+      }
+    } catch {
+      // A literal percent sign is valid in a URL path.
+    }
+  }
+  for (const [name, value] of url.searchParams) {
+    if (isSensitiveUrlQueryParamName(name) || isSecretValueRegisteredForRedaction(value)) {
+      values.add(value);
+    }
+  }
+  let redact: ReturnType<typeof createNormalizedSecretRedactor> | undefined;
+  return {
+    observeAuthorization: (authorization: string) => {
+      for (const value of collectRequestHeaderSecretValues({ authorization })) {
+        if (!values.has(value)) {
+          values.add(value);
+          redact = undefined;
+        }
+      }
+    },
+    redact: (message: string) => {
+      if (!redact) {
+        for (const [name, value] of new Headers(headers)) {
+          if (
+            isSensitiveUrlQueryParamName(name) ||
+            name === "proxy-authorization" ||
+            name === "x-goog-api-key" ||
+            name === "cookie" ||
+            isSecretValueRegisteredForRedaction(value)
+          ) {
+            for (const secret of collectRequestHeaderSecretValues(
+              { [name]: value },
+              { includeCookieComponents: true },
+            )) {
+              values.add(secret);
+            }
+          }
+        }
+        redact = createNormalizedSecretRedactor([...values]);
+      }
+      return redact(message);
+    },
+  };
+}
+
 abstract class OpenClawMcpHttpTransport implements Transport {
+  constructor(private readonly redactErrorMessage: (message: string) => string) {}
+
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
@@ -286,7 +351,15 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   async start(): Promise<void> {
     // The SDK transport exposes callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
-    this.transport.onmessage = (message) => this.onmessage?.(message);
+    this.transport.onmessage = (message) =>
+      this.onmessage?.(
+        "error" in message
+          ? {
+              ...message,
+              error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
+            }
+          : message,
+      );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
@@ -316,8 +389,13 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
   private announcedEndpoint?: string;
   private sessionReplacedError?: McpSseSessionExpiredError;
 
-  constructor(url: URL, options?: SSEClientTransportOptions) {
-    super();
+  constructor(
+    url: URL,
+    options?: SSEClientTransportOptions,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options?.requestInit?.headers).redact,
+    private readonly startInOwnerContext = false,
+  ) {
+    super(redactErrorMessage);
     const baseFetch = options?.fetch ?? fetch;
     const limitedFetch = withMcpHttpResponseLimits(baseFetch);
     const eventSourceInit = options?.eventSourceInit;
@@ -346,6 +424,12 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
         },
       },
     });
+  }
+
+  override start(): Promise<void> {
+    return this.startInOwnerContext
+      ? runInDetachedGuardedFetchContext(() => super.start())
+      : super.start();
   }
 
   // The SDK changes its POST endpoint on reconnect without reinitializing it.
@@ -417,8 +501,9 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     url: URL,
     options: StreamableHTTPClientTransportOptions = {},
     private readonly modernClientCapabilities?: ClientCapabilities,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options.requestInit?.headers).redact,
   ) {
-    super();
+    super(redactErrorMessage);
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
     this.requestInit = options.requestInit;

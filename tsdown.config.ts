@@ -1,4 +1,5 @@
 // tsdown config defines package build entrypoints and output options.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -32,7 +33,9 @@ import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
 import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
-  brokerNativeResourceBuildEntries,
+  getSharedRuntimeProcessMinify,
+  getStandaloneRuntimeProcessBundledDependencies,
+  getStandaloneRuntimeProcessMinify,
   getStandaloneRuntimeProcessOutputOptions,
   sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
@@ -62,6 +65,7 @@ import {
   shouldBuildWorkerDeployBundle,
   WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
 } from "./scripts/lib/worker-deploy-build-plugin.mts";
+import { createWorkerDeployChunking } from "./scripts/lib/worker-deploy-chunks.mts";
 import { buildPackageDistEntriesFromExports } from "./scripts/lib/workspace-package-entries.mts";
 import {
   runtimeProcessDeployManifest,
@@ -305,7 +309,7 @@ function nodeBuildConfig(
     minify:
       typeof declarations === "object" && declarations.emitDtsOnly
         ? undefined
-        : { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } },
+        : getSharedRuntimeProcessMinify(),
     ...config,
     // Recovery diagnostics must parse on Node 22; runtime admission still guards live writers.
     target: "node22",
@@ -345,6 +349,7 @@ function workerDeployBuildConfig(
   entry: Record<string, string>,
   split: OutputOptions["codeSplitting"] = false,
 ): UserConfig {
+  const chunking = Object.hasOwn(entry, "worker/worker") ? createWorkerDeployChunking() : undefined;
   return {
     name: TSDOWN_UNIFIED_CONFIG_GROUP,
     entry,
@@ -377,9 +382,28 @@ function workerDeployBuildConfig(
     minify: { codegen: true, compress: true, mangle: { keepNames: true } },
     outExtensions: () => ({ js: ".mjs", dts: ".d.ts" }),
     outputOptions: {
-      codeSplitting: split,
+      codeSplitting: chunking?.codeSplitting ?? split,
       strictExecutionOrder: true,
-      chunkFileNames: "worker/worker-chunk-[hash].mjs",
+      // SQLite chunks are verified as one sealed inventory, so a changed backend
+      // need not rename every importer. Root runtime updater chunk names stay hashed.
+      chunkFileNames: Object.hasOwn(entry, "worker/sqlite-store.worker")
+        ? (chunk) => {
+            const modules = chunk.moduleIds.map((id) => {
+              const portable = id.replaceAll("\\", "/");
+              const dependency = portable.indexOf("/node_modules/");
+              return dependency >= 0
+                ? portable.slice(dependency + 1)
+                : path.relative(repoRoot, id).split(path.sep).join("/");
+            });
+            return `worker/worker-chunk-${createHash("sha256")
+              .update(
+                JSON.stringify(
+                  modules.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+                ),
+              )
+              .digest("hex")}.mjs`;
+          }
+        : "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
     },
     plugins: [
@@ -387,12 +411,13 @@ function workerDeployBuildConfig(
       createPublicSessionLocalesPlugin(),
       createSqliteSchemaAssetsPlugin(undefined, undefined, { workerChunks: true }),
       createWorkerDeployBuildPlugin(),
+      ...(chunking ? [chunking.plugin] : []),
     ],
     shims: true,
     sourcemap: OUTPUT_SOURCE_MAPS,
     inputOptions: (options) => ({
       ...(buildInputOptions(options, { bundleAllDependencies: true }) ?? options),
-      ...(split ? { preserveEntrySignatures: "allow-extension" as const } : {}),
+      ...(chunking || split ? { preserveEntrySignatures: "allow-extension" as const } : {}),
     }),
   };
 }
@@ -594,6 +619,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     // Preserve the cleanup binding imported after replacement by the 2026.11.11 updater.
     "commands/doctor-retained-runtime": "src/commands/doctor-retained-runtime.ts",
     "crabbox-wrapper": "scripts/crabbox-wrapper.mts",
+    "crabbox-staging-writer-owner": "scripts/crabbox-staging-writer-owner.mts",
     "docker-healthcheck": "src/docker-healthcheck.ts",
     // Ensure this module is bundled as an entry so legacy CLI shims can resolve its exports.
     "cli/daemon-cli": "src/cli/daemon-cli.ts",
@@ -616,6 +642,8 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "agents/models-config.runtime": "src/agents/models-config.runtime.ts",
     "agents/tool-images.runtime": "src/agents/tool-images.runtime.ts",
     "infra/device-identity": "src/infra/device-identity.ts",
+    "process/supervisor/service-child-windows-task-launcher":
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
     "config/sessions/session-transcript-reconcile":
       "src/config/sessions/session-transcript-reconcile.ts",
     ...createRootRuntimeProcessBuildEntries(pluginIds),
@@ -641,7 +669,6 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/loader": "src/plugins/loader.ts",
     "plugins/sdk-alias": "src/plugins/sdk-alias.ts",
     "facade-activation-check.runtime": "src/plugin-sdk/facade-activation-check.runtime.ts",
-    "plugin-metadata-readers.runtime": "src/plugins/plugin-metadata-readers.runtime.ts",
     "legacy-config-binding-repair.runtime":
       "src/commands/doctor/shared/legacy-config-binding-repair.runtime.ts",
     "infra/warning-filter": "src/infra/warning-filter.ts",
@@ -1085,22 +1112,9 @@ const configs: UserConfig[] = [
     ),
   ).map((entry) => {
     const firstEntry = Object.keys(entry)[0]!;
-    const isBrokerNativeResource = Object.hasOwn(brokerNativeResourceBuildEntries, firstEntry);
-    const bundleWorkerHelpers = Object.keys(entry).some((name) =>
-      [
-        "config/sessions/disk-budget.worker",
-        "infra/fs-safe-copy.worker",
-        "infra/sqlite-readonly-location.worker",
-        "plugins/plugin-generation-preparation.worker",
-        "state/openclaw-state-read.worker",
-        // Hosts the state reader and must load fs-safe the same way.
-        "infra/shared-worker-host.worker",
-      ].includes(name),
-    );
-    const bundleFsSafe =
-      isBrokerNativeResource ||
-      bundleWorkerHelpers ||
-      firstEntry === "state/openclaw-state-lease-heartbeat.worker";
+    const minify = getStandaloneRuntimeProcessMinify(firstEntry);
+    const bundledDependencies = getStandaloneRuntimeProcessBundledDependencies(Object.keys(entry));
+    const bundleFsSafe = bundledDependencies.includes("@openclaw/fs-safe");
     const isFsSafe = (id: string) =>
       id === "@openclaw/fs-safe" || id.startsWith("@openclaw/fs-safe/");
     return nodeBuildConfig(
@@ -1108,9 +1122,7 @@ const configs: UserConfig[] = [
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         entry,
         // Attached modules retain ordinary runtime codegen and module ownership labels.
-        ...(isBrokerNativeResource
-          ? {}
-          : { minify: { codegen: true, compress: true, mangle: { keepNames: true } } }),
+        ...(minify ? { minify } : {}),
         deps: {
           ...unifiedDeps,
           neverBundle: bundleFsSafe
@@ -1119,12 +1131,9 @@ const configs: UserConfig[] = [
           alwaysBundle: (id) =>
             shouldAlwaysBundleDependency(id) ||
             shouldBundleRuntimeSqliteDependency(id) ||
-            (bundleFsSafe && isFsSafe(id)) ||
-            // Attachments keep runtime-selected companion exports, including tslog's Bun entry.
-            (bundleWorkerHelpers &&
-              ["semver", "tslog"].some(
-                (packageName) => id === packageName || id.startsWith(`${packageName}/`),
-              )),
+            bundledDependencies.some(
+              (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+            ),
         },
         outputOptions: getStandaloneRuntimeProcessOutputOptions(firstEntry),
         ...(Object.keys(entry).length === 1 &&
@@ -1192,7 +1201,31 @@ const configs: UserConfig[] = [
               },
             ],
           }
-        : entry.split,
+        : name === "sqlite-store.worker"
+          ? {
+              groups: [
+                {
+                  // Keep each lazy backend independent, including cron and update dispatch.
+                  debugName: "sqlite-lazy",
+                  name: (id, context) =>
+                    context.getModuleInfo(id)?.dynamicImporters.length
+                      ? `sqlite-lazy-${createHash("sha256").update(id).digest("hex")}`
+                      : null,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "sqlite-schema",
+                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-(?:db|schema)[^\\/]*\.ts$/u,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "sqlite-backend",
+                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state\.worker\.ts$/u,
+                  includeDependenciesRecursively: false,
+                },
+              ],
+            }
+          : entry.split,
     ),
   ),
   ...createManagedHandoffBuildConfigs().map((config) =>
@@ -1215,8 +1248,6 @@ const configs: UserConfig[] = [
           outDir: `dist/${surface}`,
           deps: unifiedDeps,
           ...(!retention && {
-            // The legacy plan adapter only defines functions. Do not retain its unused
-            // re-export or the dynamic state migration graph in config-only bundles.
             treeshake: {
               moduleSideEffects: [
                 {
@@ -1231,9 +1262,6 @@ const configs: UserConfig[] = [
             {
               name: "openclaw:retained-doctor-chunks",
               generateBundle(_options, bundle) {
-                // Rolldown emits disconnected dynamic cycles after tree-shaking. Config-only
-                // entrypoints keep their reachable graph, not abandoned migration chunks.
-                // State retention preserves its existing facade and URL-target contract.
                 const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
                 const live = new Set(
                   chunks

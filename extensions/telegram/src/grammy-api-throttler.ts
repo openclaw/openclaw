@@ -2,7 +2,8 @@
 // retired bot token's limiters — and their heartbeat timers — could never be
 // disconnected. This module mirrors the upstream apiThrottler() defaults
 // (@grammyjs/transformer-throttler 1.2.1) while retaining ownership handles
-// for disposal. Keep the option shapes in sync with upstream defaults.
+// for disposal, except the group reservoir: its fixed 60 s refill admits
+// bursts Telegram rejects, so account-throttler.ts owns rolling group budgets.
 import { Bottleneck } from "@grammyjs/transformer-throttler/dist/deps.node.js";
 import type { Transformer } from "grammy";
 
@@ -17,13 +18,7 @@ export function createOwnedGrammyApiThrottler(): OwnedGrammyApiThrottler {
     reservoirRefreshAmount: 30,
     reservoirRefreshInterval: 1000,
   });
-  const groupThrottler = new Bottleneck.Group({
-    maxConcurrent: 1,
-    minTime: 1000,
-    reservoir: 20,
-    reservoirRefreshAmount: 20,
-    reservoirRefreshInterval: 60_000,
-  });
+  const groupThrottler = new Bottleneck.Group({ maxConcurrent: 1, minTime: 1000 });
   const outThrottler = new Bottleneck.Group({ maxConcurrent: 1, minTime: 1000 });
   groupThrottler.on("created", (throttler) => throttler.chain(globalThrottler));
   outThrottler.on("created", (throttler) => throttler.chain(globalThrottler));

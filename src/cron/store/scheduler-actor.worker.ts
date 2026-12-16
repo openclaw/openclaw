@@ -517,6 +517,25 @@ export function runCronSchedulerInWorker(
     (command.type === "cron.schedulerRefresh" ||
       [...actor.channels.values()].some(({ paused }) => !paused))
   ) {
+    const userTimezone = snapshot.config.userTimezone ?? null;
+    if (userTimezone !== actor.activeHoursUserTimezone) {
+      const options = {
+        activeHoursUserTimezone: userTimezone,
+        previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
+      };
+      if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
+        collectChanges(
+          result,
+          scheduleUnownedCronJobsInWorker(database, {
+            storeKey: input.storeKey,
+            options,
+            snapshot: { nowMs },
+          }).outcome,
+        );
+      }
+      currentJobs();
+      actor.activeHoursUserTimezone = userTimezone;
+    }
     let candidates: CronJob[] = [];
     let overflow = new Map<string, StartupOverflow>();
     if (starting || (command.type === "cron.schedulerTick" && forwardJump)) {
@@ -639,10 +658,7 @@ export function runCronSchedulerInWorker(
     }
     // Due work is selected before maintenance; backward clock movement never
     // recomputes a valid future deadline or rewinds an already-consumed slot.
-    const userTimezone = snapshot.config.userTimezone ?? null;
     const options = {
-      activeHoursUserTimezone:
-        userTimezone !== actor.activeHoursUserTimezone ? userTimezone : undefined,
       recomputeExpired: command.type !== "cron.schedulerRefresh",
       repairFutureCronNextRunAtMs: command.type !== "cron.schedulerRefresh" && elapsedWallMs >= 0,
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
@@ -657,7 +673,6 @@ export function runCronSchedulerInWorker(
         }).outcome,
       );
     }
-    actor.activeHoursUserTimezone = userTimezone;
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
   result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);

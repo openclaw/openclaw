@@ -17,16 +17,17 @@ import {
   WORKTREE_MUTATION_LEASE_SCOPE,
 } from "./capacity-contract.js";
 import { reserveWorktreeCapacityInWorker } from "./capacity.worker.js";
+import { acquireWorktreeRunLease } from "./run-lease.js";
 import { ManagedWorktreeService } from "./service.js";
 import { initializeManagedWorktreeTestRepository } from "./service.test-support.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL worktree capacity reservation", () => {
   const state = useMixedAgentPair("postgres", "postgres");
 
-  it("creates and registers a real Git checkout through PostgreSQL-backed allocation", async () => {
+  it("creates a real checkout and protects its active run at capacity on PostgreSQL", async () => {
     const repo = await initializeManagedWorktreeTestRepository(path.join(state.root, "checkout"));
     const service = new ManagedWorktreeService({
-      getConfig: () => ({ worktreeAcceleration: false }),
+      getConfig: () => ({ worktreeAcceleration: false, worktreeMaxCount: 1 }),
     });
     const created = await service.create({
       repoRoot: repo,
@@ -37,6 +38,14 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL worktree capacity reservation
     expect(await service.list()).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: created.id, path: created.path })]),
     );
+    const lease = await acquireWorktreeRunLease(created.id);
+    try {
+      await expect(
+        service.create({ repoRoot: repo, name: "waiting", baseRef: "HEAD" }),
+      ).rejects.toThrow(/cap 1.*live owners/);
+    } finally {
+      await lease.release();
+    }
     // The suite retires database workers before deleting its isolated state and Git roots.
   });
 

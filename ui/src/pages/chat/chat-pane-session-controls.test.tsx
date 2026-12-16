@@ -62,7 +62,7 @@ describe("chat account selection", () => {
     });
     const onSelect = vi.fn(async () => true);
     const onSelectShared = vi.fn(async (_authProfileId: string) => true);
-    const onManage = vi.fn();
+    const navigate = vi.fn();
     mountSolid(
       () => {
         const section = createMemo(() =>
@@ -76,7 +76,7 @@ describe("chat account selection", () => {
             disabled: false,
             onSelect,
             ...(shared ? { showSharedProfiles: shared.visible, onSelectShared } : {}),
-            onManage,
+            navigate,
           }),
         );
         return (
@@ -93,7 +93,7 @@ describe("chat account selection", () => {
       state,
       onSelect,
       onSelectShared,
-      onManage,
+      navigate,
       retire: () => {
         current = false;
       },
@@ -260,7 +260,9 @@ describe("chat account selection", () => {
       "Work workspace",
     );
     view.select("manage");
-    expect(view.onManage).toHaveBeenCalledOnce();
+    expect(view.navigate).toHaveBeenCalledExactlyOnceWith("profile", {
+      hash: "#settings-profile-model-accounts",
+    });
   });
 
   it("retries a failed inventory explicitly after reopening the section", async () => {
@@ -437,7 +439,11 @@ describe("chat pane composer controls", () => {
     flush();
 
     const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]");
-    expect(trigger?.textContent).toContain("GPT-5.6 Sol");
+    // Beside the OpenAI mark the visible name drops "GPT"; the accessible name stays full.
+    expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+    expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
+      "5.6 Sol",
+    );
     expect(trigger?.getAttribute("aria-label")).toBe("Chat model: GPT-5.6 Sol");
     expect(trigger?.dataset.chatModelLocked).toBe("true");
     expect(state.request).not.toHaveBeenCalled();
@@ -466,7 +472,7 @@ describe("chat pane composer controls", () => {
       label: "failed with a snapshot",
       cached: true,
       error: "metadata unavailable",
-      message: "Couldn’t refresh some models. Open Models to try again.",
+      message: "Couldn’t refresh the model list. Reopen the model picker to try again.",
     },
     {
       label: "failed without a snapshot",
@@ -548,6 +554,7 @@ describe("chat pane composer controls", () => {
   );
 
   it("patches a rootless session, clears to default, and locks full access", async () => {
+    await import("./components/chat-permission-picker-content.tsx");
     const container = document.createElement("div");
     document.body.append(container);
     const selectedSession: GatewaySessionRow = {
@@ -999,5 +1006,33 @@ it.each(["read-only", "guarded", "workspace", "full"] as const)(
       mode: "full",
       participant: false,
     });
+  },
+);
+
+it.each([
+  { runtime: "codex", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "claude-cli", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "codex", hasActiveRun: false, appliesNextTurn: false },
+  { runtime: "openclaw", hasActiveRun: true, appliesNextTurn: false },
+])(
+  "notes the next turn only while a $runtime run that keeps its mode is active ($hasActiveRun)",
+  ({ runtime, hasActiveRun, appliesNextTurn }) => {
+    const key = "agent:main:next-turn-permission";
+    const state = makeChatHost({
+      sessionKey: key,
+      chatModelSwitchPromises: {},
+      sessionsResult: {
+        ...createSessionsListResult(),
+        sessions: [
+          {
+            key,
+            kind: "direct",
+            hasActiveRun,
+            agentRuntime: { id: runtime, source: "model" },
+          },
+        ],
+      },
+    }) as unknown as ChatPageHost;
+    expect(renderControls(state).permissionPicker.appliesNextTurn).toBe(appliesNextTurn);
   },
 );

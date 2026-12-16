@@ -42,17 +42,21 @@ export async function runDreamingSweepPhases(
     if (!config.enabled || config.limit <= 0) {
       return true;
     }
+    let operation = prepare ? "acquiring the workspace lock" : "ingesting signals";
     try {
       const phaseParams = { ...params, config, nowMs: sweepNowMs, admissionPolicy };
       if (!prepare) {
         await ingestDreamingPhaseSignals(phaseParams);
+        params.reportProgress?.(`dreaming:${phase}:ingest`);
         return true;
       }
       // Keep source selection and report publication inside the forget boundary;
       // model work runs outside it and revalidates its inputs before publication.
       const data = await withMemoryWorkspaceLock(params.workspaceDir, async () => {
+        operation = "preparing phase results";
         const prepared = await prepare(phaseParams);
         const publication = { workspaceDir: params.workspaceDir, phase, nowMs: sweepNowMs };
+        operation = "writing the phase report";
         await writeDailyDreamingPhaseBlock({
           ...publication,
           workspaceFileMode: params.workspaceFileMode,
@@ -61,10 +65,12 @@ export async function runDreamingSweepPhases(
           timezone: config.timezone,
           storage: config.storage,
         });
+        operation = "recording phase signals";
         if (prepared.consideredKeys?.length) {
           await recordRemConsideredPhaseSignals({ ...publication, keys: prepared.consideredKeys });
         }
         await recordDreamingPhaseSignals({ ...publication, keys: prepared.keys });
+        operation = "finishing the phase";
         if (prepared.data && config.storage.mode !== "separate") {
           params.logger.info(prepared.logMessage);
         }
@@ -73,17 +79,19 @@ export async function runDreamingSweepPhases(
       if (data) {
         narratives.push({ data, timezone: config.timezone, model: config.execution?.model });
       }
+      params.reportProgress?.(`dreaming:${phase}:prepare`);
       return true;
     } catch (err) {
+      const error = `${formatErrorMessage(err)} (while ${operation})`;
       await appendFailedDreamingEvent({
         workspaceDir: params.workspaceDir,
         phase,
-        error: formatErrorMessage(err),
+        error,
         storageMode: config.storage.mode,
         nowMs: sweepNowMs,
         logger: params.logger,
       });
-      params.logger.error(`memory-core: ${phase} dreaming failed: ${formatErrorMessage(err)}`);
+      params.logger.error(`memory-core: ${phase} dreaming failed: ${error}`);
       failed = true;
       return false;
     }

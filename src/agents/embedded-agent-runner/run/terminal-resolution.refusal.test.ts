@@ -29,7 +29,7 @@ function refusalInput(
 }
 
 it.each(["prior turn", "current attempt"])(
-  "resolves server compaction with a refusal in %s",
+  "resolves compaction with a refusal in %s",
   async (refusalOwner) => {
     const refusal = emptyAssistant({
       provider: "anthropic",
@@ -48,9 +48,11 @@ it.each(["prior turn", "current attempt"])(
       ...refusal,
       stopReason: refusalOwner === "current attempt" ? "error" : "stop",
       diagnostics: refusalOwner === "current attempt" ? refusal.diagnostics : undefined,
-      providerReplay,
     });
-    const input = refusalInput(assistant, refusalOwner === "prior turn" ? refusal : assistant);
+    const input = {
+      ...refusalInput(assistant, refusalOwner === "prior turn" ? refusal : assistant),
+      attemptCompactionCount: 1,
+    };
     const resolved = await resolveEmbeddedRunTerminal(input);
 
     if (refusalOwner === "current attempt") {

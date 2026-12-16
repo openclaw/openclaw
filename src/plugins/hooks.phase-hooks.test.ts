@@ -9,9 +9,11 @@ import type { PluginHookAgentContext } from "./hook-types.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fixtures.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { KNOWLEDGE_INDEX_REGISTRATION_ID, ProjectMemoryBudget } from "./project-memory-budget.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { createEmptyPluginRegistry } from "./registry.js";
 import { createPluginRecord } from "./status.test-helpers.js";
+import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 import type {
   PluginHookBeforeAgentFinalizeResult,
   PluginHookBeforePromptBuildResult,
@@ -20,7 +22,7 @@ import type {
 
 type PromptHook = Pick<
   PluginHookRegistration<"before_prompt_build">,
-  "handler" | "requiresToolAuthority" | "priority" | "timeoutMs"
+  "handler" | "registrationId" | "requiresToolAuthority" | "priority" | "timeoutMs"
 > & { pluginId?: string };
 const phaseEvent = { prompt: "test", messages: [] };
 function hookRunner(
@@ -254,6 +256,9 @@ describe("prompt phase hooks", () => {
       expect(ctx.toolAuthority?.allows("memory_search")).toBe(false);
       expect(ctx.toolAuthority?.allows("message")).toBe(true);
       expect(ctx.toolAuthority?.list?.()).toEqual(["message"]);
+      const route = ctx.toolAuthority?.routeForPluginTool?.("fixture", "message");
+      expect(route).toEqual({ callableName: "message" });
+      expect(Object.isFrozen(route)).toBe(true);
       return { prependContext: "authorized context", systemPrompt: "ignored override" };
     });
     const runner = promptRunner([
@@ -264,7 +269,18 @@ describe("prompt phase hooks", () => {
       toolsAllow: ["message"],
     });
     expect(enrichment).not.toHaveBeenCalled();
-    await expect(runner.runAuthorizedPromptBuild(phaseEvent, {}, authority)).resolves.toEqual({
+    await expect(
+      runner.runAuthorizedPromptBuild(
+        phaseEvent,
+        {},
+        {
+          ...authority,
+          pluginToolRoutes: new Map([
+            [buildPluginToolMetadataKey("fixture", "message"), { callableName: "message" }],
+          ]),
+        },
+      ),
+    ).resolves.toEqual({
       prependContext: "authorized context",
     });
     const retained = enrichment.mock.calls[0]?.[1].toolAuthority;
@@ -574,6 +590,79 @@ describe("prompt hook invocation", () => {
 const promptEvent = (prompt: string) => ({ prompt, messages: [] });
 
 describe("before_prompt_build dispatch", () => {
+  it("shares the remaining project recall budget across both Knowledge prompt phases", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const error = vi.fn();
+    const lateContext = createDeferred();
+    const skipped = vi.fn();
+    const runner = promptRunner(
+      [
+        {
+          pluginId: "knowledge",
+          registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
+          handler: async (_event, ctx) => {
+            if (!ctx.hookInvocation?.cacheOnly) {
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 400);
+              });
+            }
+            return { appendSystemContext: "Pinned index" };
+          },
+        },
+        {
+          pluginId: "knowledge",
+          requiresToolAuthority: "after-prefilter",
+          handler: async () => {
+            await lateContext.promise;
+            return { appendContext: "Late evidence" };
+          },
+        },
+        { pluginId: "knowledge", requiresToolAuthority: "after-prefilter", handler: skipped },
+        {
+          requiresToolAuthority: "after-prefilter",
+          handler: () => ({ appendContext: "Other context" }),
+        },
+      ],
+      { logger: { error, warn: vi.fn() } },
+    );
+    try {
+      const budget = new ProjectMemoryBudget();
+      const recall = budget.run(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 300);
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      await recall;
+      const index = runner.runBeforePromptBuild(phaseEvent, {}, budget);
+      await vi.advanceTimersByTimeAsync(400);
+      await expect(index).resolves.toMatchObject({ appendSystemContext: "Pinned index" });
+
+      await vi.advanceTimersByTimeAsync(500);
+      const authorized = runner.runAuthorizedPromptBuild(
+        phaseEvent,
+        {},
+        {
+          ...authority,
+          projectMemoryBudget: budget,
+        },
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
+      expect(error).toHaveBeenCalledWith(
+        "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms",
+      );
+      expect(skipped).not.toHaveBeenCalled();
+      await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toMatchObject({
+        appendSystemContext: "Pinned index",
+      });
+    } finally {
+      lateContext.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     Object.freeze({ buffer: new SharedArrayBuffer(4) }),
     new Error("shared", { cause: new Uint8Array(new SharedArrayBuffer(4)) }),

@@ -142,6 +142,7 @@ export async function runCronCommandJob(params: {
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
           killProcessTree: true,
+          hostBoundTree: releaseCustody ? "require-extinction" : "release-on-success",
         });
         return produced.result;
       });
@@ -206,7 +207,9 @@ export async function runCronCommandJob(params: {
             errorClassification:
               failureNotificationDetail.kind === "command-timeout"
                 ? ({ kind: "reason", reason: "timeout" } as const)
-                : ({ kind: "permanent" } as const),
+                : cleanupFailure
+                  ? ({ kind: "permanent" } as const)
+                  : ({ kind: "permanent", recovery: "schedule" } as const),
           }
         : ok && cleanupFailure
           ? { errorClassification: { kind: "permanent" as const } }
@@ -231,7 +234,7 @@ export async function runCronCommandJob(params: {
       status: "error",
       error,
       ...(err instanceof Error && "code" in err && err.code === "ENOENT"
-        ? { errorClassification: { kind: "permanent" as const } }
+        ? { errorClassification: { kind: "permanent", recovery: "enable" } as const }
         : {}),
       diagnostics: {
         summary: error,

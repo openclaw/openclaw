@@ -1,5 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import {
+  createReplyCronAuthorityFactory,
+  resolveReplyPersonalCronProfileId,
+} from "../../auto-reply/reply/get-reply-run.cron-requester.js";
 import { prepareInternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import {
   getRequesterProfile,
@@ -128,3 +132,55 @@ it("refuses a linked sender whose access ended between ingress and the turn", ()
     expect(readChannelOperatorRefusal(turn)).toEqual({ text: operatorRefusalText("access-ended") });
     expect(prepareInternalGetReplyOptions(undefined, turn)?.operatorAuthority).toBeUndefined();
   }));
+
+it.each(["discord", "slack"] as const)(
+  "uses the linked human, not the shared %s channel, for personal edits",
+  async (channel) => {
+    await withAdminIngress(
+      async ({ admins, ingress, buildContext }) => {
+        const key = `agent:main:${channel}:channel:garden`;
+        for (const person of admins) {
+          setUserProfileRole(person.profile.id, "member");
+          const sender = person.identity.senderId;
+          const message = ingressMessage(channel, key, sender, {
+            accountId: "team",
+            conversation: { kind: "group", id: "garden" },
+          });
+          const channelIngress = await ingress.resolveStable(
+            ingressInput(message, {
+              identity: { authentication: "verified" },
+              groupPolicy: "open",
+            }),
+          );
+          const ctx = buildContext({ ...message, channelIngress });
+          const authority = expectDefined(
+            prepareInternalGetReplyOptions(undefined, ctx)?.operatorAuthority,
+            "linked human",
+          );
+          expect(authority.grant.automations).toBe("self");
+          const id = resolveReplyPersonalCronProfileId(ctx, authority);
+          expect(id).toBe(person.profile.id);
+          const factory = createReplyCronAuthorityFactory(ctx, {
+            channel,
+            accountId: "team",
+            senderId: sender,
+            personalProfileId: id,
+          });
+          const capability = factory?.("native-owner-edit");
+          expect(capability).toMatchObject({
+            personalProfileId: person.profile.id,
+            personalEditsOnly: true,
+          });
+          expect(capability?.callerScopedCreation).toBeUndefined();
+          expect(capability?.managementEntitlement).toBeUndefined();
+          // No host binding: copying a sender’s ID, name or message is not ownership.
+          expect(
+            resolveReplyPersonalCronProfileId({ SenderId: sender, Provider: channel }, authority),
+          ).toBeUndefined();
+        }
+      },
+      "role",
+      channel,
+    );
+  },
+);

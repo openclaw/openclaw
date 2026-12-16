@@ -6,29 +6,16 @@ import { isControlUiChatLocalePreloadAsset } from "./control-ui-chat-locale-prel
 // the published-updater budget without removing startup or stylesheet sidecars.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
   const asset = file.toLowerCase();
-  if (boot || asset.endsWith(".css") || bytes >= 24 * 1024) {
+  if (boot || asset === "sw.js" || asset.endsWith(".css")) {
     return true;
   }
-  return bytes >= 16 * 1024 && (!asset.endsWith(".js") || isControlUiChatLocalePreloadAsset(file));
-}
-
-/**
- * Gzip one Control UI asset the way the build ships it: maximum effort for
- * deferred assets, the smallest encoding for boot assets. Pinned WASM keeps
- * gzip bytes independent of the host zlib and CPU.
- */
-export function gzipControlUiAsset(body: Uint8Array, boot: boolean) {
-  let compressed = gzip(body, 12);
-  if (boot) {
-    // Compression levels are not monotonic. Keep the smallest first-load encoding.
-    for (const level of [10, 11]) {
-      const candidate = gzip(body, level);
-      if (candidate.byteLength < compressed.byteLength) {
-        compressed = candidate;
-      }
-    }
+  if (!asset.endsWith(".js")) {
+    return bytes >= 18 * 1024;
   }
-  return compressed;
+  if (asset.startsWith("assets/plugins/")) {
+    return bytes >= 24 * 1024;
+  }
+  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
 /** Keep asset identities, but remove generated hashes from budget compression. */
@@ -59,7 +46,7 @@ export function measureControlUiBudgetAsset(
     return { gzipBytes: body.byteLength, brotliBytes: body.byteLength };
   }
   return {
-    gzipBytes: Math.min(body.byteLength, gzipControlUiAsset(body, compression.boot).byteLength),
+    gzipBytes: Math.min(body.byteLength, gzip(body, 12).byteLength),
     brotliBytes: Math.min(
       body.byteLength,
       brotliCompressSync(body, {

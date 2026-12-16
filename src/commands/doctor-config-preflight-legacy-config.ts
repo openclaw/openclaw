@@ -2,7 +2,10 @@ import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { preserveDeferredPluginMigrationConfig } from "../config/deferred-plugin-migration-config.js";
+import {
+  getDeferredPluginMigrationConfigFacts,
+  preserveDeferredPluginMigrationConfig,
+} from "../config/deferred-plugin-migration-config.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
 import {
   createConfigIoContext,
@@ -16,6 +19,7 @@ import {
   type ConfigSnapshotReadMeasure,
 } from "../config/io.js";
 import { recoverConfigFromLastKnownGoodCore } from "../config/io.observe-recovery.js";
+import { coerceConfig } from "../config/io.read-helpers.js";
 import { prepareConfigRecoveryFromContext } from "../config/io.snapshot.js";
 import { findLegacyConfigRuleIssues } from "../config/legacy.shared.js";
 import { resolveCanonicalConfigPath, resolveIsConfigReadOnly } from "../config/paths.js";
@@ -23,6 +27,7 @@ import type { ConfigFileSnapshot } from "../config/types.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store/paths.js";
 import { listRetiredCronStateFiles } from "../infra/state-migrations.retired-cron-files.js";
 import { assertNoRetiredStateFiles } from "../infra/state-migrations.retired-files.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { ConfigPreflightSnapshotRead } from "./config-preflight-snapshot.js";
 import type { planAutomaticConfigRepair } from "./doctor/shared/automatic-config-repair.js";
 import { classifyOtelGrpcMigrationOwnership } from "./doctor/shared/include-migration-ownership.js";
@@ -30,7 +35,7 @@ import { applyLegacyDoctorMigrations } from "./doctor/shared/legacy-config-compa
 import { LEGACY_PLUGIN_PROMPT_PERMISSION } from "./doctor/shared/legacy-config-migrations.plugin-prompts.js";
 import { findRetiredConfigUpgradeRequirement } from "./doctor/shared/retired-config-formats.js";
 
-const transformDoctorRecoveryCandidate: ConfigRecoveryCandidateTransform = (params) => {
+const transformDoctorRecoveryCandidate: ConfigRecoveryCandidateTransform = async (params) => {
   const ownership = classifyOtelGrpcMigrationOwnership({
     snapshot: { path: params.configPath, includeProvenance: params.includeProvenance },
     authoredConfig: params.candidate.parsed,
@@ -44,8 +49,14 @@ const transformDoctorRecoveryCandidate: ConfigRecoveryCandidateTransform = (para
         : "candidate migration requires an include-owned diagnostics.otel.protocol repair",
     );
   }
+  const contracts = await readPluginDoctorContracts({
+    config: coerceConfig(params.resolvedConfig),
+    surface: "configRepair",
+    deferredPluginMigrations: params.deferredPluginMigrations,
+  });
   const migration = applyLegacyDoctorMigrations(params.candidate.parsed, {
     sourceConfigBeforeMigrations: params.resolvedConfig,
+    pluginCompatibility: contracts,
     context: {
       authoredRaw: params.candidate.parsed,
       resolvedRaw: params.resolvedConfig,
@@ -88,7 +99,13 @@ export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot):
     return false;
   }
   const recovery = await prepareConfigRecoveryFromContext(
-    createConfigIoContext({ configPath: snapshot.path }, transformDoctorRecoveryCandidate),
+    createConfigIoContext(
+      {
+        configPath: snapshot.path,
+        deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
+      },
+      transformDoctorRecoveryCandidate,
+    ),
     snapshot,
     "doctor-repair",
   );
@@ -132,7 +149,13 @@ export async function prepareDoctorConfigRecovery(params: {
     params.enabled && !resolveFutureConfigActionBlock({ action: "recover config", snapshot });
   if (recoveryEnabled && snapshot.valid && params.databaseAccess !== "none") {
     const recovery = await prepareConfigRecoveryFromContext(
-      createConfigIoContext({ configPath: snapshot.path }, transformDoctorRecoveryCandidate),
+      createConfigIoContext(
+        {
+          configPath: snapshot.path,
+          deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
+        },
+        transformDoctorRecoveryCandidate,
+      ),
       snapshot,
       "doctor-repair",
     );
@@ -175,7 +198,10 @@ export async function prepareDoctorConfigRecovery(params: {
       params.databaseAccess !== "none"
     ) {
       const context = createConfigIoContext(
-        { configPath: snapshot.path },
+        {
+          configPath: snapshot.path,
+          deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
+        },
         transformDoctorRecoveryCandidate,
       );
       if (
@@ -183,7 +209,7 @@ export async function prepareDoctorConfigRecovery(params: {
           snapshot,
           reason: "doctor-invalid-config",
           deps: context.deps,
-          prepareCandidate: context.prepareRecoveryBackupCandidate,
+          prepareCandidate: context.prepareRecoveryBackupCandidateAsync,
         })
       ) {
         note(

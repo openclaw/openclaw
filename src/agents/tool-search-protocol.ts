@@ -39,5 +39,13 @@ export type UnknownToolErrorOptions = {
   recoverySurface?: UnknownToolRecoverySurface;
 };
 
-/** Resolved Tool Search config after defaults and limits. */
-export type ToolSearchConfig = AgentToolSurfacePresentation["toolSearch"];
+type ToolSearchPresentation = AgentToolSurfacePresentation["toolSearch"];
+type ToolSearchSelector = NonNullable<ToolSearchPresentation["include"]>[number];
+
+/** Run-owned Tool Search settings after defaults and limits. */
+export type ToolSearchConfig = Readonly<
+  Omit<ToolSearchPresentation, "include" | "exclude"> & {
+    include?: readonly Readonly<ToolSearchSelector>[];
+    exclude?: readonly Readonly<ToolSearchSelector>[];
+  }
+>;

@@ -23,7 +23,6 @@ export type GatewayConfigReloadCandidate = {
 
 export type GatewayConfigReloadTransactionOwnership = {
   isCurrent: () => boolean;
-  /** Observation can advance while a committed transaction still owns its tail. */
   hasNewerSourceObservation: () => boolean;
   checkpoint: () => Promise<void>;
   withRestartPreparation: <T>(
@@ -67,7 +66,7 @@ export type GatewayConfigReloaderOptions = {
     reapplyRuntimeOverlays?: (config: OpenClawConfig) => OpenClawConfig;
     reapplyCompareOverlays?: (config: OpenClawConfig) => OpenClawConfig;
   }>;
-  readSnapshot: (activeSourceConfig: OpenClawConfig) => Promise<ConfigFileSnapshot>;
+  readSnapshot: typeof import("../config/io.js").readConfigFileSnapshotForRuntimeTransaction;
   /** Pauses restart emission synchronously when a matching disk candidate is observed. */
   onConfigCandidateObserved?: () => void;
   onConfigChange?: (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => void | Promise<void>;

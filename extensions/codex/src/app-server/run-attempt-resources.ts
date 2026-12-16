@@ -345,9 +345,8 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           assertCurrent: assertRegistrationCurrent,
           assertCurrentAsync: assertParentSessionCurrent,
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
-          retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-          retainParentThread: (protectedThreadId) =>
-            protectCodexAppServerLiveThread(client, protectedThreadId),
+          retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
+          retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
           claimDirectChild: (childThreadId) => nativeHookRelay?.claimDirectChild(childThreadId),
           rejectPendingDirectChild: (childThreadId, reason) =>
             nativeHookRelay?.rejectPendingDirectChild(childThreadId, reason),
@@ -545,7 +544,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         if (!retained) {
           let bindingReleased = false;
           try {
-            // Temporary threads have no durable binding to clear before release.
             bindingReleased =
               !isIncognitoSessionKey(params.sessionKey) ||
               thread.lifecycle.preserveExistingBinding === true ||
@@ -691,7 +689,13 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     });
     await state.nativeHookRelay?.prepareInvocation();
     connection.assertCurrent();
-    if (!isCodexNativeDelegationDisabledForRun(params)) {
+    if (
+      !isCodexNativeDelegationDisabledForRun(
+        params,
+        undefined,
+        runtime.nativeExecutionPolicy.policy,
+      )
+    ) {
       params.hostCapabilities.assertNativeSubagentSpawnAllowed?.();
     }
     return {

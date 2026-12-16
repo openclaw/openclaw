@@ -298,7 +298,9 @@ it("leaves Agents through RouterOutlet while its admitted file write settles", a
       ),
     );
     await waitForSolid(() => expect(save.textContent).toContain("Saving"));
-    expect(save.disabled).toBe(true);
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    save.click();
+    expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(1);
     mounted.getByRole("button", { name: "Leave Agents" }).click();
     await waitForSolid(() => mounted.getByText("File destination body", { exact: true }));
     expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();

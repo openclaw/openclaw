@@ -67,11 +67,13 @@ export function createCliTurnInterruptRequest() {
 
 /**
  * Ends the turn once a sessions_yield result is consumed: a real yield, or an earlier
- * turn's already-pending wait after this turn delivered its visible reply. That earlier
- * wake resumes the session, so trailing assistant text is not a reply (embedded parity).
+ * turn's already-pending wait after this turn delivered its visible reply or in a settle
+ * wake that owes none. That earlier wake resumes the session, so trailing assistant text
+ * is not a reply (embedded parity).
  */
 export function createCliYieldTurnEnd(
   turnInterrupt: ReturnType<typeof createCliTurnInterruptRequest>,
+  options: { isOptionalSettleWake?: () => boolean } = {},
 ) {
   let yielded = false;
   // Per input: a steered input must deliver its own reply before its yield ends the turn.
@@ -94,9 +96,9 @@ export function createCliYieldTurnEnd(
     },
     observe(toolName: string, call: { outcome: string; result?: unknown }) {
       pendingAfterSourceReply ||=
-        deliveredForInput &&
         call.outcome === "completed" &&
-        isResumingAlreadyPendingSessionsYieldResult(toolName, call.result);
+        isResumingAlreadyPendingSessionsYieldResult(toolName, call.result) &&
+        (deliveredForInput || options.isOptionalSettleWake?.() === true);
     },
     onToolResult(toolName: string, isError: boolean | undefined) {
       if (isError || stripOpenClawMcpToolPrefix(toolName) !== "sessions_yield") {

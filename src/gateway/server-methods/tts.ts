@@ -53,8 +53,7 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
   );
   const provider = resolvePreparedTtsProvider({
     config: settings.config,
-    preference: settings.providerPreference,
-    providers: speechProviders,
+    prefs: settings.prefs,
     configuredByProvider,
   });
   return { configuredByProvider, provider, settings, speechProviders };

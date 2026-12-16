@@ -44,8 +44,12 @@ export function resolveIsolatedStreamParams(
     return supported;
   }
   const modelMaxTokens = model?.maxTokens ?? Number.POSITIVE_INFINITY;
-  if (answerTokenBudget !== undefined && model?.reasoning && thinkLevel !== "off") {
-    maxTokens = adjustMaxTokensForThinking(answerTokenBudget, modelMaxTokens, "medium").maxTokens;
+  if (answerTokenBudget !== undefined && model?.reasoning) {
+    maxTokens = adjustMaxTokensForThinking(
+      answerTokenBudget,
+      modelMaxTokens,
+      thinkLevel === "off" ? "minimal" : "medium",
+    ).maxTokens;
   }
   return {
     ...supported,
@@ -55,7 +59,7 @@ export function resolveIsolatedStreamParams(
 
 export function prepareIsolatedHostAuthorization<
   T extends Pick<AgentHarnessIsolatedCompletionParams, "model" | "auth">,
->(harness: AgentHarness, authorization: T): T {
+>(harness: Pick<AgentHarness, "id">, authorization: T): T {
   if (harness.id === "openclaw") {
     return authorization;
   }

@@ -80,11 +80,12 @@ export async function buildAgentSessionPatch(params: {
           policy: params.resetPolicy,
         })
     : undefined;
-  const requestedSessionMatchesEntry = Boolean(
-    params.requestedSessionId && params.freshEntry?.sessionId?.trim() === params.requestedSessionId,
+  const targetSessionId = params.requestedSessionId ?? params.expectedExistingSessionId;
+  const targetsCurrentSession = Boolean(
+    targetSessionId && params.freshEntry?.sessionId?.trim() === targetSessionId,
   );
   const terminalCheck =
-    params.isSystemGatewayRun || requestedSessionMatchesEntry
+    params.isSystemGatewayRun || targetsCurrentSession
       ? undefined
       : resolveTerminalMainSessionTranscriptRegistryCheck({
           entry: params.freshEntry,

@@ -12,7 +12,7 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "../../harness/support.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   resolveAliasedParamValue,
   resolveModelExtraParamSources,
@@ -154,7 +154,7 @@ export function selectEmbeddedRunHarness(
   params: Parameters<typeof buildHarnessModelProvider>[0] & {
     attempts?: readonly PreparedAgentRuntimeAuthAttempt[];
   },
-): AgentHarness {
+): AgentHarnessImplementation {
   const selection = {
     provider: params.provider,
     modelId: params.modelId,

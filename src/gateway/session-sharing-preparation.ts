@@ -29,6 +29,10 @@ import {
   readDatabasePathIdentity,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
+import {
+  createAuthorizationFactReporter,
+  type AuthorizationFactDiagnosis,
+} from "../logging/authorization-facts.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import {
@@ -104,6 +108,8 @@ export async function prepareSessionMutationFacts(
   let beforeDiscovery = params.storageReady !== undefined;
   let waitingForStorage = false;
   let invalidated = false;
+  const reportChangedFacts = createAuthorizationFactReporter();
+  let describeUnavailable: (() => AuthorizationFactDiagnosis) | undefined;
   let pendingTopologyChanges: SessionRowChange[] | undefined;
   let facts: PreparedSessionSourceFacts | undefined;
   let missingDatabaseIdentity: string | undefined;
@@ -601,6 +607,7 @@ export async function prepareSessionMutationFacts(
         readSource,
       };
       const retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
+      describeUnavailable = retained && (() => retained.describeUnavailable(readScope));
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
       adoptCreatedEntry = (entry) => {
         retained?.adoptCreatedEntry(entry);
@@ -664,6 +671,7 @@ export async function prepareSessionMutationFacts(
       if (!retained) {
         throw new SessionMutationFactsUnavailableError();
       }
+      describeUnavailable = () => retained.describeUnavailable(readScope);
       readFacts = (scope: SessionFactsReadScope) => {
         const current = retained.readCurrent(scope);
         if (!current?.entry) {
@@ -698,21 +706,34 @@ export async function prepareSessionMutationFacts(
     const readScopes: readonly SessionFactsReadScope[] =
       readScope === "session-access" ? [readScope] : [readScope, "session-access"];
     const readCurrent = (cfg: OpenClawConfig) => {
-      let unavailable: SessionMutationFactsUnavailableError | undefined;
+      let failure: { boundary: string; error: SessionMutationFactsUnavailableError } | undefined;
       for (const scope of readScopes) {
+        let boundary = "lifetime";
         try {
           assertActive();
+          boundary = "routing";
           assertRoutingCurrent(cfg);
+          boundary = "source";
           assertSource();
+          boundary = "retained-facts";
           return readFacts(scope);
         } catch (error) {
           if (!(error instanceof SessionMutationFactsUnavailableError)) {
-            throw new SessionMutationFactsUnavailableError({ cause: error });
+            failure = { boundary, error: new SessionMutationFactsUnavailableError({ cause: error }) };
+            break;
           }
-          unavailable = error;
+          failure = { boundary, error };
         }
       }
-      throw unavailable!;
+      if (failure!.boundary !== "routing") {
+        const diagnosis = describeUnavailable?.();
+        reportChangedFacts(failure!.boundary, {
+          publicationState: diagnosis?.publicationState ?? "committed",
+          before: { active: true, invalidated: false, ...diagnosis?.before },
+          after: { active, invalidated, ...diagnosis?.after },
+        });
+      }
+      throw failure!.error;
     };
     const bindCreation = (operation: SessionEntryCreationOperation) => {
       // Existing rows already follow write receipts; only absence needs a creation transition.

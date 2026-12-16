@@ -154,11 +154,89 @@ it.each([false, true])(
     }
     acquire.mockRejectedValueOnce(refusal);
     const onAttemptStart = vi.fn();
-    await expect(run({ onAttemptStart })).rejects.toBe(refusal);
+    const releaseUnstartedProbe = vi.fn();
+    await expect(run({ onAttemptStart, releaseUnstartedProbe })).rejects.toBe(refusal);
     expect(acquire).toHaveBeenCalledTimes(committed ? 2 : 1);
     expectCalls(committed ? 1 : 0, onAttemptStart, attempt);
+    expect(releaseUnstartedProbe).toHaveBeenCalledTimes(committed ? 0 : 1);
   },
 );
+
+it.each([
+  "owner-refusal",
+  "configured-base-superseded",
+  "configured-pin",
+  "unbound-pin",
+  "refresh-continuation",
+] as const)("keeps inherited generation admission refusals terminal (%s)", async (shape) => {
+  const { PreparedModelRuntimePublicationSupersededError: SupersededError } =
+    await import("../prepared-model-runtime.errors.js");
+  const {
+    bindPreparedPluginGenerationConfiguredBase,
+    createPreparedPluginGeneration,
+    markPreparedPluginGenerationConfigured,
+  } = await import("../prepared-model-runtime.plugin-generation.js");
+  const { withPreparedModelRuntimePluginGenerationScope } =
+    await import("../prepared-model-runtime-generation-scope.js");
+  const base = await acquireRuntime();
+  const configured = base.pluginGeneration;
+  markPreparedPluginGenerationConfigured(configured);
+  const derived = createPreparedPluginGeneration({
+    catalogMode: "static",
+    configuredCatalogEntries: configured.configuredCatalogEntries,
+    inboundPluginRegistry: configured.inboundPluginRegistry,
+    inlineProviderModels: configured.inlineProviderModels,
+    mediaCapabilityProviders: configured.mediaCapabilityProviders,
+    messageToolCatalog: configured.messageToolCatalog,
+    pluginMetadataSnapshot: configured.pluginMetadataSnapshot,
+    preparedStaticProviderCatalog: configured.preparedStaticProviderCatalog,
+    providerStaticModels: configured.providerStaticModels,
+    reusablePluginGeneration: configured,
+    runtimePluginRegistry: { ...configured.pluginRegistry!, tools: [] },
+  });
+  bindPreparedPluginGenerationConfiguredBase(derived, configured);
+  const inherited = {
+    "owner-refusal": derived,
+    "configured-base-superseded": derived,
+    "configured-pin": configured,
+    "unbound-pin": { ...derived },
+    "refresh-continuation": derived,
+  }[shape];
+  const refusal =
+    shape === "owner-refusal"
+      ? new OwnerNotPublishedError("Model runtime replacement is in progress", {
+          admissionBlocked: true,
+        })
+      : new SupersededError("prepared model runtime plugin generation was superseded");
+  acquire.mockClear();
+  if (shape === "refresh-continuation") {
+    acquire.mockResolvedValueOnce(base);
+    queueRefresh({ toolMetas: succeeded("write", "plugins") });
+  } else if (shape === "configured-base-superseded") {
+    acquire.mockRejectedValueOnce(
+      new SupersededError("prepared model runtime plugin generation was superseded"),
+    );
+  }
+  acquire.mockRejectedValueOnce(refusal);
+  const onAttemptStart = vi.fn();
+  const releaseUnstartedProbe = vi.fn();
+  await expect(
+    withPreparedModelRuntimePluginGenerationScope(inherited, () =>
+      run({ onAttemptStart, releaseUnstartedProbe }),
+    ),
+  ).rejects.toBe(refusal);
+  expect(acquire.mock.calls.map(([, options]) => options?.pluginGeneration)).toEqual(
+    {
+      "owner-refusal": [derived],
+      "configured-base-superseded": [derived, configured],
+      "configured-pin": [configured],
+      "unbound-pin": [inherited],
+      "refresh-continuation": [derived, undefined],
+    }[shape],
+  );
+  expectCalls(shape === "refresh-continuation" ? 1 : 0, onAttemptStart, attempt);
+  expect(releaseUnstartedProbe).toHaveBeenCalledTimes(shape === "owner-refusal" ? 1 : 0);
+});
 
 it("publishes the persisted writer before initial model admission can fail", async () => {
   const { loadSessionEntry, replaceSessionEntry } =

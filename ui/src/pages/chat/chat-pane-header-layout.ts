@@ -77,7 +77,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     return session || state.currentSessionId ? this.showDetailsProcess : undefined;
   }
 
-  protected readonly returnToProcessDetails = () => {
+  protected readonly returnToProcessDetails = (instanceId: string, source: HTMLButtonElement) => {
     if (!this.state) {
       return;
     }
@@ -87,6 +87,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       this.requestBackgroundPanel("processes", "close");
       this.headerDetailsRef.value?.open(this.element);
     }
+    this.headerDetailsRef.value?.focusReturnedProcess(instanceId, source);
   };
 
   dashboardControls: Element | undefined = undefined;
@@ -186,10 +187,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     } = input;
     nativeHeader.externalPanelsToggle = externalPanelsToggle;
     const desktopFrame =
-      this.sessionPresentation === "desktop" &&
-      !catalog &&
-      !this.compact &&
-      !this.onBackToSubagents;
+      this.sessionPresentation === "desktop" && !catalog && !this.compact && !this.subagentReader;
     const main = sidebarMainPanel(sidebarLayout);
     const side = sidebarActivePanel(sidebarLayout);
     const destinations = {
@@ -277,7 +275,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         ? {
             uncommitted: diffContent.uncommitted,
             onRequestUncommitted: state.connected ? diffContent.requestUncommitted : undefined,
-            onOpenUncommitted: () => {
+            onOpenUncommitted: (source: HTMLButtonElement) => {
               if (
                 !isCurrentSessionWorkspace(state, diffWorkspace) ||
                 diffWorkspace.diffContent !== diffContent
@@ -296,6 +294,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
               };
               trackSessionCheckoutSidebar(content);
               diffWorkspace.diffContent = content;
+              this.reviewReturn = { content, source };
               state.handleOpenSidebar(content);
               this.navigateMobileHost({
                 area: "panels",
@@ -441,7 +440,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
           },
-          mobile: this.viewport?.mergedChrome === true && !this.onBackToSubagents,
+          mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
@@ -459,17 +458,12 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           },
         }
       : undefined;
-    // The detail header carries the subagent run facts (agent, model, thinking).
-    // Upstream resolves them through this builder, so the fork's inline header facts
-    // are threaded here and rendered by the layout view instead of the old render path.
     const facts: SubagentFacts | undefined =
-      this.onBackToSubagents && selectedSession
-        ? resolveSubagentFacts(selectedSession)
-        : undefined;
-    const subagentHeader = this.onBackToSubagents
+      this.subagentReader && selectedSession ? resolveSubagentFacts(selectedSession) : undefined;
+    const subagentHeader = this.subagentReader
       ? {
           sessionKey: state.sessionKey,
-          onBack: this.onBackToSubagents,
+          ...this.subagentReader,
           title: this.resolveHeaderSessionTitle(selectedSession),
           stop: subagentStop,
           details: headerDetails,

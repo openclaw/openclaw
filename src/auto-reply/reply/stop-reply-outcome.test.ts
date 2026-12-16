@@ -69,6 +69,7 @@ async function idleStopParams(): Promise<HandleCommandsParams> {
     directives: parseInlineSessionDirectives(""),
     elevated: { enabled: false, allowed: false, failures: [] },
     sessionKey: ctx.SessionKey ?? "",
+    runtimePolicySessionKey: ctx.SessionKey ?? "",
     sessionStore: { [sessionKey]: entry },
     storePath,
     workspaceDir: root,

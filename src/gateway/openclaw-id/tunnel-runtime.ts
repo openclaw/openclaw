@@ -10,7 +10,10 @@ import {
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { resolveRuntimeWorkerArgv } from "../../infra/runtime-worker-url.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
+} from "../../infra/runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { startOpenClawIdIngressListener, type TunnelApiHandler } from "./ingress-listener.js";
 import { stagedKeyPath } from "./tunnel-child/keyfile.js";
@@ -28,6 +31,7 @@ const MAX_SOCKET_PATH = 100;
 export type TunnelRuntimeSettings = {
   stateDir: string;
   relayUrl: string;
+  relayUrls?: string[];
   forwardedProto: "http" | "https";
 };
 
@@ -67,6 +71,7 @@ const STAGE_TIMEOUT_MS = 30_000;
 async function askStageChild(message: TunnelStageMessage): Promise<string | null> {
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
   const child = fork(fileURLToPath(entry), [TUNNEL_STAGE_ARG], {
+    env: resolveRuntimeWorkerEnv(entry, process.env),
     execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
     serialization: "advanced",
     stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -150,6 +155,7 @@ export async function startTunnelRuntime(params: {
       return {
         type: "start",
         relayUrl: params.settings.relayUrl,
+        ...(params.settings.relayUrls ? { relayUrls: params.settings.relayUrls } : {}),
         keyPath,
         ...(expectedEndpointKey ? { expectedEndpointKey } : {}),
         ingress: { socketPath: listener.socketPath, proxyToken: listener.proxyToken },

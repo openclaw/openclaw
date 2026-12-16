@@ -14,6 +14,7 @@ import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
@@ -69,7 +70,12 @@ export function resolveManagedSetupCatalogIconUrl(params: {
 
 export type ManagedPluginCatalogEntry = PluginCatalogEntry;
 
-export type ManagedPluginIconSource = { kind: "file"; path: string; rootPath: string };
+export type ManagedPluginIconSource = {
+  kind: "file";
+  path: string;
+  rootPath: string;
+  rejectHardlinks: boolean;
+};
 export type ManagedPluginClawHubIconSource = {
   kind: "clawhub";
   baseUrl: string;
@@ -104,7 +110,15 @@ export function resolvePluginIconSource(params: {
   const manifest = params.metadata.byPluginId.get(normalizedPluginId);
   const localIconPath = normalizeOptionalString(manifest?.iconPath);
   if (localIconPath && manifest) {
-    return { kind: "file", path: localIconPath, rootPath: manifest.rootDir };
+    return {
+      kind: "file",
+      path: localIconPath,
+      rootPath: manifest.rootDir,
+      rejectHardlinks: shouldRejectHardlinkedPluginFiles({
+        origin: manifest.origin,
+        rootDir: manifest.rootDir,
+      }),
+    };
   }
   return undefined;
 }
@@ -162,7 +176,17 @@ export function resolvePluginActivityIconSource(params: {
       ? overrides[params.toolName]
       : undefined;
   const iconPath = override ?? manifest.activityIconPath;
-  return iconPath ? { kind: "file", path: iconPath, rootPath: manifest.rootDir } : undefined;
+  return iconPath
+    ? {
+        kind: "file",
+        path: iconPath,
+        rootPath: manifest.rootDir,
+        rejectHardlinks: shouldRejectHardlinkedPluginFiles({
+          origin: manifest.origin,
+          rootDir: manifest.rootDir,
+        }),
+      }
+    : undefined;
 }
 function getManagedPluginCache(metadata?: PluginMetadataSnapshot) {
   if (metadata) {

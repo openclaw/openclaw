@@ -29,6 +29,54 @@ import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 
+function readCompactedModelContextPageSequences(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  prefixLength: number,
+  indexedSeq: number,
+  window: readonly { event_seq: number }[],
+): number[] {
+  const db = getActiveTranscriptKysely(database);
+  const events = db
+    .selectFrom("session_transcript_active_events")
+    .where("session_id", "=", sessionId);
+  const maxPages = Math.floor(indexedSeq / MODEL_CONTEXT_PAGE_SIZE) + 1;
+  if (prefixLength <= maxPages) {
+    const prefixPages = events
+      .select((eb) => eb.fn.min<number>("event_seq").as("seq"))
+      .where("active_position", "<", prefixLength)
+      .groupBy((eb) => eb("event_seq", "/", sql.lit(MODEL_CONTEXT_PAGE_SIZE)));
+    return [
+      ...Array.from(iterateSqliteQuerySync(database.db, prefixPages), (row) => row.seq),
+      ...window.map((row) => row.event_seq),
+    ];
+  }
+
+  const first = events.select((eb) => eb.fn.min<number | null>("event_seq").as("seq"));
+  const pages = db
+    .withRecursive("occupied_pages", (query) =>
+      first.unionAll(
+        query
+          .selectFrom("occupied_pages")
+          .where("seq", "is not", null)
+          .select((eb) =>
+            first
+              .where(
+                "event_seq",
+                ">",
+                /* kysely-allow-raw: set the low bits of a sequence to the end of its power-of-two page. */
+                sql<number>`(${eb.ref("occupied_pages.seq")} | ${sql.lit(MODEL_CONTEXT_PAGE_SIZE - 1)})`,
+              )
+              .as("seq"),
+          ),
+      ),
+    )
+    .selectFrom("occupied_pages")
+    .where("seq", "is not", null)
+    .select((eb) => eb.ref("seq").$notNull().as("seq"));
+  return Array.from(iterateSqliteQuerySync(database.db, pages), (row) => row.seq);
+}
+
 /** Borrow the active-path owner before projecting payloads in a compacted model window. */
 export function readCompactedModelContextNavigation(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
@@ -232,24 +280,16 @@ export function readCompactedModelContextNavigation(
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      // Page receipts must cover the certified prefix; one row per occupied page keeps sparse
-      // imported sequences from enumerating empty pages.
-      const prefixPages = iterateSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("session_transcript_active_events as active")
-          .select((eb) => eb.fn.min("active.event_seq").as("seq"))
-          .where("active.session_id", "=", sessionId)
-          .where("active.active_position", "<", start)
-          .groupBy((eb) => eb("active.event_seq", "/", sql.lit(MODEL_CONTEXT_PAGE_SIZE))),
-      );
       return {
         rows,
         entries,
-        observedSeqs: [
-          ...Array.from(prefixPages, (page) => page.seq),
-          ...window.map((row) => row.event_seq),
-        ],
+        observedSeqs: readCompactedModelContextPageSequences(
+          database,
+          sessionId,
+          start,
+          projection.state.indexedSeq,
+          window,
+        ),
       };
     });
     // Stale projections keep the original read path; readers never reconcile the writer.

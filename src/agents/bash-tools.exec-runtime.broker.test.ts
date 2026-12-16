@@ -2,7 +2,9 @@ import { ok } from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithSpawnBroker, startGatewaySpawnBroker } from "../process/spawn-broker/context.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
@@ -82,6 +84,23 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
     expect(child.exitCode).toBe(0);
     expect(spawn).not.toHaveBeenCalled();
   });
+
+  it("releases the calling context while a yielded exec remains active", async ({ signal }) => {
+    const result = await runNodeScript(
+      [
+        "--expose-gc",
+        "--import",
+        "./scripts/tsx.mjs",
+        fileURLToPath(new URL("./bash-tools.exec-retention.test-support.ts", import.meta.url)),
+      ],
+      process.env,
+      undefined,
+      { signal, requireProcessTreeExit: process.platform !== "win32" },
+    );
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("exec-retention-complete");
+  }, 60_000);
 
   it("captures and validates shell startup state without forking the Gateway", async () => {
     await using resources = new AsyncDisposableStack();

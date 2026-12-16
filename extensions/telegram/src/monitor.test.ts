@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -62,6 +63,7 @@ function startMonitor(options: MonitorTelegramOpts = {}): {
 } {
   const abort = new AbortController();
   const task = monitorTelegramProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     token: "test-token",
     ...options,
     abortSignal: abort.signal,

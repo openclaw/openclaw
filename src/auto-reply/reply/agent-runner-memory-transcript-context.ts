@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { estimateMessagesTokens } from "../../agents/compaction.js";
+import { estimateMessagesTokens } from "../../agents/compaction-planning.js";
 import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
 import { createToolResultPromptProjectionState } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";

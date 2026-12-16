@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import {
   collectErrorGraphCandidates,
   extractErrorCode,
@@ -275,6 +276,7 @@ export function isTelegramRateLimitError(err: unknown): boolean {
 
 const MESSAGE_NOT_MODIFIED_RE =
   /400:\s*Bad Request:\s*message is not modified|MESSAGE_NOT_MODIFIED/i;
+const TOPIC_NOT_MODIFIED_RE = /\bTOPIC_NOT_MODIFIED\b/i;
 const MESSAGE_HAS_NO_TEXT_RE = /400:\s*Bad Request:\s*there is no text in the message to edit/i;
 const EDIT_TARGET_MISSING_RE =
   /400:\s*Bad Request:\s*message to edit not found|400:\s*Bad Request:\s*message can't be edited|MESSAGE_ID_INVALID/i;
@@ -282,6 +284,14 @@ const EDIT_TARGET_MISSING_RE =
 /** True when Telegram rejected an edit because the content is unchanged; the message already shows the requested text. */
 export function isTelegramMessageNotModifiedError(err: unknown): boolean {
   return MESSAGE_NOT_MODIFIED_RE.test(formatErrorMessage(err));
+}
+
+export function isTelegramTopicNotModifiedError(err: unknown): boolean {
+  return (
+    err instanceof GrammyError &&
+    err.error_code === 400 &&
+    TOPIC_NOT_MODIFIED_RE.test(err.description)
+  );
 }
 
 /** True when the edit target has no text body (e.g. media message needing a caption edit). */

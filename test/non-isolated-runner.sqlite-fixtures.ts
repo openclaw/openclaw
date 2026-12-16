@@ -255,7 +255,7 @@ function registerClose(agentId: string) {
 it("schedules a Worker close that its teardown does not await", () => {
   registerClose("scheduled");
 });
-it("starts only after that close settled", () => {
+it("starts only after that close settled", { meta: { reportSqliteCloseWait: true } }, () => {
   events.push("next test started");
   expect(events).toEqual(["scheduled close settled", "next test started"]);
   expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);

@@ -285,9 +285,14 @@ export const UpdateRecoveryCleanupParamsSchema = Type.Union([
   }),
 ]);
 
-export const UpdateRunsGetParamsSchema = closedObject({ runId });
+export const UpdateRunsGetParamsSchema = closedObject({
+  runId,
+  /** Also return a redacted Markdown debug report for this run. */
+  debugReport: Type.Optional(Type.Literal(true)),
+});
 export const UpdateRunsGetResultSchema = closedObject({
   run: Type.Union([UpdateRunRecordSchema, Type.Null()]),
+  debugReport: Type.Optional(Type.String({ maxLength: 8192 })),
 });
 export const UpdateRunsListParamsSchema = closedObject({
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),

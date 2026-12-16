@@ -8,6 +8,7 @@ import {
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
 import {
   hasSessionReadAccessChanged,
   hiddenSessionNotFound,
@@ -153,8 +154,8 @@ export async function retainSessionScopedRead(
         entry?: { sessionId?: string };
       }) => {
         return Boolean(
-          profileId &&
-          facts?.membership.has(profileId) &&
+          facts &&
+          readSessionMemberFacts(profileId, facts).present &&
           facts.target?.agentId === target.agentId &&
           facts.target.canonicalKey === target.canonicalKey &&
           captureSessionEntryView(facts.target.entry, ["sessionId"]).matches(target.entry),

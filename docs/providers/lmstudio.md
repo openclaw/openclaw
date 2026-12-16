@@ -25,8 +25,8 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     lms daemon up
     ```
 
-    If using the desktop app, enable JIT for smooth model loading; see the
-    [LM Studio JIT and TTL guide](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict).
+    Before setup, load a model in the app or run `lms load <model>`, even with
+    [just-in-time loading](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict) enabled.
 
   </Step>
   <Step title="Set an API key if auth is enabled">
@@ -48,13 +48,11 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     The server URL prompt also accepts host shorthand such as `localhost:1234`.
     Invalid URLs stay in the prompt so you can correct them before model discovery.
 
-    On a fresh guided setup, OpenClaw first queries `/api/v1/models` on the
-    default or configured LM Studio host. An existing LLM is offered automatically
-    only when LM Studio reports tool training and at least 16K of effective
-    context. For loaded models, the loaded instance context takes precedence over
-    the larger advertised maximum. The same CLI/macOS setup ladder verifies the
-    route with a real completion before saving it. The automatic check never
-    downloads a model and ignores embedding-only catalog entries.
+    Fresh guided setup queries `/api/v1/models` on the default or configured LM Studio host.
+    It offers a loaded LLM only if LM Studio reports tool training and at least 16K of effective
+    context. The loaded instance's context takes precedence over the advertised maximum.
+    CLI and macOS setup both verify the route with a real completion before saving it.
+    The automatic check never downloads a model and ignores embedding-only catalog entries.
 
   </Step>
 </Steps>
@@ -86,11 +84,13 @@ server. `models.mode: "replace"` keeps only explicitly configured models.
 
 ## Non-interactive onboarding
 
+Load your model before running either command:
+
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health --auth-choice lmstudio
 ```
 
-Or specify base URL, model, and API key explicitly:
+Or specify the connection details:
 
 ```bash
 openclaw onboard \
@@ -103,8 +103,8 @@ openclaw onboard \
   --custom-model-id qwen/qwen3.5-9b
 ```
 
-`--custom-model-id` takes the model key as returned by LM Studio (e.g. `qwen/qwen3.5-9b`), without
-the `lmstudio/` provider prefix. Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
+For `--custom-model-id`, use the loaded model's key (e.g. `qwen/qwen3.5-9b`) without the
+`lmstudio/` prefix. Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
 servers; omit it for unauthenticated servers and OpenClaw stores a local non-secret marker instead.
 `--custom-api-key` is still accepted for compatibility, but `--lmstudio-api-key` is preferred.
 
@@ -235,7 +235,7 @@ disable OpenClaw's preload step:
         baseUrl: "http://localhost:1234/v1",
         api: "openai-completions",
         params: { preload: false },
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -255,7 +255,7 @@ loopback on that machine:
         baseUrl: "http://gpu-box.local:1234/v1",
         apiKey: "lmstudio",
         api: "openai-completions",
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -324,6 +324,13 @@ catalog authentication rejection. A refresh can keep the last successful invento
 connection and credentials still match. A successful empty response clears discovered models;
 explicitly configured models remain available without discovery. Restore the server connection
 or correct its credentials, then refresh the model list.
+
+### Server answers without an LM Studio model list
+
+If setup reports that the server answered without an LM Studio model list, check the base URL.
+It must point to an LM Studio server that serves its native `/api/v1/models` endpoint.
+An HTML sign-in page or an OpenAI-compatible `data` list is not an LM Studio model list.
+Correct the base URL, then re-run setup.
 
 ### LM Studio not detected
 

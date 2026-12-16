@@ -15,6 +15,7 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
+import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
@@ -80,10 +81,16 @@ import type {
 } from "./hook-types.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
+  KNOWLEDGE_INDEX_REGISTRATION_ID,
+  PROJECT_MEMORY_BUDGET_MS,
+  ProjectMemoryBudget,
+} from "./project-memory-budget.js";
+import {
   type PluginSubagentRequesterContext,
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
 import { projectSessionEndTranscriptContext } from "./session-end-transcript.js";
+import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 export type { VoidHookRunOptions } from "./hook-runner-types.js";
 export { getToolHookMatcherScope } from "./hook-registration-select.js";
 
@@ -586,33 +593,48 @@ export function createHookRunner(
             : policy.isolateEventPerHandler
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
-          const invocation = hookName === "before_prompt_build" ? { active: true } : undefined;
-          const handlerContext = invocation
-            ? {
-                ...ctx,
-                hookInvocation: Object.freeze({
-                  assertActive() {
-                    if (!invocation.active) {
-                      throw new Error("prompt hook invocation is no longer active");
-                    }
-                  },
-                }),
-              }
-            : ctx;
+          const invocation = hookName === "before_prompt_build" ? new AbortController() : undefined;
+          const handlerContext = (cacheOnly = false) =>
+            invocation
+              ? {
+                  ...ctx,
+                  hookInvocation: Object.freeze({
+                    ...(cacheOnly ? { cacheOnly } : {}),
+                    signal: invocation.signal,
+                    assertActive() {
+                      invocation.signal.throwIfAborted();
+                    },
+                  }),
+                }
+              : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
-                handlerEvent,
-                projectHookTurnTaint(hookName, handlerContext),
-              ),
-            );
-            outcome = await awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+            const invoke = (cacheOnly = false) =>
+              selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
+                  handlerEvent,
+                  projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
+                ),
+              );
+            outcome =
+              policy.projectMemoryBudget && current.pluginId === "knowledge"
+                ? await policy.projectMemoryBudget.run(async (remainingMs) => {
+                    if (!remainingMs) {
+                      if (current.registrationId === KNOWLEDGE_INDEX_REGISTRATION_ID) {
+                        return await withHookTimeout(invoke(true), 1);
+                      }
+                      throw new Error(`timed out after ${PROJECT_MEMORY_BUDGET_MS}ms`);
+                    }
+                    const timeoutMs = Math.min(
+                      remainingMs,
+                      clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
+                    );
+                    return await withHookTimeout(invoke(), timeoutMs);
+                  })
+                : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             // Expiry closes this handler even while its work or a later handler continues.
-            if (invocation) {
-              invocation.active = false;
-            }
+            invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
           if (outcome === HOOK_REPLACED) {
             registration = selection.current(hook);
@@ -715,15 +737,34 @@ export function createHookRunner(
         let replaced = false;
         try {
           const invokeHandler = async (): Promise<TResult | void> => {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
-                event,
-                ctx,
-              ),
-            );
-            const outcome = await awaitHook(current, promise);
-            replaced = outcome === HOOK_REPLACED;
-            return outcome === HOOK_REPLACED ? undefined : outcome;
+            const reportProgress = "reportProgress" in ctx ? ctx.reportProgress : undefined;
+            let handlerActive = true;
+            const handlerContext =
+              typeof reportProgress === "function"
+                ? {
+                    ...ctx,
+                    reportProgress: (detail?: string) => {
+                      if (handlerActive) {
+                        reportProgress(detail);
+                      }
+                    },
+                  }
+                : ctx;
+            try {
+              const promise = selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
+                  event,
+                  handlerContext,
+                ),
+              );
+              const outcome = await awaitHook(current, promise);
+              replaced = outcome === HOOK_REPLACED;
+              return outcome === HOOK_REPLACED ? undefined : outcome;
+            } finally {
+              // Timed-out work can continue while the chain awaits its next handler.
+              // Retire progress with the host's await, not the underlying promise.
+              handlerActive = false;
+            }
           };
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
@@ -756,10 +797,12 @@ export function createHookRunner(
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
+    projectMemoryBudget = new ProjectMemoryBudget(),
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => registration.requiresToolAuthority !== true,
+      includeRegistration: (registration) => !registration.requiresToolAuthority,
+      projectMemoryBudget,
     });
   }
 
@@ -770,7 +813,9 @@ export function createHookRunner(
     params: {
       toolAuthorityFingerprint: string;
       activeToolNames: readonly string[];
+      pluginToolRoutes?: ReadonlyMap<string, PluginHookToolRoute>;
       assertHostActive: () => void;
+      projectMemoryBudget?: ProjectMemoryBudget;
     },
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     const sourceFingerprint = params.toolAuthorityFingerprint.trim();
@@ -793,10 +838,28 @@ export function createHookRunner(
         .update(sourceFingerprint)
         .update("\0")
         .update(activeToolNames.join("\0"))
+        .update(
+          params.pluginToolRoutes?.size
+            ? "\0" +
+                JSON.stringify(
+                  [...params.pluginToolRoutes].toSorted(([left], [right]) =>
+                    left.localeCompare(right, "en"),
+                  ),
+                )
+            : "",
+        )
         .digest("hex"),
       allows(toolName: string): boolean {
         assertActive();
         return activeToolNameSet.has(normalizeToolPolicyName(toolName));
+      },
+      routeForPluginTool(pluginId: string, toolName: string) {
+        assertActive();
+        const name = normalizeToolPolicyName(toolName);
+        const route = activeToolNameSet.has(name)
+          ? params.pluginToolRoutes?.get(buildPluginToolMetadataKey(pluginId, name))
+          : undefined;
+        return typeof route === "object" ? Object.freeze(route) : route;
       },
       list(): readonly string[] {
         assertActive();
@@ -811,8 +874,9 @@ export function createHookRunner(
         { ...ctx, toolAuthority: authority },
         {
           mergeResults: mergeAgentTurnPrepare,
-          includeRegistration: (registration) => registration.requiresToolAuthority === true,
+          includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
           assertHandlerBoundaryActive: assertActive,
+          projectMemoryBudget: params.projectMemoryBudget ?? new ProjectMemoryBudget(),
         },
       );
       if (!result) {
@@ -1030,11 +1094,15 @@ export function createHookRunner(
     }),
     runBeforePromptBuild,
     runAuthorizedPromptBuild,
-    hasAuthorizedPromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+    hasAuthorizedPromptBuildHooks: (
+      ctx?: Partial<HookContext<"before_prompt_build">>,
+      purpose?: "required-actions",
+    ): boolean =>
       registry.typedHooks.some(
         (hook) =>
           hook.hookName === "before_prompt_build" &&
-          hook.requiresToolAuthority === true &&
+          (hook.requiresToolAuthority === true ||
+            (hook.requiresToolAuthority === "after-prefilter" && purpose !== "required-actions")) &&
           (ctx === undefined || isHookContextEligible(hook, ctx)),
       ),
     runBeforeAgentReply: bindClaimingHook("before_agent_reply"),

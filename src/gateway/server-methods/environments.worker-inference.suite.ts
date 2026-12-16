@@ -27,6 +27,7 @@ export function registerWorkerInferenceEnvironmentTests(
     };
     const respond = vi.fn();
     await environmentsHandlers["environments.list"]?.({
+      req: { type: "req", id: "test", method: "environments.list" },
       params: { projection: "profiles" },
       respond,
       context: {
@@ -81,6 +82,7 @@ export function registerWorkerInferenceEnvironmentTests(
       const context = { ...mockContext(service), getRuntimeConfig: () => config };
       const respond = vi.fn();
       await environmentsHandlers["environments.list"]?.({
+        req: { type: "req", id: "test", method: "environments.list" },
         params: { projection: "profiles" },
         respond,
         context,

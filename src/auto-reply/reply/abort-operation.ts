@@ -420,6 +420,7 @@ export async function stopSubagentsForRequester(params: {
     requestSelection,
     assertCurrent: params.assertCurrent,
     suppressTaskDelivery: true,
+    deferInertRoots: true,
     beforeKill: params.beforeKill,
   });
   if (result.status === "error") {
@@ -532,7 +533,7 @@ export async function executeFastAbortRequest(
             }
             return selection.target?.sessionId
               ? {
-                  storePath,
+                  storePath: selection.target.storePath ?? storePath,
                   sessionId: selection.target.sessionId,
                   lifecycleRevision: selection.target.entry.lifecycleRevision ?? null,
                 }

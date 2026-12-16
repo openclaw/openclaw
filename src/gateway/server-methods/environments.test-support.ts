@@ -64,6 +64,7 @@ export function nodeCatalogState(): ReturnType<typeof collectNodeCatalogRuntimeS
     issuesByNodeId: new Map(),
     workerSlotsByNodeId: new Map(),
     workerBundleByNodeId: new Map(),
+    requesterProcessStopByNodeId: new Map(),
   };
 }
 
@@ -87,6 +88,7 @@ export async function invokeEnvironment(
 ) {
   const respond = vi.fn();
   await environmentsHandlers[method]?.({
+    req: { type: "req", id: "test", method },
     params,
     respond,
     context,

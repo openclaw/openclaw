@@ -184,7 +184,13 @@ export async function beginGatewayBootLifecycle(
               ? `Bun ${process.versions.bun}`
               : `Node ${process.versions.node}`,
             supervisor: supervisor ?? undefined,
-            systemdInvocationId: supervisor?.kind === "systemd" ? env.INVOCATION_ID : undefined,
+            systemdInvocationId:
+              supervisor?.kind === "systemd" ||
+              (supervisor?.kind === "external" &&
+                process.platform === "linux" &&
+                env.SYSTEMD_EXEC_PID === String(process.pid))
+                ? env.INVOCATION_ID
+                : undefined,
           },
         },
       }),

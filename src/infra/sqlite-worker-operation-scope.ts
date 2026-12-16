@@ -1,3 +1,4 @@
+import path from "node:path";
 import { withSqliteDatabaseAdmissionExchange } from "./sqlite-database-admission.js";
 import { SqliteWorkerError } from "./sqlite-worker-contract.js";
 import {
@@ -76,14 +77,21 @@ function runSqliteWorkerAdmissionScope<T>(scope: WorkerAdmissionScope, operation
 
 /** Schema work borrows live host authority through the same retained job port. */
 export function requestSqliteWorkerSchemaMaintenance(databasePath: string): boolean {
-  if (!currentAdmission.getStore()) {
+  const scope = currentAdmission.getStore();
+  if (!scope) {
     return false;
   }
   requestSqliteWorkerOperationAdmission({
     stage: "prepare",
     facts: { kind: "schema-maintenance", databasePath },
   });
+  scope.schemaMaintenancePath = path.resolve(databasePath);
   return true;
+}
+
+export function hasSqliteWorkerSchemaMaintenance(databasePath: string): boolean {
+  const scope = currentAdmission.getStore();
+  return scope?.active === true && scope.schemaMaintenancePath === path.resolve(databasePath);
 }
 
 /** Require owner-prepared data carried by this operation's command envelope. */

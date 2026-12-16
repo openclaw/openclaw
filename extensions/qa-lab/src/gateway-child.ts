@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle, type QaGatewayStopOptions } from "./gateway-child-lifecycle.js";
 import {
@@ -68,6 +69,7 @@ async function startOwnedGatewayChild(
     configPath,
     gatewayToken,
   } = setup;
+  const acceptedUpdateRunIds: string[] = [];
   let active!: ReturnType<QaGatewayChildLifecycle["register"]>;
   let getChildFailure: (() => QaChildFailure | null) | undefined;
   const requireRpcClient = () => {
@@ -225,6 +227,9 @@ async function startOwnedGatewayChild(
     cfg,
     baseUrl,
     wsUrl,
+    get acceptedUpdateRunIds(): readonly string[] {
+      return acceptedUpdateRunIds.slice();
+    },
     get evidenceIdentity() {
       return lifetime.rpcClient?.evidenceIdentity ?? null;
     },
@@ -248,11 +253,14 @@ async function startOwnedGatewayChild(
     tempRoot,
     configPath,
     runtimeEnv: runningEnv,
-    // Verified launchers implement a Gateway-only process boundary, not a direct CLI.
-    cliCommand:
-      params.command && !params.command.processBoundary
-        ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
-        : undefined,
+    readUpdateTrial: lifetime.controller
+      ? (options?: { deadlineMs?: number }) =>
+          requireRpcClient().request("qa-lab.update.trial", {}, options)
+      : undefined,
+    // Use the configured launcher for companion CLI calls too, without Gateway control inputs.
+    cliCommand: params.command
+      ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
+      : undefined,
     logs,
     ...createQaGatewayChildLogAccess(output),
     runCli(args: readonly string[]) {
@@ -325,7 +333,14 @@ async function startOwnedGatewayChild(
       throwActiveChildFailure();
       try {
         // The RPC client owns unsent reconnects; replaying a sent call can repeat committed work.
-        return await requireRpcClient().request(method, rpcParams, opts);
+        const response = await requireRpcClient().request(method, rpcParams, opts);
+        if (method === "update.run" && isRecord(response) && response.ok === true) {
+          if (typeof response.runId !== "string" || !response.runId) {
+            throw new Error("Gateway accepted an update without a run ID");
+          }
+          acceptedUpdateRunIds.push(response.runId);
+        }
+        return response;
       } catch (error) {
         throwActiveChildFailure();
         throw error;

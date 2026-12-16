@@ -100,6 +100,19 @@ export function appendAssistantMessageDiagnostic(
 ): void {
   message.diagnostics = [...(message.diagnostics ?? []), diagnostic];
 }
+export const REASONING_DISABLED_ERROR_CODE = "reasoning_disabled";
+
+/** Shared configuration guidance, never provider-authored error or reasoning text. */
+export function formatReasoningDisabledError(
+  message: Pick<AssistantMessage, "provider" | "model" | "stopReason">,
+): string {
+  return (
+    `${message.provider}/${message.model} returned only reasoning while configured reasoning: false. ` +
+    `Set reasoning: true for this model in models.providers.${message.provider}.models or choose a non-thinking model.` +
+    (message.stopReason === "length" ? " The output token limit was reached before an answer." : "")
+  );
+}
+
 /** Records only the presence of hidden reasoning; never copies its content. */
 export function recordSuppressedReasoning(message: AssistantMessage): Error | undefined {
   if (!message.diagnostics?.some((entry) => entry.type === "reasoning_suppressed")) {
@@ -116,11 +129,5 @@ export function recordSuppressedReasoning(message: AssistantMessage): Error | un
   ) {
     return undefined;
   }
-  return new Error(
-    `${message.provider}/${message.model} returned only reasoning while configured reasoning: false. ` +
-      `Set reasoning: true for this model in models.providers.${message.provider}.models or choose a non-thinking model.` +
-      (message.stopReason === "length"
-        ? " The output token limit was reached before an answer."
-        : ""),
-  );
+  return new Error(formatReasoningDisabledError(message));
 }

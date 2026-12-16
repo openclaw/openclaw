@@ -88,14 +88,25 @@ function writeRecord(raw: string, overrides?: Partial<WriteRecord>): WriteRecord
 
 afterEach(() => vi.restoreAllMocks());
 
-function repair(config: OpenClawConfig, parsed: unknown = config, record?: Partial<WriteRecord>) {
+function repair(
+  config: OpenClawConfig,
+  {
+    parsed = config,
+    record,
+    plannedConfig,
+  }: {
+    parsed?: unknown;
+    record?: Partial<WriteRecord>;
+    plannedConfig?: OpenClawConfig;
+  } = {},
+) {
   const raw = JSON.stringify(parsed);
   vi.spyOn(audit, "readRecentConfigAuditRecords").mockReturnValue([writeRecord(raw, record)]);
-  return repairSnapshotModelMetadata(config, {
-    ...createTestConfigSnapshot(config, config, configPath),
-    parsed,
-    raw,
-  });
+  return repairSnapshotModelMetadata(
+    config,
+    { ...createTestConfigSnapshot(config, config, configPath), parsed, raw },
+    plannedConfig,
+  );
 }
 
 it("removes only the audit-proven generic fallback quartet", () => {
@@ -138,7 +149,7 @@ it.each(["failed write", "unrelated paths", "custom route", "included models"])(
     } else {
       parsed = { models: { $include: "models.json" } };
     }
-    const result = repair(config, parsed, record);
+    const result = repair(config, { parsed, record });
     expect(result.config).toEqual(config);
     expect(result.changes).toEqual([]);
     if (scenario === "included models") {

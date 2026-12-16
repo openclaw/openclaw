@@ -45,8 +45,6 @@ export const AgentContextLimitsSchema = z
   .strictObject({
     /** Default max chars returned by memory_get before truncation metadata/notice (default: 12000). */
     memoryGetMaxChars: z.number().int().min(1).max(250_000).optional(),
-    /** Max chars retained from post-compaction AGENTS.md context injection (default: 1800). */
-    postCompactionMaxChars: z.number().int().min(1).max(50_000).optional(),
   })
   .optional();
 
@@ -528,6 +526,7 @@ export const AgentSandboxSchema = z
   .strictObject({
     mode: z.union([z.literal("off"), z.literal("non-main"), z.literal("all")]).optional(),
     backend: z.string().min(1).optional(),
+    dangerous_network_mode: z.boolean().optional(),
     workspaceAccess: z.union([z.literal("none"), z.literal("ro"), z.literal("rw")]).optional(),
     sessionToolsVisibility: z.union([z.literal("spawned"), z.literal("all")]).optional(),
     scope: z.union([z.literal("session"), z.literal("agent"), z.literal("shared")]).optional(),

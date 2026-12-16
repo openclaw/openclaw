@@ -3,11 +3,12 @@ import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { CheckReleaseResult } from "../update/check-release.js";
 import { inheritOptionFromParent } from "./command-options.js";
-import { ExpectedCliError } from "./expected-cli-error.js";
+import { CliArgumentError, ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
@@ -16,7 +17,7 @@ import { getProgramContext } from "./program/program-context.js";
 import { hasCliProcessScope } from "./runtime-cleanup-scope.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 import type { UpdateCommandOptions } from "./update-cli/shared.js";
-import { UPDATE_OPTION_SPECS } from "./update-option-specs.js";
+import { UPDATE_FULL_INTEGRITY_HELP, UPDATE_OPTION_SPECS } from "./update-option-specs.js";
 export type {
   UpdateCommandOptions,
   UpdateFinalizeOptions,
@@ -36,7 +37,12 @@ function handleUpdateCommandError(error: unknown): void {
   ) {
     throw error;
   }
-  defaultRuntime.error(formatErrorMessage(error));
+  const report = () => defaultRuntime.error(formatErrorMessage(error));
+  if (error instanceof CliArgumentError) {
+    withoutFileLogging(report);
+  } else {
+    report();
+  }
   defaultRuntime.exit(1);
 }
 
@@ -248,7 +254,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
           opts.admission !== "auto" &&
           opts.admission !== "installed"
         ) {
-          throw new Error('--admission must be "auto" or "installed".');
+          throw new CliArgumentError('--admission must be "auto" or "installed".');
         }
         const { updateCommand } = await import("./update-cli/update-command.js");
         await updateCommand({
@@ -554,11 +560,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .command("wizard")
     .description("Interactive update wizard")
     .option("--accept-capabilities", "Accept widened plugin capabilities", false)
-    .option(
-      "--full-integrity-check",
-      "Unavailable for prepared-release updates; use openclaw doctor --fix --full-integrity-check",
-      false,
-    )
+    .option("--full-integrity-check", UPDATE_FULL_INTEGRITY_HELP, false)
     .option("--timeout <seconds>", "Set an overall update budget in seconds")
     .addHelpText(
       "after",

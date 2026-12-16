@@ -318,8 +318,6 @@ export function readDeferredLegacyMainSessionInspection(params: {
       detail: "Background agent database inspection is pending",
       paths: refusal.paths,
     })),
-    warnings: [
-      "session: legacy-main detection deferred while background agent database preparation is pending",
-    ],
+    warnings: [],
   };
 }

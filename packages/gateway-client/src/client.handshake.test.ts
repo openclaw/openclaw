@@ -1,7 +1,11 @@
 import { X509Certificate } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempDisposable } from "node:fs/promises";
 import { createServer as createHttpServer, type IncomingHttpHeaders } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect, createServer as createTcpServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { checkServerIdentity } from "node:tls";
 import type { ConnectParams } from "@openclaw/gateway-protocol/frame-guards";
 import { MIN_NODE_PROTOCOL_VERSION } from "@openclaw/gateway-protocol/version";
@@ -22,8 +26,10 @@ import {
   sendChallenge,
   sendResponse,
 } from "./client.transport.test-support.js";
+import { formatUnixGatewayUrl } from "./unix-target.js";
 import { rawDataToString } from "./websocket-data.js";
 import { resolveGatewayWebSocketTransport } from "./websocket-transport.js";
+import { WebSocket } from "./websocket.test-support.js";
 
 const fingerprint = new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256;
 const tlsServer = () => createHttpsServer({ key: TEST_TLS_KEY_PEM, cert: TEST_TLS_CERT_PEM });
@@ -49,6 +55,45 @@ const {
 } = transportFixture(() => {
   proxy?.stop();
   proxy = undefined;
+});
+
+it("records node frame receipt bytes before delivering an invocation without logging its content", async () => {
+  const { server, url } = await startWebSocketServer();
+  const received = createDeferred();
+  const logs: string[] = [];
+  let receiptAtDelivery: string | undefined;
+  const event = {
+    type: "event",
+    event: "node.invoke.request",
+    payload: { paramsJSON: JSON.stringify({ prompt: "private frame content 🦞" }) },
+  };
+  server.on("connection", (socket) => {
+    sendChallenge(socket, { nonce: "frame-receipt", ts: Date.now() });
+    socket.once("message", (raw) => {
+      const { id } = JSON.parse(rawDataToString(raw)) as { id: string };
+      sendResponse(socket, id, { type: "hello-ok", protocol: PROTOCOL_VERSION });
+      sendFrame(socket, event);
+    });
+  });
+  startClient({
+    url,
+    role: "node",
+    deviceIdentity: null,
+    hostDeps: { logDebug: (line) => logs.push(line) },
+    onEvent: () => {
+      receiptAtDelivery = logs.at(-1);
+      received.resolve();
+    },
+    onConnectError: received.reject,
+  });
+  await received.promise;
+  const prefix = "gateway node socket message received: ";
+  expect(receiptAtDelivery?.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(receiptAtDelivery?.slice(prefix.length) ?? "null")).toEqual({
+    atMs: expect.any(Number),
+    bytes: Buffer.byteLength(JSON.stringify(event)),
+  });
+  expect(logs.join("\n")).not.toContain("private frame content");
 });
 
 it("rejects oversized UTF-8 requests without disconnecting or losing a smaller retry", async () => {
@@ -108,6 +153,23 @@ async function startProxy(targetPort: number) {
   proxy = installGlobalProxy({ mode: "managed", proxyUrl: `http://127.0.0.1:${port}` });
   return () => tunnels;
 }
+
+it.skipIf(process.platform === "win32").each(["node files", "node#files"])(
+  "reaches the literal Unix socket under %s with managed proxy routing",
+  async (prefix) => {
+    await using dir = await mkdtempDisposable(path.join(tmpdir(), prefix));
+    const socketPath = path.join(dir.path, "gw.sock");
+    await using listener = createHttpServer();
+    await once(listener.listen(socketPath), "listening");
+    websocketServer(listener).once("connection", (socket) => socket.close(1000, "local bridge"));
+    proxy = installGlobalProxy({ mode: "managed", proxyUrl: "http://127.0.0.1:1" });
+    const url = formatUnixGatewayUrl(socketPath);
+    const { options } = resolveGatewayWebSocketTransport({ url, options: {} });
+    const socket = new WebSocket(url, options);
+    const [code, reason] = await once(socket, "close");
+    expect([code, String(reason)]).toEqual([1000, "local bridge"]);
+  },
+);
 
 it.each([
   { peer: "localhost", servername: "localhost", valid: true },

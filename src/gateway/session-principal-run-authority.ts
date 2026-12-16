@@ -1,9 +1,22 @@
-import { intersectParticipationCeilings } from "../agents/participation-ceiling.js";
+import {
+  intersectParticipationCeilings,
+  type ParticipationCeiling,
+} from "../agents/participation-ceiling.js";
 import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { readSessionDelegatedParticipation } from "./session-delegated-operator-source.js";
+import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { isParticipantPublicationMethod } from "./session-method-policy.js";
-import type { SessionMutationAuthorizationParams } from "./session-sharing-authorization.js";
+
+export function readSessionDelegatedParticipation(entry: SessionEntry | undefined) {
+  if (!entry?.delegatedOperatorSource) {
+    return undefined;
+  }
+  const source = decodeQueuedOperatorRecoverySource(entry.delegatedOperatorSource);
+  if (source.kind !== "gateway" || !source.snapshot.participationCeiling) {
+    throw new Error("Delegated session requires its original participant source.");
+  }
+  return source.snapshot.participationCeiling;
+}
 
 /** An explicit non-human assignment must not fall back to a former human creator. */
 export function resolveSessionSystemTurnProfileId(
@@ -26,11 +39,12 @@ export function resolveSessionSystemTurnProfileId(
 
 /** Source admission permits the original return target and independently restricted child rows. */
 export function resolveParticipantRunTarget(
-  params: Pick<
-    SessionMutationAuthorizationParams,
-    "participantRunAuthority" | "method" | "requestParams"
-  >,
-  target: import("./session-sharing-policy.js").SessionSharingTarget | null,
+  params: {
+    participantRunAuthority?: { signal?: AbortSignal; participationCeiling?: ParticipationCeiling };
+    method: string;
+    requestParams: unknown;
+  },
+  target: { agentId: string; canonicalKey: string; entry: SessionEntry } | null,
 ): "source" | "child" | "publication" | undefined {
   const authority = params.participantRunAuthority;
   authority?.signal?.throwIfAborted();

@@ -245,6 +245,7 @@ export function resolveTalkSessionTargetInput(
     method !== "talk.client.create" &&
     method !== "talk.client.toolCall" &&
     method !== "talk.session.create" &&
+    method !== "talk.dictation.recovery" &&
     method !== "talk.client.transcript" &&
     method !== "talk.client.close" &&
     method !== "talk.client.steer" &&

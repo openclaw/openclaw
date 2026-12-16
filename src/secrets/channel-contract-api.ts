@@ -7,7 +7,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
-import { isActivatedManifestOwner } from "../plugins/manifest-owner-policy.js";
+import {
+  isActivatedManifestOwner,
+  isManifestOwnerTrustedForInspection,
+} from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { pluginCacheExistsSync } from "../plugins/plugin-cache-files.js";
 import { getPluginCacheRoot } from "../plugins/plugin-cache.js";
@@ -207,18 +210,15 @@ function loadChannelSecretContractFromManifest(
   try {
     const channelId = params.channelId;
     const config = params.config;
+    const normalizedConfig = normalizePluginsConfig(config.plugins);
     const loadablePluginOrigins = params.loadablePluginOrigins;
     const manifestRegistry =
       params.manifestRegistry ?? resolveConfigWidePluginManifestRegistry({ config, env });
-    const normalizedConfig = inspect ? normalizePluginsConfig(config.plugins) : undefined;
+    const eligible = inspect ? isActivatedManifestOwner : isManifestOwnerTrustedForInspection;
     records = manifestRegistry.plugins
       .filter((record) => inspect !== undefined || record.origin !== "bundled")
       .filter((record) => recordOwnsChannel(record, channelId))
-      .filter(
-        (plugin) =>
-          !normalizedConfig ||
-          isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: config }),
-      )
+      .filter((plugin) => eligible({ plugin, normalizedConfig, rootConfig: config }))
       .filter((record) => !loadablePluginOrigins || loadablePluginOrigins.has(record.id))
       .toSorted((left, right) => {
         if (left.id === channelId && right.id !== channelId) {

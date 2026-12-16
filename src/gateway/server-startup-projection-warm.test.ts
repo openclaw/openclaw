@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
@@ -426,6 +427,45 @@ it("skips projection preparation when transport creation fails", async () => {
   expect(createProjection).not.toHaveBeenCalled();
   expect(getActiveGatewayRootWorkCount()).toBe(0);
   expect(getActiveSecretsRuntimeConfigSnapshot()).toBeNull();
+});
+
+it("serves startup and readiness probes with missing worktree registry records", async () => {
+  const port = await createStartupState();
+  const repoRoot = state.statePath("offline-repository");
+  runOpenClawAgentWriteTransaction(
+    () => {
+      for (let index = 0; index < 8; index++) {
+        const name = `offline-${index}`;
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey: `agent:main:${name}` },
+          {
+            sessionId: name,
+            updatedAt: index + 1,
+            worktree: { id: name, branch: `openclaw/${name}`, repoRoot },
+          },
+        );
+      }
+    },
+    { agentId: "main" },
+  );
+  const release = createDeferred();
+  const realpath = fs.realpath;
+  vi.spyOn(fs, "realpath").mockImplementation(async (path, options) => {
+    if (path === repoRoot) {
+      await release.promise;
+    }
+    return realpath(path, options);
+  });
+  const { startGatewayServerCore } = await import("./server-start.js");
+  const startup = startGatewayServerCore(port, authenticatedOptions);
+  void startup.catch(() => {});
+  try {
+    await waitForGatewayStartup(port);
+    expect((await fetch(`http://127.0.0.1:${port}/readyz`)).status).toBe(200);
+  } finally {
+    release.resolve();
+    await (await startup).close();
+  }
 });
 
 it("refuses startup and disposes its projection when initial rows fail after the first batch", async () => {

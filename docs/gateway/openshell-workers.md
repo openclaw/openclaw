@@ -49,9 +49,11 @@ downgrade compatibility.
 
 ## Prerequisites
 
-- OpenShell **v0.1.3 or newer**, configured for the OS user running OpenClaw. This
-  minimum applies to the new worker commands, not a new version check on the
-  existing sandbox-only backend.
+- OpenShell **v0.1.5 or newer**, configured for the OS user running OpenClaw.
+  Creating a sandbox records its admitted creation source with
+  `openshell sandbox create --annotation`, which older OpenShell releases reject.
+  OpenShell v0.1.11 is the verified version. Existing verified sandboxes keep
+  working after restart.
 - A Linux sandbox workload on a host whose kernel supports complete OpenShell
   enforcement, including Landlock. Docker or Podman alone does not provide those
   kernel capabilities. Native Windows worker-local inference is unsupported; a

@@ -127,9 +127,25 @@ export function AgentFiles(
     setSaving(true);
     yield Promise.race([completion, retired]);
   });
-  const save = (name: string, overwrite = false) => {
+  let saveButton: HTMLButtonElement | undefined;
+  let editorElement: HTMLTextAreaElement | undefined;
+  const recoveryBusy = () => loading() || saving();
+  const focusOnResolution = (source: HTMLButtonElement, target: HTMLElement | undefined) => {
+    const presentation = params.presentationRetired();
+    return () => {
+      if (
+        presentation === params.presentationRetired() &&
+        source.ownerDocument.activeElement === source
+      ) {
+        target?.focus();
+      }
+    };
+  };
+  const save = (name: string, onOverwrite?: () => void) => {
     const retired = params.presentationRetired();
-    const completion = overwrite ? params.onFileOverwrite(name) : params.onFileSave(name);
+    const completion = onOverwrite
+      ? params.onFileOverwrite(name, onOverwrite)
+      : params.onFileSave(name);
     if (completion) {
       // Publish the admitted owner state before opening the optimistic transaction.
       onSettled(() => {
@@ -202,16 +218,30 @@ export function AgentFiles(
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving()}
-                onClick={() => void params.onFileReload(name())}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    void params.onFileReload(
+                      name(),
+                      focusOnResolution(event.currentTarget, editorElement),
+                    );
+                  }
+                }}
               >
                 {t("common.reload")}
               </button>
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving() || !params.canWrite}
-                onClick={() => save(name(), true)}
+                disabled={!params.canWrite}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    save(name(), focusOnResolution(event.currentTarget, saveButton));
+                  }
+                }}
               >
                 {t("agents.files.overwrite")}
               </button>
@@ -307,7 +337,6 @@ export function AgentFiles(
               >
                 {(entry) => {
                   let previewModal: OpenClawModalDialog | undefined;
-                  let editorElement: HTMLTextAreaElement | undefined;
                   const [fullscreen, setFullscreen] = createSignal(false);
                   const fullscreenLabel = () =>
                     t(fullscreen() ? "agents.files.collapsePreview" : "agents.files.expandPreview");
@@ -340,14 +369,19 @@ export function AgentFiles(
                           />
                           <button
                             class="btn btn--sm primary"
+                            ref={(element) => (saveButton = element)}
                             disabled={
                               !params.canWrite ||
-                              loading() ||
                               !hasContent() ||
-                              saving() ||
-                              !isDirty()
+                              (!saving() && (loading() || !isDirty()))
                             }
-                            onClick={() => save(entry().name)}
+                            aria-disabled={saving() ? "true" : undefined}
+                            tabindex={saving() ? -1 : undefined}
+                            onClick={() => {
+                              if (!saving()) {
+                                save(entry().name);
+                              }
+                            }}
                           >
                             {saving() ? t("common.saving") : t("common.save")}
                           </button>

@@ -205,7 +205,7 @@ export async function installManagedPlugin(
         beforePersistentApply,
         request,
         enable: params.request.enable,
-        replaceUninstallMarker: !params.templateManaged && params.request.mode !== "update",
+        replaceUninstallMarker: !params.templateManaged,
         snapshot,
         env,
         logger: {
@@ -259,7 +259,6 @@ export async function installManagedPlugin(
           assertCurrent: beforePersistentApply,
         });
         const catalog = await listManagedPlugins({
-          view: "inventory",
           config: installed.config,
           env,
           officialCatalog,
@@ -489,7 +488,6 @@ export async function setManagedPluginEnabled(params: ManagedPluginEnableRequest
       config: result.config,
       env,
       metadata,
-      view: "inventory",
     });
     const plugin = catalog.plugins.find((entry) => entry.id === result.pluginId);
     if (!plugin) {

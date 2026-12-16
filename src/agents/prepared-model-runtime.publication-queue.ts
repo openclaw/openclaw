@@ -16,7 +16,6 @@ export class PreparedModelRuntimePublicationQueue {
 
   enqueue(task: () => Promise<void>, release?: Promise<void>): Promise<void> {
     const previous = this.#tail;
-    // Queued publication owns its reads and outlives the caller's temporary SQLite reader scope.
     const publication = this.track(
       readOnlyWorkerScope.exit(() =>
         previous.then(() => runOutsideRemoteModelCatalogSnapshot(task)),

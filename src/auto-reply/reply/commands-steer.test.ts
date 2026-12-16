@@ -180,7 +180,7 @@ describe("handleSteerCommand", () => {
 
     expect(result).toEqual({
       shouldContinue: false,
-      reply: { text: "Usage: /steer <message>" },
+      reply: { text: "Type your message after /steer." },
     });
     expect(queueMessage).not.toHaveBeenCalled();
   });
@@ -229,7 +229,7 @@ describe("handleFollowupCommand", () => {
   it("returns usage without dispatching an empty followup or accepting unauthorized input", async () => {
     expect(await handleFollowupCommand(buildParams("/followup"), true)).toEqual({
       shouldContinue: false,
-      reply: { text: "Usage: /followup <message>" },
+      reply: { text: "Type your follow-up message after /followup." },
     });
     const params = buildParams("/followup private instruction");
     params.command.isAuthorizedSender = false;

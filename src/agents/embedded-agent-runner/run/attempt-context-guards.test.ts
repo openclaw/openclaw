@@ -10,18 +10,16 @@ import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-co
 import type { AssistantMessage } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
-import { clearBoundaryMaintenance, declineBoundaryMaintenance } from "../../context-pressure.js";
+import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import { createCoreCodingTools } from "../../core-coding-tools.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import { SessionManager, type AgentSession } from "../../sessions/index.js";
 import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
-import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
 
 const hoisted = vi.hoisted(() => ({
   installContextEngineLoopHook: vi.fn(),
@@ -58,9 +56,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
   return {
     activeSession,
     attempt: {
-      config: {
-        agents: { defaults: { compaction: { midTurnPrecheck: { enabled: true } } } },
-      },
+      config: {},
       contextTokenBudget: 1_024,
       model: { api: "anthropic-messages", contextWindow: 2_048 },
       modelId: "model-1",
@@ -70,7 +66,6 @@ function createInput(overrides: Record<string, unknown> = {}) {
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
-    getCompactionReplayEnabled: () => false,
     getServerToolClearingEnabled: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
@@ -145,46 +140,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
     for (const { callback } of completed) {
       callback(1);
     }
-  });
-
-  it("tracks mid-turn requests and restores attempt-local transforms", async () => {
-    const input = createInput();
-    const originalTransform = input.activeSession.agent.transformContext;
-    const guards = installEmbeddedAttemptContextGuards(input as never);
-    const request = {
-      context: { messages: [{ role: "user" as const, content: "x".repeat(8_000), timestamp: 1 }] },
-    };
-    input.activeSession[agentSessionDeferThresholdCompaction] = true;
-    await expect(
-      guards.checkMidTurnPrecheck({
-        context: { messages: [{ role: "user", content: "x".repeat(3_200), timestamp: 1 }] },
-      }),
-    ).resolves.toBeLessThan(1_024);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-    await expect(guards.checkMidTurnPrecheck(request)).rejects.toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()?.promptBudgetBeforeReserve).toBe(1_024);
-    input.activeSession[agentSessionDeferThresholdCompaction] = false;
-    await expect(guards.checkMidTurnPrecheck(request)).rejects.toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
-      route: "compact_only",
-      promptBudgetBeforeReserve: 960,
-    });
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-
-    const messages: AgentMessage[] = [
-      { role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 },
-    ];
-    await input.activeSession.agent.transformContext?.(messages, new AbortController().signal);
-    expect(hoisted.invalidateComputerFrameIfMissing).toHaveBeenCalledWith({
-      contextEpoch: input.computerContextEpoch,
-      imagesBlocked: false,
-      messages,
-    });
-
-    const removeToolResultGuard = hoisted.installToolResultContextGuard.mock.results[0]?.value;
-    guards.remove();
-    expect(input.activeSession.agent.transformContext).toBe(originalTransform);
-    expect(removeToolResultGuard).toHaveBeenCalledOnce();
   });
 
   it("hydrates current images and their failure notice before context transforms", async () => {
@@ -264,20 +219,15 @@ describe("installEmbeddedAttemptContextGuards", () => {
     expect(removeLoopHook).toHaveBeenCalledOnce();
   });
 
-  it("prices tool-loop assembly from the provider-measured request and honors it only after a settled batch", async () => {
+  it("prices tool-loop assembly from the provider-measured request and reports the engine's request", () => {
     // Budget pricing reads only the agent's tool list from the session.
-    const result = makeTextToolResult("t1", "read", "ok", false, 2);
     const activeSession = {
-      agent: {
-        transformContext: undefined,
-        state: { tools: [], messages: [result], pendingToolCalls: new Set() },
-      },
+      agent: { transformContext: undefined, state: { tools: [] } },
     } as unknown as AgentSession;
     const input = createInput({
       activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
       activeSession,
       getSystemPrompt: () => "system",
-      compactionEnabled: true,
     });
     input.attempt = { ...input.attempt, runId: "guards-run", model: cacheModel } as never;
     const guards = installEmbeddedAttemptContextGuards(input as never);
@@ -308,48 +258,23 @@ describe("installEmbeddedAttemptContextGuards", () => {
     ]);
     expect(budget).toMatchObject({ source: "provider_context_usage", measuredTokens: 1_000 });
     expect(budget.promptTokens).toBeGreaterThan(1_000);
-    declineBoundaryMaintenance("guards-run");
+    declineEngineCompaction("guards-run");
     try {
       expect(loop.getAssemblyBudget([user]).compactionDeclined).toBe(true);
     } finally {
       clearBoundaryMaintenance("guards-run");
     }
 
-    // This is the folded provider view. Settlement still uses host execution history.
-    const context = { messages: [user] };
+    expect(guards.engineRequestedCompaction()).toBe(false);
     loop.onCompactionRequest(true);
-    await expect(
-      guards.checkMidTurnPrecheck({ context, boundarySafe: () => false }),
-    ).resolves.toBeLessThan(1_024);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-    await expect(
-      guards.checkMidTurnPrecheck({ context, boundarySafe: () => true }),
-    ).rejects.toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
-      pressure: "maintenance",
-      engineCompactionRequested: true,
-    });
-    declineBoundaryMaintenance("guards-run");
-    try {
-      await expect(
-        guards.checkMidTurnPrecheck({ context, boundarySafe: () => true }),
-      ).resolves.toBeLessThan(1_024);
-      expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-      await expect(
-        guards.checkMidTurnPrecheck({
-          context: { messages: [{ ...user, content: "word ".repeat(4_000) }] },
-          boundarySafe: () => true,
-        }),
-      ).rejects.toThrow(MidTurnPrecheckSignal);
-      expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({ pressure: "overflow" });
-    } finally {
-      clearBoundaryMaintenance("guards-run");
-    }
+    expect(guards.engineRequestedCompaction()).toBe(true);
+    loop.onCompactionRequest(false);
+    expect(guards.engineRequestedCompaction()).toBe(false);
   });
 
   it("spills bounded results where the attempt's read tool can open them", async () => {
     const huge = `${"row\n".repeat(30_000)}LAST`;
-    const spillOwner = { agentId: "main", sessionKey: randomUUID() };
+    const spillOwner = { agentId: "main", sessionId: randomUUID() };
     const input = createInput({
       spillOwner,
       sessionManager: guardSessionManager(SessionManager.inMemory(), {

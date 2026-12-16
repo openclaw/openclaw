@@ -53,6 +53,10 @@ export type PluginCommandDispatchContext = Readonly<{
   diagnosticsPreviewOnly?: PluginCommandContext["diagnosticsPreviewOnly"];
   diagnosticsPrivateRouted?: PluginCommandContext["diagnosticsPrivateRouted"];
   runtimeContext?: {
+    /** Core-only factory; captures the command's admitted manual-pairing authority. */
+    createDevicePairing?: (
+      assertCurrent: () => void,
+    ) => NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"];
     /** Host-only factory, bound to the command invocation before the reader is exposed. */
     createModels?: (params: {
       signal: AbortSignal;

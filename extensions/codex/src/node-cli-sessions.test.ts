@@ -24,6 +24,10 @@ import {
 import { codexCatalogHomeId } from "./session-catalog-home-id.js";
 
 const LIST = "codex.cli.sessions.list";
+const authorizedContext = {
+  sendNodeEvent: async () => undefined,
+  prepareExecAuthorization: () => () => {},
+};
 
 type RunCommandBuffered =
   (typeof import("openclaw/plugin-sdk/process-runtime"))["runCommandBuffered"];
@@ -95,7 +99,14 @@ function nodeCommand(
   name = "codex.cli.session.resume",
   source: Parameters<typeof createCodexCliSessionNodeHostCommands>[0] = resolveCatalogSource,
 ) {
-  return createCodexCliSessionNodeHostCommands(source).find((entry) => entry.command === name)!;
+  const command = createCodexCliSessionNodeHostCommands(source).find(
+    (entry) => entry.command === name,
+  )!;
+  return {
+    ...command,
+    handle: (...[params, io, context]: Parameters<typeof command.handle>) =>
+      command.handle(params, io, { ...authorizedContext, ...context }),
+  };
 }
 
 async function writeHistory(records: Array<{ session_id: string; ts: number; text: string }>) {
@@ -206,6 +217,7 @@ it.each([true, false])("guards selected-home resume capability %s", async (sourc
     },
     config: {},
     node: { nodeId: "node-1", caps: sourceAware ? [CODEX_CLI_SESSION_SOURCE_CAPABILITY] : [] },
+    client: { scopes: ["operator.admin"] },
     invokeNode,
   });
   expect(result.ok).toBe(sourceAware);
@@ -219,6 +231,35 @@ it.each([true, false])("guards selected-home resume capability %s", async (sourc
     expect(invokeNode).not.toHaveBeenCalled();
   }
 });
+
+it.each([undefined, ["operator.read", "operator.write"], ["operator.admin"]])(
+  "admits raw Codex resume only for admin scopes %j",
+  async (scopes) => {
+    const policy = createCodexCliSessionNodeInvokePolicies().find((entry) =>
+      entry.commands.includes("codex.cli.session.resume"),
+    )!;
+    const invokeNode = vi.fn(async () => ({ ok: true as const, payload: { text: "done" } }));
+    const result = await policy.handle({
+      nodeId: "node-1",
+      command: "codex.cli.session.resume",
+      params: { sessionId: "native-thread", prompt: "continue" },
+      config: {},
+      client: scopes ? { scopes } : null,
+      invokeNode,
+    });
+    if (scopes?.includes("operator.admin")) {
+      expect(result).toEqual({ ok: true, payload: { text: "done" } });
+      expect(invokeNode).toHaveBeenCalledOnce();
+    } else {
+      expect(result).toMatchObject({
+        ok: false,
+        code: "CODEX_NODE_RESUME_ADMIN_REQUIRED",
+        message: expect.stringContaining("Codex session catalog"),
+      });
+      expect(invokeNode).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it.each(["legacy", "catalog-user"] as const)(
   "anchors relative CODEX_HOME for %s commands",
@@ -325,6 +366,8 @@ it("keeps authorized resume execution available while native discovery is disabl
       cwd: tempDir,
       timeoutMs: 12_345,
     }),
+    undefined,
+    authorizedContext,
   );
 
   expect(JSON.parse(raw ?? "{}")).toEqual({
@@ -496,6 +539,7 @@ it("preserves the node-owned catalog home and rejects an unavailable source", as
     await expect(resumeNode(request)).resolves.toMatchObject({
       text: "final answer",
     });
+    expect(invoke.mock.calls[0]?.[0].sessionKey).toBe(request.sessionKey);
     expect(await fs.readFile(path.join(source.codexHome, "resumed"), "utf8")).toBe("yes");
     await expect(fs.stat(path.join(tempDir, "resumed"))).rejects.toMatchObject({
       code: "ENOENT",

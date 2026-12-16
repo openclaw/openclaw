@@ -67,6 +67,7 @@ export async function authorizeExistingGatewayDevice(params: {
   const { platformMismatch, deviceFamilyMismatch } = metadataPinning;
   if (platformMismatch || deviceFamilyMismatch) {
     const allowSilentMetadataUpgrade = shouldAllowSilentLocalPairing({
+      autoApproveLocal: context.configSnapshot.gateway?.nodes?.pairing?.autoApproveLocal,
       locality: pairingLocality,
       hasBrowserOriginHeader,
       isControlUi,
@@ -93,15 +94,16 @@ export async function authorizeExistingGatewayDevice(params: {
   }
   const pairedRoles = listEffectivePairedDeviceRoles(paired);
   const pairedScopes = resolvePairedAccessScopes(paired);
+  const pairingScopes = state.authResult.deviceTokenPerson?.deviceScopes ?? scopes;
   if (!pairedRoles.includes(role) && !(await requirePairing("role-upgrade", paired))) {
     return { ok: false, handoffBootstrapProfile };
   }
 
   // The ingress grant owns scopes; this row only pins the signed device identity.
-  if (scopes.length > 0 && !state.remoteIngressPrincipal) {
+  if (pairingScopes.length > 0 && !state.remoteIngressPrincipal) {
     const scopesAllowed =
       pairedScopes.length > 0 &&
-      roleScopesAllow({ role, requestedScopes: scopes, allowedScopes: pairedScopes });
+      roleScopesAllow({ role, requestedScopes: pairingScopes, allowedScopes: pairedScopes });
     if (!scopesAllowed && !(await requirePairing("scope-upgrade", paired))) {
       return { ok: false, handoffBootstrapProfile };
     }

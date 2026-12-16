@@ -7,6 +7,7 @@ import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
   readCodexEffectiveConfig,
 } from "./config-layer-policy.js";
+import { isRouteBaseUrl, withCacheRoute } from "./inference-cache-route.js";
 import { supportsInferenceEnvironment } from "./inference-environment.js";
 import {
   configuredProviders,
@@ -40,6 +41,8 @@ type ThreadRoutes = {
 };
 
 type Owner = {
+  assertCurrent: () => void;
+  isMemoryConfigured: () => boolean;
   closed: boolean;
   memoryConfigured: boolean;
   routes: Map<string, Promise<CodexInferenceProxy>>;
@@ -79,6 +82,12 @@ export function ownCodexInferenceClient(
     return;
   }
   const owner: Owner = {
+    assertCurrent: () => {
+      if (owner.closed || owners.get(client) !== owner) {
+        throw new Error("Codex inference route ownership changed; reconnect before retrying");
+      }
+    },
+    isMemoryConfigured: () => owner.memoryConfigured,
     closed: false,
     memoryConfigured: false,
     routes: new Map(),
@@ -147,11 +156,7 @@ async function prepareCodexInferenceRoute(params: {
   if (!owner) {
     return undefined;
   }
-  const assertClient = () => {
-    if (owner.closed || owners.get(client) !== owner) {
-      throw new Error("Codex inference route ownership changed; reconnect before retrying");
-    }
-  };
+  const assertClient = owner.assertCurrent;
   const assertCurrent = () => {
     assertClient();
     params.signal?.throwIfAborted();
@@ -375,7 +380,7 @@ async function prepareCodexInferenceRoute(params: {
                   provider,
                   modelPolicyEnforced,
                   assertCurrent: assertClient,
-                  memoryConfigured: () => owner.memoryConfigured,
+                  memoryConfigured: owner.isMemoryConfigured,
                   captureModelSource: native.codexNativeSubagentMonitorRuntime.captureModelSource,
                   resolveModelThreadId:
                     native.codexNativeSubagentMonitorRuntime.resolveModelThreadId,
@@ -423,6 +428,8 @@ export async function prepareCodexInferenceThreadConfig(params: {
   operatorBacked?: boolean;
   /** Parent context still uses this transport when optional native model hooks are unavailable. */
   modelPolicyEnforced?: boolean;
+  /** The run's own prompt-cache key; its digest routes ChatGPT's cache (inference-proxy-http). */
+  cacheKey?: string;
   signal?: AbortSignal;
   assertCurrent: () => void;
   authority?: CodexBindingAuthority;
@@ -496,8 +503,9 @@ export async function prepareCodexInferenceThreadConfig(params: {
       },
     };
   }
+  const baseUrl = withCacheRoute(route.baseUrl, params.cacheKey);
   if (!params.operatorBacked) {
-    return { route, config: withProviderBaseUrl(params.config, provider, route.baseUrl) };
+    return { route, config: withProviderBaseUrl(params.config, provider, baseUrl) };
   }
   const providers = new Map(retained?.providers ?? [[provider, route]]);
   // Restoring native work can select any stored provider from this parent configuration.
@@ -516,7 +524,8 @@ export async function prepareCodexInferenceThreadConfig(params: {
       providers.set(candidate, sibling);
     }
   }
-  return { route, config: projectProviderRoutes(params.config, providers), providers };
+  const config = projectProviderRoutes(params.config, providers);
+  return { route, config: withProviderBaseUrl(config, provider, baseUrl), providers };
 }
 
 function responsesOAuthProvider(route: CodexInferenceProxy): JsonObject {
@@ -553,7 +562,7 @@ export function assertCodexInferenceRouteConfig(
     !provider ||
     selectedProvider !== provider ||
     systemProxy === true ||
-    readProviderBaseUrl(config, provider) !== route.baseUrl
+    !isRouteBaseUrl(readProviderBaseUrl(config, provider), route.baseUrl)
   ) {
     throw new Error("Codex parent-local inference route was overridden; no turn was sent");
   }
@@ -578,7 +587,7 @@ export function assertCodexInferenceRouteConfig(
     const wireApi = readProviderField(config, candidate, "wire_api");
     if (
       siblingDefinition?.provider !== candidate ||
-      readProviderBaseUrl(config, candidate) !== sibling.baseUrl ||
+      !isRouteBaseUrl(readProviderBaseUrl(config, candidate), sibling.baseUrl) ||
       (candidate !== "openai" &&
         ((name !== undefined && providerKind(name) !== siblingDefinition.kind) ||
           (wireApi !== undefined && wireApi !== "responses") ||

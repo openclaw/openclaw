@@ -201,6 +201,7 @@ function dispatchModelCallHook(
 
 export function createModelLifecycle(params: {
   ctx: ModelCallDiagnosticContext;
+  modelReasoning: boolean;
   options: ModelCallStreamOptions;
   requestTimeoutMs?: number;
   createObserver: (capturePromptStats: boolean, captureByteStats: boolean) => ModelCallObserver;
@@ -393,7 +394,7 @@ export function createModelLifecycle(params: {
   signal?.addEventListener("abort", clearWait, { once: true });
   function emitModelCallEnded(failure: { error: unknown } | undefined): void {
     const { ownerGeneration, config } = params.ctx;
-    if (observer.state.reasoningSuppressed) {
+    if (observer.state.reasoningSuppressed && !params.modelReasoning) {
       const warning = recordReasoningSuppressedDiagnostic(
         {
           sessionKey: eventBase.sessionKey,

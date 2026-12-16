@@ -858,7 +858,7 @@ describe("channel notification destination", () => {
 
       await deliver(ownerIntent(recoveryUse));
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nhttps://claw.example/plugin?plugin=openclaw-id-access&id=access&p.member=member&p.device=iroh%3Apeer",
+        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nhttps://claw.example/access?member=member&device=iroh%3Apeer",
       );
 
       mocks.send.mockClear();

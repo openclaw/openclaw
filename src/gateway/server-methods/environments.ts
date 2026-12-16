@@ -327,9 +327,7 @@ function summarizeNodeEnvironment(
     status: node.connected ? "available" : "unavailable",
     ...(platform ? { platform } : {}),
     sessionHost: node.sessionHost === true,
-    ...(node.connected && node.workerHost?.deviceFolders === true
-      ? { workerHost: { deviceFolders: true as const } }
-      : {}),
+    ...(node.connected && node.workerHost ? { workerHost: { ...node.workerHost } } : {}),
     ...(node.workerSlots ? { workerSlots: { ...node.workerSlots } } : {}),
     ...(node.workerBundle ? { workerBundle: structuredClone(node.workerBundle) } : {}),
     ...(node.lastConnectedAtMs !== undefined ? { lastConnectedAtMs: node.lastConnectedAtMs } : {}),
@@ -522,6 +520,8 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         ...workers.map((record) =>
           summarizeWorkerEnvironment(record, summarizedAtMs, {
             includePreparedDetails: includeCurrentPreparedDetails,
+            nodeConnected:
+              !record.nodeDeviceId || Boolean(context.nodeRegistry.get(record.nodeDeviceId)),
           }),
         ),
       );
@@ -580,6 +580,8 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         Boolean(worker),
         worker
           ? summarizeWorkerEnvironment(worker, Date.now(), {
+              nodeConnected:
+                !worker.nodeDeviceId || Boolean(context.nodeRegistry.get(worker.nodeDeviceId)),
               includePreparedDetails:
                 params.includePreparedDetails === true &&
                 authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, client?.connect.scopes ?? [])

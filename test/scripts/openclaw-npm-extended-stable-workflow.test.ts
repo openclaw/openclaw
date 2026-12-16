@@ -518,7 +518,7 @@ it("partitions the complete source inventory across five isolated workers", () =
   const expected = [
     ["check --include-test-types --include-architecture --stage preflight --stage policy"],
     ["check --include-test-types --include-architecture --stage typecheck"],
-    ["node --import tsx scripts/run-oxlint-shards.mts --only=core"],
+    ["node --import tsx scripts/run-oxlint-shards.mts --only=core --threads=2"],
     ["node --import tsx scripts/run-oxlint-shards.mts --only=extensions"],
     ["lint --only=scripts", "format:check"],
   ];

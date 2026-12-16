@@ -1,6 +1,6 @@
 ---
 name: openclaw-live-updater
-description: "Maintain the canonical live OpenClaw main checkout, macOS LaunchAgent-managed Gateway, local macOS app, exact-head main CI, and recurring full release validation. Use for fast-forward update heartbeats, post-update runtime verification, attributable CI repair and repo-native landing, or non-publishing Full Release Validation of current main. Do not use on Linux systemd Gateways."
+description: "macOS LaunchAgent only: update the canonical live OpenClaw main checkout and app, repair attributable CI failures, or run non-publishing release validation."
 ---
 
 # OpenClaw Live Updater

@@ -196,7 +196,16 @@ export function ensurePinnedCommit(repoRoot: string, sha: string) {
       stdio: "ignore",
     }).status === 0;
   if (!hasCommit()) {
-    git(repoRoot, ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", sha]);
+    const shallow = git(repoRoot, ["rev-parse", "--is-shallow-repository"]) === "true";
+    git(repoRoot, [
+      "fetch",
+      ...(shallow ? ["--depth=1"] : []),
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "origin",
+      sha,
+    ]);
     if (!hasCommit()) {
       fail("trusted focused evidence commit is unavailable: " + sha);
     }

@@ -13,12 +13,18 @@ import { formatCliCommand } from "../command-format.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
+type StartupReadOptions = {
+  json?: boolean;
+  signal?: AbortSignal;
+  remainingMs?: () => number | undefined;
+};
+
 /** Retry a refused state read after the managed Gateway releases its startup maintenance. */
 export async function readServiceStartupState<T>(
   read: () => T | Promise<T>,
   action: "start" | "repair",
   snapshotOf?: (value: T) => ConfigFileSnapshot,
-  json?: boolean,
+  options?: StartupReadOptions,
 ): Promise<T> {
   const readState = async () => {
     const result = await read();
@@ -42,7 +48,7 @@ export async function readServiceStartupState<T>(
         error,
         action,
         async () => ({ value: await readState() }),
-        json,
+        options,
       );
       if (result !== undefined) {
         return result.value;
@@ -68,7 +74,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
   held: InstanceType<typeof StateDatabaseOfflineMaintenanceError>,
   action: "start" | "repair",
   retryRead?: () => Promise<T>,
-  json?: boolean,
+  options?: StartupReadOptions,
 ): Promise<T | undefined> {
   if (!held.localHolder || !held.holderPid) {
     return undefined;
@@ -81,9 +87,13 @@ async function waitForServiceStartupMaintenance<T extends object>(
           migrationLeaseMs: (await import("../../infra/startup-migration-checkpoint.js"))
             .STARTUP_MIGRATION_LEASE_TTL_MS,
         });
+  const workSignal = getAsyncWorkSignal();
   const deadline = createGatewayRestartDeadline({
-    timeoutMs: timing.deadlineMs,
-    signal: getAsyncWorkSignal(),
+    timeoutMs: Math.min(timing.deadlineMs, options?.remainingMs?.() ?? Infinity),
+    signal:
+      workSignal && options?.signal
+        ? AbortSignal.any([workSignal, options.signal])
+        : (options?.signal ?? workSignal),
     timeoutError: new Error(
       `Timed out checking the Gateway service during startup maintenance. Run ${formatCliCommand("openclaw gateway status --deep")}.`,
     ),
@@ -132,7 +142,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({
         action: "start",
-        json: json ?? isJsonOutputModeActive(process.argv),
+        json: options?.json ?? isJsonOutputModeActive(process.argv),
       }).fail(
         `Gateway service (pid ${held.holderPid}) is still preparing its state.`,
         [formatCliCommand("openclaw gateway status --deep")],

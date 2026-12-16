@@ -1,5 +1,6 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type * as MediaRuntime from "openclaw/plugin-sdk/media-runtime";
 import type * as ModelsRuntime from "openclaw/plugin-sdk/models-provider-runtime";
@@ -182,6 +183,7 @@ export async function createBot(
     }),
   );
   const bot = await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token,
     botInfo: {
       ...telegramBotInfoForTest,

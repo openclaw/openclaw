@@ -1,4 +1,5 @@
 import type { APIAttachment, APIMessage, APIUser } from "discord-api-types/v10";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { registerSessionBindingAdapter } from "openclaw/plugin-sdk/conversation-runtime";
 import type { SessionBindingRecord } from "openclaw/plugin-sdk/conversation-runtime";
@@ -117,6 +118,7 @@ export function createDiscordPreflightArgs(
   }
   return {
     ...params,
+    buildContext: buildChannelInboundEventContext,
     accountId: "default",
     token: "token",
     runtime: {} as import("openclaw/plugin-sdk/runtime-env").RuntimeEnv,

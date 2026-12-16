@@ -1,4 +1,5 @@
 // Channel lifecycle core contracts define account lifecycle snapshots and sync hooks.
+import { AsyncResource } from "node:async_hooks";
 import type { ChannelAccountSnapshot } from "../channels/plugins/types.core.js";
 import { createRunStateMachine, type RunStateStatusSink } from "../channels/run-state-machine.js";
 import { KeyedAsyncQueue } from "./keyed-async-queue.js";
@@ -127,7 +128,7 @@ export function waitUntilAbort(
       complete();
       return;
     }
-    signal.addEventListener("abort", complete, { once: true });
+    signal.addEventListener("abort", AsyncResource.bind(complete), { once: true });
   });
 }
 

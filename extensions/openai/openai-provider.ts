@@ -39,6 +39,10 @@ import {
   OPENAI_CHAT_LATEST_COST,
 } from "./model-catalog-config.js";
 import {
+  resolveModelProfileClasses,
+  prepareModelProfileExtraParams,
+} from "./model-profile-policy.js";
+import {
   buildOpenAIUnknownModelHint,
   OPENAI_CHAT_LATEST_MODEL_ID,
   OPENAI_DAYBREAK_MODEL_IDS,
@@ -279,6 +283,8 @@ export function buildOpenAIProvider(): ProviderPlugin {
   const responsesHooks = buildOpenAIResponsesProviderHooks({ transport: "sse" });
   return {
     ...providerDefinition,
+    resolveModelProfileClasses,
+    prepareModelProfileExtraParams,
     ...buildOpenAIProviderCatalog(),
     resolveDynamicModel: (ctx) =>
       shouldResolveDynamicModelThroughCodex(ctx)
@@ -338,7 +344,6 @@ export function buildOpenAIProvider(): ProviderPlugin {
           ...ctx.extraParams,
           transport: "sse",
           store: false,
-          responsesServerCompaction: false,
         };
       }
       const providerConfig = ctx.config?.models?.providers?.[PROVIDER_ID];

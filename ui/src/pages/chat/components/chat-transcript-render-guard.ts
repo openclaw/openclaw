@@ -120,11 +120,17 @@ export function transcriptContextDependencies(
     | "modelCatalog"
     | "displayFacts"
     | "replyMessageAccess"
+    | "sessionKey"
+    | "currentAgentId"
+    | "fullMessageAgentId"
   >,
   presented: boolean,
 ): unknown[] {
   if (item.kind === "notice") {
     return [
+      ...(item.pluginNotice
+        ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
+        : []),
       props.onRetryRun,
       props.onStartNewSession,
       props.failureActionsRunId,

@@ -20,7 +20,11 @@ import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts"
 import { i18n } from "../i18n/index.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsSidebarEnglish } from "../i18n/locales/en-settings-sidebar.ts";
-import { listSelectableAgents, normalizeAgentLabel } from "../lib/agents/display.ts";
+import {
+  countAgentLabels,
+  listSelectableAgents,
+  normalizeAgentLabel,
+} from "../lib/agents/display.ts";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
 import type { GatewayStatus as GatewayStatusKind } from "../lib/gateway-status.ts";
 import { isComposingKeyboardEvent } from "../lib/ime.ts";
@@ -112,12 +116,10 @@ type SettingsNavigationItemView = {
 
 function buildAgentRosterOptions(agents: AgentRosterRow[]) {
   const agentIds = new Set(agents.map((agent) => agent.id));
-  const labelCounts = new Map<string, number>();
+  const labelCounts = countAgentLabels(agents);
   const childrenById = new Map<string, AgentRosterRow[]>();
   const roots: AgentRosterRow[] = [];
   for (const agent of agents) {
-    const label = normalizeAgentLabel(agent);
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
     const creatorAgentId = agent.creatorAgentId;
     if (creatorAgentId && creatorAgentId !== agent.id && agentIds.has(creatorAgentId)) {
       const children = childrenById.get(creatorAgentId) ?? [];
@@ -135,17 +137,21 @@ function buildAgentRosterOptions(agents: AgentRosterRow[]) {
     }
     visited.add(agent.id);
     const label = normalizeAgentLabel(agent);
+    const duplicate = label !== agent.id && (labelCounts.get(label) ?? 0) > 1;
     options.push({
       value: agent.id,
       label,
       agent,
-      description: creatorLabel ? t("agents.createdBy", { id: creatorLabel }) : undefined,
+      description:
+        [
+          duplicate ? agent.id : undefined,
+          creatorLabel && t("agents.createdBy", { id: creatorLabel }),
+        ]
+          .filter(Boolean)
+          .join(" · ") || undefined,
     });
     for (const child of childrenById.get(agent.id) ?? []) {
-      append(
-        child,
-        label !== agent.id && labelCounts.get(label)! > 1 ? `${label} (${agent.id})` : label,
-      );
+      append(child, duplicate ? `${label} (${agent.id})` : label);
     }
   };
   roots.forEach((agent) => append(agent));
@@ -292,6 +298,7 @@ function SettingsAgentSelector(props: SettingsSidebarProps & { inHeader?: boolea
   return (
     <div class={["settings-sidebar__agent", { "settings-sidebar__agent--header": props.inHeader }]}>
       <openclaw-agent-select
+        class="agent-select--workspace-target"
         prop:options={options()}
         prop:triggerAttrs={triggerAttrs}
         prop:identityTargetsRef={(read) => {

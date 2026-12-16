@@ -349,7 +349,7 @@ const collectFeishuSecurityWarnings = createAllowlistProviderGroupPolicyWarningC
     }
     const account = resolveFeishuAccount({ cfg, accountId });
     return [
-      `- Feishu[${account.accountId}] groups: groupPolicy="open" allows any member to trigger (mention-gated). Set channels.feishu.groupPolicy="allowlist" + channels.feishu.groupAllowFrom to restrict senders.`,
+      `- Feishu[${account.accountId}] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set groupPolicy="allowlist" and groupAllowFrom for this Feishu account to restrict groups.`,
     ];
   },
 });

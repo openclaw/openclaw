@@ -305,6 +305,8 @@ async function routeReplyOperation(
     threading?.resolveReplyTransport?.({
       cfg,
       accountId,
+      to,
+      sessionKey: params.sessionKey,
       threadId,
       replyToId,
       currentMessageId: params.currentMessageId,

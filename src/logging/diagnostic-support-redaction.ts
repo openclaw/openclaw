@@ -5,7 +5,7 @@ import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensit
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { valid as validVersion } from "semver";
-import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
 import { isSensitiveArgvFlag } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
 import { isSecretRefShape } from "../config/redact-snapshot.secret-ref.js";

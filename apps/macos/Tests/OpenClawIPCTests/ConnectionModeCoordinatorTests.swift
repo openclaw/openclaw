@@ -59,7 +59,6 @@ struct ConnectionModeCoordinatorTests {
         const server = require('node:net').createServer(socket => socket.end());
         server.listen(0, '127.0.0.1', () => {
           const ready = process.argv[1];
-          // Publish only after the port is readable; Swift waits for existence.
           fs.writeFileSync(ready + '.tmp', String(server.address().port), {mode: 0o600});
           fs.renameSync(ready + '.tmp', ready);
         });

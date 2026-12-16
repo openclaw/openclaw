@@ -1,7 +1,16 @@
 // Telegram plugin module implements bot message context harness behavior.
 import { createHash } from "node:crypto";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { recordInboundSession } from "openclaw/plugin-sdk/conversation-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
+import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import {
+  readAmbientTranscriptWatermarkAsync,
+  readSessionUpdatedAtAsync,
+  resolveAmbientTranscriptWatermarkKey,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import type {
   BuildTelegramMessageContextParams,
   TelegramMediaRef,
@@ -78,7 +87,16 @@ export async function buildTelegramMessageContextForTest(
   const buildTelegramMessageContext = await loadBuildTelegramMessageContext();
   const sessionRuntime =
     params.sessionRuntime === null
-      ? undefined
+      ? {
+          readAmbientTranscriptWatermarkAsync,
+          readSessionUpdatedAtAsync,
+          resolveAmbientTranscriptWatermarkKey,
+          resolveStorePath,
+          recordInboundSession,
+          resolveInboundLastRouteSessionKey,
+          resolvePinnedMainDmOwnerFromAllowlist,
+          buildChannelInboundEventContext: params.buildContext ?? buildChannelInboundEventContext,
+        }
       : createTelegramMessageContextSessionRuntimeForTest(
           resolveSessionStorePathForTest(expect.getState().currentTestName),
           params.buildContext,

@@ -15,6 +15,7 @@ const emitted = vi.fn();
 async function restart(params: Record<string, unknown>, guard?: () => void) {
   let result: unknown;
   await restartHandlers["gateway.restart.request"]!({
+    req: { type: "req", id: "test", method: "gateway.restart.request" },
     params,
     context: { getRuntimeConfig: () => config },
     sessionMutationCommitGuard: guard,

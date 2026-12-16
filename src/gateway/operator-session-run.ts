@@ -16,7 +16,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { resolveOperatorSessionCreation } from "./session-creation-provenance.js";
-import { readSessionDelegatedParticipation } from "./session-delegated-operator-source.js";
+import { readSessionDelegatedParticipation } from "./session-principal-run-authority.js";
 import { authorizeSessionAgentRun } from "./session-sharing-policy.js";
 
 /** Leave ordinary creation attribution unchanged unless the authenticated person requires isolation. */

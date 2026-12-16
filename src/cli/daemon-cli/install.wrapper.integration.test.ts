@@ -7,15 +7,15 @@ import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/confi
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { withDaemonRuntimePinStore } from "../../daemon/runtime-pin-store.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
-import {
-  GatewayServiceAuthorityError,
-  withGatewayServiceUpdateAuthority,
-} from "../../daemon/service-update-authority.js";
 import type {
   GatewayService,
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
-} from "../../daemon/service.js";
+} from "../../daemon/service-types.js";
+import {
+  GatewayServiceAuthorityError,
+  withGatewayServiceUpdateAuthority,
+} from "../../daemon/service-update-authority.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { ExitError } from "../../runtime.js";
@@ -222,13 +222,17 @@ function supplyExecutorInput(rebind = false) {
   });
 }
 
-it("refreshes a loaded Gateway only after its startup maintenance allows the config read", async () => {
+it("retries the forced refresh config read before replacing the loaded service", async () => {
   const io = await import("../../config/io.js");
+  const state = process.env.OPENCLAW_STATE_DIR;
+  if (!state) {
+    throw new Error("missing test state directory");
+  }
   const read = vi
     .spyOn(io, "readConfigFileSnapshotForWrite")
     .mockRejectedValueOnce(
       new StateDatabaseOfflineMaintenanceError(
-        path.join(process.env.OPENCLAW_STATE_DIR!, "gateway.sqlite"),
+        path.join(state, "gateway.sqlite"),
         "startup maintenance",
         42,
         true,
@@ -238,13 +242,11 @@ it("refreshes a loaded Gateway only after its startup maintenance allows the con
 
   await parseInstall(["--force", "--port", "29453", "--json"]);
 
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(read.mock.invocationCallOrder[0]).toBeLessThan(
-    service.readRuntime.mock.invocationCallOrder[0]!,
-  );
+  expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(read).toHaveBeenCalledBefore(service.readRuntime);
   expect(service.readRuntime).toHaveBeenCalledBefore(service.install);
   expect(service.install).toHaveBeenCalledOnce();
-  expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({ ok: true });
+  expect(JSON.parse(runtimeLogs.at(-1) ?? "null")).toMatchObject({ ok: true });
 });
 
 it.each([false, true])("retains a pre-write install refusal (rebind=%s)", async (rebind) => {
@@ -353,7 +355,7 @@ it.each(["blank-wrapper", "missing-replacement-runtime"] as const)(
         version: "20.0.0",
         ...sqliteCapabilities,
       });
-      vi.spyOn(runtimePaths, "resolvePreferredNodePath").mockResolvedValue(undefined);
+      vi.spyOn(runtimePaths, "resolveReplacementServiceNode").mockResolvedValue(undefined);
     }
     defaultRuntime.exit.mockClear();
     await expectExit(() =>

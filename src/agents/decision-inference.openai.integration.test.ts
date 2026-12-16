@@ -162,6 +162,7 @@ it.each([
               preferBuiltPluginArtifacts: false,
               pluginSdkResolution: "src",
             });
+            await harness.loadDecisionProviderRuntime(registry, "openai", pluginRoot);
             const agentId = resolveDefaultAgentId(config);
             // Unresolved config must fail through the public host, including preparation.
             await using prepared =

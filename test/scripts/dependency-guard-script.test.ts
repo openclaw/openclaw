@@ -25,7 +25,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const headSha = "a".repeat(40);
 const staleSha = "b".repeat(40);
-const rolloutSha = "c".repeat(40);
+const cleanupSha = "c".repeat(40);
 const mergeBaseSha = "d".repeat(40);
 const repoPath = "/repos/openclaw/openclaw";
 const comparisonPath = `${repoPath}/compare/${staleSha}...${headSha}`;
@@ -143,14 +143,6 @@ function runDependencyGuard(
       routes: {
         [`GET ${pullPath}`]: pullRequest,
         [`GET ${statusPath}`]: [],
-        "GET /repos/openclaw/openclaw/pulls/152415": {
-          number: 152415,
-          state: "closed",
-          merged: true,
-          merged_at: "2025-12-01T00:00:00Z",
-          merge_commit_sha: rolloutSha,
-          base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-        },
         [`GET ${pullPath}/files`]: [{ filename: "pnpm-workspace.yaml" }],
         [`GET ${comparisonPath}`]: comparison(),
         [`GET ${issuePath}/comments`]: [],
@@ -616,7 +608,7 @@ describe("dependency guard script", () => {
         [`GET ${contentsPath}/new/package-lock.json?ref=${mergeBaseSha}`]: {
           httpError: 404,
         },
-        "POST /graphql": { data: { createCommitOnBranch: { commit: { oid: rolloutSha } } } },
+        "POST /graphql": { data: { createCommitOnBranch: { commit: { oid: cleanupSha } } } },
       },
       "autoscrub",
     );
@@ -667,26 +659,6 @@ describe("dependency guard script", () => {
     expectGuardState(enforcement, "pending");
     expect(enforcement.stdout).toContain("/allow-dependencies-change");
     expect(enforcement.stdout).toContain("Automatic lockfile cleanup is best effort.");
-  });
-
-  it("does not approve or autoscrub grandfathered lockfile PRs in any mode", () => {
-    const cases = ["detect", "autoscrub", "enforce"];
-    for (const mode of cases) {
-      const result = runDependencyGuard(
-        {
-          [`GET ${pullPath}`]: { ...pullRequest, created_at: "2025-11-01T00:00:00Z" },
-          [`GET ${pullPath}/files`]: [{ filename: "pnpm-lock.yaml" }],
-          [`GET ${repoPath}/compare/${rolloutSha}...${headSha}`]: {
-            ...comparison(rolloutSha, staleSha),
-            status: "diverged",
-          },
-        },
-        mode,
-      );
-      expectGuard(result, []);
-      expect(result.stdout).toContain("grandfathered");
-      expect(result.calls.every((call) => call.method === "GET")).toBe(true);
-    }
   });
 
   it("detects dependency guard file surfaces", () => {

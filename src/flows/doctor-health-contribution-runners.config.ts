@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import nodePath from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { restoreDoctorConfigReferences } from "../commands/doctor/shared/config-flow-steps.js";
 import { shouldSkipLegacyUpdateDoctorConfigWrite } from "../commands/doctor/shared/update-phase.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { resolveIsConfigReadOnly, resolveIsNixMode } from "../config/paths.js";
@@ -13,6 +14,7 @@ import {
   runUpdateDoctorIncludeWrite,
 } from "../infra/update-doctor-result.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   cronModelRefsAfterConfigWriteParams,
   hasInitialConfigWrite,
@@ -131,11 +133,11 @@ export async function runWriteConfigHealth(
     const deferredPluginMigrations = await readDeferredPluginMigrationsAsync({
       env: ctx.env ?? process.env,
     });
-    const { restoreDoctorConfigEnvRefs } =
-      await import("../commands/doctor/shared/config-flow-steps.js");
-    const { preparePluginDoctorContractModules } =
-      await import("../plugins/doctor-contract-preparation.js");
-    await preparePluginDoctorContractModules({ config: ctx.cfg, surfaces: ["configRepair"] });
+    let contracts = await readPluginDoctorContracts({
+      config: ctx.cfg,
+      surface: "configRepair",
+      deferredPluginMigrations,
+    });
     const { prepareDoctorConfigWriteStage } =
       await import("../commands/doctor/shared/roster-include-write.js");
     let stageSnapshot = configResultWritePending
@@ -148,7 +150,8 @@ export async function runWriteConfigHealth(
     let stage = stageSnapshot
       ? prepareDoctorConfigWriteStage({
           snapshot: stageSnapshot,
-          nextConfig: restoreDoctorConfigEnvRefs(
+          nextConfig: restoreDoctorConfigReferences(
+            contracts,
             ctx.cfg,
             ctx.configResult.referenceSource,
             ctx.configResult.explicitSetPaths,
@@ -270,8 +273,13 @@ export async function runWriteConfigHealth(
         });
       }
       const { path, hash } = confirmedConfigSource;
-      await preparePluginDoctorContractModules({ config: ctx.cfg, surfaces: ["configRepair"] });
-      const nextConfig = restoreDoctorConfigEnvRefs(
+      contracts = await readPluginDoctorContracts({
+        config: ctx.cfg,
+        surface: "configRepair",
+        deferredPluginMigrations,
+      });
+      const nextConfig = restoreDoctorConfigReferences(
+        contracts,
         ctx.cfg,
         ctx.configResult.referenceSource,
         ctx.configResult.explicitSetPaths,

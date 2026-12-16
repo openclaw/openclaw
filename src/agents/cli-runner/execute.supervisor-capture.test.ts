@@ -42,7 +42,6 @@ import { createStubChildAdapter } from "../../process/supervisor/supervisor.test
 import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
-import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
 import { findCliTerminalStopError } from "../failover-error.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
@@ -782,6 +781,54 @@ it("surfaces a Claude hook-stopped terminal result from JSON output", async () =
   });
 });
 
+function forkContext(persistenceError: Error) {
+  const context = claudeJsonlContext();
+  context.preparedBackend.backend.resumeArgs = ["--resume", "{sessionId}"];
+  context.preparedBackend.backend.forkArg = "--fork-session";
+  context.params.forkCliSessionOnResume = true;
+  context.params.claimCliSessionFork = vi.fn().mockResolvedValue(true);
+  context.params.persistCliSessionForkSuccessor = vi.fn().mockRejectedValue(persistenceError);
+  return context;
+}
+
+it.each([0, 1])("keeps delivery when saving a fork fails after CLI exit %i", async (exitCode) => {
+  const persistenceError = new Error("fork successor persistence failed");
+  const context = forkContext(persistenceError);
+  context.mcpDeliveryCapture = true;
+  mockCaptureSpawn(
+    (input, captureKey) => {
+      recordToolOutcome(
+        captureKey,
+        "message",
+        { action: "send", channel: TEST_MESSAGE_CHANNEL, target: "chat123", message: "sent once" },
+        "completed",
+        { status: "sent" },
+      );
+      input.onStdout?.(terminal("done", "fork-successor"));
+    },
+    { exitCode, stderr: exitCode === 0 ? "" : "CLI failed after delivery" },
+  );
+  const failure = await executePreparedCliRun(context, "fork-source").catch(
+    (error: unknown) => error,
+  );
+  expect(context.params.persistCliSessionForkSuccessor).toHaveBeenCalledExactlyOnceWith(
+    "fork-successor",
+  );
+  if (exitCode === 0) {
+    expect(failure).toBe(persistenceError);
+  } else {
+    assert(failure instanceof AggregateError);
+    expect(failure.errors).toEqual([
+      expect.objectContaining({ name: "FailoverError" }),
+      persistenceError,
+    ]);
+  }
+  expect(getCliMessagingDeliveryEvidence(failure)).toMatchObject({
+    didSendViaMessagingTool: true,
+    messagingToolSentTexts: ["sent once"],
+  });
+});
+
 it("preserves the terminal failure through fork persistence errors", async () => {
   const stdout = jsonl({
     type: "result",
@@ -793,20 +840,7 @@ it("preserves the terminal failure through fork persistence errors", async () =>
   mockOutput([stdout], { exitCode: 1 }, true);
   const persistenceError = new Error("fork successor persistence failed");
   persistenceError.name = "TimeoutError";
-  const persistCliSessionForkSuccessor = vi.fn().mockRejectedValue(persistenceError);
-  const context = buildPreparedCliRunContext({
-    output: "jsonl",
-    provider: "claude-cli",
-    runId: "run-fork-primary-failure",
-  });
-  context.preparedBackend.backend.resumeArgs = ["--resume", "{sessionId}"];
-  context.preparedBackend.backend.forkArg = "--fork-session";
-  context.params.forkCliSessionOnResume = true;
-  const admission = prepareSystemAgentRunAdmission({}, context.params.runId, "main", "fork-test");
-  onTestFinished(admission.close);
-  context.params.admittedRunContext = await admission.admit("embedded");
-  context.params.claimCliSessionFork = vi.fn().mockResolvedValue(true);
-  context.params.persistCliSessionForkSuccessor = persistCliSessionForkSuccessor;
+  const context = forkContext(persistenceError);
   const failure = await executePreparedCliRun(context, "fork-source").catch(
     (error: unknown) => error,
   );
@@ -821,7 +855,7 @@ it("preserves the terminal failure through fork persistence errors", async () =>
   expect((failure as AggregateError).message).toContain(
     "CLI turn failed and its fork successor could not be persisted",
   );
-  expect(persistCliSessionForkSuccessor).toHaveBeenCalledWith("fork-successor");
+  expect(context.params.persistCliSessionForkSuccessor).toHaveBeenCalledWith("fork-successor");
 });
 
 it("composes plugin-owned JSONL parsing into the production executor", async () => {

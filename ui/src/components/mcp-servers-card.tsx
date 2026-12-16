@@ -59,7 +59,7 @@ import "../styles/exec-approval-card.css";
 registerMcpManagementEnglish();
 
 export type McpServerEditorRenderer = (
-  server: McpServerSummary,
+  server: () => McpServerSummary,
   onRenamed: (name: string) => void,
 ) => JSX.Element;
 
@@ -664,7 +664,7 @@ export function McpServersCard(props: McpServersCardProps) {
                       saving={busy()}
                       blockedReason={mutationBlockedReason()}
                       canSignIn={canSignIn(server())}
-                      editor={props.renderEditor?.(server(), selectServer)}
+                      editor={props.renderEditor?.(server, selectServer)}
                       onToggleOpen={() =>
                         expanded() === server().name
                           ? setExpandedSetting(null)

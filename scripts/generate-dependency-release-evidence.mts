@@ -156,10 +156,10 @@ export function resolvePreviousReleaseTag({
       "git",
       [
         "fetch",
-        "--filter=blob:none",
+        "--no-auto-maintenance",
         "--no-tags",
         "--force",
-        ...(shallow === "true" ? ["--unshallow"] : []),
+        ...(shallow === "true" ? ["--unshallow", "--filter=blob:none"] : []),
         "origin",
         releaseSha,
         "+refs/tags/v*:refs/tags/v*",

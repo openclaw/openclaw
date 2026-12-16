@@ -267,6 +267,10 @@ suite.define(() => {
             branches: [
               { kind: "local", name: "main" },
               { kind: "local", name: "release/next" },
+              ...Array.from({ length: 198 }, (_, index) => ({
+                kind: index < 98 ? "local" : "remote",
+                name: (index < 98 ? "release/" : "origin/release/") + index,
+              })),
             ],
           },
           "sessions.create": { key: sessionKey, runStarted: true, runId: "picker-inputs-run" },
@@ -278,7 +282,9 @@ suite.define(() => {
       await worktreeOption(page).click();
 
       const baseRef = checkoutBaseRefInput(checkout);
-      await baseRef.focus();
+      const reads = await requestCount(gateway, "worktrees.branches");
+      await baseRef.fill("release");
+      await expect.poll(() => checkout.locator("[data-worktree-suggestion]").count()).toBe(8);
       await checkout.locator('[data-worktree-suggestion="release/next"]').click();
       await expectInput(baseRef, "release/next");
       await baseRef.fill("");
@@ -326,9 +332,14 @@ suite.define(() => {
         .poll(() => page.evaluate(() => document.activeElement?.className))
         .toContain("new-session-page__message");
 
+      expect(await requestCount(gateway, "worktrees.branches")).toBe(reads);
       await messageInput(page).fill("verify the picker inputs");
       await startButton(page).click();
-      await gateway.waitForRequest("sessions.create");
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        worktree: true,
+        worktreeBaseRef: "release/next",
+        worktreeName: "picker-inputs",
+      });
       await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(sessionKey));
 
       await page.goto(`${suite.server.baseUrl}new`);

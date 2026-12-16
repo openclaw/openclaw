@@ -141,6 +141,8 @@ export const SessionMemberMutationResultSchema = closedObject({
   ok: Type.Literal(true),
   sessionKey: NonEmptyString,
   identityId: NonEmptyString,
+  /** Permission committed; reports settlement of any requested access-loss Stop. */
+  workStop: Type.Optional(stringLiteralUnion(["stopped", "unconfirmed"])),
 });
 
 const SessionSharingEventTargetFields = {

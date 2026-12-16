@@ -5,6 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorktreeRemovalContentionError } from "../../agents/worktrees/errors.js";
+import * as worktreeRegistryRead from "../../agents/worktrees/registry-read.js";
 import * as worktreeRegistry from "../../agents/worktrees/registry.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -24,6 +26,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withLocalWorkspaceStore } from "../worker-environments/local-workspace-store.js";
+import * as scopedReads from "./session-scoped-read.js";
 import { loadSessionDiff, sessionsDiffHandlers } from "./sessions-diff.js";
 import {
   git,
@@ -243,6 +246,48 @@ describe("loadSessionDiff", () => {
         },
       },
     ]);
+  });
+
+  it("detaches a timed-out poll while another reader waits for the same metadata", async () => {
+    const cfg = {};
+    const params = { sessionKey: "agent:main:s1", scope: "uncommitted" };
+    const gate = createDeferredCore();
+    seedRepo({ "tracked.txt": "before\n" });
+    write("tracked.txt", "after\n");
+    hoisted.loadSessionEntry.mockImplementationOnce(async () => {
+      await gate.promise;
+      return {
+        agentId: "main",
+        cfg,
+        entry: { sessionId: "s1", spawnedCwd: repoRoot },
+        storePath: "/tmp/sessions.json",
+        canonicalKey: params.sessionKey,
+      };
+    });
+    const resumed = vi.fn();
+    const scoped = vi
+      .spyOn(scopedReads, "retainSessionScopedRead")
+      .mockImplementationOnce(async (_options, _key, _agent, options) => {
+        await options?.prepared?.pending;
+        resumed();
+        return undefined;
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const poll = requestDiff({ ...params, poll: true }, cfg);
+    const reader = requestDiff(params, cfg);
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await poll).toMatchObject([{ ok: true, payload: { computing: true } }]);
+    } finally {
+      vi.useRealTimers();
+      gate.resolve();
+    }
+    expect(await reader).toMatchObject([
+      { ok: true, payload: { files: [{ path: "tracked.txt" }] } },
+    ]);
+    expect(scoped).toHaveBeenCalledTimes(2);
+    expect(hoisted.loadSessionEntry).toHaveBeenCalledTimes(1);
+    expect(resumed).not.toHaveBeenCalled();
   });
 
   it("keeps metadata separate per session while polls share preparation", async () => {
@@ -600,6 +645,75 @@ describe("loadSessionDiff", () => {
       expect(filePaths(await readDiff())).toEqual(["task.txt", "upstream.txt"]);
       await worktreeRegistry.deleteRegistryWorktree(process.env, id);
       await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      await drainGlobalSingletonLifecycleState("restart");
+    }
+  });
+
+  it("ignores unrelated worktree publications during managed review-base reads while still rejecting selected removal", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    await drainGlobalSingletonLifecycleState("restart");
+    const stateRoot = tempDir("openclaw-review-base-guard-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+    const id = randomUUID();
+    const sessionKey = "agent:main:s1";
+    try {
+      openOpenClawStateDatabase();
+      seedRepo({ "base.txt": "base\n" }, "original base");
+      write("upstream.txt", "upstream only\n");
+      commitFiles("accepted upstream");
+      const acceptedBase = revision();
+      repoGit("checkout", "-qb", "task");
+      const worktree = { id, repoRoot, branch: "task" };
+      await seedManagedReview(worktree, { sessionKey, sessionId: "s1" }, stateRoot, acceptedBase);
+      mockSession(repoRoot, { worktree });
+      write("task.txt", "authored change\n");
+
+      const read = worktreeRegistryRead.readRegistryWorktree;
+      {
+        using readSpy = vi
+          .spyOn(worktreeRegistryRead, "readRegistryWorktree")
+          .mockImplementationOnce(async (...args) => {
+            const selected = await read(...args);
+            const unrelatedId = randomUUID();
+            await worktreeRegistry.insertRegistryWorktree(process.env, {
+              id: unrelatedId,
+              name: "unrelated-review",
+              repoFingerprint: "review-fixture",
+              repoRoot,
+              path: path.join(stateRoot, "unrelated-review"),
+              branch: "openclaw/unrelated-review",
+              baseRef: "main",
+              ownerKind: "manual",
+              createdAt: 1,
+              lastActiveAt: 1,
+            });
+            await worktreeRegistry.updateRegistryWorktree(process.env, unrelatedId, {
+              removedAt: 2,
+            });
+            await worktreeRegistry.deleteRegistryWorktree(process.env, unrelatedId);
+            return selected;
+          });
+        const summary = await readDiff({ summaryOnly: true });
+        expect(summary.files).toEqual([addedFile("task.txt", 1, {})]);
+        expect(summary.baseRef).toBe(acceptedBase);
+        expect(readSpy).toHaveBeenCalledTimes(1);
+      }
+      {
+        using readSpy = vi
+          .spyOn(worktreeRegistryRead, "readRegistryWorktree")
+          .mockImplementationOnce(async (...args) => {
+            const selected = await read(...args);
+            await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: 2 });
+            return selected;
+          });
+        await expect(readDiff({ summaryOnly: true })).rejects.toBeInstanceOf(
+          WorktreeRemovalContentionError,
+        );
+        expect(readSpy).toHaveBeenCalledTimes(1);
+      }
     } finally {
       await closeOpenClawStateDatabaseAsync();
       await drainGlobalSingletonLifecycleState("restart");

@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import "../../../styles/components.css";
 import {
   handleMarkdownCodeBlockClick,
   renderMarkdownCodeBlock,
@@ -88,7 +89,16 @@ it("updates changed text without replacing other blocks or panes and retires clo
   expect(CSS.highlights.has(CHAT_SEARCH_HIGHLIGHT)).toBe(false);
 });
 
-it("expands a collapsed code block that holds a match", async () => {
+it("targets the whole rendered phrase when an earlier copy is hidden", () => {
+  const block = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => block.remove());
+  block.innerHTML = "<p hidden>Deployment ready</p><p><b>Deployment</b> ready</p>";
+  const match = compileTranscriptSearch("Deployment ready").highlightMatcher!.firstMatch(block);
+  expect(match?.range.toString()).toBe("Deployment ready");
+  expect(match?.range.getBoundingClientRect().height).toBeGreaterThan(0);
+});
+
+it("reveals a matching code block inside closed sections without expanding summary-only hits", async () => {
   const root = document.body.appendChild(document.createElement("section"));
   root.addEventListener("click", handleMarkdownCodeBlockClick);
   const search = watchSearch(root);
@@ -96,9 +106,11 @@ it("expands a collapsed code block that holds a match", async () => {
   block.className = "chat-text";
   const lines = Array.from({ length: 12 }, (_, index) => `echo step${index}`);
   lines[9] = "echo RELEASE_CHECKPOINT";
-  block.innerHTML = renderMarkdownCodeBlock(lines.join("\n"), "bash", {
+  const code = renderMarkdownCodeBlock(lines.join("\n"), "bash", {
     codeBlockInteraction: "interactive",
   });
+  block.innerHTML = `<details><summary>Notes</summary><details><summary>Steps</summary>${code}</details></details>
+    <details><summary><b>RELEASE_CHECKPOINT</b></summary>Other notes</details>`;
   const release = registerChatSearchTextBlock(block);
   onTestFinished(() => {
     search.close();
@@ -107,7 +119,47 @@ it("expands a collapsed code block that holds a match", async () => {
   });
   search.setQuery(compileTranscriptSearch("release_checkpoint"));
   await nextFrame();
+  expect(Array.from(block.querySelectorAll("details"), (section) => section.open)).toEqual([
+    true,
+    true,
+    false,
+  ]);
   expect(block.querySelector(".code-block-wrapper")!.classList).toContain("is-expanded");
+});
+
+it("reveals JSON matches in the other view without switching a view that already matches", async () => {
+  const root = document.body.appendChild(document.createElement("section"));
+  root.addEventListener("click", handleMarkdownCodeBlockClick);
+  const search = watchSearch(root);
+  const block = root.appendChild(document.createElement("div"));
+  block.className = "chat-text";
+  block.innerHTML = renderMarkdownCodeBlock(
+    '{"deployment":{"checks":{"status":"ready"}}}',
+    "json",
+    { codeBlockInteraction: "interactive" },
+  );
+  const release = registerChatSearchTextBlock(block);
+  onTestFinished(() => {
+    search.close();
+    release();
+    root.remove();
+  });
+  const selectedView = () =>
+    block.querySelector<HTMLButtonElement>(".code-block-json-mode[aria-pressed='true']")!.dataset
+      .jsonMode;
+  for (const [query, view] of [
+    ["ready", "tree"],
+    ['"status":"ready"', "raw"],
+    ["ready", "raw"],
+    ['"status": "ready"', "tree"],
+  ] as const) {
+    search.setQuery(compileTranscriptSearch(query));
+    await nextFrame();
+    expect(selectedView()).toBe(view);
+    const match = compileTranscriptSearch(query).highlightMatcher!.firstMatch(block)!;
+    expect(match.range.toString()).toBe(query);
+    expect(match.range.getBoundingClientRect().height).toBeGreaterThan(0);
+  }
 });
 
 it("cancels a queued text refresh when a query changes and search closes before the frame", async () => {

@@ -167,7 +167,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
                 comparePluginCatalogEntries(left, right, state.category),
               )
             : items,
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        ...(page.nextCursor && (page.nextCursor !== page.requestedCursor || page.remoteError)
+          ? { nextCursor: page.nextCursor }
+          : {}),
       };
       state.loadMoreError = page.remoteError ?? null;
     },
@@ -346,7 +348,16 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     async loadMore(): Promise<void> {
       const client = gateway.getClient();
       const cursor = state.result?.nextCursor;
-      if (!client || !gateway.isConnected() || !cursor || committedQuery || isGroupedOverview()) {
+      if (
+        !client ||
+        !gateway.isConnected() ||
+        !state.hasCurrentResult ||
+        browseTask.pending ||
+        loadMoreTask.pending ||
+        !cursor ||
+        committedQuery ||
+        isGroupedOverview()
+      ) {
         return;
       }
       state.loadMoreError = null;

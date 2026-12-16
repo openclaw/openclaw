@@ -49,7 +49,7 @@ describe("handleSendChat browser annotation context", () => {
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   });
 
-  it.each(["wait"])(
+  it.each(["/stop"])(
     "routes active-run stop intent %s before materializing annotation context",
     async (command) => {
       const attachment = createBrowserAnnotationAttachment("stop", "Review the annotated page");

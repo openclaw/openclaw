@@ -30,6 +30,7 @@ async function runHandoff({
   withCustomEntries = false,
   barrier,
   api,
+  rejectedSpawnReads,
 }: {
   fault?: string;
   childReply?: string;
@@ -37,6 +38,7 @@ async function runHandoff({
   withCustomEntries?: boolean;
   barrier?: Record<string, unknown>;
   api?: Record<string, unknown>;
+  rejectedSpawnReads?: number;
 } = {}) {
   const hasFault = (name: string) => fault === name;
   const result = hasFault("partial result")
@@ -106,6 +108,7 @@ async function runHandoff({
     hasFault("other branch") ? "request" : (customEntries.at(-1)?.id ?? delivery.id),
     reply,
   );
+  let spawnReads = 0;
   return runLoadedScenarioFlow("subagent-handoff", {
     api: {
       randomUUID: () => "this-handoff",
@@ -113,12 +116,27 @@ async function runHandoff({
       extractQaToolPayload,
       readSessionToolActivity: forRequester(async () =>
         projectQaToolActivity([
-          nestedToolActivityFixture({
-            toolName: "sessions_spawn",
-            toolCallId: "spawn-call",
-            input: { task: "Check the fixture" },
-            text: JSON.stringify(hasFault("forbidden") ? { status: "forbidden" } : child),
-          }),
+          ...(rejectedSpawnReads === undefined
+            ? []
+            : [
+                nestedToolActivityFixture({
+                  toolName: "sessions_spawn",
+                  toolCallId: "rejected-spawn-call",
+                  input: { prompt: "Check the fixture" },
+                  text: "task: must have required property 'task'",
+                  isError: true,
+                }),
+              ]),
+          ...(spawnReads++ >= (rejectedSpawnReads ?? 0)
+            ? [
+                nestedToolActivityFixture({
+                  toolName: "sessions_spawn",
+                  toolCallId: "spawn-call",
+                  input: { task: "Check the fixture" },
+                  text: JSON.stringify(hasFault("forbidden") ? { status: "forbidden" } : child),
+                }),
+              ]
+            : []),
         ]),
       ),
       waitForAgentRun: async (_env: unknown, runId: string) => {
@@ -170,6 +188,16 @@ async function runHandoff({
     },
   });
 }
+
+it.each([0, 1])(
+  "follows a corrected spawn after %i rejected-only observations",
+  async (rejectedSpawnReads) => {
+    expect((await runHandoff({ rejectedSpawnReads })).status).toBe("pass");
+  },
+);
+it("does not credit rejected spawns without an accepted child", async () => {
+  await expect(runHandoff({ rejectedSpawnReads: Infinity })).rejects.toThrow();
+});
 
 // The yielded requester sees the child's own characters, so a faithful quote matches.
 it.each([

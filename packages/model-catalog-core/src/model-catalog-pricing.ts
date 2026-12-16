@@ -276,11 +276,15 @@ export function normalizeUpstreamModelPricing(value: unknown): CompleteModelCost
     const tier = asOptionalRecord(price?.tier);
     const size = asPositiveSafeInteger(tier?.size);
     if (tier?.type === "context" && size) {
-      tiers.push({ size, cost: readPricingCost(price, "upstream") });
+      const start = tier.inclusive === true ? size : size + 1;
+      if (!Number.isSafeInteger(start)) {
+        return undefined;
+      }
+      tiers.push({ size: start, cost: readPricingCost(price, "upstream") });
     }
   }
   if (tiers.length === 0 && asOptionalRecord(row?.context_over_200k)) {
-    tiers.push({ size: 200_000, cost: readPricingCost(row?.context_over_200k, "upstream") });
+    tiers.push({ size: 200_001, cost: readPricingCost(row?.context_over_200k, "upstream") });
   }
   return withContextPrices(readPricingCost(value, "upstream"), tiers);
 }

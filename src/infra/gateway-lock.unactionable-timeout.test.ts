@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
+import { readGatewayLockProcessNamespace } from "./gateway-lock-payload.js";
 import { acquireGatewayLock, resolveGatewayLockPaths } from "./gateway-lock.js";
 import {
   acquireGatewayStateOwner,
@@ -46,6 +47,11 @@ async function makeCase() {
     OPENCLAW_STATE_DIR: stateDir,
   };
   return { env, lockDir, ...resolveGatewayLockPaths(env, lockDir) };
+}
+
+async function makeDefaultLockDirCase() {
+  const { env } = await makeCase();
+  return { env, ...resolveGatewayLockPaths(env) };
 }
 
 function attemptLock({
@@ -125,6 +131,113 @@ describe("Gateway lock timeout diagnostics", () => {
       }
     },
   );
+
+  it.each([
+    { releaseOnWait: true, expectedWaits: 1 },
+    { releaseOnWait: false, expectedWaits: 2 },
+  ])(
+    "waits for a schema lease seen first through its default compatibility lock (releases: $releaseOnWait)",
+    async ({ releaseOnWait, expectedWaits }) => {
+      const { env, stateDir, stateLockPath } = await makeDefaultLockDirCase();
+      const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+      const holder = acquireStateDatabaseSchemaLease(databasePath);
+      expect(JSON.parse(await fs.readFile(stateLockPath, "utf8"))).toMatchObject({
+        pid: process.pid,
+        role: "agent-embedded",
+        stateOwnerKind: "schema",
+      });
+      const clock = createDeadlineClock();
+      let waits = 0;
+      try {
+        const attempt = acquireGatewayLock({
+          waitForTransientSchemaOwner: true,
+          allowInTests: true,
+          env,
+          role: "sqlite-maintenance",
+          timeoutMs: 50,
+          pollIntervalMs: 25,
+          now: clock.now,
+          sleep: async (ms) => {
+            waits += 1;
+            if (releaseOnWait) {
+              holder.release();
+            }
+            await clock.sleep(ms);
+          },
+        });
+        if (releaseOnWait) {
+          const lock = await attempt;
+          try {
+            expect(lock).not.toBeNull();
+          } finally {
+            await lock?.release();
+          }
+        } else {
+          await expect(attempt).rejects.toThrow(
+            `Holder pid ${process.pid}, role agent-embedded, schema lease, compatibility lock.`,
+          );
+        }
+        expect(waits).toBe(expectedWaits);
+      } finally {
+        if (!releaseOnWait || waits === 0) {
+          holder.release();
+        }
+      }
+    },
+  );
+
+  it.each([
+    { holder: "offline maintenance" as const },
+    { holder: "embedded agent" as const },
+    { holder: "unverified schema record" as const },
+  ])("fails fast on a $holder in the default compatibility lock", async ({ holder }) => {
+    const { env, stateDir, stateLockPath, configPath } = await makeDefaultLockDirCase();
+    let lock: Awaited<ReturnType<typeof acquireGatewayLock>> = null;
+    if (holder === "unverified schema record") {
+      await fs.mkdir(path.dirname(stateLockPath), { recursive: true });
+      await fs.writeFile(
+        stateLockPath,
+        JSON.stringify({
+          pid: process.pid,
+          createdAt: new Date().toISOString(),
+          configPath,
+          stateDir,
+          role: "agent-embedded",
+          stateOwnerKind: "schema",
+          processNamespace: readGatewayLockProcessNamespace() ?? undefined,
+        }),
+        "utf8",
+      );
+    } else {
+      lock = await acquireGatewayLock({
+        allowInTests: true,
+        env,
+        role: holder === "offline maintenance" ? "sqlite-maintenance" : "agent-embedded",
+      });
+    }
+    const clock = createDeadlineClock();
+    let waits = 0;
+    try {
+      await expect(
+        acquireGatewayLock({
+          waitForTransientSchemaOwner: true,
+          allowInTests: true,
+          env,
+          role: "sqlite-maintenance",
+          timeoutMs: 50,
+          pollIntervalMs: 25,
+          now: clock.now,
+          sleep: async (ms) => {
+            waits += 1;
+            await clock.sleep(ms);
+          },
+        }),
+      ).rejects.toThrow("state database is busy");
+      expect(waits).toBe(0);
+    } finally {
+      await lock?.release();
+    }
+  });
 
   it("names the process owner sidecar when a held owner cannot be verified", async () => {
     const { env, lockDir, stateDir, ownerLockPath, stateLockPath } = await makeCase();

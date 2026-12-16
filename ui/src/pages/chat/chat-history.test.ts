@@ -89,8 +89,13 @@ function rewindState(history: ChatHistoryResult, response: Promise<SessionsRewin
     ),
   });
 }
-const rewind = (state: ReturnType<typeof rewindState>) =>
-  rewindChatHistory(state, "user-entry", new ChatAttachmentReadLifecycle(() => {}));
+const rewind = (state: ReturnType<typeof rewindState>, onIncompleteRestore?: () => void) =>
+  rewindChatHistory(
+    state,
+    "user-entry",
+    new ChatAttachmentReadLifecycle(() => {}),
+    onIncompleteRestore,
+  );
 
 it("preserves prepared quiet activity through older pages", async () => {
   const result = {
@@ -210,8 +215,10 @@ it("rewinds cached history and restores only valid composer attachments", async 
     editorText: "@Alex edit this",
     editorAttachments: [
       { mimeType: "image/png", data: "aW1hZ2U=" },
-      { mimeType: "application/pdf", data: "aW1hZ2U=" },
+      { mimeType: "application/pdf", data: "JVBERi0xLjQK", fileName: "report.pdf" },
+      { mimeType: "not a mime", data: "aW1hZ2U=" },
       { mimeType: "image/png", data: "not base64!!" },
+      { mimeType: "image/png", data: "QQ=Q" },
       { mimeType: "image/png", data: "A" },
     ],
   };
@@ -222,7 +229,9 @@ it("rewinds cached history and restores only valid composer attachments", async 
   state.chatMentions = [{ profileId: "alex-profile", start: 0, end: 5 }];
   state.chatAttachments = [{ id: "old", mimeType: "image/jpeg", dataUrl: "data:old" }];
   const readCache = cached(state);
-  expect(await rewind(state)).toEqual(result);
+  const notice = vi.fn();
+  expect(await rewind(state, notice)).toEqual(result);
+  expect(notice).toHaveBeenCalledOnce();
   expect(state.chatMessage).toBe(result.editorText);
   expect(state.chatMentions).toEqual([]);
   expect(state.chatAttachments).toEqual([
@@ -230,6 +239,12 @@ it("rewinds cached history and restores only valid composer attachments", async 
       id: expect.stringMatching(/^att-/),
       mimeType: "image/png",
       dataUrl: "data:image/png;base64,aW1hZ2U=",
+    },
+    {
+      id: expect.stringMatching(/^att-/),
+      mimeType: "application/pdf",
+      fileName: "report.pdf",
+      dataUrl: "data:application/pdf;base64,JVBERi0xLjQK",
     },
   ]);
   expect(state.chatMessages).toEqual([kept]);
@@ -663,11 +678,15 @@ describe("full tail after a long live turn", () => {
       initialEnd = 1,
       previousLeaf,
       supersedeFallback = false,
+      liveBeforeFallback = [],
+      liveDuringFallback,
     }: {
       cursorReset?: boolean;
       initialEnd?: number;
       previousLeaf?: string;
       supersedeFallback?: boolean;
+      liveBeforeFallback?: ReturnType<typeof message>[];
+      liveDuringFallback?: ReturnType<typeof message>;
     } = {},
   ) {
     const state = createState(tail);
@@ -685,7 +704,7 @@ describe("full tail after a long live turn", () => {
     ];
     const fallbackStarted = createDeferred();
     const fallbackResponse = createDeferred<ChatHistoryResult>();
-    let deferFallback = supersedeFallback;
+    let deferFallback = supersedeFallback || liveDuringFallback !== undefined;
     const request = vi
       .spyOn(state.client!, "request")
       .mockImplementation(async (_method, params) => {
@@ -715,6 +734,9 @@ describe("full tail after a long live turn", () => {
     for (const row of [call(2), call(4), call(6)]) {
       publishLive(state, row, scope);
     }
+    for (const row of liveBeforeFallback) {
+      publishLive(state, row, scope);
+    }
     const loading = loadChatHistory(state);
     if (supersedeFallback) {
       await fallbackStarted.promise;
@@ -722,9 +744,87 @@ describe("full tail after a long live turn", () => {
       fallbackResponse.resolve(tail);
       await refreshed;
     }
+    if (liveDuringFallback) {
+      await fallbackStarted.promise;
+      publishLive(state, liveDuringFallback, scope);
+      fallbackResponse.resolve(tail);
+    }
     await loading;
     return { state, request };
   }
+
+  const stale = message("assistant", "stale live row", { id: "stale", seq: 8 });
+  const complete = {
+    messages: transcript,
+    hasMore: false,
+    sessionInfo: { ...sessionInfo, hasActiveRun: false, activeLeafEntryId: "call-7" },
+  };
+
+  it("removes a live reply after a rewind to the same leaf without losing earlier rows", async () => {
+    const { state } = await loadAfterLiveTurn(complete, async () => complete, {
+      initialEnd: transcript.length,
+      previousLeaf: "call-7",
+      liveBeforeFallback: [stale],
+    });
+    expect(state.chatMessages).toEqual(transcript);
+  });
+
+  it("keeps live replies when the fresh page cannot cover earlier history", async () => {
+    const tail = tailFrom(2, 2000);
+    const live = message("assistant", "not covered by this page", { id: "uncovered", seq: 8 });
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [live],
+    });
+    expect(state.chatMessages).toContainEqual(live);
+    expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:tail" });
+  });
+
+  const activeTail = () => ({
+    ...complete,
+    inFlightRun: activeHistory("active").inFlightRun,
+    sessionInfo: { ...sessionInfo, hasActiveRun: true },
+  });
+  const activeRow = (id: string, seq: number, text: string) =>
+    message("assistant", text, { id, seq, runId: "active" });
+
+  it("keeps active replies across replacement, including a same-row update", async () => {
+    const tail = activeTail();
+    const stable = activeRow("stable", 9, "already visible");
+    const updated = activeRow("updated", 10, "updated during recovery");
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [stable, activeRow("updated", 10, "initial version")],
+      liveDuringFallback: updated,
+    });
+    expect(state.chatMessages).toEqual([...transcript, stable, updated]);
+  });
+
+  it("drops a stale live row republished during the replacement read", async () => {
+    const tail = activeTail();
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [stale],
+      liveDuringFallback: message("assistant", "republished stale live row", {
+        id: "stale",
+        seq: 8,
+      }),
+    });
+    expect(state.chatMessages).toEqual(transcript);
+  });
+
+  it("adopts late persistence without duplicating the retained active reply", async () => {
+    const tail = activeTail();
+    const live = activeRow("late", 9, "live version");
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [live],
+    });
+    expect(state.chatMessages).toEqual([...transcript, live]);
+    const persisted = activeRow("late", 9, "persisted version");
+    const projection = reduceSessionProjection(getChatSessionProjection(state), {
+      type: "snapshotLoaded",
+      messages: [...transcript, persisted],
+      scope: getChatSessionProjection(state).scope,
+    });
+    expect(projection.messages).toEqual([...transcript, persisted]);
+  });
 
   it.each([
     ["after a row the pane never held", 2],

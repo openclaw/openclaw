@@ -278,7 +278,7 @@ describe("cron outcome receipt finalization", () => {
     },
   );
 
-  it("refreshes the public job view after a committed terminal reply is lost", async () => {
+  it("settles once and refreshes the public job view after a committed terminal reply is lost", async () => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.parse("2026-02-06T10:05:00.000Z");
     const job = dueJob("lost-terminal-reply", startedAt);
@@ -291,14 +291,16 @@ describe("cron outcome receipt finalization", () => {
     expect((await list(state))[0]?.state.runningAtMs).toBe(startedAt);
     const dropped = loseFirstCronMutationReply("cron.finalizeRuns");
     try {
-      await expect(
-        finalizeCompletedCronRunOutcomes(state, [
-          completion(job, startedAt, startedAt + 1, runReceipt),
-        ]),
-      ).rejects.toThrow();
+      await finalizeCompletedCronRunOutcomes(state, [
+        completion(job, startedAt, startedAt + 1, runReceipt),
+      ]);
       expect(dropped.wasDropped()).toBe(true);
       await dropped.waitForExit();
       expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
+      expect(
+        readCronRunHistoryPageForTests({ storeKey: cronStoreKey(storePath), jobId: job.id })
+          .entries,
+      ).toHaveLength(1);
       const visible = (await list(state))[0];
       expect(visible?.state.lastRunStatus).toBe("ok");
       expect(visible?.state.runningAtMs).toBeUndefined();

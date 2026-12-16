@@ -382,7 +382,7 @@ public struct OpenClawChatSendTarget: Hashable, Sendable {
     public let expectedSessionRoutingContract: String?
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?
     public let queueMode: OpenClawChatQueueMode?
-    /// The recorded message this one replies to; only a live send carries the link.
+    /// The recorded message this one replies to.
     public internal(set) var replyToId: String?
     /// People the message names, picked in the composer; only a live send carries them.
     public internal(set) var mentions: [OpenClawChatHumanMention] = []
@@ -1038,6 +1038,6 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
             peopleSessionCount: container.decodeIfPresent(Int.self, forKey: .peopleSessionCount),
             involvingProfileId: container.decodeIfPresent(String.self, forKey: .involvingProfileId),
             defaults: container.decodeIfPresent(OpenClawChatSessionsDefaults.self, forKey: .defaults),
-            sessions: container.decode([OpenClawChatSessionEntry].self, forKey: .sessions))
+            sessions: ChatSessionSharedFacts.decodeRows(from: decoder))
     }
 }

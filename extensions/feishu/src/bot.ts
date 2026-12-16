@@ -28,8 +28,8 @@ import {
 import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
   warnMissingProviderGroupPolicyFallbackOnce,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
@@ -364,11 +364,12 @@ export async function handleFeishuMessage(params: {
       return;
     }
     const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
-    const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
-      providerConfigPresent: cfg.channels?.feishu !== undefined,
-      groupPolicy: feishuCfg?.groupPolicy,
-      defaultGroupPolicy,
-    });
+    const { groupPolicy, providerMissingFallbackApplied } =
+      resolveAllowlistProviderRuntimeGroupPolicy({
+        providerConfigPresent: cfg.channels?.feishu !== undefined,
+        groupPolicy: feishuCfg?.groupPolicy,
+        defaultGroupPolicy,
+      });
     warnMissingProviderGroupPolicyFallbackOnce({
       providerMissingFallbackApplied,
       providerKey: "feishu",
@@ -492,6 +493,12 @@ export async function handleFeishuMessage(params: {
       commandProbeBody,
       cfg,
     );
+    const chatTarget = `chat:${ctx.chatId}`;
+    const feishuTo = isGroup ? chatTarget : `user:${ctx.senderOpenId}`;
+    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? chatTarget : feishuTo;
+    const preDispatchTarget =
+      directPreDispatchTarget ??
+      (ctx.suppressReplyTarget || ctx.replyTargetMessageId ? feishuReplyTarget : chatTarget);
     const resolveDirectAuthorization = async (
       candidateCfg: ClawdbotConfig,
       mayPair: boolean,
@@ -540,7 +547,7 @@ export async function handleFeishuMessage(params: {
           sendPairingReply: async (text) => {
             await sendMessageFeishu({
               cfg: authorization.cfg,
-              to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+              to: preDispatchTarget,
               text,
               accountId: account.accountId,
             });
@@ -586,20 +593,21 @@ export async function handleFeishuMessage(params: {
     // In group chats, the session is scoped to the group, but the *speaker* is the sender.
     // Using a group-scoped From causes the agent to treat different users as the same person.
     const feishuFrom = `feishu:${ctx.senderOpenId}`;
-    const feishuTo = isGroup ? `chat:${ctx.chatId}` : `user:${ctx.senderOpenId}`;
-    // Reply in the inbound conversation while keeping DM routing/session identity sender-scoped.
-    // Synthetic menu and card-action events do not always carry a real Feishu chat ID.
-    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? `chat:${ctx.chatId}` : feishuTo;
     const peerId = isGroup ? (groupSession?.peerId ?? ctx.chatId) : ctx.senderOpenId;
     const parentPeer = isGroup ? (groupSession?.parentPeer ?? null) : null;
     const directThreadReply = !isGroup && Boolean(ctx.threadId?.trim());
     const defaultReplyTargetMessageId =
       ctx.replyTargetMessageId ?? (ctx.suppressReplyTarget ? undefined : ctx.messageId);
-    const directThreadRootId = directThreadReply ? ctx.rootId?.trim() || undefined : undefined;
-    const directThreadReplyTargetMessageId = directThreadReply
-      ? (directThreadRootId ?? defaultReplyTargetMessageId)
-      : undefined;
     const replyInThread = isGroup ? (groupSession?.replyInThread ?? false) : directThreadReply;
+    const configReplyInThread =
+      isGroup &&
+      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
+    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
+    const replyTargetMessageId = directThreadReply
+      ? ctx.rootId?.trim() || defaultReplyTargetMessageId
+      : isTopicSession || configReplyInThread
+        ? topicReplyTargetMessageId
+        : defaultReplyTargetMessageId;
     const feishuAcpConversationSupported = !isGroup || isTopicSession;
 
     let route = core.channel.routing.resolveAgentRoute({
@@ -703,14 +711,9 @@ export async function handleFeishuMessage(params: {
         bindingResolution: configuredBinding,
       });
       if (!ensured.ok) {
-        const replyTargetMessageId = directThreadReply
-          ? directThreadReplyTargetMessageId
-          : isTopicSession
-            ? (ctx.rootId ?? ctx.messageId)
-            : ctx.messageId;
         await sendMessageFeishu({
           cfg: effectiveCfg,
-          to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+          to: preDispatchTarget,
           text: `⚠️ Failed to initialize the configured ACP session for this Feishu conversation: ${ensured.error}`,
           replyToMessageId: replyTargetMessageId,
           replyInThread,
@@ -813,7 +816,13 @@ export async function handleFeishuMessage(params: {
           try {
             const { transcribeFirstAudio } = await import("openclaw/plugin-sdk/media-runtime");
             audioTranscript = await transcribeFirstAudio({
-              ctx: { media: audioMedia, ChatType: isGroup ? "group" : "direct" },
+              ctx: {
+                media: audioMedia,
+                Provider: "feishu",
+                Surface: "feishu",
+                ChatType: isGroup ? "group" : "direct",
+                SessionKey: route.sessionKey,
+              },
               cfg: effectiveCfg,
             });
           } catch (err) {
@@ -1213,23 +1222,6 @@ export async function handleFeishuMessage(params: {
       });
     };
 
-    // - Topic-mode groups (group_topic / group_topic_sender): reply to the topic
-    //   root so the bot stays in the same thread.
-    // - Groups with explicit replyInThread config: reply to the root so the bot
-    //   stays in the thread the user expects.
-    // - Normal groups (auto-detected threadReply from root_id): reply to the
-    //   triggering message itself. Using rootId here would silently push the
-    //   reply into a topic thread invisible in the main chat view.
-    const configReplyInThread =
-      isGroup &&
-      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
-    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
-    const replyTargetMessageId = directThreadReply
-      ? directThreadReplyTargetMessageId
-      : isTopicSession || configReplyInThread
-        ? topicReplyTargetMessageId
-        : defaultReplyTargetMessageId;
-    // Inline directives still permit ordinary chat; only control messages stop here.
     if (
       isGroup &&
       commandAuthorized === false &&

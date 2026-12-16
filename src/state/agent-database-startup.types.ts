@@ -10,7 +10,7 @@ export type PendingAgentDatabaseInspection = {
 };
 export type AgentRestartInputRecovery = Pick<
   AgentInputRecoveryAdmission,
-  "sessions" | "deferred"
+  "sessions" | "prioritize" | "deferred"
 > & {
   run: () => Promise<void>;
 };

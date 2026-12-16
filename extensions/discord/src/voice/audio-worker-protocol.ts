@@ -25,7 +25,7 @@ export type DiscordAudioError = {
 };
 export type DiscordAudioFrame = {
   pcm: Uint8Array<ArrayBuffer>;
-  packet: Uint8Array;
+  packet: Uint8Array<ArrayBuffer>;
   receivedAt: number;
   recordingEpoch: bigint;
 };

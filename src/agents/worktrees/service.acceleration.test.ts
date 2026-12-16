@@ -32,7 +32,6 @@ import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js"
 import type { WorktreeFilesystemBackend } from "./filesystem-backend.types.js";
 import { git } from "./git-fixture.test-support.js";
 import { readPendingWorktrees } from "./pending-slots.js";
-import * as preparationTiming from "./preparation-timing.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
@@ -552,7 +551,6 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     await git(repo, "commit", "-m", "sparse target fixture");
     await git(repo, "config", "extensions.worktreeConfig", "true");
     const destination = path.join(path.dirname(repo), "sparse-target");
-    const diagnostics = vi.spyOn(preparationTiming, "setWorktreePreparationTemplate");
     const result = await addManagedWorktree({
       env,
       now: () => now,
@@ -574,7 +572,6 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     });
     expect(result.code).toBe(0);
     expect(backend.cloneTemplate).not.toHaveBeenCalled();
-    expect(diagnostics).toHaveBeenCalledWith("unavailable", { reason: "checkout-configuration" });
     await expect(fs.access(path.join(destination, "README.md"))).rejects.toMatchObject({
       code: "ENOENT",
     });

@@ -5,9 +5,10 @@ import {
 } from "@openclaw/gateway-client/browser";
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
 import { createSignal } from "solid-js";
+import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import type { ChatFastModePresentation } from "../../lib/chat/model-select-state.ts";
-import { readPairingQrContent } from "../../lib/chat/pairing-qr.ts";
+import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import {
   chatDisplaySourceKey,
   chatRowDisplaySchema,
@@ -334,9 +335,9 @@ type CachedChatSessionSnapshot = {
 export type ChatMessageCache = Map<string, CachedChatSessionSnapshot>;
 
 /** Disk snapshots omit pairing secrets; discard only their connection-owned memory copies. */
-export function retireCachedPairingQr(cache: ChatMessageCache | undefined): void {
+export function retireCachedPrivateDisplay(cache: ChatMessageCache | undefined): void {
   for (const [key, cached] of cache ?? []) {
-    if (cached.snapshot.messages.some((message) => readPairingQrContent(message).length > 0)) {
+    if (cached.snapshot.messages.some((message) => hasPrivateChatDisplay(message))) {
       cache?.delete(key);
     }
   }
@@ -441,7 +442,7 @@ export function appendChatMessageToCache(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
-  message: unknown,
+  incomingMessage: unknown,
   eventClaim?: object,
 ): void {
   const cacheKey = resolveChatSnapshotKey(host, target);
@@ -460,6 +461,7 @@ export function appendChatMessageToCache(
     }
     claims.add(eventClaim);
   }
+  const message = removePrivateCommandDisplay(incomingMessage);
   const messageWeight = serializedArrayItemWeight(message);
   if (messageWeight === null) {
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
@@ -513,8 +515,12 @@ export function cacheChatSessionSnapshot(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
-  incoming: ChatSessionSnapshot,
+  incomingSnapshot: ChatSessionSnapshot,
 ): void {
+  const sanitized = incomingSnapshot.messages.map(removePrivateCommandDisplay);
+  const incoming = sanitized.some((message, index) => message !== incomingSnapshot.messages[index])
+    ? { ...incomingSnapshot, messages: sanitized }
+    : incomingSnapshot;
   const cacheKey = resolveChatSnapshotKey(host, target);
   const existing = getSessionCacheValue(cache, cacheKey);
   const retained =

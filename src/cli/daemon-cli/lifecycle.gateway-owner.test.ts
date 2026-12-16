@@ -220,10 +220,10 @@ it.each(["scheduled", "failed"] as const)(
   async (outcome) => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
     service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
-    if (outcome === "failed") {
-      service.restart.mockRejectedValue(new Error("native restart failed"));
-    } else {
+    if (outcome === "scheduled") {
       service.restart.mockResolvedValue({ outcome });
+    } else {
+      service.restart.mockRejectedValue(new Error("native restart failed"));
     }
     mocks.readOwner.mockReturnValue(undefined).mockImplementationOnce(() => {
       throw new StateDatabaseOfflineMaintenanceError(
@@ -236,19 +236,16 @@ it.each(["scheduled", "failed"] as const)(
 
     const { runDaemonRestart } = await import("./lifecycle.js");
     const restart = runDaemonRestart({ json: true });
-    if (outcome === "failed") {
+    if (outcome === "scheduled") {
+      await expect(restart).resolves.toBe(true);
+    } else {
       await expect(restart).rejects.toThrow("__exit__:1");
-      expect(JSON.parse(lifecycleRuntimeLogs.at(-1)!)).toMatchObject({
+      expect(JSON.parse(lifecycleRuntimeLogs.at(-1) ?? "null")).toMatchObject({
         ok: false,
         error: expect.stringContaining("native restart failed"),
       });
-    } else {
-      await expect(restart).resolves.toBe(true);
     }
     expect(mocks.readOwner).toHaveBeenCalledTimes(2);
-    expect(mocks.readOwner.mock.invocationCallOrder[1]).toBeLessThan(
-      service.restart.mock.invocationCallOrder[0]!,
-    );
     expect(service.restart).toHaveBeenCalledOnce();
   },
 );

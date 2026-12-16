@@ -560,7 +560,7 @@ async function handleTranscriptUpdateBroadcast(
     routingAgentId
       ? { key: sessionKey, agentId: routingAgentId, storePath: publicationStorePath }
       : undefined,
-    (read, ancestors) => {
+    (read, ancestors, record) => {
       if (params.getSessionRowProjection?.() !== projection) {
         return;
       }
@@ -571,13 +571,6 @@ async function handleTranscriptUpdateBroadcast(
       if (!lifecycleIsCurrent()) {
         return;
       }
-      const record = routingAgentId
-        ? read?.describe({
-            key: sessionKey,
-            agentId: routingAgentId,
-            storePath: publicationStorePath,
-          })
-        : undefined;
       const sessionRow = record && read?.present(record);
       const activeRunState =
         record &&

@@ -185,7 +185,11 @@ export function spawnServiceChildRelay(params: {
   let transportReady: Promise<void> | undefined;
   if (child instanceof BrokerChild) {
     transportReady = child.ready().catch(async (error: unknown) => {
-      cleanup.completion.reject(error);
+      if (child.notStarted) {
+        cleanup.completion.resolve();
+      } else {
+        cleanup.completion.reject(error);
+      }
       if (error instanceof Error) {
         error.message = (await formatChildRuntimeSpawnWarning(error)) ?? error.message;
       }

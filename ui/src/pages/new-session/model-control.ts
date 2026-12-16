@@ -674,7 +674,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           this.load(options.context, options.agentId, true, { agent: options.agent });
         },
         onLoadAuth: () => this.sharedProfiles.load(this.metadataClient, this.agentId),
-        onManage: () => options.context?.navigate("profile"),
+        navigate: options.context?.navigate,
       }),
       activeRunId: null,
       connected: snapshot?.phase === "connected",

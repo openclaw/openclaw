@@ -94,6 +94,7 @@ function BrowserPanel(props: Props) {
       mobilePresentation={props.presentation === "mobile"}
       fetchFavicon={resolveChatLinkFaviconFetcher(props.state)}
       refreshOnPresentation={props.browserRefreshOnPresentation}
+      agentId={props.agentId}
       sessionKey={props.state.sessionKey}
       preferredTab={props.preferredBrowserTab}
       sessionTabs={props.sessionBrowserTabs ?? []}

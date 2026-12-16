@@ -4,8 +4,8 @@ import { setVerbose } from "../../globals.js";
 import type { LogLevel } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { resolveCliArgvInvocation } from "../argv-invocation.js";
-import { getVerboseFlag, isHelpOrVersionInvocation } from "../argv.js";
+import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
+import { getVerboseFlag } from "../argv.js";
 import { CLI_NAME } from "../cli-name.js";
 import {
   applyCliExecutionStartupPresentation,

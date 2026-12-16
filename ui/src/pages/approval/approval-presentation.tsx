@@ -21,6 +21,7 @@ type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
     requestError: "connection" | "unavailable" | null;
+    pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
   };
@@ -314,6 +315,11 @@ export function ApprovalContent(props: {
       </Show>
       <Show when={otherPresentation()}>
         {(value) => <>{renderApprovalPresentation(value())}</>}
+      </Show>
+      <Show when={pluginPresentation() && props.page.read().pluginReviewEvidence !== null}>
+        <pre class="approval-page__preview mono" dir="ltr" data-plugin-review-evidence>
+          {escapeApprovalReviewText(props.page.read().pluginReviewEvidence ?? "")}
+        </pre>
       </Show>
       <Show when={pending() && props.page.read().systemAgentEvidenceUnavailable}>
         <div class="approval-page__callout" role="alert">

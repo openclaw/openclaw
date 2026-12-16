@@ -141,6 +141,8 @@ it.each<[string, unknown, unknown?]>([
   ["visibleReasoningDetailTypes", [" summary ", ""], ["summary"]],
   ["supportedReasoningEfforts", [" low ", " high "], ["low", "high"]],
   ["supportedReasoningEfforts", [], []],
+  ["supportedServiceTiers", [" priority "], ["priority"]],
+  ["supportedServiceTiers", [], []],
   ["unsupportedToolSchemaKeywords", [" pattern ", ""], ["pattern"]],
   ["reasoningEffortMap", { " low ": " minimal ", empty: "  " }, { low: "minimal" }],
   [

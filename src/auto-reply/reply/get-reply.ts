@@ -6,10 +6,13 @@ import {
   resolveAgentWorkspaceDir,
   resolveAgentSkillsFilter,
 } from "../../agents/agent-scope.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
 import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
@@ -23,6 +26,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
   isModelSelectionLocked,
@@ -488,6 +492,7 @@ async function resolveReplyFromConfig(
       previousSessionResetMessages,
       sessionStore,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession,
       resetTriggered,
@@ -690,6 +695,7 @@ async function resolveReplyFromConfig(
         ...replyContext,
         agentCfg,
         sessionCtx,
+        runtimePolicySessionKey,
         sessionScope,
         conversation,
         isGroup,
@@ -777,6 +783,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         ...replyContext,
         ...(initialSessionEntry ? { initialSessionEntry } : {}),
         allowCreateSessionEntry: useFastTestBootstrap && initialSessionEntry === undefined,
@@ -859,6 +866,31 @@ async function resolveReplyFromConfig(
         runProvider = runModelState.provider;
         runModel = runModelState.model;
       }
+    }
+    // Commands keep their projection-only path. Only the final inference selection
+    // prepares a profile, before probe resolution can request thinking defaults.
+    const runRuntime = resolveEffectiveAgentRuntime({
+      cfg,
+      provider: runProvider,
+      modelId: runModel,
+      agentId,
+      sessionKey: runtimePolicySessionKey,
+      sessionEntry,
+    });
+    const thinkingModel = findModelInCatalog(
+      runModelState.allowedModelCatalog,
+      runProvider,
+      runModel,
+    );
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider: runProvider,
+      modelId: runModel,
+      wireModelId: thinkingModel?.id,
+      modelParams: thinkingModel?.params,
+      runtime: runRuntime,
+      policy: resolveProviderModelProfilePolicy({ provider: runProvider }),
+    });
+    if (runAutoFallbackPrimaryProbe) {
       resolveRunModelLevels = await createReplyProbeModelLevelResolver({
         modelState: runModelState,
         abortSignal: resolvedOpts?.abortSignal,
@@ -871,7 +903,7 @@ async function resolveReplyFromConfig(
           agentEntry?.reasoningDefault != null || agentCfg?.reasoningDefault != null,
       });
     }
-    const modelLevels = await resolveRunModelLevels();
+    const modelLevels = await resolveRunModelLevels(preparedModelProfile);
 
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
@@ -915,6 +947,7 @@ async function resolveReplyFromConfig(
         cfg,
         agentId,
         sessionKey,
+        runtimePolicySessionKey,
         sessionCtx,
         workspaceDir,
         stagedAttachmentCount: stagedAttachmentPaths.size,
@@ -939,6 +972,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         conversation,
         ...replyContext,
         agentCfg,
@@ -948,6 +982,7 @@ async function resolveReplyFromConfig(
         ...modelLevels,
         modelState: runModelState,
         provider: runProvider,
+        preparedModelProfile: modelLevels.preparedModelProfile ?? preparedModelProfile,
         model: runModel,
         ...(hasResolvedTurnModelOverride &&
         turnAuthProfile?.provider === runProvider &&

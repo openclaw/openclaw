@@ -32,7 +32,7 @@ import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
 
-type AnthropicCompactionOptions = AnthropicOptions & {
+type AnthropicStreamOptions = AnthropicOptions & {
   authProfileId?: string;
 };
 
@@ -95,7 +95,7 @@ async function* iterateAnthropicEvents(
   }
 }
 
-export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicCompactionOptions> = (
+export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
   options,
@@ -272,7 +272,7 @@ export const streamSimpleAnthropic: StreamFunction<
   SimpleStreamOptions &
     AnthropicContextManagementOptions & {
       authProfileId?: string;
-      toolChoice?: AnthropicCompactionOptions["toolChoice"];
+      toolChoice?: AnthropicStreamOptions["toolChoice"];
       thinkingDisplay?: AnthropicOptions["thinkingDisplay"];
       onClaudeCodeVersionRequired?: AnthropicOptions["onClaudeCodeVersionRequired"];
       onFastModeUnsupported?: AnthropicOptions["onFastModeUnsupported"];
@@ -282,10 +282,7 @@ export const streamSimpleAnthropic: StreamFunction<
 
   const base = {
     ...buildBaseOptions(model, options, apiKey),
-    anthropicServerCompaction: options?.anthropicServerCompaction,
-    anthropicCompactThreshold: options?.anthropicCompactThreshold,
     cacheTtlPruning: options?.cacheTtlPruning,
-    onCompactionRejected: options?.onCompactionRejected,
     onClaudeCodeVersionRequired: options?.onClaudeCodeVersionRequired,
     onFastModeUnsupported: options?.onFastModeUnsupported,
     authProfileId: options?.authProfileId,

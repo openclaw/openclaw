@@ -41,6 +41,18 @@ function modelsText(card: ModelProviderCard): string | null {
   if (card.modelCount === 0) {
     return null;
   }
+  if (card.unknownModelCount === card.modelCount) {
+    return card.modelCount === 1
+      ? t("modelProviders.modelAvailabilityUnknown")
+      : t("modelProviders.modelsAvailabilityUnknown", { count: String(card.modelCount) });
+  }
+  if (card.unknownModelCount > 0) {
+    return t("modelProviders.modelsAvailabilityPartial", {
+      count: String(card.modelCount),
+      available: String(card.availableModelCount),
+      unknown: String(card.unknownModelCount),
+    });
+  }
   if (card.availableModelCount < card.modelCount) {
     return card.modelCount === 1
       ? t("modelProviders.modelsAvailableOne", { available: String(card.availableModelCount) })
@@ -163,7 +175,6 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
       <div class="model-providers__probe-summary">
         <SettingsStatus {...probeStatus(result)} />
       </div>
-      {result.error ? <div>{formatUiExternalText(result.error)}</div> : undefined}
       <For each={result.results}>
         {(target) => (
           <div class="model-providers__probe-target">
@@ -458,6 +469,7 @@ function ProviderActions(props: ProviderRowProps) {
           onClick={() =>
             props.onProbe(
               props.card.id,
+              providerName(props.card),
               props.card.credentialProviderIds.length
                 ? props.card.credentialProviderIds
                 : [props.card.id],

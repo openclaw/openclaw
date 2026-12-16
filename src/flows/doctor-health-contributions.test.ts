@@ -475,8 +475,9 @@ vi.mock("../version.js", async () => ({
   resolveIsNixMode: vi.fn(() => false),
 }));
 
-vi.mock("../commands/doctor/shared/config-flow-steps.js", () => ({
-  restoreDoctorConfigEnvRefs: (cfg: OpenClawConfig) => cfg,
+vi.mock("../commands/doctor/shared/config-flow-steps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor/shared/config-flow-steps.js")>()),
+  restoreDoctorConfigReferences: (_contracts: unknown, cfg: OpenClawConfig) => cfg,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({

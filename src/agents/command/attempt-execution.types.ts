@@ -24,6 +24,7 @@ export type AgentAttemptParams = Pick<
     modelOverride: string;
     modelHasVision?: boolean;
     modelThinkingCapability?: RunEmbeddedAgentInternalParams["modelThinkingCapability"];
+    preparedModelProfile?: RunEmbeddedAgentInternalParams["preparedModelProfile"];
     configuredAuthProfileId?: string;
     originalProvider: string;
     cfg: OpenClawConfig;
@@ -77,8 +78,11 @@ export type AgentAttemptParams = Pick<
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
-    onCompactionRequestBudget?: RunEmbeddedAgentInternalParams["onCompactionRequestBudget"];
-    onSuccessfulAuthProfile?: (
-      selection: Pick<RunEmbeddedAgentInternalParams, "authProfileId" | "authProfileIdSource">,
-    ) => void;
+    onSuccessfulAuthProfile?: (selection: CommandMaintenanceProfiles) => void;
   };
+
+/** Profile selections of the successful embedded candidate, not fresh session defaults. */
+export type CommandMaintenanceProfiles = Pick<
+  RunEmbeddedAgentInternalParams,
+  "authProfileId" | "authProfileIdSource" | "sessionUserProfileId"
+>;

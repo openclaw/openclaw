@@ -28,6 +28,7 @@ export const TickEventSchema = closedObject({
 export const ShutdownEventSchema = closedObject({
   reason: NonEmptyString,
   restartExpectedMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  updateRunId: Type.Optional(NonEmptyString),
 });
 
 /** Initial client hello/connect payload sent before the gateway accepts frames. */
@@ -174,6 +175,7 @@ export const HelloOkSchema = closedObject({
       closedObject({
         maxBytes: Type.Integer({ minimum: 1 }),
         maxImageBytes: Type.Integer({ minimum: 1 }),
+        maxVideoUploadBytes: Type.Optional(Type.Integer({ minimum: 1 })),
       }),
     ),
     allowedSessionVisibilities: Type.Optional(Type.Array(SessionVisibilitySchema)),

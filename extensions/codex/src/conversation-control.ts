@@ -320,11 +320,11 @@ export async function setCodexConversationPermissions(params: {
     // Only verified entries carry operator authority for a permission write.
     return operatorRefusalText("channel-unverified", "change Codex permissions");
   }
-  // The Gateway owner persists the mode and retires/restarts the captured native run together.
+  // The Gateway owner persists the mode; a running turn keeps its mode until it ends.
   await params.patchSessionPermissions({
     permissionMode: params.mode === "yolo" ? "full" : "guarded",
   });
-  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}.`;
+  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}. The change applies from the next turn.`;
 }
 
 export function parseCodexFastModeArg(arg: string | undefined): boolean | undefined {

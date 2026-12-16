@@ -1,6 +1,7 @@
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationContext } from "./context.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 export function startMcpAppRouting(context: Pick<ApplicationContext, "navigate">) {
   let disposed = false;
@@ -25,7 +26,7 @@ export function startMcpAppRouting(context: Pick<ApplicationContext, "navigate">
     // Chat links use target=_blank. Suppress navigation for app-shaped links even
     // when strict parsing later rejects them.
     event.preventDefault();
-    void import("./mcp-app-routing.ts")
+    void retryControlUiImport(() => import("./mcp-app-routing.ts"))
       .then(({ navigateMcpAppLink }) => {
         if (!disposed) {
           navigateMcpAppLink(context, href);

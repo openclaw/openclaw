@@ -80,11 +80,15 @@ async function archiveSessionColdBatch(
 ): Promise<SessionColdBatchResult> {
   const storePath = resolveOpenClawAgentSqlitePath(options.databaseOptions);
   const source = { readIdentity: options.readIdentity, readCustody: options.readCustody };
-  const assertCurrent = () => options.assertCurrent?.();
+  const assertCurrent = () => {
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+  };
   return runQueuedStoreWrite({
     queues: operations,
     storePath,
     label: "session.cold.archive",
+    signal: options.signal,
     fn: async () => {
       assertCurrent();
       const cooled = new Set<string>();
@@ -116,7 +120,7 @@ async function archiveSessionColdBatch(
       const prepareBatch = () =>
         withSqliteMutationWorkerLifetime(
           input.databaseOptions,
-          async ({ assertCurrent: assertRequestCurrent, signal }) => {
+          async ({ assertCurrent: assertRequestCurrent, signal, commitGate }) => {
             const prepared = await prepareSqliteColdArchiveBatch(
               input,
               () => {
@@ -124,15 +128,21 @@ async function archiveSessionColdBatch(
                 assertCurrent();
               },
               signal,
+              commitGate,
             );
             assertRequestCurrent();
             assertCurrent();
             return prepared;
           },
+          options.signal,
         );
       let [batch] = await prepareBatch();
       if (batch?.needsReconcile) {
-        await reconcileSessionTranscriptIndexes({ ...input.databaseOptions, assertCurrent });
+        await reconcileSessionTranscriptIndexes({
+          ...input.databaseOptions,
+          assertCurrent,
+          signal: options.signal,
+        });
         [batch] = await prepareBatch();
       }
       assertCurrent();
@@ -189,6 +199,7 @@ async function archiveSessionColdBatch(
               throw new Error("Transcript became active; cold archival was canceled");
             }
           },
+          options.signal,
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
@@ -207,6 +218,7 @@ async function archiveSessionColdBatch(
             },
             source,
             assertCurrent,
+            options.signal,
           );
           const unit = swept.sweep!;
           if (unit.rows === 0) {
@@ -231,6 +243,7 @@ async function archiveSessionColdBatch(
           { kind: "cold-maintain", databaseOptions: input.databaseOptions },
           source,
           assertCurrent,
+          options.signal,
         );
       }
       assertCurrent();
@@ -435,6 +448,7 @@ export async function restoreSessionColdTranscript(
 export async function runSessionColdStorageMaintenance(params: {
   config: OpenClawConfig;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
   onProgress?: (progress: SessionColdMaintenanceResult) => void;
 }): Promise<SessionColdMaintenanceResult> {
   const result: SessionColdMaintenanceResult = {
@@ -452,6 +466,7 @@ export async function runSessionColdStorageMaintenance(params: {
   const { stores, assertCurrent } = await prepareSessionColdStorageTargets(
     params.config,
     params.assertCurrent,
+    params.signal,
   );
   assertCurrent();
   const start = stores.length ? nextStore % stores.length : 0;
@@ -474,6 +489,7 @@ export async function runSessionColdStorageMaintenance(params: {
         ],
         nowMs,
         assertCurrent,
+        signal: params.signal,
       });
     }
     if (!config.enabled || remainingTranscripts <= 0 || remainingBytes <= 0) {
@@ -489,6 +505,7 @@ export async function runSessionColdStorageMaintenance(params: {
       maxTranscripts: remainingTranscripts,
       maxBytes: remainingBytes,
       assertCurrent,
+      signal: params.signal,
     });
     assertCurrent();
     result.archivedTranscripts += batch.archivedTranscripts;

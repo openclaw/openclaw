@@ -109,6 +109,10 @@ export function resolveClickClackAccountConfig(
   return mergedWithGroups;
 }
 
+export function resolveClickClackAllowFrom(config: ClickClackAccountConfig): string[] {
+  return config.allowFrom ?? ["*"];
+}
+
 function resolveClickClackAccountEndpoints(config: ClickClackAccountConfig) {
   const baseUrl = config.baseUrl?.trim().replace(/\/$/, "") ?? "";
   return { baseUrl, apiEndpoint: config.apiBaseUrl?.trim().replace(/\/$/, "") || baseUrl };
@@ -258,7 +262,7 @@ export function resolveClickClackAccountMetadata(params: {
     systemPrompt: normalizeOptionalString(merged.systemPrompt),
     toolsAllow: merged.toolsAllow,
     defaultTo: merged.defaultTo?.trim() || "channel:general",
-    allowFrom: merged.allowFrom ?? ["*"],
+    allowFrom: resolveClickClackAllowFrom(merged),
     reconnectMs: resolveIntegerOption(merged.reconnectMs, DEFAULT_RECONNECT_MS, {
       min: MIN_RECONNECT_MS,
       max: MAX_RECONNECT_MS,
@@ -286,7 +290,7 @@ export function resolveClickClackAccountMetadata(params: {
     groups: merged.groups ?? {},
     config: {
       ...merged,
-      allowFrom: merged.allowFrom ?? ["*"],
+      allowFrom: resolveClickClackAllowFrom(merged),
     },
     apiEndpoint,
   };

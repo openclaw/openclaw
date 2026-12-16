@@ -9,6 +9,7 @@ import type { PreparedAgentRunAdmission } from "../admitted-run-context.js";
 import type { AssistantErrorTranscript } from "../assistant-error-transcript.js";
 import type { ContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import type { ContextEngineTurnAttemptFacts } from "../harness/context-engine-turn-outbox.js";
+import type { ModelFallbackProbeOptions } from "../model-fallback-attempt.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import type {
   FallbackAttempt,
@@ -39,7 +40,7 @@ export type ResolvedRunEntryModelSelection = {
   modelId: string;
 } & Pick<PluginHookBeforeModelResolveResult, "fallbacksOverride">;
 
-export type RunEntryCandidateOptions = {
+export type RunEntryCandidateOptions = ModelFallbackProbeOptions & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   modelFallbacksOverride?: string[];
   agentHarnessRuntimeOverride: string | undefined;
@@ -51,7 +52,6 @@ export type RunEntryCandidateOptions = {
   /** Reasoning level configured for this candidate's chain entry, applied to this attempt. */
   thinking?: AgentThinkingLevel;
   classifyResult: (result: EmbeddedAgentRunResult) => ModelFallbackResultClassification;
-  allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;
   isFallbackRetry: boolean;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -82,6 +82,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
+    resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;
   } & ModelManifestNormalizationContext;
   identity: {

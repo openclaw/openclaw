@@ -1,6 +1,9 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
-import { MAX_TEMPLATE_UPLOAD_BASE64_LENGTH } from "../template-source-limits.js";
+import {
+  MAX_TEMPLATE_INLINE_PERSONALITY_BYTES,
+  MAX_TEMPLATE_UPLOAD_BASE64_LENGTH,
+} from "../template-source-limits.js";
 import { closedObject } from "./closed-object.js";
 import { ErrorShapeSchema } from "./error-shape.js";
 import { PluginDeclaredSurfaceSchema, PluginOperatorGrantsSchema } from "./plugins.js";
@@ -58,6 +61,9 @@ export const TemplatesCatalogSearchResultSchema = closedObject({
 });
 
 const TemplatesCatalogContentsSchema = closedObject({
+  personalityMarkdown: Type.Optional(
+    Type.String({ maxLength: MAX_TEMPLATE_INLINE_PERSONALITY_BYTES }),
+  ),
   instructions: Type.Array(
     closedObject({
       name: NonEmptyString,

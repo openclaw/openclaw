@@ -12,6 +12,8 @@ import * as transcriptAnchors from "../../config/sessions/session-transcript-anc
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { installContextEngineLoopHook } from "../embedded-agent-runner/tool-result-context-guard.js";
+import { makeGuardableAgent } from "../embedded-agent-runner/tool-result-context-guard.test-support.js";
 import { bootstrapHarnessContextEngine } from "./context-engine-lifecycle.js";
 import { createContextEngine as createEngine } from "./context-engine-lifecycle.test-support.js";
 import {
@@ -78,13 +80,14 @@ describe("context engine transcript cursor contract", () => {
     );
   });
 
-  it("bootstraps, resumes appends, and rebuilds after replacement through the public SDK", async () => {
+  async function checkRetryCursor(requested: boolean) {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const target = {
       ...createTurnTarget(storePath, "context-engine-cursor"),
       sessionEntry: { sessionId: "context-engine-cursor", updatedAt: 10 },
     };
     const projectedMessages: AgentMessage[] = [];
+    let visibleOnRetry: unknown[] | undefined;
     let cursor: string | undefined;
     let resetCount = 0;
 
@@ -121,11 +124,18 @@ describe("context engine transcript cursor contract", () => {
       info: {
         id: "cursor-proof",
         name: "Cursor proof",
+        ownsCompaction: true,
+        activeTurnProjection: "tool-results",
         transcriptSemantics: { currentTurnFence: "before-current-turn-entry-v1" },
       },
       bootstrap: async (params) => {
         await consumeVisibleTranscript(params);
         return { bootstrapped: true, importedMessages: projectedMessages.length };
+      },
+      assemble: async ({ messages }) => {
+        await consumeVisibleTranscript({ sessionId: target.sessionId, sessionTarget: target });
+        visibleOnRetry = projectedMessages.map(readMessageContent);
+        return { messages, estimatedTokens: 0 };
       },
       afterTurn: consumeVisibleTranscript,
     });
@@ -171,8 +181,21 @@ describe("context engine transcript cursor contract", () => {
       expect(projectedMessages.map(readMessageContent)).toEqual(["first", "second"]);
 
       await appendTurnMessage(target, "assistant", "fourth", 4_000, admitted.messageId);
-      await finish();
+      const agent = makeGuardableAgent();
+      installContextEngineLoopHook({
+        ...lifecycle,
+        agent,
+        sessionId: target.sessionId,
+        modelId: "test",
+        deferredTurn: { prompt: "third", availableTools: new Set() },
+        getCurrentUserIdempotencyKey: () => admission.idempotencyKey,
+        retryAdmission: requested ? admission : undefined,
+        getPrePromptMessageCount: () => (requested ? 1 : 0),
+      });
+      await agent.transformContext?.([admitted.message], new AbortController().signal);
       const history = ["first", "second", "third", "fourth"];
+      expect(visibleOnRetry).toEqual(requested ? ["first", "second"] : history);
+      await finish();
       expect(projectedMessages.map(readMessageContent)).toEqual(history);
 
       await appendTurnMessage(target, "user", "failed turn", 5_000);
@@ -194,5 +217,6 @@ describe("context engine transcript cursor contract", () => {
     } finally {
       clearRuntimeConfigSnapshot();
     }
-  });
+  }
+  it.each([true, false])("fences the SDK cursor only on an engine retry (%s)", checkRetryCursor);
 });

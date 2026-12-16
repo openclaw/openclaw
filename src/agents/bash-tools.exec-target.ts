@@ -141,7 +141,6 @@ export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): bo
     const params = asNonArrayRecord(args);
     if (
       params.background === true ||
-      params.durable ||
       defaults?.allowBackground === false ||
       defaults?.processToolAvailabilityRef?.value === false
     ) {

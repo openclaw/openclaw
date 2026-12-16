@@ -6,6 +6,9 @@ const { resolvePreparedSandboxRuntimeStatus, resolveSessionSandboxGrant: actualG
 
 export const resolveSessionSandboxGrant: SandboxRuntime["resolveSessionSandboxGrant"] = actualGrant;
 
+export const resolveRunSessionSandboxGrant: SandboxRuntime["resolveRunSessionSandboxGrant"] =
+  async (request) => request.grant;
+
 export const resolveSandboxRuntimeStatus: SandboxRuntime["resolveSandboxRuntimeStatus"] = (
   params,
 ) => resolvePreparedSandboxRuntimeStatus({ ...params, preparedSessionEntry: null });

@@ -2,6 +2,7 @@ import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
+import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.js";
 import {
   isInternalOwnerRequester,
   resolveRequesterToolPolicies,
@@ -43,6 +44,7 @@ export async function resolveGatewayRequesterToolPolicies(
     | "senderE164"
     | "inputProvenance"
     | "trustedInternalHandoff"
+    | "runId"
     | "sessionId"
     | "modelProvider"
     | "modelId"
@@ -74,7 +76,6 @@ export async function resolveGatewayRequesterToolPolicies(
       agentId: options.policyAgentId,
       spawnedBy: params.spawnedBy,
       messageProvider: params.messageProvider,
-      groupId: params.groupId,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       accountId: options.accountId ?? null,
@@ -84,6 +85,7 @@ export async function resolveGatewayRequesterToolPolicies(
       senderE164: params.senderE164,
       inputProvenance: params.inputProvenance,
       trustedInternalHandoff: params.trustedInternalHandoff,
+      runId: params.runId,
       sessionId: params.sessionId,
       modelProvider: params.modelProvider,
       modelId: params.modelId,
@@ -175,21 +177,26 @@ function resolveGatewayScheduledToolAccess(
       : undefined;
   const selfJobId = readScheduledAutomationsSelfJobId(scope);
   const automationsDenied = scope !== undefined && !selfJobId;
+  const hasAutomationGrant = Boolean(
+    selfJobId ||
+    (surface === "loopback" &&
+      scope === undefined &&
+      readPersonalCronGrant(params.admittedRunContext?.operationalRunInstance.runId)),
+  );
   return {
     toolOptions: {
       ...readScheduledToolOptions(params.admittedRunContext, params.toolsAllow),
       ...(selfJobId ? { cronSelfRemoveOnlyJobId: selfJobId } : {}),
     },
     ownerOnlyDeny: (senderIsOwner, sessionPortal) => [
-      // Sessions owns its own action gates; portal and a self-scoped automations
-      // tool are scoped exceptions.
+      // Sessions, a bound portal, and a run-scoped automation grant own narrower action gates.
       ...resolveGatewayOwnerOnlyToolDenylist(
         surface === "http" ? senderIsOwner === true : senderIsOwner,
       ).filter(
         (name) =>
           name !== "sessions" &&
           (name !== "portal" || !sessionPortal) &&
-          (name !== AUTOMATIONS_TOOL_NAME || !selfJobId),
+          (name !== AUTOMATIONS_TOOL_NAME || !hasAutomationGrant),
       ),
       ...(automationsDenied ? [AUTOMATIONS_TOOL_NAME] : []),
     ],

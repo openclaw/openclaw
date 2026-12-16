@@ -5,12 +5,7 @@ import type { AssistantMessage } from "../types.js";
 const OUTPUT_IDENTITY_ERROR_CODE = "responses_output_identity_conflict";
 
 function outputType(type: string) {
-  return type === "reasoning" ||
-    type === "message" ||
-    type === "function_call" ||
-    type === "compaction"
-    ? type
-    : "other";
+  return type === "reasoning" || type === "message" || type === "function_call" ? type : "other";
 }
 
 export function isResponsesProviderTool(item: { type: string }): boolean {

@@ -173,6 +173,7 @@ export function postgresSchemaSql(
       schema.postgresVectorDecoderVersion,
       schema.postgresVectorSearchVersion,
       schema.postgresTextSearchVersion,
+      schema.id === "agent" && definition === schema.search ? schema.version : undefined,
     );
     shared.text ||= Object.keys(definition.text ?? {}).length > 0;
     shared.vector ||=

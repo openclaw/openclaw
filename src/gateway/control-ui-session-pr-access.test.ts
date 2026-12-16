@@ -64,10 +64,11 @@ async function withFixture(
   run: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
   isolated = false,
   initialSessionPatch: Partial<SessionEntry> = {},
+  others?: Parameters<typeof createFixture>[3],
 ) {
   let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
   const runFixture = async () => {
-    fixture = await createFixture(scope, false, initialSessionPatch);
+    fixture = await createFixture(scope, false, initialSessionPatch, others);
     try {
       await run(fixture);
     } finally {
@@ -541,6 +542,42 @@ it.each([false, true])(
     }
   },
 );
+
+it("refuses the entire PR watch replacement when one requested session is hidden", async () => {
+  await withFixture(
+    "operator.sessions.read",
+    async (fixture) => {
+      const { client, context, other } = fixture;
+      const hidden = "agent:main:foreign-publication";
+      await fixture.seed(hidden, other.id, { visibility: "draft" });
+      await fixture.subscribe();
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: {
+          type: "req",
+          id: "mixed-watch",
+          method: "controlUi.sessionPullRequests.subscribe",
+          params: { sessionKeys: [sessionKey, hidden] },
+        },
+        client,
+        context,
+        isWebchatConnect: () => false,
+        respond,
+      });
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: `Session "${hidden}" was not found.`,
+        }),
+      );
+    },
+    true,
+    {},
+    "none",
+  );
+});
 
 it("retires cached branch data after canonical replacement and hydrates the new target", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

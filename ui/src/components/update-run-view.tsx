@@ -2,7 +2,11 @@ import { For, Show, createMemo } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
-import { projectUpdateRun, updateRunStepOwner } from "../app/update-run-projection.ts";
+import {
+  formatUpdateRunDuration,
+  projectUpdateRun,
+  updateRunStepOwner,
+} from "../app/update-run-projection.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { useStreamAutoFollow } from "../lib/reactive/stream-auto-follow.ts";
@@ -57,9 +61,17 @@ function ReportHeadline(props: { headline: string }) {
   );
 }
 
-function RunStep(props: { step: UpdateRunStep; label?: string }) {
+function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number }) {
   const label = () => props.label ?? formatUpdateRunStepLabel(props.step.step);
   const status = () => t(`updates.run.step.${props.step.status}`);
+  // Live elapsed time only; an ETA or percentage would be a guess.
+  const elapsed = () =>
+    props.step.status === "in_progress" &&
+    props.step.startedAtMs !== undefined &&
+    props.nowMs !== undefined &&
+    props.nowMs >= props.step.startedAtMs
+      ? formatUpdateRunDuration(props.nowMs - props.step.startedAtMs)
+      : null;
   return (
     <li
       class={["update-run-view__step", `update-run-view__step--${props.step.status}`]}
@@ -79,7 +91,10 @@ function RunStep(props: { step: UpdateRunStep; label?: string }) {
           </pre>
         </details>
       </Show>
-      <span class="update-run-view__step-status">{status()}</span>
+      <span class="update-run-view__step-status">
+        {status()}
+        <Show when={elapsed()}>{(value) => <> · {value()}</>}</Show>
+      </span>
     </li>
   );
 }
@@ -88,6 +103,8 @@ export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
   serving?: UpdateRunServingIdentity;
+  /** A ticking clock shows elapsed time on running steps. */
+  nowMs?: number;
 }) {
   let details: HTMLPreElement | undefined;
   let steps: HTMLOListElement | undefined;
@@ -134,7 +151,7 @@ export function UpdateRunView(props: {
             <Show when={current().phases.length}>
               <ol class="update-run-view__phases" aria-label={t("updates.run.phases")}>
                 <For each={current().phases} keyed={false}>
-                  {(phase) => <RunStep step={phase()} label={phase().label} />}
+                  {(phase) => <RunStep step={phase()} label={phase().label} nowMs={props.nowMs} />}
                 </For>
               </ol>
             </Show>
@@ -152,7 +169,7 @@ export function UpdateRunView(props: {
                   onScroll={stepsFollow.handleScroll}
                 >
                   <For each={current().steps} keyed={false}>
-                    {(step) => <RunStep step={step()} />}
+                    {(step) => <RunStep step={step()} nowMs={props.nowMs} />}
                   </For>
                 </ol>
               </details>

@@ -105,6 +105,15 @@ it("retains a recorded repair phase after the run has finished", () => {
   expect(view.phases.find(({ step }) => step === "repairing")?.status).toBe("failed");
 });
 
+it("lists no verifying phase for a release update, whose ready check ends the restart", () => {
+  const steps = [makeStep("staging"), makeStep("activating"), makeStep("restarting")];
+  const finished = { phase: "finished", status: "succeeded" } as const;
+  const release = project({ ...finished, steps: [...steps, makeStep("prepare:pack")] });
+  expect(release.phases.some(({ step }) => step === "verifying")).toBe(false);
+  const inPlace = project({ ...finished, steps });
+  expect(inPlace.phases.find(({ step }) => step === "verifying")?.status).toBe("skipped");
+});
+
 it("shows recorded serving health without treating absent checks as failures after rollback", () => {
   const startup = "[gateway] startup phase: before-listen";
   const { element, find, output } = mount({

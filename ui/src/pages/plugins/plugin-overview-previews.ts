@@ -29,6 +29,10 @@ export function installedState(
     : null;
 }
 
+export function isPinnedInCategory(plugin: PluginDiscoveryEntry, shelf: string | null) {
+  return shelf !== null && plugin.catalog.categoryRanks?.[shelf] !== undefined;
+}
+
 /** Best-effort continuations belong to one cached overview, never to View all or Search. */
 export function createOverviewPreviews(options: {
   overview: PluginDiscoveryResult;
@@ -101,7 +105,9 @@ export function createOverviewPreviews(options: {
         continue;
       }
       const available = items.filter(
-        (item) => item.catalog.categories.includes(shelf.slug) && !installedState(item, installed),
+        (item) =>
+          item.catalog.categories.includes(shelf.slug) &&
+          (isPinnedInCategory(item, shelf.slug) || !installedState(item, installed)),
       );
       if (available.length >= PLUGIN_PREVIEW_SIZE) {
         continue;

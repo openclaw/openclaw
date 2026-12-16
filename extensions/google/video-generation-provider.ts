@@ -223,7 +223,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
     if ((req.inputImages?.length ?? 0) > 0 && (req.inputVideos?.length ?? 0) > 0) {
       throw new Error("Google video generation does not support image and video inputs together.");
     }
-    const apiKey = await resolveGoogleGenerationApiKey(req);
+    const apiKey = await resolveGoogleGenerationApiKey(req, "video-generation");
 
     const configuredUrl = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
     const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configuredUrl);

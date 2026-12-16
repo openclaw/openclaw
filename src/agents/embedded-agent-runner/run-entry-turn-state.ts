@@ -1,5 +1,4 @@
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { clearBoundaryMaintenance } from "../context-pressure.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
 
 /**
@@ -11,8 +10,7 @@ export function releaseRunEntryTurnState(runId: string): void {
   const finishedRunContext = getAgentRunContext(runId);
   if (finishedRunContext) {
     finishedRunContext.transcriptContinuation = undefined;
+    finishedRunContext.reactivelyRefreshedAccounts = undefined;
   }
   forgetPromptBuildDrainCacheForRun(runId);
-  // Maintenance this turn declined stays declined for every later candidate.
-  clearBoundaryMaintenance(runId);
 }

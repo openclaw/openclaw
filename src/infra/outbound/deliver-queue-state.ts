@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../errors.js";
 import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import {
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryQueuePolicy,
   type OutboundPayloadDeliveryOutcome,
   type PlatformMessageNotDispatchedError,
@@ -288,7 +289,7 @@ export async function persistQueuedPreSendState(
     return "marked";
   } catch (markErr: unknown) {
     if (params.queuePolicy === "required") {
-      throw markErr;
+      throw new OutboundDeliveryQueueStartError(formatErrorMessage(markErr), { cause: markErr });
     }
     log.warn(
       `failed to mark queued delivery ${owner.queueId} as platform-send-attempt-started; removing replay intent before best-effort send: ${formatErrorMessage(markErr)}`,
@@ -316,6 +317,7 @@ export async function persistQueuedPostSendState(
     await markDeliveryPlatformOutcomeUnknown(owner.queueId, owner.stateDir, owner.claimId, context);
     return "marked";
   } catch (markErr: unknown) {
+    params.onPostSendMarkerError?.(markErr);
     if (params.preserveBatch) {
       // A bounded batch may still contain identityless later payloads. Its
       // intermediate state must never become a premature success receipt.
@@ -325,7 +327,6 @@ export async function persistQueuedPostSendState(
       );
       return "failed";
     }
-    params.onPostSendMarkerError?.(markErr);
     log.warn(
       `failed to mark queued delivery ${owner.queueId} as platform-outcome-unknown; falling back to direct ack (${params.queuePolicy}): ${formatErrorMessage(markErr)}`,
     );

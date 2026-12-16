@@ -155,19 +155,24 @@ export function installImageRuntimeTestHooks({
           workspaceDir: input.workspaceDir,
         });
         options?.deriveRuntimePluginSelections?.({ config: input.config, metadataSnapshot });
+        let current = true;
         return {
           snapshot: {
             agentDir: input.agentDir,
             config: input.config,
             workspaceDir: input.workspaceDir,
             metadataSnapshot,
+            isCurrent: () => current,
             createStores: () => ({
               authStorage: preparedAuthStorage,
               modelRegistry: {},
             }),
           },
           run: <T>(run: () => T): T => run(),
-          [Symbol.asyncDispose]: releasePreparedModelRuntimeMock,
+          [Symbol.asyncDispose]: () => {
+            current = false;
+            return releasePreparedModelRuntimeMock();
+          },
         };
       },
     );

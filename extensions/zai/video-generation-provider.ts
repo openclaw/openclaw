@@ -78,11 +78,6 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
     },
     async generateVideo(req) {
       const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
-      if (model !== DEFAULT_MODEL) {
-        throw new Error(
-          `Z.AI video generation does not support model ${model}. Use ${DEFAULT_MODEL}.`,
-        );
-      }
       if ((req.inputVideos?.length ?? 0) > 0 || (req.inputAudios?.length ?? 0) > 0) {
         throw new Error("Z.AI video generation does not support video or audio reference inputs.");
       }
@@ -217,7 +212,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       });
       return {
         videos: [video],
-        model: DEFAULT_MODEL,
+        model,
         metadata: { taskId, status: completed.task_status, videoUrl },
       };
     },

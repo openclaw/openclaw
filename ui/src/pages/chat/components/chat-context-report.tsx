@@ -27,6 +27,8 @@ export const contextGroupLabelKeys = {
   mcp: "contextMcpTools",
   client: "contextClientTools",
   "unknown-tools": "contextTools",
+  "latest-steps": "contextLatestSteps",
+  "earlier-steps": "contextEarlierSteps",
 } as const;
 
 export type ContextReportProps = {

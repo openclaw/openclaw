@@ -1,4 +1,4 @@
-import { Show, onSettled, createMemo, createSignal, lazy, merge } from "solid-js";
+import { Show, onSettled, createMemo, createSignal, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
@@ -20,7 +20,7 @@ import {
 } from "./chat-details-environment-data.ts";
 import type { ChatDetailsEnvironmentDesktopProps } from "./chat-details-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { createChatMachinePresentation } from "./chat-pane-placement.tsx";
+import { createChatEnvironmentPlacement } from "./chat-pane-placement.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
@@ -36,16 +36,10 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
   const [localExpanded, setLocalExpanded] = createSignal(true);
   const expanded = () => props.expanded ?? localExpanded();
   const visible = createDocumentVisibility();
-  const session = () => props.details.selectedSession;
-  const placement = merge(
-    () => ({ session: session() }),
-    () => props.placement ?? {},
+  const { placement, machine, host } = createChatEnvironmentPlacement(
+    () => props.details.selectedSession,
+    () => props.placement,
   );
-  const machine = createChatMachinePresentation(placement);
-  // Only a placed environment establishes another executor. execNode/deviceFolder
-  // alone cannot distinguish the Gateway host from a separate computer.
-  const host = () =>
-    machine()?.showPlacementMenu && machine()?.environmentId ? machine()?.machineName : undefined;
   const summaryHost = () => (machine()?.placementState === "active" ? host() : undefined);
   const connection = () => {
     const current = machine();

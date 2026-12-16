@@ -140,6 +140,7 @@ export async function prepareWorkerTurnPrompt(params: {
     bootstrap,
     remoteWorkspace: true,
     workerPlacement: true,
+    supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
@@ -230,6 +231,7 @@ export async function prepareWorkerTurnPrompt(params: {
     runtimeModel: `${model.provider}/${model.id}`,
     systemPromptText,
     runAbortSignal: turn.abortSignal,
+    projectMemoryBudget: prompt.projectMemoryBudget,
     hasBaselineTools: () => projection.tools.length > 0,
     applyPromptBuildToolsAllow: (toolsAllow) => {
       const names = params.toolRuntime.applyPromptToolsAllow(toolsAllow);

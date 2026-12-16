@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -212,23 +213,22 @@ async function resolveStatusAllLocalDiagnosis(params: {
   }).catch(() => null);
   params.progress.tick();
 
-  const controlPlaneWorkspace = resolvePluginControlPlaneWorkspace({
+  const { workspaceDir, agentId } = resolvePluginControlPlaneWorkspace({
     config: overview.cfg,
     env: process.env,
   });
-  const defaultWorkspace = controlPlaneWorkspace.workspaceDir ?? null;
   let skillReadiness: ReturnType<typeof buildWorkspaceSkillReadiness> | null = null;
-  if (defaultWorkspace != null) {
-    try {
+  try {
+    if (workspaceDir && (!params.nodeOnlyGateway || (await stat(workspaceDir)).isDirectory())) {
       // Skill eligibility depends on whether the default agent may request node exec.
       const nodeSkills = resolveNodeExecEligibility({
         cfg: overview.cfg,
         execApprovals: loadExecApprovalsReadOnly(),
-        agentId: controlPlaneWorkspace.agentId,
+        agentId,
       });
-      skillReadiness = buildWorkspaceSkillReadiness(defaultWorkspace, {
+      skillReadiness = buildWorkspaceSkillReadiness(workspaceDir, {
         config: overview.cfg,
-        agentId: controlPlaneWorkspace.agentId,
+        agentId,
         eligibility: {
           nodeSkills,
           remote: getRemoteSkillEligibility({
@@ -236,9 +236,9 @@ async function resolveStatusAllLocalDiagnosis(params: {
           }),
         },
       });
-    } catch {
-      // Preserve a partial report when local skill inspection fails.
     }
+  } catch {
+    // Preserve a partial report when local skill inspection fails.
   }
   const pluginCompatibility = await withPluginDiagnosticsReport(
     { config: overview.cfg },
@@ -291,7 +291,7 @@ export async function statusAllCommand(
       runtime,
       // status --all can afford gateway overrides so channel summaries reflect live runtime state.
       useGatewayCallOverridesForChannelsStatus: true,
-      includeAdvertisedControlUiLinks: true,
+      textOverview: true,
       progress,
       labels: {
         loadingConfig: "Loading config…",

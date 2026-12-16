@@ -4,6 +4,7 @@ import {
 } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import type { SessionPermissionMode } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { messageToolOwnsVisibleReply } from "../../../auto-reply/source-reply-delivery-mode.js";
+import { captureRuntimeConfig } from "../../../config/runtime-source-projection.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isEmbeddedMode } from "../../../infra/embedded-mode.js";
@@ -34,6 +35,7 @@ import { classifyGoalWaitInvocation } from "../../goal-wait-invocation.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
 import {
   isLocalModelLeanEnabled,
   resolveLocalModelLeanPreserveToolNames,
@@ -72,6 +74,7 @@ import {
   resolveEmbeddedAttemptToolConstructionPlan,
 } from "./attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
+import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -163,8 +166,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
+      runtimePlan: attempt.runtimePlan,
       config: attempt.config,
       trigger: attempt.trigger,
+      // Only restore discovery for a pinned plugin plan. Its catalog is built after the
+      // ordinary flush policy projection, from that plan's writers and lookup tools alone.
+      memoryFlushDispatcher: attempt.memoryFlushPin?.dispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
       forceMessageTool: forceDirectMessageTool,
@@ -182,8 +189,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           ))
           ? true
           : undefined,
-      // The attempt's deferred-tool resolver loads on-demand tools on their first direct call.
-      loadsOnDemandTools: true,
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
@@ -199,15 +204,15 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  const fixedListing = listsFixedToolSet(
-    toolSearchConfig,
-    toolSearchControlsEnabledForRun,
-    attempt.sessionKey,
-  );
+  // Memory flushes and bounded auxiliary runs need only their own tools, not the parent session's set.
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -247,10 +252,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   // Compaction summaries omit screenshot image blocks. Frames are bound to this
   // generation so retained tool-result text cannot authorize stale coordinates.
   const computerContextEpoch: ComputerContextEpoch = { value: 0 };
-  const spillOwner = {
-    agentId: params.setup.sessionAgentId,
-    sessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
-  };
+  const spillOwner = { agentId: params.setup.sessionAgentId, sessionId: attempt.sessionId };
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
@@ -281,13 +283,16 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           sandbox: params.setup.sandbox,
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
+  // Tool construction binds these; the catalog reuses those bindings only when they match.
+  const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
+  const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   // Rebuild at each call: permission refresh observes the current attempt fields.
   const buildConversationContext = () => ({
     ...toolRunContext,
     requireExplicitMessageTarget,
-    config: toolSearchRuntimeConfig,
+    config: toolConfig,
     sessionKey: params.setup.sandboxSessionKey,
-    runSessionKey: spillOwner.sessionKey,
+    runSessionKey,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
     agentDir: params.agentDir,
@@ -387,9 +392,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     awaitSessionDiffBaseline,
     watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
     agentId: params.setup.sessionAgentId,
-    config: attempt.config,
+    config: toolConfig,
     cwd: params.setup.effectiveCwd,
-    sessionKey: params.setup.sandboxSessionKey,
+    sessionKey: runSessionKey,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
     approvalReviewerDeviceId: participationCeiling ? undefined : attempt.approvalReviewerDeviceId,
@@ -426,15 +431,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
-          ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
-            ? {
-                knowledge_conversation_history_after: (key: string) =>
-                  completionCheck.conversationScribe?.historyAfter(key),
-                knowledge_plan_conversations: (key: string, updatedAt: number) =>
-                  completionCheck.conversationScribe?.isListedAt(key, updatedAt) ?? true,
-                knowledge_finish_conversation: (key: string, through: number) =>
-                  completionCheck.conversationScribe?.publicationWindow(key, through),
-              }
+          ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
+            ? createConversationScribeToolBindings(() => completionCheck.conversationScribe)
             : {}),
         },
         exec: {
@@ -455,6 +453,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         operationalRunInstance: attempt.admittedRunContext.operationalRunInstance,
         computerTransport,
         pairedNodeComputerUse,
+        boundComputerClose: attempt.replyOperation && !attempt.oneShotCliRun ? true : undefined,
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
         oneShotCliRun: attempt.oneShotCliRun,
@@ -486,7 +485,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         modelCompat: extractModelCompat(attempt.model),
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
-        includeToolSearchControls: toolSearchControlsEnabledForRun,
+        includeToolSearchControls: attempt.trigger !== "memory" && toolSearchControlsEnabledForRun,
+        toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,
@@ -543,11 +543,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         );
       }
       params.markCoreToolStage("attempt:create-openclaw-coding-tools");
-      // On a fixed listing the assembly's turn policy already refuses what the allowlist omits.
+      // A fixed listing keeps what the allowlist omits, including host ring-zero tools that
+      // join after the assembly's turn policy, and refuses their calls.
       constructedToolsRaw = toolsAllowGated
-        ? boundTools
+        ? gateEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
+            toolMeta: getPluginToolMeta,
+          })
         : applyEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
-            toolMeta: (tool) => getPluginToolMeta(tool),
+            toolMeta: getPluginToolMeta,
           });
       params.markCoreToolStage("attempt:tools-allow");
     }
@@ -606,6 +609,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
           mode: attempt.permissionMode,
+          fullAccessConsentSessionId: attempt.permissionChange?.fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: attempt.config,
           agentId: params.setup.sessionAgentId,
@@ -651,6 +655,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,
       nestedToolActivityState,

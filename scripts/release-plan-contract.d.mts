@@ -13,7 +13,7 @@ export type ReleasePlan = {
   tag: string | null;
   candidate_sha: string;
   target_context_ref: string;
-  purpose: ReleasePlanPurpose;
+  purpose: ReleasePlanPurpose | "diagnostic";
   tooling: {
     repository: "openclaw/openclaw";
     workflow_path: ".github/workflows/full-release-validation.yml";
@@ -21,7 +21,7 @@ export type ReleasePlan = {
     sha: string;
   };
   validation: {
-    intent: ReleaseValidationIntent;
+    intent: ReleaseValidationIntent | "diagnostic-full";
     profile: ReleaseValidationProfile;
     soak: boolean;
     allowed_groups: string[];

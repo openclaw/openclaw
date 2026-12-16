@@ -80,6 +80,7 @@ export type CronProviderRunSlot = {
 export type ConditionFiredRunSlot = "taken" | "stopped";
 
 export type ExecuteJobCoreOptions = {
+  manualRun?: boolean;
   /** Queue admission supplies this fact so receipt I/O cannot reorder payload starts. */
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;

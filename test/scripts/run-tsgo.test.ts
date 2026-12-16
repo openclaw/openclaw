@@ -307,19 +307,19 @@ describe.skipIf(process.platform === "win32")("run-tsgo local memory cap", () =>
     return fakeTsgo;
   }
 
-  function prepareCap(cwd: string, env: NodeJS.ProcessEnv) {
-    const command = prepareTsgoCommand(["-p", "tsconfig.extensions.json"], env, cwd);
+  async function prepareCap(cwd: string, env: NodeJS.ProcessEnv) {
+    const command = await prepareTsgoCommand(["-p", "tsconfig.extensions.json"], env, cwd);
     if (!command) {
       throw new Error("compiler unexpectedly skipped");
     }
     return command;
   }
 
-  it("carries the resolved cap on the prepared command object", () => {
+  it("carries the resolved cap on the prepared command object", async () => {
     const cwd = createTempDir("openclaw-run-tsgo-cap-");
     writeFakeCompiler(cwd, "#!/bin/sh\nexit 0\n");
     // An explicit override keeps the assertion independent of this host's capacity.
-    const command = prepareCap(cwd, capEnv({ [LIMIT_ENV]: "12288" }));
+    const command = await prepareCap(cwd, capEnv({ [LIMIT_ENV]: "12288" }));
     expect(command.memoryLimitBytes).toBe(12 * 1024 ** 3);
   });
 
@@ -327,38 +327,38 @@ describe.skipIf(process.platform === "win32")("run-tsgo local memory cap", () =>
     { name: "an explicit opt-out", env: { [NO_LIMIT_ENV]: "1" } },
     { name: "CI", env: { CI: "true" } },
     { name: "GitHub Actions", env: { GITHUB_ACTIONS: "true" } },
-  ])("prepares no cap under $name", ({ env }) => {
+  ])("prepares no cap under $name", async ({ env }) => {
     const warn = vi.spyOn(console, "error").mockImplementation(() => {});
     const cwd = createTempDir("openclaw-run-tsgo-cap-unbounded-");
     writeFakeCompiler(cwd, "#!/bin/sh\nexit 0\n");
-    const command = prepareCap(cwd, capEnv({ [LIMIT_ENV]: "12288", ...env }));
+    const command = await prepareCap(cwd, capEnv({ [LIMIT_ENV]: "12288", ...env }));
     expect(command.memoryLimitBytes).toBeUndefined();
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("caps a local run even when OPENCLAW_LOCAL_CHECK is disabled outside CI", () => {
+  it("caps a local run even when OPENCLAW_LOCAL_CHECK is disabled outside CI", async () => {
     const cwd = createTempDir("openclaw-run-tsgo-cap-local-forced-");
     writeFakeCompiler(cwd, "#!/bin/sh\nexit 0\n");
     // The runner normalizes the local flag before applying any policy, so the cap
     // and the throttling keep sharing one on/off decision outside CI.
-    const command = prepareCap(cwd, capEnv({ [LIMIT_ENV]: "12288", OPENCLAW_LOCAL_CHECK: "0" }));
+    const command = await prepareCap(cwd, capEnv({ [LIMIT_ENV]: "12288", OPENCLAW_LOCAL_CHECK: "0" }));
     expect(command.memoryLimitBytes).toBe(12 * 1024 ** 3);
   });
 
-  it("derives a cap inside the fixed clamp when only host capacity is known", () => {
+  it("derives a cap inside the fixed clamp when only host capacity is known", async () => {
     const cwd = createTempDir("openclaw-run-tsgo-cap-capacity-");
     writeFakeCompiler(cwd, "#!/bin/sh\nexit 0\n");
-    const command = prepareCap(cwd, capEnv());
+    const command = await prepareCap(cwd, capEnv());
     const limitBytes = command.memoryLimitBytes;
     expect(Number.isSafeInteger(limitBytes)).toBe(true);
     expect(limitBytes).toBeGreaterThanOrEqual(LOCAL_CHECK_MEMORY_MIN_BYTES);
     expect(limitBytes).toBeLessThanOrEqual(LOCAL_CHECK_MEMORY_CEILING_BYTES);
   });
 
-  it("rejects an invalid override instead of silently running uncapped", () => {
+  it("rejects an invalid override instead of silently running uncapped", async () => {
     const cwd = createTempDir("openclaw-run-tsgo-cap-invalid-");
     writeFakeCompiler(cwd, "#!/bin/sh\nexit 0\n");
-    expect(() => prepareCap(cwd, capEnv({ [LIMIT_ENV]: "0" }))).toThrow(
+    await expect(prepareCap(cwd, capEnv({ [LIMIT_ENV]: "0" }))).rejects.toThrow(
       /positive whole number of mebibytes/u,
     );
   });

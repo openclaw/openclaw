@@ -134,7 +134,8 @@ suite.define(() => {
     );
   });
 
-  it("keeps a readable pin out of Other when the Involving me roster excludes it", async () => {
+  const scopes = ["operator.read", "operator.write"];
+  it.for(scopes)("keeps excluded Involving me chats pinned (%s)", async (scope) => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const viewer = { type: "human", id: "viewer", label: "Viewer" } as const;
       const owner = { type: "human", id: "owner", label: "Owner" } as const;
@@ -148,7 +149,7 @@ suite.define(() => {
       });
       const gateway = await installMockGateway(page, {
         sessionKey: current.key,
-        operatorScopes: ["operator.read"],
+        operatorScopes: [scope],
         sessions: [current, pin],
         presenceUsers: [{ id: viewer.id, name: viewer.label, self: true }],
         methodResponses: {

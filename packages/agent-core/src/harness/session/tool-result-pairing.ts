@@ -14,6 +14,18 @@ export { createToolCallOccurrenceQueue } from "./tool-pairing-facts.js";
 
 const TOOL_CALL_TYPES = new Set(["toolCall", "toolUse", "functionCall"]);
 export const SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY = "openclawSyntheticMissingToolResult";
+const STOPPED_RUN_TOOL_RESULT_TAIL =
+  " Commands it was still waiting on were ended, and no result was recorded for this call, so whether it took effect is unknown. Check current state before relying on it. Do not resume the stopped work unless a newer message asks for it.";
+export const STOPPED_RUN_TOOL_RESULT_TEXT = {
+  requester: `Tool call interrupted. The requester session stopped this run on purpose.${STOPPED_RUN_TOOL_RESULT_TAIL}`,
+  user: `Tool call interrupted. The user stopped this run on purpose.${STOPPED_RUN_TOOL_RESULT_TAIL}`,
+  request: `Tool call interrupted. This run was stopped on request.${STOPPED_RUN_TOOL_RESULT_TAIL}`,
+} as const;
+const STOPPED_RUN_TOOL_RESULT_TEXTS = new Set<string>(Object.values(STOPPED_RUN_TOOL_RESULT_TEXT));
+
+export function isStoppedRunToolResultText(text: string): boolean {
+  return STOPPED_RUN_TOOL_RESULT_TEXTS.has(text);
+}
 export const LEGACY_MISSING_TOOL_RESULT_TEXT =
   "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair.";
 

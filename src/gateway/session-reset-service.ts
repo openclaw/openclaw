@@ -32,6 +32,7 @@ import {
   resetSessionEntryLifecycle,
 } from "../config/sessions.js";
 import { rebindCliSessionReseedReceiptsForReset } from "../config/sessions/cli-session-binding.js";
+import { applySessionPermissionSelection } from "../config/sessions/permission-selection.js";
 import { preserveResetSessionPresentation } from "../config/sessions/reset-preserved-presentation.js";
 import { resolveResetPreservedSelection } from "../config/sessions/reset-preserved-selection.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
@@ -771,6 +772,7 @@ async function performPreparedGatewaySessionReset({
                 : {};
             const nextEntry: InternalSessionEntry = {
               sessionId: nextSessionId,
+              previousSessionId: currentEntry?.previousSessionId,
               lifecycleRevision: randomUUID(),
               updatedAt: now,
               sessionStartedAt: now,
@@ -843,6 +845,11 @@ async function performPreparedGatewaySessionReset({
               totalTokensFresh: true,
               totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
             };
+            applySessionPermissionSelection(
+              nextEntry,
+              nextEntry.permissionMode,
+              params.recordFullAccessConsent === true && params.permissionMode === "full",
+            );
             // Drop CLI provider bindings so the next turn after reset starts a fresh
             // CLI conversation on the provider side. Preserved only for spawned
             // subagents (canonical `:subagent:` keys), where Tak Hoffman's

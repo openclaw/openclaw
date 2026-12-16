@@ -37,7 +37,10 @@ export async function restoreCronOperatorSource(params: {
   /** The chat this run executes in, by key; the restored authority lives until that chat is deleted. */
   target?: { agentId: string; sessionKey: string };
   signal?: AbortSignal;
+  /** The caller is starting a process directly on the Gateway host. */
+  executionHost?: "gateway";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
+  sourceGuard?: () => void;
 }) {
   if (!params.job.operatorSource) {
     if (params.job.requiresOperatorSource) {
@@ -58,17 +61,17 @@ export async function restoreCronOperatorSource(params: {
         : { agentId: source.agentId, sessionKey: source.sessionKey });
     const context =
       params.context ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
-    if (!context || !params.deliveryAttemptFence) {
-      throw new Error("Scheduled operator continuation requires its live Gateway occurrence");
+    const guard = params.sourceGuard ?? params.deliveryAttemptFence?.assertCurrent;
+    if (!context || !guard) {
+      throw new Error("Scheduled operator continuation requires its live Gateway operation");
     }
-    const fence = params.deliveryAttemptFence;
     // The source's conversation is linked by key: edits and resets of that chat keep it.
     let admitted = false;
     const assertCurrent = () => {
       params.signal?.throwIfAborted();
       // Ordinary jobs can be forced while paused; later disable/remove edits
       // revoke this exact occurrence through its existing cancellation owner.
-      fence.assertCurrent();
+      guard();
       if (admitted) {
         return;
       }
@@ -111,6 +114,13 @@ export async function restoreCronOperatorSource(params: {
     };
     assertCurrent();
     operator = await restoreScheduledAutomationOperator({
+      executionHost: params.executionHost,
+      requiredStartScope:
+        params.job.payload.kind === "command" ||
+        params.job.schedule.kind === "on-exit" ||
+        params.job.schedule.kind === "stream"
+          ? "operator.write"
+          : undefined,
       agentId: target?.agentId ?? source.agentId,
       source: { kind: "gateway", snapshot: source.snapshot },
       context,
@@ -182,10 +192,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (!previous) {
     return params.capture;
   }
-  // A stream's schedule is its process definition, not timing; enabling it remains a control.
   const processDefinition =
     params.patch.schedule !== undefined &&
-    (params.job.schedule.kind === "stream" || params.patch.schedule.kind === "stream");
+    (params.job.schedule.kind === "stream" ||
+      params.patch.schedule.kind === "stream" ||
+      ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
+        !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
   // Script copies reach fresh capture only for effective executable changes.
   const controlOnly =
     !params.job.requiresOperatorSource &&

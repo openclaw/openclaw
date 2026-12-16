@@ -1,16 +1,9 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { For, Show, createMemo, onSettled } from "solid-js";
-import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
-import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
+import { Errored, For, Loading, Show, createMemo, lazy, onSettled } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
-import { resolveMessageDisplayMarkdown } from "../../../lib/chat/message-display.ts";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
-import { MarkdownContent } from "./chat-message-text-view.tsx";
 import type { ChatPositionIndex } from "./chat-position-projection.ts";
 import { POSITION_RAIL_MARKER_HEIGHT } from "./chat-transcript-geometry.ts";
 
@@ -18,7 +11,7 @@ registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
-const PREVIEW_LENGTH = 140;
+const Preview = lazy(() => import("./chat-position-rail-preview.tsx"));
 
 export function syncPositionRailVisibility(
   scroller: HTMLElement | undefined,
@@ -49,23 +42,6 @@ export function syncPositionRailTabStop(
   }
 }
 
-export function syncPositionRailPreview(
-  preview: HTMLElement | undefined,
-  marker: HTMLElement | undefined,
-  description: string,
-  center: number,
-  viewportHeight: number,
-): void {
-  if (!preview || !marker) {
-    return;
-  }
-  if (marker.getAttribute("aria-description") !== description) {
-    marker.setAttribute("aria-description", description);
-  }
-  preview.style.setProperty("--chat-position-preview", `${center}px`);
-  preview.style.visibility = center < 0 || center > viewportHeight ? "hidden" : "";
-}
-
 export type PositionRailAssistant = {
   id: string;
   name: string;
@@ -81,11 +57,14 @@ export type PositionRailViewParams = {
   activeId: string | undefined;
   visibleIds: ReadonlySet<string>;
   rovingId: string;
-  previewId: string | null | undefined;
+  previewMarker?: ChatPositionIndex["markers"][number];
   hoveredId: string | null;
   bindMarker: (id: string, element?: HTMLButtonElement) => void;
   bindScroller: (element?: Element) => void;
-  bindPreview: (element?: Element, description?: () => string) => void;
+  bindPreview: (
+    layout?: (marker: HTMLElement | undefined, center: number, height: number) => void,
+  ) => void;
+  dismissPreview: (event: KeyboardEvent) => void;
   onScroll: () => void;
   stopScrollInput: (event: Event) => void;
   onPointerLeave: () => void;
@@ -146,78 +125,6 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
       return () => bindMarker(id);
     });
   };
-  const previewMarker = createMemo(() => {
-    const id = props.previewId;
-    if (!id) {
-      return undefined;
-    }
-    const marker = props.markers.find((candidate) => candidate.id === id);
-    if (!marker) {
-      return undefined;
-    }
-    const message = marker.message;
-    return { ...marker, message: props.resolveLiveMessage?.(message) ?? message };
-  });
-  const previewMessage = createMemo(() => {
-    const marker = previewMarker();
-    return marker ? normalizeMessage(marker.message) : undefined;
-  });
-  const previewSender = () =>
-    previewMessage()?.role === "user" ? previewMessage()?.sender : undefined;
-  const previewLabel = () =>
-    (previewSender() ? previewMessage()?.senderLabel : null) ??
-    (previewMarker() ? markerLabel(previewMarker()!) : undefined);
-  const previewHtml = createMemo(() => {
-    const marker = previewMarker();
-    const message = previewMessage();
-    const text =
-      marker && message
-        ? truncateUtf16Safe(
-            resolveMessageDisplayMarkdown(marker.message, message).trim(),
-            PREVIEW_LENGTH,
-          )
-        : "";
-    return text ? toSanitizedMarkdownHtml(text, { codeBlockChrome: "none" }) : "";
-  });
-  const Preview = () => {
-    let label: HTMLElement | undefined;
-    let copy: HTMLElement | undefined;
-    const description = () =>
-      `${label?.textContent?.trim() ?? ""} ${copy?.textContent?.trim() ?? ""}. ${t("chat.thread.positionMarkerHint")}`;
-    return (
-      <div
-        ref={[
-          elementRef((element) => {
-            const bindPreview = props.bindPreview;
-            bindPreview(element, description);
-            return () => bindPreview();
-          }),
-        ]}
-        class="chat-position-rail__preview"
-        aria-hidden="true"
-      >
-        <div class="chat-position-rail__preview-header">
-          <Show
-            when={previewMarker()?.role === "assistant" && props.assistant}
-            fallback={<ChatAuthorAvatar sender={previewSender()} />}
-          >
-            <span class="chat-author-avatar" role="img" aria-label={assistantLabel()}>
-              <AgentIdentityAvatar agent={props.assistant!} />
-            </span>
-          </Show>
-          <span ref={(element) => (label = element)} class="chat-position-rail__preview-label">
-            {previewLabel()}
-          </span>
-        </div>
-        {/* Preview links stay inert; the marker owns keyboard navigation. */}
-        <div ref={(element) => (copy = element)} class="chat-position-rail__preview-copy" inert>
-          <Show when={Boolean(previewHtml())} fallback={t("chat.attachments.previewUnavailable")}>
-            <MarkdownContent content={previewHtml()} />
-          </Show>
-        </div>
-      </div>
-    );
-  };
   return (
     <aside
       class="chat-position-rail"
@@ -274,8 +181,14 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
             </For>
           </div>
         </div>
-        <Show when={previewMarker()}>
-          <Preview />
+        <Show when={props.previewMarker}>
+          {(marker) => (
+            <Errored fallback={() => null}>
+              <Loading>
+                <Preview marker={marker()} markerLabel={markerLabel(marker())} rail={props} />
+              </Loading>
+            </Errored>
+          )}
         </Show>
       </div>
     </aside>

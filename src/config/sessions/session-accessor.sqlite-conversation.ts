@@ -8,6 +8,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   conversationIdentityFromSessionEntry,
+  isInheritedGroupAddress,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -165,8 +166,9 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
             ),
           })
         : identity,
-    role:
-      params.sessionScope === "shared-main" && identity.kind === "direct"
+    role: isInheritedGroupAddress(params.entry, identity)
+      ? "related"
+      : params.sessionScope === "shared-main" && identity.kind === "direct"
         ? "participant"
         : "primary",
     ...(routeContext !== undefined ? { routeContext } : {}),
@@ -174,7 +176,13 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   return {
     conversation,
     primaryConversationId:
-      conversation.role === "primary" ? conversation.identity.conversationRef : null,
+      conversation.role === "primary"
+        ? conversation.identity.conversationRef
+        : conversation.role === "related" &&
+            params.previousWindow?.session_id === params.entry.sessionId &&
+            params.previousWindow.primary_conversation_id !== conversation.identity.conversationRef
+          ? params.previousWindow.primary_conversation_id
+          : null,
   };
 }
 

@@ -1,7 +1,15 @@
 import { extractErrorCode, toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { formatSqliteErrorCodeSuffix } from "../infra/sqlite-error-diagnostics.js";
+import {
+  formatSqliteErrorCodeSuffix,
+  isSqliteLockError,
+} from "../infra/sqlite-error-diagnostics.js";
+import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-error.js";
 import { formatStateLeaseLoss } from "../shared/state-lease-loss-format.js";
 import type { StateLeaseLoss } from "../shared/state-lease-loss.js";
+
+export function isRetryableLeaseRenewalError(error: unknown): boolean {
+  return isSqliteLockError(error) || error instanceof SqliteWorkerAdmissionTimeoutError;
+}
 
 /** Renewal diagnostics omit error prose, stacks, and database paths. */
 export function formatLeaseRenewalError(error: unknown): string {

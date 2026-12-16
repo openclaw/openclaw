@@ -9,6 +9,7 @@ import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { hasAnyNonEmptyString } from "../../delivery-evidence-values.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
@@ -32,7 +33,7 @@ import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import { buildAfterTurnRuntimeContextFromUsage } from "./attempt-prompt-helpers.js";
-import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
+import { isAcceptedTurnHandoff } from "./attempt-sessions-yield.js";
 import type { settleEmbeddedAttemptStream } from "./attempt-stream-settle.js";
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import { captureAgentTerminalSnapshot } from "./attempt-terminal-snapshot.js";
@@ -187,6 +188,7 @@ export async function completeEmbeddedAttemptAfterTurn(
     promptStartedAt: number;
     deferCompletionHooks?: boolean;
     beforeAgentFinalizeRevisionReason?: string;
+    settleExecution?: () => Promise<void>;
   },
 ): Promise<void> {
   const {
@@ -201,6 +203,7 @@ export async function completeEmbeddedAttemptAfterTurn(
   const { sessionRuntime, bootstrap, toolBase, promptToolPolicy } = input.prepared;
   const { sessionManager, cacheTrace, anthropicPayloadLogger } = sessionRuntime;
   if (attempt.inputAlreadyDelivered) {
+    await prompt.settleExecution?.();
     return;
   }
   const { diagnosticTrace } = input.diagnostics;
@@ -292,6 +295,8 @@ export async function completeEmbeddedAttemptAfterTurn(
       warn: (message) => log.warn(message),
     });
   }
+
+  await prompt.settleExecution?.();
 
   const shouldPersistBootstrapCompletion = () => {
     const lifecycleState = projectAgentRunAttemptTerminal(executionState.terminal);
@@ -410,7 +415,9 @@ export async function completeEmbeddedAttemptAfterTurn(
         ),
         authProfileId: attempt.authProfileId,
         // Prompt hooks can narrow the bundle; report the surface the model could call.
-        toolNames: promptToolPolicy.current.uncompactedEffectiveTools.map((tool) => tool.name),
+        toolNames: promptToolPolicy.current.uncompactedEffectiveTools
+          .filter(isAgentToolExecutionAvailable)
+          .map((tool) => tool.name),
         compacted: compactionOccurredThisAttempt,
         ...(attempt.config ? { config: attempt.config } : {}),
       },
@@ -445,7 +452,7 @@ function recordAttemptAbort(
 ): void {
   state.terminal = mergeAgentRunAttemptTerminal(state.terminal, {
     kind: "aborted",
-    source: signal.reason === SESSIONS_YIELD_ABORT_REASON ? "yield_cleanup" : "runtime",
+    source: !isTimeout && isAcceptedTurnHandoff(signal.reason) ? "yield_cleanup" : "runtime",
   });
   if (isTimeout) {
     state.terminal = mergeAgentRunAttemptTerminal(state.terminal, {

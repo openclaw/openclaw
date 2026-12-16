@@ -66,6 +66,11 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     runId: string,
     isCurrentOwner?: () => boolean,
   ) => CronCreatorAuthorityCapability | undefined;
+  /** Fresh personal input only; the queue must retain the matching admitted human. */
+  createPersonalCronEditor?: (
+    runId: string,
+    authority?: AdmittedRunOperatorAuthority,
+  ) => CronCreatorAuthorityCapability | undefined;
   /** Original operator capability retained by this turn's queue/run lifecycle. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /**
@@ -73,6 +78,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
    * maintenance copies keep `run.senderIsOwner: false`, so they never gain owner tool authority.
    */
   memoryAudienceSenderIsOwner?: boolean;
+  /** Presentation only: captured from command admission, never used to authorize a turn. */
+  providerFailureAudience?: "owner" | "member";
   /** Latest session to claim without rewriting the queued run before store refresh. */
   admissionSessionId?: string;
   /** User-visible prompt body persisted to transcript; excludes runtime-only prompt context. */
@@ -103,8 +110,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   onQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   /** Keep delivery bound to the source that owned admission, not later runner defaults. */
   queuedFollowupReplyDisposition?:
-    | { kind: "deliver"; deliver: QueuedFollowupReplyDelivery }
-    | { kind: "drop"; reason: "source-unavailable" };
+    | { kind: "deliver"; deliver: QueuedFollowupReplyDelivery; sendPolicy?: "allow" | "deny" }
+    | { kind: "drop"; reason: "source-unavailable" | "completion-retained" };
   /** Run-lifecycle observers bound to the source request; the drain's runner may belong to another turn. */
   runObservers?: Pick<
     GetReplyOptions,
@@ -118,6 +125,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   };
   /** Provider message ID, when available (for deduplication). */
   messageId?: string;
+  /** Inbound channel that issued messageId, independent of the reply destination. */
+  messageIdChannel?: string | null;
   summaryLine?: string;
   /** Turn-owned tool authority captured before queue ownership transfers. */
   toolsAllow?: string[];

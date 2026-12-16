@@ -622,7 +622,6 @@ export function createSlackCommandHandler(params: {
       const channelName = channelInfo?.name;
       const roomLabel = channelName ? `#${channelName}` : `#${command.channel_id}`;
       const {
-        buildChannelInboundEventContext,
         deliverSlackSlashReplies,
         dispatchChannelInboundTurn,
         isChannelPartialDeliveryError,
@@ -647,7 +646,7 @@ export function createSlackCommandHandler(params: {
         : isRoom
           ? `slack:channel:${routeTarget.peerId}`
           : `slack:group:${routeTarget.peerId}`;
-      const ctxPayload = (ctx.buildContext ?? buildChannelInboundEventContext)({
+      const ctxPayload = ctx.buildContext({
         channelIngress: slashIngress,
         channel: "slack",
         accountId: route.accountId,
@@ -905,12 +904,13 @@ export async function registerSlackMonitorSlashCommands(params: {
     return { mode: "disabled" };
   }
 
+  const skillNames = new Set<string>();
   const skillCommands = resolveNativeSkillsEnabled({
     providerId: "slack",
     providerSetting: account.config.commands?.nativeSkills,
     globalSetting: startupCfg.commands?.nativeSkills,
   })
-    ? await prepareSkillCommandsForAgents({ cfg: startupCfg })
+    ? await prepareSkillCommandsForAgents({ cfg: startupCfg, collectReservedNames: skillNames })
     : [];
   const coreCommands = listNativeCommandSpecsForConfig(startupCfg, {
     skillCommands,
@@ -921,6 +921,7 @@ export async function registerSlackMonitorSlashCommands(params: {
   const nativeCommands: SlackNativeCommandSpec[] = mergeNativeCommandSpecs({
     primary: coreCommands,
     secondary: pluginCommandRuntime.listNativeCandidates("slack"),
+    reservedSecondaryNames: skillNames,
   });
   if (nativeCommands.length === 0) {
     logVerbose("slack: slash commands disabled");

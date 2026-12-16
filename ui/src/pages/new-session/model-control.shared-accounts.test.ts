@@ -591,7 +591,7 @@ it("hides the shared rows through the admin check, not a forced-off flag", async
       onSelectAccount: async () => true,
       onChooseAutomatic: () => undefined,
       onLoadAuth: () => undefined,
-      onManage: () => undefined,
+      navigate: () => undefined,
     });
     return (
       section(MODEL)

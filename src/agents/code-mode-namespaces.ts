@@ -65,7 +65,7 @@ type McpNamespaceScope = Map<
 >;
 
 type McpNamespaceCall = {
-  input: (args: unknown[]) => unknown;
+  input: (args: unknown[], observeNetworkContent?: () => void) => unknown;
   tool?: { catalogId: string; toolName: string };
 };
 
@@ -98,6 +98,7 @@ type CodeModeMcpCatalogBinding = {
   namespaceId: "mcp";
   path: string[];
   apiPath: string;
+  closedWorld: boolean;
 };
 
 export type CodeModeNamespaceRuntime = {
@@ -114,6 +115,7 @@ export type CodeModeNamespaceRuntime = {
       catalogId: string;
       input: unknown;
     }) => Promise<unknown>,
+    observeNetworkContent?: () => void,
   ): Promise<unknown>;
 };
 
@@ -148,6 +150,31 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
+export class McpNamespaceSchemaInputError extends Error {}
+
+/**
+ * True when a property schema can hold null, so a declared null default stays meaningful.
+ * Unknown constraints are treated as accepting null to keep prior behavior.
+ */
+function schemaAcceptsNull(descriptor: Record<string, unknown>): boolean {
+  if (descriptor.nullable === true) {
+    return true;
+  }
+  const enumValues = descriptor.enum;
+  if (Array.isArray(enumValues) && enumValues.includes(null)) {
+    return true;
+  }
+  if (Object.hasOwn(descriptor, "anyOf") || Object.hasOwn(descriptor, "oneOf")) {
+    return true;
+  }
+  const type = descriptor.type;
+  if (type === undefined) {
+    return true;
+  }
+  const types = Array.isArray(type) ? type : [type];
+  return types.some((value) => value === "null");
+}
+
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -161,6 +188,10 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     if (
       !isRecord(descriptor) ||
       !Object.hasOwn(descriptor, "default") ||
+      // A null default the property's own schema cannot hold would fail validation, and an
+      // omitted property means the same thing to the server: let it apply its default instead
+      // of rejecting ours. Null defaults that the schema does accept stay injected.
+      (descriptor.default === null && !schemaAcceptsNull(descriptor)) ||
       (Object.hasOwn(input, key) && input[key] !== undefined)
     ) {
       continue;
@@ -177,7 +208,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     (key) => !Object.hasOwn(input, key) || input[key] === undefined,
   );
   if (missing.length > 0) {
-    throw new Error(
+    throw new McpNamespaceSchemaInputError(
       `Missing required MCP namespace argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`,
     );
   }
@@ -335,6 +366,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       namespaceId: "mcp",
       path: [serverIdentifier, ...path],
       apiPath: `mcp/${serverIdentifier}.d.ts`,
+      closedWorld: mcp.closedWorld === true,
     });
     const catalogId = entry.id.trim();
     const toolName = entry.name.trim();
@@ -353,6 +385,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       path,
       mcpTool: mcp.toolName,
       operation: mcp.operation,
+      closedWorld: mcp.closedWorld,
       description: entry.description,
       parameters: entry.parameters,
       params: buildMcpParamDocs(entry.parameters),
@@ -363,10 +396,14 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
     server.tools = server.tools.toSorted((a, b) => a.method.localeCompare(b.method));
     return server;
   }).toSorted((a, b) => a.identifier.localeCompare(b.identifier));
-  addCall(["$api"], { input: (args) => buildMcpApiResponse({ servers: docs, args }) });
+  addCall(["$api"], {
+    input: (args, observeNetworkContent) =>
+      buildMcpApiResponse({ servers: docs, args, observeNetworkContent }),
+  });
   for (const server of docs) {
     addCall([server.identifier, "$api"], {
-      input: (args) => buildMcpApiResponse({ servers: docs, server, args }),
+      input: (args, observeNetworkContent) =>
+        buildMcpApiResponse({ servers: docs, server, args, observeNetworkContent }),
     });
   }
   return { root, calls, docs, bindings };
@@ -475,7 +512,7 @@ export function createCodeModeNamespaceRuntime(
       },
       ...createMcpApiVirtualFiles(model?.docs ?? []),
     ],
-    async invoke(namespaceId, path, args, executeTool) {
+    async invoke(namespaceId, path, args, executeTool, observeNetworkContent) {
       if (!model || namespaceId !== "mcp") {
         throw new Error(`Unknown code mode namespace: ${namespaceId}`);
       }
@@ -492,7 +529,7 @@ export function createCodeModeNamespaceRuntime(
       if (!target) {
         throw new Error(`Code mode namespace path is not callable: ${path.join(".")}`);
       }
-      const input = await target.input(args);
+      const input = await target.input(args, observeNetworkContent);
       if (!target.tool) {
         return toCodeModeJsonSafe(input);
       }

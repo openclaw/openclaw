@@ -175,12 +175,26 @@ export function webPushCategoryEnabled(
   return key !== undefined && preferences.enabled && preferences.categories[key] === true;
 }
 
+export function webPushDeviceCategoryMayNotify(
+  preferences: WebPushDevicePreferences,
+  category: WebPushNotificationCategory,
+  hasUserProfile: boolean,
+): boolean {
+  const key = CATEGORY_TO_KEY[category];
+  return (
+    key !== undefined &&
+    preferences.enabled &&
+    (preferences.categories?.[key] ??
+      (hasUserProfile || DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES.categories[key] === true))
+  );
+}
+
 export function isWebPushQuietHours(
-  preferences: ReturnType<typeof resolveEffectiveWebPushPreferences>,
+  preferences: Pick<WebPushDevicePreferences, "quietHours">,
   nowMs = Date.now(),
 ): boolean {
   const quiet = preferences.quietHours;
-  if (!quiet.enabled || quiet.startMinute === quiet.endMinute) {
+  if (!quiet?.enabled || quiet.startMinute === quiet.endMinute) {
     return false;
   }
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -198,10 +212,10 @@ export function isWebPushQuietHours(
 }
 
 export function webPushAgentAllowed(
-  preferences: ReturnType<typeof resolveEffectiveWebPushPreferences>,
+  preferences: Pick<WebPushDevicePreferences, "agentIds">,
   agentId?: string | null,
 ): boolean {
   return (
-    preferences.agentIds.length === 0 || Boolean(agentId && preferences.agentIds.includes(agentId))
+    !preferences.agentIds?.length || Boolean(agentId && preferences.agentIds.includes(agentId))
   );
 }

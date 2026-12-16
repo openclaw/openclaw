@@ -402,15 +402,34 @@ it("publishes provider tier restrictions through the model catalog projection", 
       id: "openai",
       label: "OpenAI",
       auth: [],
-      resolveFastModeSupport: ({ modelId }) => modelId === ids[0],
-      resolveServiceTiers: ({ modelId }) =>
-        modelId === ids[0] ? ["default", "priority"] : ["default"],
+      resolveFastModeSupport: ({ supportedServiceTiers }) =>
+        supportedServiceTiers?.includes("priority"),
+      resolveServiceTiers: ({ supportedServiceTiers }) => supportedServiceTiers,
     },
   });
   const context = createModelsListTestContext({
     pluginRegistry,
     cfg: modelConfig(ids),
-    catalog: ids.map((id) => catalogModel(id)),
+    catalog: ids.map((id, i) => ({
+      ...catalogModel(id),
+      compat: { supportedServiceTiers: i === 0 ? ["default", "priority"] : ["default"] },
+    })),
+    catalogDiagnostics: {
+      providerOutcomes: [
+        {
+          provider: "openai",
+          profileId: "openai:policy-fixture",
+          status: "ready",
+          modelServiceTiers: ids.map((modelId) => ({
+            modelId,
+            runtimeId: "openclaw",
+            api: platformRoute.api,
+            baseUrl: platformRoute.baseUrl,
+            serviceTiers: ["default", "priority", "ultrafast"],
+          })),
+        },
+      ],
+    },
     preparedAuthStore: { version: 1, profiles: { "openai:policy-fixture": apiCredential } },
   });
   const result = await preparePublic(context);

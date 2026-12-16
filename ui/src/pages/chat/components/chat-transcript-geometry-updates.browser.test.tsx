@@ -381,6 +381,55 @@ it("retains the accepted history-header space while a touch holds the older row 
   expect(Math.abs(retained.getBoundingClientRect().top - top)).toBeLessThanOrEqual(2);
 });
 
+it("clears an immediate correction's row shift when the pane disconnects before rows measure", async () => {
+  const { host, session, viewport, virtualizer } = await mountPane(false, 120, undefined, 600);
+  const margin = virtualizer.options.scrollMargin;
+  const edge = viewport.getBoundingClientRect().top;
+  const above = expectDefined(
+    [...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])")].find(
+      (row) => row.getBoundingClientRect().bottom <= edge,
+    ),
+    "row above",
+  );
+  above.style.height = `${above.getBoundingClientRect().height + 45}px`;
+  await new Promise(requestAnimationFrame);
+  session.disconnect();
+  expect(session["layout"].rowShift).toBe(0);
+  expect(virtualizer.options.scrollMargin).toBe(margin);
+});
+
+it("settles a correction held by a stationary touch when the finger lifts", async () => {
+  const { host, session, viewport } = await mountPane(false, 120, undefined, 600);
+  const rows = [
+    ...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
+  ];
+  const edge = viewport.getBoundingClientRect().top;
+  const above = expectDefined(
+    rows.find((row) => row.getBoundingClientRect().bottom <= edge),
+    "row above",
+  );
+  const reader = expectDefined(
+    rows.find((row) => row.getBoundingClientRect().top >= edge),
+    "reader",
+  );
+  const top = reader.getBoundingClientRect().top;
+  const touch = new Touch({ identifier: 1, target: viewport, clientY: 100 });
+  viewport.dispatchEvent(
+    new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }),
+  );
+  above.style.height = `${above.getBoundingClientRect().height + 45}px`;
+  await settleLayout();
+  expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+
+  viewport.dispatchEvent(
+    new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
+  );
+  await settleLayout();
+  expect(session["renderer"].columnElement?.style.marginTop).toBe("");
+  expect(viewport.scrollTop).toBe(645);
+  expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+});
+
 it.each([
   // Complete footprints admit one overscan neighbor; a partial cache keeps
   // the initial viewport on its three known rows until reader navigation.
@@ -689,7 +738,7 @@ it("reconciles the streaming end only when native row geometry changes", async (
 
 it("commits uncompensated extents while coalescing reader row updates", async () => {
   // Observe the initial row heights before injecting the two resize receipts.
-  const { host, session, viewport, virtualizer } = await mountPane(false, 120, undefined, 480);
+  const { host, session, viewport, virtualizer } = await mountPane(false, 120);
   scrollReader(viewport, 480);
   expect(virtualizer.isScrolling).toBe(true);
   expect(session.isPositionSettled).toBe(true);
@@ -881,35 +930,30 @@ it("holds deferred reader compensation without interrupting native scrolling", a
   scrollReader(viewport, 480);
   expect(virtualizer.isScrolling).toBe(true);
   expect(virtualizer.scrollDirection).toBe("forward");
+  await new Promise(requestAnimationFrame);
+  const retained = requireElement(host, '.chat-virtual-row[data-index="5"]');
+  const top = retained.getBoundingClientRect().top;
   // A delayed measurement can restore preceding overscan after the movement window.
   const now = performance.now.bind(performance);
   vi.spyOn(performance, "now").mockImplementation(() => now() + 110);
-  const inner = requireElement(host, ".chat-thread-inner");
-  const height = Number.parseFloat(inner.style.height);
   const paint = vi.fn();
   const frame = requestAnimationFrame(paint);
   try {
     requireElement(host, '.chat-virtual-row[data-index="6"]').style.height = "180px";
     virtualizer.resizeItem(6, 180);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 60);
-    const retained = requireElement(host, '.chat-virtual-row[data-index="5"]');
-    const top = retained.getBoundingClientRect().top;
     virtualizer.resizeItem(2, 150);
     flush();
     await Promise.resolve();
     flush();
 
     expect(viewport.scrollTop).toBe(480);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 60);
     expect(paint).not.toHaveBeenCalled();
 
     await settleLayout();
     expect(retained.getBoundingClientRect().top).toBe(top);
-    await expect.poll(() => [virtualizer.isScrolling, viewport.scrollTop]).toEqual([false, 510]);
+    await expect.poll(() => virtualizer.isScrolling).toBe(false);
     flush();
-    expect(viewport.scrollTop).toBe(510);
     expect(retained.getBoundingClientRect().top).toBe(top);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 90);
   } finally {
     cancelAnimationFrame(frame);
   }

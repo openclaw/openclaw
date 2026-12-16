@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { prepareDevicePairingBinding } from "../infra/device-pairing-binding.js";
 import type { DevicePairingBinding } from "../infra/device-pairing-read.types.js";
 import * as pairingReads from "../infra/device-pairing-store-readonly.js";
@@ -116,6 +117,7 @@ async function publishRunner(
   fixture: ReturnType<typeof createCatalogFixture>,
   workerHost: NodeWorkerHostDeclaration,
   bundle?: NodeWorkerBundleStatus,
+  protocolFeatures: readonly string[] = [],
 ) {
   const node = expectDefined(fixture.sessions[0], "live node");
   updateNodeRunnerInventory({
@@ -127,7 +129,11 @@ async function publishRunner(
   if (bundle) {
     const transport = getNodeWorkerSupervisorTransport(fixture.registry);
     const proof = expectDefined(await transport.getCurrentNode(node.nodeId), "runner proof");
-    transport.acceptBundleStatus?.(proof, { bundleHash: "a".repeat(64), status: bundle });
+    transport.acceptBundleStatus?.(proof, {
+      bundleHash: "a".repeat(64),
+      protocolFeatures,
+      status: bundle,
+    });
   }
 }
 
@@ -434,7 +440,7 @@ it("publishes detached immutable node metadata without private source fields", a
   expect(Object.keys(node).toSorted()).toEqual(
     `nodeId displayName platform version coreVersion uiVersion clientId clientMode
        deviceFamily modelIdentifier remoteIp caps commands computerUse sessionHost hostStats
-       workerSlots workerBundle nodePluginTools pathEnv permissions approvalState pendingRequestId
+       workerSlots workerBundle workerHost nodePluginTools pathEnv permissions approvalState pendingRequestId
        pendingDeclaredCaps pendingDeclaredCommands pendingDeclaredPermissions connectedAtMs
        lastConnectedAtMs lastDisconnectedAtMs lastActiveAtMs presenceUpdatedAtMs lastSeenAtMs
        lastSeenReason approvedAtMs paired connected`
@@ -490,4 +496,40 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
     lastSeenAtMs: 7,
     lastSeenReason: "surface",
   });
+});
+
+it("reports requester Stop only when supervisor and installed bundle agree", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+  const host = {
+    enabled: true as const,
+    capacity: { total: 1, available: 1 },
+    bundleRetention: 1 as const,
+    bundleStatus: 1 as const,
+  };
+  await publishRunner(fixture, host, { status: "installed", version: "older" });
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: false },
+  });
+  await publishRunner(
+    fixture,
+    { ...host, requesterProcessStop: 1 },
+    { status: "installed", version: "current" },
+  );
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: false },
+  });
+  await publishRunner(
+    fixture,
+    { ...host, requesterProcessStop: 1 },
+    { status: "installed", version: "current" },
+    [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+  );
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: true },
+  });
+  fixture.registry.unregister(expectDefined(fixture.sessions[0], "live node").connId);
+  expect((await fixture.read()).nodes[0]?.workerHost).toBeUndefined();
 });

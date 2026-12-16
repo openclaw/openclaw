@@ -10,7 +10,7 @@ export default {
     creating: "{store} is being created",
     creatingBody: "This takes a moment. It isn’t an empty store yet.",
     openFailed: "Couldn’t open this store",
-    openFailedBody: "Your store assignment hasn’t changed.",
+    openFailedBody: "This check didn’t request an assignment change.",
     filesMissing: "Its files or database are missing.",
     assignments: "Agent store assignments",
     store: "Knowledge store",
@@ -41,7 +41,7 @@ export default {
     states: {
       unprovisioned: "Created on first use",
       initializing: "Being created",
-      unavailable: "Couldn’t be opened",
+      unavailable: "Required store files aren’t available",
       recovery: "Needs recovery",
       empty: "Empty",
     },
@@ -71,7 +71,8 @@ export default {
       switches: "Uses {store}. It will switch to the new store.",
       noStore: "No store yet",
       uses: "Uses {store}",
-      taken: "A store with this name already exists. To join it, use “Use shared store…” instead.",
+      taken:
+        "A store with this name already exists. Enter a different name, or close this dialog and check “Use shared store…”.",
       newStore: "the new store",
       effect:
         "{agents} will be able to read and update the knowledge already saved in {store} from direct sessions with the owner.",
@@ -80,7 +81,7 @@ export default {
     },
     useShared: {
       title: "Use a shared store for {agent}",
-      blocked: "Couldn’t be opened; needs recovery first.",
+      blocked: "OpenClaw can’t open this store. It needs recovery before you can select it.",
       unassigned: "No agents assigned",
       effect: "{agent} will use {store}.",
       effectMoved: "{agent} will use {store}. Nothing from {current} will be moved or merged.",
@@ -95,7 +96,8 @@ export default {
     useOwn: {
       title: "Use own store for {agent}",
       needsRecovery: "{agent}’s previous store needs recovery",
-      needsRecoveryBody: "It couldn’t be opened, so it can’t be resumed or replaced from here.",
+      needsRecoveryBody:
+        "OpenClaw can’t open the previous store. You can’t switch back to it or replace it here.",
       asLeft: "{store}, as it was left.",
       newBody: "Created on first authorized use. Viewing it here doesn’t create it.",
       keptOne: "Nothing in {store} is copied or removed; {agents} keeps using it.",
@@ -117,7 +119,7 @@ export default {
       changesValue: "Made by {agents} in chat. These pages only read.",
       live: "Live",
       watching: "Watching for changes · checked {time}",
-      watchUnavailable: "Change watching unavailable · checked {time}",
+      watchUnavailable: "OpenClaw can’t watch for store changes. Status checked at {time}.",
       notWatching: "Not watching · checked {time}",
       records: "Records",
       recordsValue: "{count} current",
@@ -161,7 +163,7 @@ export default {
       linked: "{count} linked",
       ambiguous: "{count} ambiguous",
       noSubject: "{count} no page named",
-      failed: "{count} changed, retried next run",
+      failed: "{count} couldn’t be linked. Maintenance checks again on the next run.",
       scannedOne: "{count} checked in {partitions} partition",
       scanned: "{count} checked in {partitions} partitions",
     },
@@ -243,9 +245,9 @@ export default {
         subtitle: "Additional relationships in your vocabulary.",
       },
     },
-    unavailable: "Your ontology is unavailable",
+    unavailable: "Couldn’t load this store’s vocabulary",
     unavailableBody:
-      "Your records are still readable, but their types can’t be checked until the ontology is fixed.",
+      "You can still read your records, but OpenClaw can’t check their types. Select Review issues for details.",
     reviewIssues: "Review issues",
     issueOne: "{count} issue needs attention in this vault.",
     issues: "{count} issues need attention in this vault.",
@@ -300,7 +302,8 @@ export default {
     older: "Load earlier activity",
     loadingRecord: "Loading record…",
     back: "Back to activity",
-    recordGone: "This record is no longer available.",
+    recordGone:
+      "This record isn’t available in the current store. Choose Back to activity to return to the list.",
     openPage: "Open full page",
     shortened: "Preview shortened. Open the full page for all notes and evidence.",
     previewFailed: "Couldn’t load this record. Go back and reopen it.",

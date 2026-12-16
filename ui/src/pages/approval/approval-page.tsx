@@ -84,6 +84,7 @@ function createApprovalPage(
   const approvalId = () => host.approvalId;
   const state: {
     approval: ApprovalSnapshot | null;
+    pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
     connected: boolean;
@@ -94,6 +95,7 @@ function createApprovalPage(
     resolutionOrigin: ResolutionOrigin;
   } = {
     approval: null,
+    pluginReviewEvidence: null,
     systemAgentEvidence: null,
     systemAgentEvidenceUnavailable: false,
     connected: false,
@@ -170,6 +172,7 @@ function createApprovalPage(
       retirePresentation();
       clearPollTimer();
       state.approval = null;
+      state.pluginReviewEvidence = null;
       state.systemAgentEvidence = null;
       state.systemAgentEvidenceUnavailable = false;
       beginRead();
@@ -215,6 +218,7 @@ function createApprovalPage(
         completion.resolve();
         clearPollTimer();
         state.resolvingDecision = null;
+        state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
       }
@@ -289,18 +293,27 @@ function createApprovalPage(
     }
     notify();
     try {
-      const result = await client.request<ApprovalGetResult>("approval.get", { id });
+      const result = await client.request<ApprovalGetResult>("approval.get", {
+        id,
+        includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
+      });
       if (!isCurrentOperation(client, generation, id)) {
         return;
       }
       if (!validateApprovalGetResult(result) || result.approval.id !== id) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
         return;
       }
       const previousApproval = state.approval;
+      state.pluginReviewEvidence =
+        result.approval.status === "pending" && result.approval.presentation.kind === "plugin"
+          ? (result.reviewEvidence ??
+            (previousApproval?.id === result.approval.id ? state.pluginReviewEvidence : null))
+          : null;
       const sameSystemAgentProposal =
         previousApproval?.status === "pending" &&
         result.approval.status === "pending" &&
@@ -347,6 +360,7 @@ function createApprovalPage(
       }
       if (isUnavailableApprovalError(error)) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
@@ -445,6 +459,7 @@ function createApprovalPage(
           shouldRecoverCanonicalState = true;
         } else {
           state.approval = result.approval;
+          state.pluginReviewEvidence = null;
           state.systemAgentEvidence = null;
           state.systemAgentEvidenceUnavailable = false;
           state.resolutionOrigin = result.applied ? "here" : "elsewhere";

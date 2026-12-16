@@ -1,5 +1,8 @@
 import { getEventListeners } from "node:events";
-import { createStartAccountContext } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createPluginRuntimeMock,
+  createStartAccountContext,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -98,6 +101,7 @@ function startTestGateway(
   const account = resolveBuzzAccount({ cfg, accountId: options.accountId });
   const setStatus = vi.fn();
   const lifecycle = startBuzzGatewayAccount({
+    channelRuntime: createPluginRuntimeMock().channel,
     ...createStartAccountContext({ account, abortSignal: abortController.signal, cfg }),
     scheduler: createTestPluginServiceScheduler(),
     setStatus,

@@ -11,6 +11,7 @@ import { materializeDatabasePort } from "../infra/database-engine/port.worker.js
 import { statePortProvider } from "../infra/database-engine/state-port.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { pruneGenerations } from "../state/state-upgrade-restore.js";
 import {
   clonePostgresUpgrade,
   inspectPostgresUpgrade,
@@ -376,8 +377,19 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
           ])
         ).rows,
       ).toEqual([{ present: true }]);
-      // The original did not use restore_*: exact role ownership and its store ID authorize adoption.
-      await retirePostgresUpgrade(sourcePath, config, [shadowPath]);
+      // Historical convergence anchors must retire their namespace before removal.
+      const convergenceImage = `${sourcePath}.pre-old.convergence`;
+      await fs.rename(sourcePath, convergenceImage);
+      expect(
+        await pruneGenerations(directory, "current", () => [], new Set([sourcePath]), {
+          config,
+          activeAnchors: [sourcePath, shadowPath],
+          warn: (message) => {
+            throw new Error(message);
+          },
+        }),
+      ).toEqual([path.basename(convergenceImage)]);
+      await expect(fs.stat(convergenceImage)).rejects.toMatchObject({ code: "ENOENT" });
       expect(
         (
           await runtimeClient.query("SELECT to_regnamespace($1) IS NOT NULL AS present", [

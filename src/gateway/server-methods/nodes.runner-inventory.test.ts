@@ -317,6 +317,7 @@ describe("nodeHandlers node.runnerInventory.update", () => {
     for (const method of ["environments.list", "environments.status"] as const) {
       const respond = vi.fn();
       await environmentsHandlers[method]?.({
+        req: { type: "req", id: "test", method },
         params: method === "environments.list" ? {} : { environmentId: "node:node-1" },
         respond,
         context: { nodeRegistry: registry, getRuntimeConfig: () => config },

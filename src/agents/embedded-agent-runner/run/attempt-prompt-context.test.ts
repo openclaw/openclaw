@@ -1,9 +1,12 @@
+import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { QUEUED_USER_MESSAGE_MARKER } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureAnthropicRequest,
   registerParityHostLifecycle,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { buildSourceConversationContext } from "../../../auto-reply/reply/groups.js";
+import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -12,11 +15,22 @@ import type { SessionSystemPromptReport } from "../../../config/sessions/types.j
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { addSession, appendOutput, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { buildCurrentTurnInstructions } from "../../internal-runtime-context.js";
 import * as mediaTaskStatus from "../../media-generation-task-status.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { resetSubagentRegistryForTests } from "../../subagents/registry/subagent-registry.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { registerHeadlessToolSearchCatalog } from "../../tool-search-catalog.js";
+import {
+  buildRunGrantedToolDirectory,
+  NO_RUN_GRANTED_TOOLS,
+  RUN_GRANTED_TOOLS_HEADING,
+} from "../../tool-search-directory.js";
+import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
+import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -147,6 +161,51 @@ afterEach(async () => {
 
 describe("prepareEmbeddedAttemptPromptContext", () => {
   registerParityHostLifecycle();
+
+  it.each([
+    ["Pacific/Kiritimati", "2026-12-04T12:15:13.046Z", "Sat 2026-12-05 02:15"],
+    ["Pacific/Chatham", "2026-12-04T12:16:12.972Z", "Sat 2026-12-05 02:01"],
+    [undefined, "2026-12-04T12:15:13.046Z", "Fri 2026-12-04 12:15"],
+  ] as const)("grounds the request in its own arrival calendar (%s)", async (zone, at, stamp) => {
+    const timestamp = Date.parse(at);
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Visible request", timestamp, transport: { senderTimeZone: zone } },
+      target: () => undefined,
+    });
+    const user = (await recorder.resolveMessage())!;
+    const { input } = createInput({
+      attempt: createAttempt({
+        currentInboundContext: buildInboundUserContext(
+          { SenderTimeZone: zone, Timestamp: user.timestamp },
+          { timezone: "UTC" },
+        ),
+        userTurnTranscriptRecorder: recorder,
+      }),
+      preparedUserTurnMessage: user,
+    });
+    for (const now of [at, "2026-12-09T12:00:00Z"]) {
+      vi.mocked(Date.now).mockReturnValue(Date.parse(now));
+      const prepared = await prepareContext({
+        ...input,
+        boundaryTimezone: "UTC",
+        includeBoundaryTimestamp: true,
+      });
+      const temporal = prepared.runtimeContextMessageForCurrentTurn?.content;
+      expect
+        .soft(temporal)
+        .toContain(
+          `Current date: ${zone ? "2026-12-05" : now.slice(0, 10)}\nTime zone: ${zone ?? "UTC"}`,
+        );
+      if (zone) {
+        expect.soft(temporal).toContain(stamp);
+        expect.soft(temporal).not.toContain("Current date: 2026-12-04");
+      }
+      expect.soft(prepared.llmBoundaryPromptForPrecheck).toContain(stamp);
+      expect.soft(normalizeMessagesForLlmBoundary([user], { timezone: "UTC" })[0]).toMatchObject({
+        content: expect.stringContaining(stamp),
+      });
+    }
+  });
 
   it.each([3, 4])(
     "reports unavailable MCP servers only in the current version %i turn without rewriting history",
@@ -461,6 +520,103 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(secondContent).not.toContain("Active exec sessions at turn start (snapshot):");
   });
 
+  it("renews only an identical full turn-instructions block still present in request history", async () => {
+    const { input } = createInput();
+    const sessionCtx = { ChatType: "direct", Provider: "webchat" } as const;
+    const firstText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "automatic",
+    });
+    const otherText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+    const prepare = async (text: string, history: AgentMessage[]) =>
+      (
+        await prepareContext({
+          ...input,
+          sessionVersion: 4,
+          messages: history,
+          systemPromptRuntimeContextFragments: [buildCurrentTurnInstructions(text, true)],
+        })
+      ).runtimeContextMessageForCurrentTurn!;
+    const first = await prepare(firstText, messages);
+    const second = await prepare(firstText, [...messages, first]);
+    const changed = await prepare(otherText, [first, second]);
+    const policy = { sessionVersion: 4 };
+    const render = (history: AgentMessage[], supportsTurnInstructionReferences = true) => {
+      const result = normalizeMessagesForLlmBoundary(history, {
+        ...policy,
+        supportsTurnInstructionReferences,
+      }).at(-1);
+      return result?.role === "custom" ? result.content : undefined;
+    };
+    expect(render([first, second])).toContain("For this turn only");
+    // Responses may later send a checkpoint and only its suffix; the current block must stand alone.
+    expect(render([first, second], false)).toContain(firstText);
+    expect(
+      supportsNativeOpenAIResponsesEndpoint({
+        provider: "openai",
+        api: "openai-completions",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    ).toBe(false);
+    for (const route of [
+      {
+        provider: "openai",
+        modelApi: "openai-responses",
+        modelId: "gpt-5.4",
+        baseUrl: "https://api.openai.com/v1",
+        references: false,
+      },
+      {
+        provider: "anthropic",
+        modelApi: "anthropic-messages",
+        modelId: "claude-sonnet-5-5",
+        baseUrl: "https://api.anthropic.com",
+        directApiKey: true,
+        references: true,
+      },
+    ]) {
+      const routePolicy = resolveTranscriptPolicy({
+        ...route,
+        model: makeProviderModelFixture({
+          provider: route.provider,
+          api: route.modelApi,
+          id: route.modelId,
+          baseUrl: route.baseUrl,
+        }),
+      });
+      expect(routePolicy.supportsTurnInstructionReferences).toBe(route.references);
+      const result = normalizeMessagesForLlmBoundary([first, second], {
+        sessionVersion: 4,
+        supportsTurnInstructionReferences: routePolicy.supportsTurnInstructionReferences,
+      }).at(-1);
+      const content = result?.role === "custom" ? result.content : undefined;
+      if (route.references) {
+        expect(content).toContain("For this turn only");
+        expect(content).not.toContain(firstText);
+      } else {
+        expect(content).toContain(firstText);
+      }
+    }
+    expect(render([first, second])).not.toContain(firstText);
+    expect(render([first, second, changed])).toContain(otherText);
+    // Both carriers and ordinary input may be serialized as role=user on local routes.
+    const quoted: AgentMessage = { role: "user", content: first.content, timestamp: 1 };
+    expect(render([first, quoted, second])).toContain(firstText);
+    expect(render([first, changed, second])).toContain(firstText);
+    // Compaction or a fork kept this turn but removed its predecessor. Reproject the same
+    // persisted carrier: full instructions, not an orphaned reference to missing history.
+    // Stripped-history guard: a carrier without its predecessor renders full instructions.
+    expect(render([second])).toContain(firstText);
+    expect(render([{ ...first, excludeFromContext: true }, second])).toContain(firstText);
+    expect(second.content).toContain(firstText);
+    expect(render([{ role: "user", content: first.content, timestamp: 1 }, second])).toContain(
+      firstText,
+    );
+  });
+
   it("adds no second snapshot copy when an attempt is retried within one turn", async () => {
     const fixture = createInput();
     fixture.input.capabilityToolNames = new Set(["process", "sessions_spawn"]);
@@ -513,6 +669,45 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(second.runtimeContextMessageForCurrentTurn?.content ?? "").not.toContain(
       "## Active Subagents",
     );
+  });
+
+  it("sends watched sessions and the run-granted tool list only when they change", async () => {
+    const fixture = createInput();
+    const granted: ToolSearchCatalogRef = {};
+    registerHeadlessToolSearchCatalog({
+      catalogRef: granted,
+      tools: [createStubTool("skill_library")],
+    });
+    const watched = "## Watched Sessions\nnone";
+    let history = [...messages];
+    const turn = async (catalogRef: ToolSearchCatalogRef) => {
+      const prepared = await prepareContext({
+        ...fixture.input,
+        messages: history,
+        systemPromptRuntimeContextFragments: [
+          { kind: "runtime-instruction", text: buildRunGrantedToolDirectory(catalogRef) },
+          { kind: "conversation-data", text: watched },
+        ],
+      });
+      const carrier = prepared.runtimeContextMessageForCurrentTurn!;
+      history = [
+        ...history,
+        carrier,
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }] }),
+      ];
+      return carrier.content;
+    };
+
+    const first = await turn({});
+    expect(first).toContain("Watched Sessions");
+    expect(first).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+    expect(await turn(granted)).toContain("- skill_library (core)");
+    const repeated = await turn(granted);
+    expect(repeated).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+    expect(repeated).not.toContain("Watched Sessions");
+    // Revoked: the model hears that the earlier grant ended.
+    expect(await turn({})).toContain(NO_RUN_GRANTED_TOOLS);
+    expect(await turn({})).not.toContain(RUN_GRANTED_TOOLS_HEADING);
   });
 
   it("quotes producer data in the new-session model prompt while retaining transcript bytes", async () => {

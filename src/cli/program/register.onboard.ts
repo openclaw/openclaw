@@ -113,8 +113,8 @@ export function registerOnboardAuthOptions(command: Command): Command {
       "--custom-compatibility <mode>",
       "Custom provider API compatibility: openai|openai-responses|anthropic (default: openai)",
     )
-    .option("--custom-image-input", "Mark the custom provider model as image-capable")
-    .option("--custom-text-input", "Mark the custom provider model as text-only");
+    .option("--custom-image-input", "Mark the custom or oMLX model as image-capable")
+    .option("--custom-text-input", "Mark the custom or oMLX model as text-only");
 }
 
 export function registerOnboardGatewayOptions(command: Command): Command {

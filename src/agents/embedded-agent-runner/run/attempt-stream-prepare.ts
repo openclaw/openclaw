@@ -91,14 +91,12 @@ function prepareStream(
     | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
     | undefined;
   let activeQueueAdmissions = 0;
+  const isRunStoppedState = (state: ReturnType<typeof input.getRunState>) =>
+    !admission.accepting || state.aborted || input.runAbortController.signal.aborted;
+  const isRunStopped = () => isRunStoppedState(input.getRunState());
   const isSteeringAdmissionOpen = () => {
     const state = input.getRunState();
-    return (
-      admission.accepting &&
-      !state.aborted &&
-      !state.yieldDetected &&
-      !input.runAbortController.signal.aborted
-    );
+    return !isRunStoppedState(state) && !state.yieldDetected;
   };
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
@@ -350,13 +348,16 @@ function prepareStream(
     blockReplyChunking: attempt.blockReplyChunking,
     onPartialReply: attempt.onPartialReply,
     onAssistantMessageStart: attempt.onAssistantMessageStart,
+    onCommentaryText: attempt.onCommentaryText,
     onAgentEvent: attempt.onAgentEvent,
     onExecutionPhase: attempt.onExecutionPhase,
     onToolStreamBoundary: attempt.onToolStreamBoundary,
     enforceFinalTag: attempt.enforceFinalTag,
     silentExpected: attempt.silentExpected,
-    suppressLiveStreamOutput: attempt.suppressLiveStreamOutput,
+    suppressLiveStreamOutput:
+      attempt.suppressLiveStreamOutput || Boolean(attempt.completionCheck?.memoryScribe),
     config: attempt.config,
+    clientCaps: attempt.clientCaps,
     sessionPersistence: attempt.sessionPersistence,
     currentChannelId: attempt.currentChannelId,
     currentMessagingTarget: attempt.currentMessagingTarget,
@@ -376,6 +377,7 @@ function prepareStream(
     toolUsageIdsByName: agentSession.toolUsageIdsByName,
     trustedLocalMediaToolNames: agentSession.trustedLocalMediaToolNames,
     session: activeSession,
+    toolSearchCatalogRef: input.toolSearchCatalogRef,
     getUserTranscriptContexts: input.getUserTranscriptContexts,
     onModelUsage: input.onModelUsage,
     messageChannel: input.runtimeChannel,
@@ -632,7 +634,7 @@ function prepareStream(
     readSessionForkContext: () =>
       isCurrentRegistration() ? readSessionForkContext(attempt) : undefined,
     isAborted: () => input.getRunState().aborted,
-    isStopped: () => !isSteeringAdmissionOpen(),
+    isStopped: isRunStopped,
     isCompacting: () => subscription.isCompacting(),
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: true,

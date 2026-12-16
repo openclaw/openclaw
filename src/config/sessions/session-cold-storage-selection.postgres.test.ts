@@ -150,7 +150,10 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
         writeSessionEntry(writer, referenceKey, { sessionId: "reference-window", updatedAt: 1 });
       }, options),
     );
-    const selected = admit(() => selectSessionColdBatch({ ...input, maxTranscripts: 2 }));
+    // A live referrer no longer protects a window after releasing its reference.
+    const selected = admit(() =>
+      selectSessionColdBatch({ ...input, maxTranscripts: 2, liveSessionKeys: [referenceKey] }),
+    );
     assert(selected.found);
     expect(selected.value.plans).toEqual([
       { databaseOptions: input.databaseOptions, sessionId: hotId, snapshot },

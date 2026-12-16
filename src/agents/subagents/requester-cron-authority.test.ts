@@ -308,7 +308,7 @@ it.each(["completion", "scope ended"] as const)(
       paused!.requesterSettleWake!.pauseNotice = { acknowledgment: "Need a continuation." };
     });
     await inAdmittedScope([batch[0]!], async (admission) => {
-      expect(admission.managementEntitlement.source).toBe("operator");
+      expect(admission.managementEntitlement?.source).toBe("operator");
       if (outcome === "completion") {
         await finishPause(batch);
       }
@@ -322,7 +322,7 @@ it.each(["completion", "scope ended"] as const)(
     await dispatch(nextBatch, async () => {
       const completionAdmission = consume(nextBatch)!;
       expect(completionAdmission.isCurrent()).toBe(true);
-      expect(completionAdmission.managementEntitlement.source).toBe("operator");
+      expect(completionAdmission.managementEntitlement?.source).toBe("operator");
       await updateBatch(nextBatch, (drafts) => {
         for (const entry of drafts) {
           entry.requesterSettleWake = undefined;

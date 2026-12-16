@@ -1,5 +1,6 @@
 /** Transcript-backed prompt projection state cached by an embedded session lifecycle. */
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
+import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -22,6 +23,7 @@ import {
   type CacheTtlCheckpoint,
   type CacheTtlProjectionInput,
 } from "./cache-ttl-checkpoint.js";
+import { log } from "./logger.js";
 import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
@@ -84,6 +86,7 @@ type SystemPromptRestartReason =
   | "new"
   | "history"
   | "model-change"
+  | "requester-mcp-listing"
   | `route:${SystemPromptRoutePart}`;
 export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptRestartReason}`;
 
@@ -258,6 +261,7 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
           toolPolicy: params.toolPolicy,
           tools: pin.tools,
           publicationListing: pin.publicationListing,
+          requesterMcpListingKey: pin.requesterMcpListingKey,
         }
       : undefined;
   };
@@ -275,33 +279,19 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
 
 /** Tool names the series' current pin sends, or undefined before the series' first request. */
 export function readSessionPinnedToolNames(
-  params: Omit<ToolSurfaceInput, "tools">,
+  params: Omit<ToolSurfaceInput, "tools"> & { requesterMcpListingKey?: string },
 ): ReadonlySet<string> | undefined {
-  const pinned = resolveSessionToolSurface({ ...params, tools: [] }).known?.tools;
-  return pinned && new Set(pinned.map((tool) => tool.name));
-}
-
-/**
- * Appends an on-demand tool, first called by name in this series, after the pinned definitions,
- * so the provider tool list changes once, at the next turn. Compaction, `/new`, `/reset` and a
- * model change start a new pin without it.
- */
-export function promoteSessionTool(
-  state: EmbeddedSessionPromptState,
-  tool: Pick<AnyAgentTool, "name" | "description" | "parameters">,
-): boolean {
-  const surface = state.pendingToolSurface ?? state.toolSurface;
-  if (!surface?.tools || surface.tools.some((pin) => pin.name === tool.name)) {
-    return false;
+  const known = resolveSessionToolSurface({ ...params, tools: [] }).known;
+  if (
+    params.requesterMcpListingKey !== undefined &&
+    params.requesterMcpListingKey !== known?.requesterMcpListingKey
+  ) {
+    return undefined;
   }
-  state.pendingToolSurface = {
-    ...surface,
-    tools: [...surface.tools, describeSessionToolDefinition(tool)],
-  };
-  return true;
+  return known?.tools && new Set(known.tools.map((tool) => tool.name));
 }
 
-/** Async discovery cannot rewrite an established listing before a config/tool refresh. */
+/** Discovery refreshes execution, not an established series' publication definition. */
 export function prepareSessionPublicationToolListing(
   params: Omit<ToolSurfaceInput, "entries"> & {
     getEntries: () => SessionEntry[];
@@ -318,25 +308,20 @@ export function prepareSessionPublicationToolListing(
     entries: params.getEntries(),
   });
   const previous = known?.publicationListing;
+  const pinnedDefinition = known?.tools?.find((tool) => tool.name === current.name);
   const listing =
-    previous && previous.scope === scope && !params.refresh
+    previous && (known?.tools !== undefined || (previous.scope === scope && !params.refresh))
       ? previous
       : {
           scope,
-          ...describeSessionToolDefinition(current),
+          ...(pinnedDefinition ?? describeSessionToolDefinition(current)),
           label: current.label,
           async: current.async,
           catalogMode: current.catalogMode,
         };
   if (listing !== previous) {
-    const { name, description, parameters } = listing;
     params.state.pendingToolSurface = {
-      routeKey: params.routeKey,
-      historyId,
-      toolPolicy: params.toolPolicy,
-      tools: known?.tools?.map((tool) =>
-        tool.name === name ? { name, description, parameters } : tool,
-      ),
+      ...(known ?? { routeKey: params.routeKey, historyId, toolPolicy: params.toolPolicy }),
       publicationListing: listing,
     };
   }
@@ -362,37 +347,77 @@ export function prepareSessionPublicationToolListing(
   );
 }
 
-/** The series' first request pins tools and definitions; unbuilt pinned tools refuse calls. */
+const reportedToolDefinitionDrift = resolveGlobalSingleton(
+  Symbol.for("openclaw.embeddedSessionToolDefinitionDrift"),
+  () => new Map<string, Set<string>>(),
+);
+
+/** Names the definition fields a turn built differently from the session pin. */
+function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): string[] {
+  const fields = pin.description === tool.description ? [] : ["description"];
+  if (!sameToolParameters(pin.parameters, tool.parameters)) {
+    const pinned = isRecord(pin.parameters) ? pin.parameters : {};
+    const built = isRecord(tool.parameters) ? tool.parameters : {};
+    const pinnedProperties = isRecord(pinned.properties) ? pinned.properties : {};
+    const builtProperties = isRecord(built.properties) ? built.properties : {};
+    const properties = [
+      ...new Set([...Object.keys(pinnedProperties), ...Object.keys(builtProperties)]),
+    ].filter(
+      (name) => stableStringify(pinnedProperties[name]) !== stableStringify(builtProperties[name]),
+    );
+    fields.push(
+      ...(properties.length > 0
+        ? properties.map((name) => `parameters.properties.${name}`)
+        : ["parameters"]),
+    );
+  }
+  return fields;
+}
+
+/**
+ * The series' first request pins tools and definitions; unbuilt pinned tools refuse calls.
+ * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
+ */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { admitNewTools?: boolean },
+  params: ToolSurfaceInput & { sessionId?: string; requesterMcpListingKey?: string },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
-  const previous = new Map(known?.tools?.map((pin) => [pin.name, pin]));
-  // Surfaces that still filter per turn admit new tools and changed schemas, as before.
-  const admitted =
-    !known?.tools || params.admitNewTools
-      ? params.tools.filter(
-          (tool) =>
-            !previous.has(tool.name) ||
-            // Computer discovery supplies live facts, never a new session definition. A promoted
-            // on-demand tool keeps the definition its first direct call sent.
-            (tool.name !== "computer" &&
-              tool.catalogMode !== "on-demand" &&
-              !sameToolParameters(previous.get(tool.name)?.parameters, tool.parameters)),
-        )
-      : [];
-  let pinned = known?.tools;
-  if (!pinned || admitted.length > 0) {
-    const definitions = new Map([
-      ...previous,
-      ...admitted.map((tool) => [tool.name, describeSessionToolDefinition(tool)] as const),
-    ]);
-    pinned = [...definitions.values()].toSorted((a, b) => a.name.localeCompare(b.name));
+  // A turn without a requester has no new account observation. Keep declarations, not executors.
+  const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
+  let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
+  const previous = new Map(pinned?.map((pin) => [pin.name, pin]));
+  const reported = params.sessionId
+    ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
+    : new Set<string>();
+  for (const tool of params.tools) {
+    const pin = previous.get(tool.name);
+    // Computer discovery supplies live facts, never a new session definition.
+    if (!pin || tool.name === "computer" || reported.has(tool.name)) {
+      continue;
+    }
+    const fields = describeToolDefinitionDrift(pin, tool);
+    if (fields.length > 0) {
+      reported.add(tool.name);
+      log.info(
+        `[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=${tool.name} fields=${fields.join(",")}${params.sessionId ? ` sessionId=${params.sessionId}` : ""}`,
+      );
+    }
+  }
+  if (params.sessionId && reported.size > 0) {
+    reportedToolDefinitionDrift.delete(params.sessionId);
+    reportedToolDefinitionDrift.set(params.sessionId, reported);
+    pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
+  }
+  if (!pinned) {
+    pinned = params.tools
+      .map(describeSessionToolDefinition)
+      .toSorted((a, b) => a.name.localeCompare(b.name));
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,
       toolPolicy: params.toolPolicy,
       publicationListing: known?.publicationListing,
+      requesterMcpListingKey,
       tools: pinned,
     };
   }
@@ -432,6 +457,7 @@ export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): voi
  * - `model-change` and `route:*`: a model or provider switch, including its API, base
  *   URL, system-message capability, harness or tool surface, or a change of the
  *   session's selected person.
+ * - `requester-mcp-listing`: a different requester or signed-in MCP server set.
  * The operator refresh is one of these: `/compact`, `/new` or a model switch.
  */
 export function prepareSessionSystemPrompt(params: {
@@ -440,6 +466,7 @@ export function prepareSessionSystemPrompt(params: {
   systemPrompt: string;
   entries: SessionEntry[];
   historyBoundaryCount?: number;
+  requesterMcpListingKey?: string;
 }) {
   const { permissionNotice, systemPrompt } = extractAttemptPermissionNotice(params.systemPrompt);
   const historyId = resolvePromptHistoryId(params);
@@ -492,7 +519,20 @@ export function prepareSessionSystemPrompt(params: {
     series?.renderedPrefix === systemPrompt
       ? series.renderedPrefix
       : shareSystemPromptPrefix(systemPrompt);
-  const restart = !series || series.routeKey !== params.routeKey || series.historyId !== historyId;
+  const previousSurface =
+    params.requesterMcpListingKey !== undefined && !params.state.pendingSystemPrompt
+      ? (params.state.toolSurface ?? readToolSurfaceCheckpoint(params.entries))
+      : undefined;
+  const requesterMcpListingChanged =
+    previousSurface?.tools !== undefined &&
+    previousSurface.routeKey === params.routeKey &&
+    previousSurface.historyId === historyId &&
+    previousSurface.requesterMcpListingKey !== params.requesterMcpListingKey;
+  const restart =
+    !series ||
+    series.routeKey !== params.routeKey ||
+    series.historyId !== historyId ||
+    requesterMcpListingChanged;
   const seriesStatus: SystemPromptSeriesStatus = !restart
     ? "pinned"
     : !previous
@@ -501,7 +541,9 @@ export function prepareSessionSystemPrompt(params: {
         ? "restarted:history"
         : afterCheckpoint.some((later) => later.type === "model_change")
           ? "restarted:model-change"
-          : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
+          : requesterMcpListingChanged
+            ? "restarted:requester-mcp-listing"
+            : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
   const sections =
     !restart && series && series.renderedPrefix !== renderedPrefix
       ? promptDelta(
@@ -608,6 +650,7 @@ export async function persistSessionSystemPrompt(
               toolPolicy: toolSurface.toolPolicy,
               tools: toolSurface.tools,
               publicationListing: toolSurface.publicationListing,
+              requesterMcpListingKey: toolSurface.requesterMcpListingKey,
             }
           : snapshot,
       );

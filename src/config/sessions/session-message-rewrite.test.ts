@@ -23,7 +23,10 @@ import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
-import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import {
+  readTranscriptEventRows,
+  readTranscriptEventRowsDigest,
+} from "./session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
@@ -97,6 +100,7 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
     const f = fixture();
     const scope = resolveSqliteTranscriptScope(f.scope);
     const before = f.rows();
+    const beforeDigest = readTranscriptEventRowsDigest(f.database, scope.sessionId);
     let committed: LockedTranscriptCommitted | undefined;
     let collector = createSqliteWorkerTransferCollector("patch", (value) => {
       assert(isRecord(value) && value.kind === "session-transcript-locked");
@@ -133,7 +137,7 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       freshSources: [],
       freshAuthorityPrepared: true,
       sequenced: false,
-      snapshot: { kind: "current" as const, rows: before },
+      snapshot: { kind: "current" as const, digest: beforeDigest },
       options: {
         message: { idempotencyKey: message.idempotencyKey },
         eventId: "locked-tail",
@@ -160,7 +164,10 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       );
       // One full conflict check and one tail row.
       expect(sql.rowCounts.payload).toBe(before.length + 1);
-      expect(committed?.snapshot).toEqual({ kind: "current", rows: f.rows() });
+      expect(committed?.snapshot).toEqual({
+        kind: "current",
+        digest: readTranscriptEventRowsDigest(f.database, scope.sessionId),
+      });
       expect(f.rows().slice(0, before.length)).toEqual(before);
       const snapshot = committed?.snapshot;
       assert(snapshot?.kind === "current");

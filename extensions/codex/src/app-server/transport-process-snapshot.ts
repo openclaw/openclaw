@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { open, readdir, readFile } from "node:fs/promises";
+import { open, readdir } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import {
   DarwinProcessInspectionError,
@@ -27,6 +27,9 @@ const PROCESS_COLUMNS = "pid=,ppid=,pgid=,stat=,lstart=";
 const MAX_PROCESS_CONTAINMENT_MS = 2_000;
 const PROCESS_INSPECTION_MAX_BYTES = 8 * 1024 * 1024;
 const PROC_STAT_BATCH_SIZE = 128;
+const PROC_READ_BUFFER_BYTES = 4096;
+type LinuxCensus = { deadline: number; rows: Promise<PosixProcess[]> };
+let scheduledLinuxCensus: LinuxCensus | undefined;
 
 export class ProcessInspectionError extends Error {
   constructor(readonly reason: "deadline" | "permission" | "unavailable") {
@@ -115,7 +118,7 @@ export async function readCodexAppServerProcessCommand(
 ): Promise<string> {
   let output: string;
   if (process.platform === "linux") {
-    const buffer = Buffer.allocUnsafe(4096);
+    const buffer = Buffer.allocUnsafe(PROC_READ_BUFFER_BYTES);
     let pending = false;
     do {
       const command = await withinInspectionDeadline(deadline, () =>
@@ -169,7 +172,7 @@ function readProcesses(
   selected = false,
 ): Promise<PosixProcess[]> {
   if (process.platform === "linux") {
-    return readLinuxProcesses(pids, deadline);
+    return pids ? readLinuxProcesses(pids, deadline) : joinLinuxCensus(deadline);
   }
   if (process.platform === "darwin") {
     return readDarwinProcessSnapshot(deadline, pids)
@@ -273,6 +276,24 @@ function parseProcesses(output: string, selected: boolean): PosixProcess[] {
   return rows;
 }
 
+function joinLinuxCensus(deadline: number): Promise<PosixProcess[]> {
+  return withinInspectionDeadline(deadline, () => {
+    if (scheduledLinuxCensus) {
+      scheduledLinuxCensus.deadline = Math.max(scheduledLinuxCensus.deadline, deadline);
+      return scheduledLinuxCensus.rows;
+    }
+    const census: LinuxCensus = {
+      deadline,
+      rows: setImmediate().then(() => {
+        scheduledLinuxCensus = undefined;
+        return readLinuxProcesses(undefined, census.deadline);
+      }),
+    };
+    scheduledLinuxCensus = census;
+    return census.rows;
+  });
+}
+
 // Linux exposes stronger start identities in procfs; BusyBox ps on supported
 // Alpine installs has no lstart. Boot identity prevents reuse across reboots.
 function readLinuxProcesses(
@@ -280,20 +301,21 @@ function readLinuxProcesses(
   deadline: number,
 ): Promise<PosixProcess[]> {
   return withinInspectionDeadline(deadline, async () => {
+    const scratch = Buffer.allocUnsafe(PROC_READ_BUFFER_BYTES);
     const bootId = parseLinuxBootId(
-      (await readFile("/proc/sys/kernel/random/boot_id")).toString("utf8"),
+      (await readLinuxRecord("/proc/sys/kernel/random/boot_id", deadline, scratch)).toString(
+        "utf8",
+      ),
     );
     remainingInspectionTime(deadline);
     const entries = (selected?.map(String) ?? (await readdir("/proc"))).filter((entry) =>
       /^\d+$/.test(entry),
     );
     let remainingBytes = PROCESS_INSPECTION_MAX_BYTES;
-    const readStat = async (entry: string) => {
+    const readStat = async (entry: string, buffer: Buffer) => {
       remainingInspectionTime(deadline);
       try {
-        // proc_pid_stat emits a bounded task name and a fixed number of integer
-        // fields, so one read can collect the entire kernel record.
-        const stat = await readFile(`/proc/${entry}/stat`);
+        const stat = await readLinuxRecord(`/proc/${entry}/stat`, deadline, buffer);
         if (stat.length > remainingBytes) {
           throw new ProcessInspectionError("unavailable");
         }
@@ -310,10 +332,15 @@ function readLinuxProcesses(
     const rows: PosixProcess[] = [];
     // Bound descriptors and scratch space while sharing wakeups across independent reads.
     let batchSize = PROC_STAT_BATCH_SIZE;
+    const buffers = [scratch];
     for (let offset = 0; offset < entries.length;) {
       const batch = entries.slice(offset, offset + batchSize);
       offset += batch.length;
-      const results = await Promise.allSettled(batch.map(readStat));
+      const results = await Promise.allSettled(
+        batch.map((entry, slot) =>
+          readStat(entry, (buffers[slot] ??= Buffer.allocUnsafe(PROC_READ_BUFFER_BYTES))),
+        ),
+      );
       for (const [slot, result] of results.entries()) {
         let row: PosixProcess | undefined;
         if (result.status === "fulfilled") {
@@ -326,7 +353,7 @@ function readLinuxProcesses(
           // The batch has closed its handles. A host with one spare descriptor
           // can finish the same census serially, within its original deadline.
           batchSize = 1;
-          row = await readStat(batch[slot]!);
+          row = await readStat(batch[slot]!, scratch);
         }
         if (row) {
           rows.push(row);
@@ -337,6 +364,22 @@ function readLinuxProcesses(
   }).catch((error: unknown) => {
     throw inspectionFailure(error);
   });
+}
+
+async function readLinuxRecord(file: string, deadline: number, buffer: Buffer): Promise<Buffer> {
+  remainingInspectionTime(deadline);
+  const handle = await open(file, "r");
+  try {
+    remainingInspectionTime(deadline);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    remainingInspectionTime(deadline);
+    if (bytesRead === buffer.length) {
+      throw new ProcessInspectionError("unavailable");
+    }
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
 
 function parseLinuxBootId(value: string): string {

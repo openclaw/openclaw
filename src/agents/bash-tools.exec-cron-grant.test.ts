@@ -600,7 +600,7 @@ it("denies native execution when a committed grant expires before its consume re
     releaseReply.resolve();
     await expectNativeDenied(execution, "standing grant no longer valid (expired)");
     await expect(execution).rejects.toMatchObject({
-      result: { content: [{ type: "text" }] },
+      result: { content: [{ type: "text" }], details: { code: "SYSTEM_RUN_DENIED" } },
     });
     expect(approved()).toEqual([]);
     await expectNoNativeEffects(1);
@@ -636,6 +636,96 @@ it("refuses policy tightening until a consumed remote launch acknowledges initia
   }
 });
 
+it("reports expiry on first consume without counting a use or allowing launch", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  expectApproved(result);
+
+  const store = await import("../gateway/operator-approval-store.js");
+  const consume = store.consumeCronStandingGrant;
+  // Set the real store's clock for this consume only; the host clock is still before expiry.
+  const firstConsume = vi
+    .spyOn(store, "consumeCronStandingGrant")
+    .mockImplementationOnce((context, input, assertCurrent) =>
+      consume(context, { ...input, nowMs: expiresAtMs }, assertCurrent),
+    );
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    firstConsume.mockRestore();
+  }
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect(await readGrantUseCounts()).toEqual([0]);
+});
+
+it("reports expiry when the grant owner receives a committed use at its expiry time", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  const clock = vi.spyOn(Date, "now");
+  const observe = workerAdmission.observeSqliteWorkerCommittedFacts;
+  const publication = vi
+    .spyOn(workerAdmission, "observeSqliteWorkerCommittedFacts")
+    .mockImplementation((admission, observer) =>
+      observe(admission, (receipt) => {
+        observer(receipt);
+        // The store committed while valid; let the owner receive its real reply at expiry.
+        clock.mockReturnValue(expiresAtMs);
+      }),
+    );
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    publication.mockRestore();
+    clock.mockRestore();
+  }
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+  expect(await readGrantUseCounts()).toEqual([1]);
+});
+
+it("reports expiry when retrying preflight with an already counted grant", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+  expect(await readGrantUseCounts()).toEqual([1]);
+  result.releaseSpawn?.("retry");
+
+  const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAtMs);
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    clock.mockRestore();
+  }
+
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+  expect(await readGrantUseCounts()).toEqual([1]);
+});
+
 it("never launches or reconsumes after an unknown committed-use publication", async () => {
   await prepareCronRun();
   const result = await runCron();
@@ -649,7 +739,9 @@ it("never launches or reconsumes after an unknown committed-use publication", as
       }),
     );
   try {
-    expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+    const denied = await result.revalidateBeforeExecution?.();
+    expect(denied?.details.status).toBe("failed");
+    expect(denied?.details).not.toHaveProperty("code");
   } finally {
     publication.mockRestore();
   }

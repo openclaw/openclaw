@@ -312,11 +312,15 @@ export function resolveCreatorSandbox(
     return undefined;
   }
   const actor = creation?.actor;
-  return actor?.type === "human" &&
-    actor.id &&
-    resolveOperatorRolePolicyForProfile(actor.id, cfg)?.sandbox === "required"
-    ? "required"
-    : undefined;
+  if (actor?.type !== "human" || !actor.id) {
+    return undefined;
+  }
+  const defaultRole = cfg.gateway?.roles?.default;
+  const role =
+    actor.source === "channel"
+      ? defaultRole && cfg.gateway?.roles?.definitions[defaultRole]
+      : resolveOperatorRolePolicyForProfile(actor.id, cfg);
+  return role && role.sandbox === "required" ? "required" : undefined;
 }
 
 /** Resolves the current named policy from the connection's verified profile identity. */
@@ -350,7 +354,7 @@ export function resolveOperatorRolePolicy(
     }
   }
   if (actor?.kind === "system") {
-    return undefined;
+    return client?.internal?.scheduledRequesterCeiling?.role;
   }
   if (actor?.kind === "operator" && authority) {
     assertAdmittedRunOperatorAuthority(authority);
@@ -601,7 +605,9 @@ export function assertOperatorCloudProfileDispatchAllowed(params: {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(
       ErrorCodes.FORBIDDEN,
-      "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
+      !role || role.scopes.includes(ADMIN_SCOPE)
+        ? "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it."
+        : "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
     ),
   );
 }

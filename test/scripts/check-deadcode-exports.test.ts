@@ -185,6 +185,18 @@ describe("check-deadcode-exports", () => {
     );
   });
 
+  it("projects the outbound lazy runtime and computed worker benchmark consumers", () => {
+    const edges = compileDynamicConsumerEdges("", "config/knip-dynamic-consumers.mjs").split("\n");
+    const gateway = edges.find((edge) => edge.includes("message.gateway.runtime.js"));
+    expect(gateway).toContain("callGatewayLeastPrivilege as ");
+    expect(gateway).toContain("isGatewayTransportError as ");
+    expect(gateway).toContain("randomIdempotencyKey as ");
+    expect(gateway).not.toContain("callGateway as ");
+    const worker = edges.find((edge) => edge.includes("node-supervisor-protocol.ts"));
+    expect(worker).toContain("validateNodeWorkerLaunchInput as ");
+    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
+  });
+
   it("keeps the script unused-export scan scoped to real executable roots", () => {
     expectEntries(
       scriptRootWorkspace.entry,
@@ -237,7 +249,6 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
         "scripts/control-ui-parity/vitest.config.ts",
         "scripts/control-ui-retention/vitest.config.ts",
         "test/vitest.codex-worker-authority.config.ts",
-        "extensions/openclaw-id-access/test/member-devices.vitest.config.ts",
       ],
     });
   });
@@ -386,6 +397,13 @@ const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
     );
     expect(compiled).not.toContain("APP_ROUTE_OFFLINE_PREFIXES");
     expect(compile(source, "config/unrelated.mjs")).toBe(source);
+  });
+
+  it("models the script export consumed by Control UI chunking", () => {
+    const compile = scriptExportsKnipConfig.compilers.mjs;
+    expect(compile("", "config/knip-vite-consumers.mjs")).toContain(
+      'import { MARKDOWN_MATH_CHUNK } from "../scripts/lib/control-ui-optional-assets.ts";',
+    );
   });
 
   it("follows only live computed benchmark child launches", () => {
@@ -696,6 +714,26 @@ function other(lineageCompletion: typeof lineageWriter) {
   ${callDecoys};
 }`),
     ).toBe("");
+  });
+
+  it("models the live build fence's concurrent module member reads", () => {
+    const consumer = path.resolve("scripts/lib/live-gateway-dist-fence.mts");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{[^}\n]*describeManagedGatewayBinding as __dynamic\d+_\d+\b[^}\n]*\} from "\.\.\/src\/daemon\/managed-gateway-bindings\.ts";/u;
+    expect(compile()).toMatch(edge);
+    const read = "describeManagedGatewayBinding: bindings.describeManagedGatewayBinding,";
+    for (const removed of [
+      replaceFixture(
+        source,
+        'import("../../src/daemon/managed-gateway-bindings.ts"),',
+        "Promise.resolve({}),",
+      ),
+      replaceFixture(source, read, "") + `\n// ${read}\nconst example = ${JSON.stringify(read)};`,
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
+    }
   });
 
   it("models a computed checkout module member only while its binding and call exist", () => {

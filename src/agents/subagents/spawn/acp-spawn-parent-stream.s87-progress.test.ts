@@ -1,9 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
-// S-87: the ACP parent relay must coalesce a repeating progress context key into one
-// system-event queue slot without dropping a distinct kind at a kind boundary.
+// S-87: the ACP parent relay must coalesce repeated progress into one system-event queue slot.
 const { enqueueSessionEventMock, recordAcpParentStreamEventsMock, logWarnMock } = vi.hoisted(
   () => ({
     enqueueSessionEventMock: vi.fn(() => ({
@@ -38,35 +36,6 @@ vi.mock("./acp-parent-stream-store.sqlite.js", () => ({
 }));
 
 let emitAgentEvent: typeof import("../../../infra/agent-events.js").emitAgentEvent;
-
-const progressCommentaryDeliveryContext = {
-  channel: "forum",
-  to: "-1001234567890",
-  accountId: "default",
-  threadId: 1122,
-};
-
-function progressModeConfig(acp?: OpenClawConfig["acp"]): OpenClawConfig {
-  return {
-    ...(acp ? { acp } : {}),
-    channels: {
-      forum: {
-        streaming: {
-          mode: "progress",
-          progress: {
-            commentary: true,
-          },
-        },
-      },
-    },
-  };
-}
-
-function progressContextKeys(prefix: string): Array<unknown> {
-  return (enqueueSessionEventMock.mock.calls as unknown as Array<[string, Record<string, unknown>]>)
-    .map(([, options]) => options.contextKey)
-    .filter((key) => String(key).startsWith(prefix));
-}
 
 describe("ACP relay progress coalescing (S-87)", () => {
   beforeAll(async () => {
@@ -118,94 +87,17 @@ describe("ACP relay progress coalescing (S-87)", () => {
       String(options.contextKey).startsWith("acp-spawn:run-replace-progress:progress"),
     );
     expect(progressCalls.length).toBeGreaterThanOrEqual(2);
-    for (const [, options] of progressCalls) {
-      expect(options.replace).toBe(true);
-    }
-    // Same stream kind -> same key, so the second occurrence replaces the first.
+    // One progress key; each newer flush cancels the still-pending earlier occurrence.
     expect(new Set(progressCalls.map(([, options]) => options.contextKey)).size).toBe(1);
-    await relay.dispose();
-  });
-
-  it("keeps distinct progress kinds in separate slots so a kind boundary delivers both (S-87)", async () => {
-    const relay = startAcpSpawnParentStreamRelay({
-      requesterAgentId: "main",
-      expectedTarget: { sessionId: "parent-original", generation: "generation-original" },
-      runId: "run-progress-kinds",
-      parentSessionKey: "agent:main:main",
-      eventRouting: {},
-      childSessionKey: "agent:codex:acp:child-progress-kinds",
-      agentId: "codex",
-      cfg: progressModeConfig({ stream: { tagVisibility: { plan: true } } }),
-      deliveryContext: progressCommentaryDeliveryContext,
-    });
-
-    emitAgentEvent({
-      runId: "run-progress-kinds",
-      stream: "assistant",
-      data: { delta: "checking files", phase: "commentary" },
-    });
-    emitAgentEvent({
-      runId: "run-progress-kinds",
-      stream: "acp",
-      data: {
-        phase: "runtime_event",
-        eventType: "status",
-        tag: "plan",
-        text: "plan: inspect the runtime handoff first",
-      },
-    });
-
-    // Two different kinds in one tick must not share a replace slot, or the
-    // earlier line would be retired before its turn starts.
-    const progressKeys = progressContextKeys("acp-spawn:run-progress-kinds:progress");
-    expect(new Set(progressKeys).size).toBe(2);
-    await relay.dispose();
-  });
-
-  it("bounds the progress key set so a long child cannot fill the session queue (S-87)", async () => {
-    const relay = startAcpSpawnParentStreamRelay({
-      requesterAgentId: "main",
-      expectedTarget: { sessionId: "parent-original", generation: "generation-original" },
-      runId: "run-bounded-kinds",
-      parentSessionKey: "agent:main:main",
-      eventRouting: {},
-      childSessionKey: "agent:codex:acp:child-bounded-kinds",
-      agentId: "codex",
-      cfg: progressModeConfig({ stream: { tagVisibility: { plan: true } } }),
-      deliveryContext: progressCommentaryDeliveryContext,
-    });
-
-    // The queue is hard-capped at 20. Item ids are unbounded, so the relay must
-    // bucket them: 50 distinct item ids and many assistant deltas must not mint
-    // 50+ keys, or a busy parent would lose host events to a full queue.
-    for (let index = 0; index < 50; index++) {
-      emitAgentEvent({
-        runId: "run-bounded-kinds",
-        stream: "item",
-        data: {
-          kind: "preamble",
-          itemId: `commentary-run-bounded-${index}`,
-          progressText: `Step ${index}`,
-        },
-      });
-      emitAgentEvent({
-        runId: "run-bounded-kinds",
-        stream: "assistant",
-        data: { delta: `chunk ${index}`, phase: "commentary" },
-      });
-      vi.advanceTimersByTime(2_500);
-    }
-
-    const progressKeys = new Set(progressContextKeys("acp-spawn:run-bounded-kinds:progress"));
-    // Bounded by the finite progress categories: one item slot and one commentary
-    // slot — far below the 20-slot cap even after 100 flushes. Assert the exact
-    // expected keys so a broken fixture or a return to an unbounded key fails.
-    expect(
-      [...progressKeys].toSorted((left, right) => String(left).localeCompare(String(right))),
-    ).toEqual([
-      "acp-spawn:run-bounded-kinds:progress:assistant:commentary",
-      "acp-spawn:run-bounded-kinds:progress:item",
-    ]);
+    const firstReceipt = enqueueSessionEventMock.mock.results.find(
+      (_result, index) =>
+        String(
+          (enqueueSessionEventMock.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[
+            index
+          ]?.[1]?.contextKey,
+        ).endsWith(":progress"),
+    )?.value as { cancel: ReturnType<typeof vi.fn> };
+    expect(firstReceipt.cancel).toHaveBeenCalled();
     await relay.dispose();
   });
 

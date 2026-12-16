@@ -210,18 +210,6 @@ async function handleSessionGoalMutation(
         };
       },
     };
-    if (request.action === "replace") {
-      const { replaceExecutingSessionGoal } = await import("./sessions-goal-replace.js");
-      await replaceExecutingSessionGoal({
-        options,
-        request,
-        target,
-        source,
-        resumeAuthorization,
-        requestFingerprint: identity.requestFingerprint,
-      });
-      return;
-    }
     if (request.action === "resume") {
       const { handleSessionGoalResumeChat } = await import("./chat-send-handler.js");
       const message =
@@ -246,11 +234,18 @@ async function handleSessionGoalMutation(
     const operation = (
       request.action === "edit"
         ? { ...identity, action: "edit", objective: request.objective }
-        : {
-            ...identity,
-            action: request.action,
-            ...("note" in request && request.note ? { note: request.note } : {}),
-          }
+        : request.action === "replace"
+          ? {
+              ...identity,
+              action: "replace",
+              objective: request.objective,
+              expectedGoalUpdatedAt: request.expectedGoalUpdatedAt,
+            }
+          : {
+              ...identity,
+              action: request.action,
+              ...("note" in request && request.note ? { note: request.note } : {}),
+            }
     ) satisfies SessionGoalOperation;
     const committed = await runSessionMutation({
       target: captureSessionTarget({

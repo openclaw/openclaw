@@ -330,6 +330,7 @@ export function createPluginSessionOwnership(
       const markerEntries = await listOwnershipEntries({
         agentId: marker.agentId,
         storePath: marker.storePath,
+        sessionId: marker.sessionId,
       });
       const matches = markerEntries.filter(({ entry }) => entry.sessionId === marker.sessionId);
       if (matches.length === 0) {

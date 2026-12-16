@@ -31,6 +31,7 @@ const unavailableError = {
 async function patchMany(params: unknown) {
   const respond = vi.fn();
   await sessionMutationHandlers["sessions.patchMany"]!({
+    req: { type: "req", id: "test", method: "sessions.patchMany" },
     params,
     respond,
     context: patchContext(),
@@ -102,6 +103,7 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCa
       });
     const respond = vi.fn();
     const request = sessionMutationHandlers[batch ? "sessions.patchMany" : "sessions.patch"]!({
+      req: { type: "req", id: "test", method: batch ? "sessions.patchMany" : "sessions.patch" },
       params: batch
         ? {
             targets: [{ key: siblings[0]! }, { key: requestedKey }, { key: siblings[1]! }],
@@ -216,6 +218,7 @@ describe("sessions.patchMany orchestration", () => {
         const settle = async (address: typeof chat) => {
           const respond = vi.fn();
           await sessionMutationHandlers["sessions.patch"]!({
+            req: { type: "req", id: "test", method: "sessions.patch" },
             params: bindDeferredSelfSnoozePatch({ ...params }, address),
             respond,
             context: patchContext(),
@@ -311,6 +314,7 @@ describe("sessions.patchMany orchestration", () => {
       });
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
+        req: { type: "req", id: "test", method: "sessions.patchMany" },
         params: { targets, patch: archived ? { archived: true } : { label: "Shared label" } },
         respond,
         context: patchContext(),

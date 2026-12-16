@@ -267,6 +267,13 @@ struct ChatInlineWidgetScope: Hashable {
     let sessionGeneration: UInt64
 }
 
+struct ChatInlineWidgetID: Hashable {
+    let scope: ChatInlineWidgetScope
+    let row: UUID
+    let index: Int
+    let viewID: String?
+}
+
 /// Resource equality describes navigation identity, not the latest recovery route.
 /// SwiftUI must also deliver role/attempt changes to a retained coordinator.
 private struct ChatInlineWidgetResolution: Equatable {
@@ -287,6 +294,10 @@ struct ChatInlineWidgetView: View {
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.openClawToastPresenter) private var toastPresenter
     let preview: OpenClawChatCanvasPreview
+    let widgetID: ChatInlineWidgetID
+    #if os(iOS)
+    @Environment(\.chatWidgetPages) private var widgetPages
+    #endif
 
     private var resolverReady: Bool {
         self.gateway?.isResolverReady() == true
@@ -392,6 +403,7 @@ struct ChatInlineWidgetView: View {
     #if canImport(WebKit) && (os(iOS) || os(macOS))
     private func renderedWidget(resource: OpenClawChatWidgetResource) -> some View {
         ChatInlineWidgetWebView(
+            widgetID: self.widgetID,
             resource: resource,
             loadGeneration: self.loadGeneration,
             allowsScripts: self.preview.sandbox == "scripts",
@@ -550,6 +562,9 @@ struct ChatInlineWidgetView: View {
         guard !Task.isCancelled else { return }
         // A recovery must replace the failed navigation, not leave its dead page mounted.
         let resource = candidate?.hasValidTLSBinding == true && candidate != failedResource ? candidate : nil
+        #if os(iOS)
+        if resource == nil { self.widgetPages?.remove(self.widgetID) }
+        #endif
         self.setResolvedResource(resource)
         self.unavailable = resource == nil
         let pendingFailure = self.pendingFailure
@@ -665,6 +680,19 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
         }
     }
 
+    #if os(iOS)
+    fileprivate enum DocumentState { case provisional, committed, failed }
+    weak var pageRegistry: ChatInlineWidgetPageRegistry?
+    fileprivate var documentState = DocumentState.provisional {
+        // A detached navigation can finish after the reader has stopped scrolling.
+        didSet { self.pageRegistry?.retireIneligiblePages() }
+    }
+
+    func webView(_: WKWebView, didCommit _: WKNavigation?) {
+        self.documentState = .committed
+    }
+    #endif
+
     var onFailure: @MainActor @Sendable () -> Void
     var onSnapshot: @MainActor @Sendable (ChatInlineWidgetSnapshotOutcome) -> Void
     private var contentProcessRecovery = ChatInlineWidgetContentProcessRecovery()
@@ -679,6 +707,13 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
         self.resource = resource
         self.onFailure = onFailure
         self.onSnapshot = onSnapshot
+    }
+
+    private func failNavigation() {
+        #if os(iOS)
+        self.documentState = .failed
+        #endif
+        self.onFailure()
     }
 
     func webView(
@@ -707,7 +742,7 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
             self.allowsStaticResources = ChatInlineWidgetResourcePolicy.allowsStaticResources(
                 contentSecurityPolicy: response?.value(forHTTPHeaderField: "Content-Security-Policy"))
             if let response, response.statusCode >= 400 {
-                self.onFailure()
+                self.failNavigation()
                 decisionHandler(.cancel)
                 return
             }
@@ -716,11 +751,11 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
     }
 
     func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation?, withError _: any Error) {
-        self.onFailure()
+        self.failNavigation()
     }
 
     func webView(_: WKWebView, didFail _: WKNavigation?, withError _: any Error) {
-        self.onFailure()
+        self.failNavigation()
     }
 
     func webView(
@@ -746,7 +781,7 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
               ChatInlineWidgetTLSPin.matches(expectedFingerprint, trust: trust)
         else {
             completionHandler(.cancelAuthenticationChallenge, nil)
-            self.onFailure()
+            self.failNavigation()
             return
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
@@ -759,7 +794,7 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
         case .reload:
             webView.load(URLRequest(url: self.resource.url, cachePolicy: .reloadIgnoringLocalCacheData))
         case .fail:
-            self.onFailure()
+            self.failNavigation()
         }
     }
 
@@ -781,6 +816,10 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
 
 @MainActor
 private struct ChatInlineWidgetWebView {
+    let widgetID: ChatInlineWidgetID
+    #if os(iOS)
+    @Environment(\.chatWidgetPages) var pages
+    #endif
     let resource: OpenClawChatWidgetResource
     let loadGeneration: UUID
     let allowsScripts: Bool
@@ -788,7 +827,7 @@ private struct ChatInlineWidgetWebView {
     let onFailure: @MainActor @Sendable () -> Void
     let onSnapshot: @MainActor @Sendable (ChatInlineWidgetSnapshotOutcome) -> Void
 
-    func makeCoordinator() -> ChatInlineWidgetNavigationDelegate {
+    func makeNavigationDelegate() -> ChatInlineWidgetNavigationDelegate {
         ChatInlineWidgetNavigationDelegate(
             resource: self.resource,
             onFailure: self.onFailure,
@@ -831,21 +870,162 @@ private struct ChatInlineWidgetWebView {
 }
 
 #if os(iOS)
+extension EnvironmentValues {
+    @Entry var chatWidgetPages: ChatInlineWidgetPageRegistry?
+}
+
+struct ChatWidgetReaderPosition: Equatable {
+    let distanceFromEnd: CGFloat
+    let viewportHeight: CGFloat
+}
+
+@MainActor
+final class ChatInlineWidgetPageRegistry {
+    // Two entries cover adjacent cells being replaced in a single List update, without keeping
+    // browser history. A completed page stays near its last host for a short scroll back.
+    private static let capacity = 2
+    private var entries: [ChatInlineWidgetPage] = []
+    private var reader = ChatWidgetReaderPosition(distanceFromEnd: 0, viewportHeight: 0)
+
+    func readerMoved(to position: ChatWidgetReaderPosition) {
+        self.reader = position
+        self.retireIneligiblePages()
+    }
+
+    fileprivate func retireIneligiblePages() {
+        for index in self.entries.indices.reversed() where self.shouldRetire(self.entries[index]) {
+            self.entries.remove(at: index).retireIfDetached()
+        }
+    }
+
+    private func shouldRetire(_ page: ChatInlineWidgetPage) -> Bool {
+        guard page.webView.superview == nil else { return false }
+        switch page.delegate.documentState {
+        case .failed: return true
+        case .provisional: return false
+        case .committed:
+            // Keep the neighboring screenful on either side. Beyond two viewport heights from
+            // the last mount the reader has passed the intervening screenful entirely.
+            return abs(self.reader.distanceFromEnd - page.mountedDistanceFromEnd) > 2 * self.reader.viewportHeight
+        }
+    }
+
+    var scope: ChatInlineWidgetScope? {
+        didSet {
+            guard self.scope != oldValue else { return }
+            for page in self.entries {
+                page.retireIfDetached()
+            }
+            self.entries.removeAll()
+        }
+    }
+
+    fileprivate func page(for widget: ChatInlineWidgetWebView) -> ChatInlineWidgetPage {
+        guard widget.widgetID.scope == self.scope else { return ChatInlineWidgetPage(widget) }
+        if let index = self.entries.firstIndex(where: { $0.id == widget.widgetID }) {
+            let existing = self.entries.remove(at: index)
+            if existing.delegate.resource == widget.resource, existing.allowsScripts == widget.allowsScripts,
+               existing.delegate.documentState != .failed
+            {
+                existing.mountedDistanceFromEnd = self.reader.distanceFromEnd
+                self.entries.append(existing)
+                return existing
+            }
+            existing.retireIfDetached()
+        }
+        if self.entries.count == Self.capacity { self.entries.removeFirst().retireIfDetached() }
+        let page = ChatInlineWidgetPage(widget)
+        page.delegate.pageRegistry = self
+        page.mountedDistanceFromEnd = self.reader.distanceFromEnd
+        self.entries.append(page)
+        return page
+    }
+
+    fileprivate func remove(_ id: ChatInlineWidgetID) {
+        guard let index = self.entries.firstIndex(where: { $0.id == id }) else { return }
+        self.entries.remove(at: index).retireIfDetached()
+    }
+
+    fileprivate func detached(_ page: ChatInlineWidgetPage) {
+        if let index = self.entries.firstIndex(where: { $0 === page }) {
+            if !self.shouldRetire(page) { return }
+            self.entries.remove(at: index)
+        }
+        page.retireIfDetached()
+    }
+}
+
+@MainActor
+private final class ChatInlineWidgetPage {
+    var mountedDistanceFromEnd: CGFloat = 0
+    let id: ChatInlineWidgetID
+    let allowsScripts: Bool
+    let webView: WKWebView
+    let delegate: ChatInlineWidgetNavigationDelegate
+
+    init(_ widget: ChatInlineWidgetWebView) {
+        self.id = widget.widgetID
+        self.allowsScripts = widget.allowsScripts
+        self.delegate = widget.makeNavigationDelegate()
+        self.webView = widget.makeWebView(coordinator: self.delegate)
+    }
+
+    func retireIfDetached() {
+        guard self.webView.superview == nil else { return }
+        ChatInlineWidgetWebView.dismantleWebView(self.webView, coordinator: self.delegate)
+    }
+}
+
+/// Each representable owns its container. SwiftUI can dismantle the old container after the page
+/// has moved into its replacement; that teardown must not cancel the new host's navigation.
+@MainActor
+private final class ChatInlineWidgetHost: UIView {
+    let page: ChatInlineWidgetPage
+    weak var registry: ChatInlineWidgetPageRegistry?
+
+    init(page: ChatInlineWidgetPage, registry: ChatInlineWidgetPageRegistry?) {
+        self.page = page
+        self.registry = registry
+        super.init(frame: .zero)
+        page.webView.frame = self.bounds
+        page.webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        self.addSubview(page.webView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        nil
+    }
+}
+
 extension ChatInlineWidgetWebView: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView {
-        self.makeWebView(coordinator: context.coordinator)
+    func makeUIView(context _: Context) -> ChatInlineWidgetHost {
+        let page = self.pages?.page(for: self) ?? ChatInlineWidgetPage(self)
+        page.delegate.snapshotCapture.invalidate()
+        return ChatInlineWidgetHost(page: page, registry: self.pages)
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        self.updateWebView(webView, coordinator: context.coordinator)
+    func updateUIView(_ host: ChatInlineWidgetHost, context _: Context) {
+        guard host.page.webView.superview === host else { return }
+        self.updateWebView(host.page.webView, coordinator: host.page.delegate)
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: ChatInlineWidgetNavigationDelegate) {
-        self.dismantleWebView(webView, coordinator: coordinator)
+    static func dismantleUIView(_ host: ChatInlineWidgetHost, coordinator _: Void) {
+        let page = host.page
+        guard page.webView.superview === host else { return }
+        page.webView.removeFromSuperview()
+        page.delegate.snapshotCapture.invalidate()
+        page.delegate.onFailure = {}
+        page.delegate.onSnapshot = { _ in }
+        if let registry = host.registry { registry.detached(page) } else { page.retireIfDetached() }
     }
 }
 #elseif os(macOS)
 extension ChatInlineWidgetWebView: NSViewRepresentable {
+    func makeCoordinator() -> ChatInlineWidgetNavigationDelegate {
+        self.makeNavigationDelegate()
+    }
+
     func makeNSView(context: Context) -> WKWebView {
         self.makeWebView(coordinator: context.coordinator)
     }

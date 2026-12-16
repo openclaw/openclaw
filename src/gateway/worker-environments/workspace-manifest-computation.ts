@@ -288,7 +288,7 @@ export type WorkspaceManifestComputationOperations = {
     };
     "workspace.manifest.stage-input": {
       input: WorkspaceStageInput;
-      output: null;
+      output: string[] | null;
     };
   };
 

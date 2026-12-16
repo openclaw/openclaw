@@ -107,6 +107,29 @@ describe("live discovery unknown-model gate", () => {
     expect(ids({ chat: false })).toHaveLength(listing.length - shown.length - unlikely.length);
   });
 
+  it.each([
+    { policy: undefined, siblingInput: ["text", "image"] },
+    { policy: "configured", siblingInput: ["text"] },
+  ] as const)("scopes fallback image metadata with policy $policy", ({ policy, siblingInput }) => {
+    const models = buildOpenAICompatibleLiveModels(
+      [
+        { id: "known-model", model_type: "vlm" },
+        { id: "known-model-text", model_type: "llm" },
+      ],
+      {
+        ...fallback,
+        models: [{ ...fallback.models[0]!, input: ["text", "image"] }],
+      },
+      undefined,
+      undefined,
+      policy,
+    );
+    expect(models.map(({ id, input }) => ({ id, input }))).toEqual([
+      { id: "known-model", input: ["text", "image"] },
+      { id: "known-model-text", input: siblingInput },
+    ]);
+  });
+
   it("applies a provider prior to bare uncatalogued rows only", () => {
     const listing = [
       { id: "known-model", object: "model" },
@@ -141,5 +164,21 @@ describe("live discovery unknown-model gate", () => {
   it("admits unknown ids the gate accepts", () => {
     const ids = buildOpenAICompatibleLiveModels(rows, fallback, () => true).map((m) => m.id);
     expect(ids).toEqual(["brand-new-model", "known-model"]);
+  });
+});
+
+describe("live listing reasoning without row metadata", () => {
+  it("takes reasoning from the bundled model row, never from the id's wording", () => {
+    const listed = buildOpenAICompatibleLiveModels(
+      [
+        { id: "deepseek-ai/DeepSeek-V4-Pro", object: "model" },
+        { id: "acme-reasoning-9", object: "model" },
+      ],
+      { ...fallback, models: [] },
+    );
+    expect(listed.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual([
+      { id: "acme-reasoning-9", reasoning: false },
+      { id: "deepseek-ai/DeepSeek-V4-Pro", reasoning: true },
+    ]);
   });
 });

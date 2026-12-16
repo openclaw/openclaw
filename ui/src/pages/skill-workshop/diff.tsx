@@ -20,6 +20,29 @@ export function LoadState(props: { error?: unknown }) {
   );
 }
 
+export function VersionContent(props: { content: string; current: string | undefined }) {
+  return (
+    <>
+      {props.current !== undefined ? (
+        <Diff
+          before={props.content}
+          after={props.current!}
+          beforeLabel={t("skillWorkshop.viewer.diffVersion")}
+          afterLabel={t("skillWorkshop.viewer.diffCurrent")}
+        />
+      ) : (
+        <div class="sw-well">
+          <MarkdownHtml
+            class="sw-markdown chat-text"
+            markdown={splitFrontmatter(props.content).body}
+            options={{ mode: "document" }}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Line diff from `before` to `after`; falls back to rendering `before` when they match. */
 export function Diff(props: {
   before: string;

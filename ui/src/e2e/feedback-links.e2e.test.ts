@@ -52,7 +52,7 @@ suite.define(() => {
         expect(
           await notice
             .locator(
-              "details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail, .app-toast__description, .report-issue-link",
+              "details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail, .app-toast__description",
             )
             .count(),
         ).toBe(0);
@@ -102,7 +102,7 @@ suite.define(() => {
       });
     },
   );
-  it("opens the appropriate public issue template without attaching runtime data", async () => {
+  it("keeps feature suggestions in Help without offering a bug report", async () => {
     const context = await suite.browser.newContext(createControlUiE2eContextOptions());
     const page = await context.newPage();
     await installMockGateway(page);
@@ -119,21 +119,22 @@ suite.define(() => {
           animations: "disabled",
         });
       }
-      const report = page.getByRole("menuitem", { name: "Report a bug", exact: true });
-      await report.waitFor({ state: "visible" });
+      expect(await page.getByRole("menuitem", { name: "Report a bug", exact: true }).count()).toBe(
+        0,
+      );
       // Block the external navigation: this proof never sends a request to GitHub.
       await context.route("https://github.com/**", (route) =>
         route.fulfill({ body: "Issue form destination verified" }),
       );
       const popupPromise = page.waitForEvent("popup");
-      await report.click();
+      await page.getByRole("menuitem", { name: "Suggest a feature", exact: true }).click();
       const popup = await popupPromise;
       await popup.waitForLoadState();
       const url = new URL(popup.url());
       expect(url.origin + url.pathname).toBe("https://github.com/openclaw/openclaw/issues/new");
       expect(Object.fromEntries(url.searchParams)).toEqual({
-        template: "bug_report.yml",
-        title: "[Bug]: Control UI: ",
+        template: "feature_request.yml",
+        title: "[Feature]: Control UI: ",
       });
       expect(await popup.evaluate(() => window.opener)).toBeNull();
       expect(await popup.evaluate(() => document.referrer)).toBe("");
@@ -141,7 +142,7 @@ suite.define(() => {
       await context.close();
     }
   });
-  it("offers a safe report link after connection authentication fails", async () => {
+  it("keeps connection recovery help without offering a bug report", async () => {
     const context = await suite.browser.newContext(createControlUiE2eContextOptions());
     const page = await context.newPage();
     await installMockGateway(page, {
@@ -157,17 +158,9 @@ suite.define(() => {
     });
     try {
       await page.goto(suite.server.baseUrl);
-      const report = page
-        .locator(".login-gate")
-        .getByRole("link", { name: "Report a bug", exact: true });
-      await report.waitFor();
-      expect(await report.getAttribute("href")).toBe(
-        "https://github.com/openclaw/openclaw/issues/new?template=bug_report.yml&title=%5BBug%5D%3A%20Control%20UI%3A%20",
-      );
-      expect(await report.getAttribute("rel")).toBe("noopener noreferrer");
-      const bugIcon = report.locator('.session-css-icon[aria-hidden="true"]');
-      expect(await bugIcon.count()).toBe(1);
-      expect(await bugIcon.isVisible()).toBe(true);
+      const gate = page.locator(".login-gate");
+      await gate.getByRole("link", { name: "Learn more", exact: true }).waitFor();
+      expect(await gate.getByRole("link", { name: "Report a bug", exact: true }).count()).toBe(0);
       const proofDir = process.env.OPENCLAW_FEEDBACK_PROOF_DIR;
       if (proofDir) {
         await mkdir(proofDir, { recursive: true });

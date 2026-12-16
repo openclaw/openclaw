@@ -1,7 +1,10 @@
 /** Reads bounded model context from the Codex transcript mirror. */
 import { resolveAgentHarnessHistoryLimits } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import {
+  readCodexBoundedSessionHistory,
+  sealCodexPromptHistoryMessage,
+} from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import {
   getSessionEntryAsync,
   parseSqliteSessionFileMarker,
@@ -92,23 +95,26 @@ export async function readCodexMirroredSessionHistoryMessages(
   target: CodexMirroredSessionHistoryTarget,
   admission?: TranscriptTurnAdmission,
   signal?: AbortSignal,
+  mode: "prompt" | "writable" = "writable",
 ): Promise<AgentMessage[] | undefined> {
   signal?.throwIfAborted();
   let result: AgentMessage[] | undefined;
   const resolved = await resolveCodexHistoryTarget(target, admission);
-  const read = (messages: Iterable<AgentMessage>) => Array.from(messages);
+  const read = (messages: Iterable<AgentMessage>) =>
+    mode === "prompt" ? Array.from(messages, sealCodexPromptHistoryMessage) : Array.from(messages);
   if (resolved.kind === "sqlite") {
-    const loaded = await SessionManager.openModelContextAsync(resolved.target, {
-      admission,
-      signal,
-      limits: resolveAgentHarnessHistoryLimits(),
-    });
-    result = consumeCodexHistory(
-      loaded.buildSessionContext().messages,
-      loaded.getHeader(),
-      target.sessionId,
-      read,
-      "codex mirrored model context",
+    result = await readCodexBoundedSessionHistory(
+      resolved.target,
+      { admission, signal, limits: resolveAgentHarnessHistoryLimits() },
+      mode,
+      (messages, header) =>
+        consumeCodexHistory(
+          messages,
+          header,
+          target.sessionId,
+          read,
+          "codex mirrored model context",
+        ),
     );
   } else {
     const history = await readCodexNativeHistory(resolved, target.sessionId, read, admission);

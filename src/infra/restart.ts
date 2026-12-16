@@ -70,6 +70,16 @@ function shouldPreferRestartReason(next?: string, current?: string): boolean {
   return isUpdateRestart(next) && !isUpdateRestart(current);
 }
 
+function coalesceUpdateRunId(
+  current: GatewayRestartIntent["updateRunId"],
+  incoming: GatewayRestartIntent["updateRunId"],
+): GatewayRestartIntent["updateRunId"] {
+  if (current === undefined) {
+    return incoming;
+  }
+  return incoming === undefined || incoming === current ? current : null;
+}
+
 function clearPendingScheduledRestart(): void {
   clearTimeout(pendingGatewayRestart.timer ?? undefined);
   pendingGatewayRestart.timer = null;
@@ -502,12 +512,14 @@ async function emitPreparedGatewayRestartUnderAdmission(
     : undefined;
   const resolvedReason = preferredReason ?? reasonOverride;
   const successorOwner = pendingRestartSuccessorOwner ?? intent?.successorOwner;
+  const updateRunId = coalesceUpdateRunId(pendingRestartRequest?.updateRunId, intent?.updateRunId);
   const resolvedIntent =
-    preferredReason || successorOwner
+    preferredReason || successorOwner || updateRunId !== undefined
       ? {
           ...intent,
           ...(resolvedReason ? { reason: resolvedReason } : {}),
           ...(successorOwner ? { successorOwner } : {}),
+          ...(updateRunId !== undefined ? { updateRunId } : {}),
         }
       : intent;
   const emitResult = emitOwner?.emitRestart
@@ -877,6 +889,7 @@ export function scheduleGatewayRestart(opts?: {
   sessionKey?: string;
   skipDeferral?: boolean;
   successorOwner?: GatewayRestartIntent["successorOwner"];
+  updateRunId?: string;
 }): ScheduledRestart {
   const requestedDelayMs = normalizeGatewayRestartDelayMs(opts?.delayMs);
   const reason = normalizeRestartIntentReason(opts?.reason);
@@ -918,11 +931,16 @@ export function scheduleGatewayRestart(opts?: {
         emittedRestartIntent = { ...emittedRestartIntent, reason };
       }
     }
-    if (opts?.successorOwner) {
+    if (opts?.successorOwner || opts?.updateRunId !== undefined) {
       emittedRestartIntent = {
         ...emittedRestartIntent,
         ...(emittedRestartReason ? { reason: emittedRestartReason } : {}),
-        successorOwner: opts.successorOwner,
+        ...(opts.successorOwner ? { successorOwner: opts.successorOwner } : {}),
+        ...(opts.updateRunId !== undefined
+          ? {
+              updateRunId: coalesceUpdateRunId(emittedRestartIntent?.updateRunId, opts.updateRunId),
+            }
+          : {}),
       };
     }
     restartLog.warn(
@@ -934,6 +952,7 @@ export function scheduleGatewayRestart(opts?: {
 
   const requestOwner = (pendingRestartRequest ??= new PendingGatewayRestart());
   const requester = requestOwner.admit(opts?.emitHooks);
+  requestOwner.updateRunId = coalesceUpdateRunId(requestOwner.updateRunId, opts?.updateRunId);
   let nextPendingEmitHooks = opts?.emitHooks ? requester : undefined;
 
   if (pendingGatewayRestart.timer || pendingRestartPreparing) {

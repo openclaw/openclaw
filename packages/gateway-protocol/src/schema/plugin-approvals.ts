@@ -32,6 +32,12 @@ export const PluginApprovalRequestParamsSchema = closedObject({
   pluginId: Type.Optional(nullableMetadata(NonEmptyString)),
   title: Type.String({ minLength: 1, maxLength: PLUGIN_APPROVAL_TITLE_MAX_LENGTH }),
   description: Type.String({ minLength: 1, maxLength: PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH }),
+  reviewEvidence: Type.Optional(
+    Type.String({
+      description:
+        "Complete live-request evidence, available only through authenticated exact-ID review. Not included in approval events, lists, history, channels, or push notifications.",
+    }),
+  ),
   detail: Type.Optional(
     nullableMetadata(
       Type.String({

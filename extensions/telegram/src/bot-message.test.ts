@@ -1,5 +1,6 @@
 // Telegram tests cover bot message plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TelegramMediaRef } from "./bot-message-context.js";
@@ -118,6 +119,7 @@ describe("telegram bot message processor", () => {
   } satisfies TelegramMessageProcessorTurnContext;
 
   const baseDeps = {
+    buildContext: buildChannelInboundEventContext,
     bot: {},
     account: {},
     historyLimit: 0,

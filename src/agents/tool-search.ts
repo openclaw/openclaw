@@ -38,6 +38,7 @@ import {
   TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
+  type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import {
@@ -50,7 +51,11 @@ import {
   formatToolSearchControlResult,
   ToolSearchRuntime,
 } from "./tool-search-runtime.js";
-import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-types.js";
+import type {
+  ToolSearchCatalogRef,
+  ToolSearchCatalogSession,
+  ToolSearchToolContext,
+} from "./tool-search-types.js";
 import { textResult, ToolInputError, type AnyAgentTool } from "./tools/common.js";
 
 export {
@@ -232,12 +237,13 @@ function shouldExposeControlTool(name: string, mode: ToolSearchMode): boolean {
 export function applyToolSearchCatalog(params: {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: HookContext;
   shouldCatalogTool?: (tool: AnyAgentTool) => boolean;
   directToolNames?: Iterable<string>;
 }) {
-  const config = resolveToolSearchConfig(params.config);
+  const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));
   // Configured selectors already choose which MCP tools are deferred. Without a session pin's
   // choice, every MCP tool stays deferred so the tool list never follows one run's inventory.
@@ -325,8 +331,24 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
   return parameters;
 }
 
+function assertCatalogTargetNotDirectOnly(
+  ctx: ToolSearchToolContext,
+  catalog: ToolSearchCatalogSession,
+  id: string,
+): void {
+  const needle = id.trim();
+  if (
+    ctx.catalogRef?.directOnlyToolNames?.has(needle) &&
+    !catalog.entries.some((entry) => entry.id === needle || entry.name === needle)
+  ) {
+    throw new ToolInputError(
+      "This tool is already available directly, not through the tool catalog. Call it directly by its declared name with its declared parameters.",
+    );
+  }
+}
+
 export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[] {
-  const config = resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
+  const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const runtime = new ToolSearchRuntime(ctx, config, { validateInput: true });
   return [
     {
@@ -374,8 +396,10 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       parameters: describeParameters,
       prepareArguments: prepareDispatchArguments,
       execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
+        const id = readToolSearchId(args);
         try {
-          const described = await runtime.describe(readToolSearchId(args), {
+          assertCatalogTargetNotDirectOnly(ctx, resolveCatalog(ctx), id);
+          const described = await runtime.describe(id, {
             parentToolCallId: toolCallId,
           });
           const includeOutputSchema =
@@ -405,14 +429,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
         const catalog = resolveCatalog(ctx);
         const call = readToolSearchCallArgs(args, catalog);
         try {
-          if (
-            ctx.catalogRef?.directOnlyToolNames?.has(call.id) &&
-            !catalog.entries.some((entry) => entry.id === call.id || entry.name === call.id)
-          ) {
-            throw new ToolInputError(
-              "This tool is already available directly, not through the tool catalog. Call it directly by its declared name with its declared parameters.",
-            );
-          }
+          assertCatalogTargetNotDirectOnly(ctx, catalog, call.id);
           const callResult = await runtime.call(call.id, call.input, {
             parentToolCallId: toolCallId,
             signal,

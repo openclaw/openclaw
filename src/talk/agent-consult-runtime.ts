@@ -20,6 +20,10 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
+import {
+  GatewayDrainingError,
+  tryBeginGatewayRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import { isModelSelectionLocked, ModelSelectionLockedError } from "../sessions/model-overrides.js";
@@ -333,6 +337,23 @@ export function consultRealtimeVoiceAgentInSessionRuntime(params: ConsultRealtim
 }
 
 async function consultRealtimeVoiceAgentInternal(
+  params: ConsultRealtimeVoiceAgentParams,
+  dispatchesInSessionRuntime: boolean,
+): Promise<RealtimeVoiceAgentConsultResult> {
+  const admission = tryBeginGatewayRootWorkAdmission("realtime-voice-agent-consult");
+  if (!admission) {
+    throw new GatewayDrainingError();
+  }
+  try {
+    return await admission.run(() =>
+      runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime),
+    );
+  } finally {
+    admission.release();
+  }
+}
+
+async function runRealtimeVoiceAgentConsult(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
 ): Promise<RealtimeVoiceAgentConsultResult> {
@@ -765,7 +786,8 @@ async function consultRealtimeVoiceAgentInternal(
         params.logger.warn(
           "[talk] agent consult produced no answer: agent returned no speakable text",
         );
-        return { text: params.fallbackText ?? "I need a moment to verify that before answering." };
+        // The run is over, so the default must not promise a later answer.
+        return { text: params.fallbackText ?? "I couldn't find an answer to that." };
       }
       return { text };
     });

@@ -251,7 +251,7 @@ suite.define(() => {
         await send.click();
         const sent = await gateway.waitForRequest("chat.send", { after: sendCount });
         expect(sent.params, "submitted draft").toMatchObject({ message: "Review this draft." });
-        const stop = page.getByRole("button", { name: "Stop", exact: true });
+        const stop = chatInput.getByRole("button", { name: "Stop", exact: true });
         await stop.waitFor({ state: "visible" });
         const stopSamples = [];
         for (const appearance of themes) {
@@ -263,9 +263,9 @@ suite.define(() => {
           const stopDesktop = await inspectStates(page, stop, `${id} stop`, "var(--danger)");
           stopSamples.push({ stopMobile, stopDesktop });
         }
-        const abortCount = (await gateway.getRequests("chat.abort")).length;
+        const abortCount = (await gateway.getRequests("sessions.abort")).length;
         await stop.click();
-        await gateway.waitForRequest("chat.abort", { after: abortCount });
+        await gateway.waitForRequest("sessions.abort", { after: abortCount });
         await stop.waitFor({ state: "detached" });
         await evaluateControlUiContext(page, (app) => app.navigate("new-session"));
         await waitForControlUiRoute(page, { routeId: "new-session" });

@@ -23,11 +23,13 @@ import {
   type GitUpdateSourceHint,
 } from "./update-git-metadata.js";
 import { readBuiltRuntimeCommit, readGitRuntimeArtifactStatus } from "./update-git-runtime.js";
+import type { CommandRunner } from "./update-global-command-runner.js";
 import { detectGlobalInstallManagerForRoot } from "./update-global.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import { describeUnavailableMacosSystemGit } from "./update-macos-git.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
+import { resolveServingNpmFrontend } from "./update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "./update-preflight-details.js";
 import type { UpdateFetchFailure } from "./update-run-record.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
@@ -660,20 +662,26 @@ export async function checkUpdateStatus(params: {
       error: { status: "unknown", code: "installation-unclassified", message: failure.message },
     };
   }
-  const packageManager = isGit
-    ? ((await detectPackageManager(root)) ?? "unknown")
-    : ((await detectGlobalInstallManagerForRoot(
-        async (argv, options) => {
-          params.signal?.throwIfAborted();
-          return runCommandWithTimeout(argv, {
-            ...options,
-            signal: params.signal,
-            killProcessTree: true,
-          });
-        },
-        root,
-        timeoutMs,
-      )) ?? "unknown");
+  let packageManager: PackageManager;
+  if (isGit) {
+    packageManager = (await detectPackageManager(root)) ?? "unknown";
+  } else {
+    const runCommand: CommandRunner = (argv, options) => {
+      params.signal?.throwIfAborted();
+      return runCommandWithTimeout(argv, {
+        ...options,
+        signal: params.signal,
+        killProcessTree: true,
+      });
+    };
+    const frontend = await resolveServingNpmFrontend(root, timeoutMs, runCommand).catch(() => {
+      params.signal?.throwIfAborted();
+      return undefined;
+    });
+    packageManager = frontend
+      ? "npm"
+      : ((await detectGlobalInstallManagerForRoot(runCommand, root, timeoutMs)) ?? "unknown");
+  }
   params.signal?.throwIfAborted();
 
   // Start all local Git reads together; only registry selection needs to wait

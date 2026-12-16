@@ -1,4 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
@@ -8,6 +10,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
+import { prepareSessionRowSharing } from "./session-row-prepared-read.js";
 import {
   createSessionSharingConsumption,
   prepareSessionSharingProfiles,
@@ -21,6 +24,20 @@ import {
 } from "./session-sharing.test-utils.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("releases superseded sharing policies while the session viewer stays connected", async () => {
+  const cfg = rolePolicyConfig();
+  const client = sharingPolicyClient({ scopes: ["operator.read"] });
+  const viewer = { cfg, client, owner: {}, isMember: () => false };
+  const previous = new WeakRef(prepareProjectedSessionSharing(viewer));
+  client.connect.scopes!.push("operator.admin");
+  const current = prepareProjectedSessionSharing(viewer);
+
+  await nextTurn();
+  queryObjects(WeakRef);
+  expect(previous.deref()).toBeUndefined();
+  expect(prepareProjectedSessionSharing(viewer)).toBe(current);
+});
 
 it("keeps retained policies isolated across memberships and current across authority changes", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -115,7 +132,7 @@ it("refreshes retained sharing facts on profile changes and clears them when ide
     prepareGatewayRecipientProfile(client);
     const stop = onUserProfilesChanged(() => prepareGatewayRecipientProfile(client));
     const cfg = rolePolicyConfig();
-    const share = () => prepareProjectedSessionSharing({ cfg, client, isMember: () => false });
+    const share = () => prepareSessionRowSharing(cfg, client);
     const key = () => share().getCacheKey();
     try {
       const initialKey = key();

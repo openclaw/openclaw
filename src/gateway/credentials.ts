@@ -30,19 +30,24 @@ export type GatewayRemoteCredentialFallback = "remote-env-local" | "remote-only"
 
 const GATEWAY_SECRET_REF_UNAVAILABLE_ERROR_CODE = "GATEWAY_SECRET_REF_UNAVAILABLE"; // pragma: allowlist secret
 
-/** Raised when a command path needs Gateway credentials before secret refs were resolved. */
+/** Raised when a command needs unresolved Gateway secret refs or cannot read their provider. */
 export class GatewaySecretRefUnavailableError extends Error {
   readonly code = GATEWAY_SECRET_REF_UNAVAILABLE_ERROR_CODE;
   readonly path: string;
 
-  constructor(path: string) {
-    super(
-      [
-        `${path} is configured as a secret reference but is unavailable in this command path.`,
-        "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,",
-        "or run a gateway command path that resolves secret references before credential selection.",
-      ].join("\n"),
-    );
+  constructor(path: string, reason?: "provider-unavailable") {
+    const messageLines =
+      reason === "provider-unavailable"
+        ? [
+            `${path} is configured as a secret reference, but this process could not read it from its secret provider.`,
+            "Fix: check that the secret provider is configured, working, and accessible to this command.",
+          ]
+        : [
+            `${path} is configured as a secret reference but is unavailable in this command path.`,
+            "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,",
+            "or run a gateway command path that resolves secret references before credential selection.",
+          ];
+    super(messageLines.join("\n"));
     this.name = "GatewaySecretRefUnavailableError";
     this.path = path;
   }

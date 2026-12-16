@@ -26,18 +26,23 @@ export function isAttendedSessionCreator(client: GatewayClient | null): boolean 
   );
 }
 
-/** Handshake-attested person identity; callers still own current request and target authority. */
+/** Handshake-attested profile, including the Gateway owner. Never infer one from client metadata. */
+export function resolveAuthenticatedGatewayOperatorProfileId(
+  client: GatewayClient | null,
+): string | undefined {
+  return client?.internal?.authenticatedOperator === true &&
+    client.connect.role === "operator" &&
+    !isSyntheticGatewayCaller(client)
+    ? client.authenticatedUserProfile?.profileId
+    : undefined;
+}
+
+/** Personal operations exclude the shared owner profile. */
 export function resolveAuthenticatedPersonalGatewayProfileId(
   client: GatewayClient | null,
 ): string | undefined {
-  const profileId = client?.authenticatedUserProfile?.profileId;
-  return client?.internal?.authenticatedOperator === true &&
-    client.connect.role === "operator" &&
-    !isSyntheticGatewayCaller(client) &&
-    profileId &&
-    profileId !== GATEWAY_OWNER_PROFILE_ID
-    ? profileId
-    : undefined;
+  const profileId = resolveAuthenticatedGatewayOperatorProfileId(client);
+  return profileId && profileId !== GATEWAY_OWNER_PROFILE_ID ? profileId : undefined;
 }
 
 /** A named display profile alone cannot establish a plugin publisher's individual identity. */

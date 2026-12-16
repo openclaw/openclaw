@@ -18,7 +18,7 @@ const completion = (delta: { role?: string; content?: string }, finish_reason: "
 });
 
 it.each([
-  { name: "enabled", enabled: true, retention: "short", expected: "affinity-enabled:0" },
+  { name: "enabled", enabled: true, retention: "short" },
   { name: "cache-none", enabled: true, retention: "none", expected: undefined },
   { name: "opt-out", enabled: false, retention: "short", expected: undefined },
   { name: "configured", enabled: true, retention: "short", expected: "configured-affinity" },
@@ -102,11 +102,15 @@ it.each([
       model: "affinity-fixture",
       stream: true,
     });
-    expect(
-      ["session_id", "x-client-request-id", "x-session-affinity"].map(
-        (header) => request.headers[header],
-      ),
-    ).toEqual(Array<string | undefined>(3).fill(testCase.expected));
+    const affinities = ["session_id", "x-client-request-id", "x-session-affinity"].map(
+      (header) => request.headers[header],
+    );
+    if (testCase.name === "enabled") {
+      expect(affinities[0]).toMatch(/^openclaw-[a-f0-9]{32}$/u);
+      expect(affinities).toEqual(Array(3).fill(affinities[0]));
+    } else {
+      expect(affinities).toEqual(Array<string | undefined>(3).fill(testCase.expected));
+    }
   } finally {
     await closeHttpServer(server);
   }

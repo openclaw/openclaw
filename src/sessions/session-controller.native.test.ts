@@ -34,6 +34,7 @@ import {
   getAttachedBackend,
   getSessionControllerEntryForOperation,
   getSessionControllerOperation,
+  operationsByUpstreamAbortSignal,
   waitForReplyOperationBackend,
 } from "./session-controller.state.js";
 import { testing as controllerTesting } from "./session-controller.test-support.js";
@@ -350,6 +351,38 @@ describe("controller/native admission boundary", () => {
     detachActiveEmbeddedRun(sessionId, other);
     operationA.complete();
     operationB.complete();
+  });
+
+  it("releases settled abort lookups without deleting a successor's shared signal", async () => {
+    const upstream = new AbortController().signal;
+    const finalization = createDeferredCore();
+    const first = createReplyOperation({
+      sessionKey,
+      sessionId,
+      resetTriggered: false,
+      upstreamAbortSignal: upstream,
+    });
+    first.completeWithAfterClearBarrier(finalization.promise);
+    const successor = createReplyOperation({
+      sessionKey: "agent:main:controller-native-successor",
+      sessionId: "successor-session",
+      resetTriggered: false,
+      upstreamAbortSignal: upstream,
+    });
+    try {
+      expect(operationsByUpstreamAbortSignal.get(first.abortSignal)).toBe(first);
+      expect(operationsByUpstreamAbortSignal.get(upstream)).toBe(successor);
+      finalization.resolve();
+      await first.ownerSettlement;
+      expect(operationsByUpstreamAbortSignal.has(first.abortSignal)).toBe(false);
+      expect(operationsByUpstreamAbortSignal.get(upstream)).toBe(successor);
+    } finally {
+      finalization.resolve();
+      successor.complete();
+      await Promise.all([first.ownerSettlement, successor.ownerSettlement]);
+    }
+    expect(operationsByUpstreamAbortSignal.has(successor.abortSignal)).toBe(false);
+    expect(operationsByUpstreamAbortSignal.has(upstream)).toBe(false);
   });
 
   it("does not include a synchronously admitted replacement in an already captured restart sweep", () => {

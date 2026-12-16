@@ -16,6 +16,7 @@ export type TalkFileTranscriptionConfig = {
   workspaceDir: string;
   maxBytes: number;
   ready: boolean;
+  providerRegistry: Map<string, MediaUnderstandingProvider>;
   provider?: string;
   providers: Array<{ id: string; models: string[]; configured: boolean }>;
 };
@@ -64,7 +65,7 @@ export async function resolveTalkFileTranscriptionConfig(
     agentDir: resolveAgentDir(cfg, resolvedAgentId),
     workspaceDir: resolveAgentWorkspaceDir(cfg, resolvedAgentId),
   };
-  const { isAudioModelEntryAvailable } =
+  const { isMediaModelEntryAvailable } =
     await import("../../media-understanding/provider-execution.js");
   const providers = new Map<string, { models: string[]; configured: boolean }>();
   const providerId = (id: string) => registry.get(normalizeMediaProviderId(id))?.id ?? id;
@@ -76,7 +77,8 @@ export async function resolveTalkFileTranscriptionConfig(
       maxBytes,
       resolveMaxBytes({ cfg, capability: "audio", config: cfg.tools.media.audio, entry }),
     );
-    const configured = await isAudioModelEntryAvailable({
+    const configured = await isMediaModelEntryAvailable({
+      capability: "audio",
       cfg,
       ...scope,
       entry,
@@ -103,6 +105,7 @@ export async function resolveTalkFileTranscriptionConfig(
     ...scope,
     maxBytes,
     ready,
+    providerRegistry: registry,
     provider: selectedProvider,
     providers: Array.from(providers, ([id, state]) => ({ id, ...state })),
   };
@@ -181,7 +184,7 @@ export function createTalkFileTranscriptionSession(
             filePath,
             mime: "audio/wav",
           },
-          { signal: cancellation.signal, assertCurrent },
+          { signal: cancellation.signal, assertCurrent, providerRegistry: config.providerRegistry },
         );
         if (!cancellation.signal.aborted) {
           assertCurrent();

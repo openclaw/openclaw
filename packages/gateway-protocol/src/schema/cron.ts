@@ -455,6 +455,10 @@ export const CronJobStateSchema = closedObject({
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastMeaningfulResult: Type.Optional(AutomationLastMeaningfulResultSchema),
+  /** Report-only: the newest runs agree with a script; any edit to the job clears it. */
+  scriptOffer: Type.Optional(
+    closedObject({ tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })) }),
+  ),
   lastRunStatus: Type.Optional(CronRunStatusSchema),
   lastStatus: Type.Optional(DeprecatedCronRunStatusSchema),
   lastError: Type.Optional(Type.String()),
@@ -492,6 +496,7 @@ const CronJobStatePatchSchema = closedObject(
     "scheduleActivatedAtMs",
     "oneShotEnded",
     "lastMeaningfulResult",
+    "scriptOffer",
     "lastDiagnostics",
     "lastDiagnosticSummary",
     "scheduleErrorCount",
@@ -508,6 +513,8 @@ export const CronJobSchema = closedObject({
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
   ownerProfileId: Type.Optional(NonEmptyString),
+  // Read only: only the Gateway can offer an ownership handoff.
+  pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
   streamExecutionHost: Type.Optional(

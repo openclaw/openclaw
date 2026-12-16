@@ -60,6 +60,8 @@ const STARTUP_PROGRESS_PHASES = new Set([
   "runtime.early.discovery",
   "runtime.early.lazy-runtime-imports",
   "runtime.early.skills-listener",
+  "gateway.active-work-import",
+  "runtime.post-attach",
   "post-attach.system-ca",
   "plugins.runtime-post-bind",
   "plugins.runtime-attach",

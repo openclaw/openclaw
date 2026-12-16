@@ -82,6 +82,12 @@ export function applyStagedWorkerWorkspace(
 export async function applyStagedWorkerWorkspace(
   params: WorkspaceApplyParameters,
 ): Promise<Pick<WorkerWorkspaceApplyResult, "conflictPaths">> {
+  const { preflight: preflightInput, includePaths: preparedPaths } = params.reconciliation;
+  if (preflightInput.changedPaths.length > MAX_WORKSPACE_RESULT_CHANGED_PATHS) {
+    throw new WorkspaceResultLimitError(
+      `Workspace result changes ${preflightInput.changedPaths.length} files/directories (limit ${MAX_WORKSPACE_RESULT_CHANGED_PATHS}).`,
+    );
+  }
   return await withWorkspaceHashContext(async () => {
     const target =
       params.workerAuthority?.workspaceEvidence?.find(
@@ -95,12 +101,6 @@ export async function applyStagedWorkerWorkspace(
         createWorkspaceFilesystemSource(target, () => {}),
       ]),
     };
-    const { preflight: preflightInput, includePaths: preparedPaths } = params.reconciliation;
-    if (preflightInput.changedPaths.length > MAX_WORKSPACE_RESULT_CHANGED_PATHS) {
-      throw new WorkspaceResultLimitError(
-        `Workspace result changes ${preflightInput.changedPaths.length} files/directories (limit ${MAX_WORKSPACE_RESULT_CHANGED_PATHS}).`,
-      );
-    }
     const baseNodes = new Map(preflightInput.baseNodes);
     const currentNodes = new Map(preflightInput.currentNodes);
     const changed = new Set(preflightInput.changedPaths);

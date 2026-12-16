@@ -26,7 +26,6 @@ import {
   inlineEditor,
   sessionPicker,
   type SelectPicker,
-  toast,
 } from "./view.test-support.ts";
 
 function addLabel(container: Element, value: string) {
@@ -132,12 +131,6 @@ describe("WorkboardView", () => {
       onRequestUpdate: () => renderInto(container, props),
     });
     renderInto(container, props);
-    expect(
-      expectDefined(
-        container.querySelector<HTMLElement>(".workboard > openclaw-workboard-toast"),
-        ".workboard > openclaw-workboard-toast",
-      ).hidden,
-    ).toBe(true);
     const dialog = container.querySelector("[data-test-dialog]")!;
     expect(dialog.getAttribute("aria-label")).toBe("New card");
     expect(dialog.getAttribute("aria-description")).toContain("Queue work");
@@ -155,11 +148,6 @@ describe("WorkboardView", () => {
     textButton(container.querySelector(".workboard-discard")!, "Discard").click();
     expect(state.draftOpen).toBe(false);
     expect(container.querySelector(".workboard-draft")).toBeNull();
-    await waitForFast(() =>
-      expect(toast(container)?.querySelector("[role=status]")?.textContent?.trim()).toBe(
-        "No cards were started.",
-      ),
-    );
   });
 
   it.each(["title", "notes"] as const)(
@@ -693,7 +681,7 @@ describe("WorkboardView", () => {
         operation === "conflict" ? "Internal card-revision diagnostic" : `${operation} unavailable`;
       const displayMessage =
         operation === "conflict"
-          ? "The card changed while you were editing. Review the latest values before saving your edits."
+          ? "The card changed, and Workboard kept your edits. Review the form before you save again."
           : message;
       const error =
         operation === "conflict"
@@ -740,15 +728,6 @@ describe("WorkboardView", () => {
       await waitForFast(() => expect(state.error).toBe(displayMessage));
       renderView();
       expect(client.request).toHaveBeenCalledWith(method, expect.anything());
-      const errorToast = toast(container.querySelector("[data-test-dialog]")!);
-      await waitForFast(() => expect(errorToast?.querySelector('[role="alert"]')).not.toBeNull());
-      const alert = expectDefined(
-        errorToast?.querySelector<HTMLElement>('[role="alert"]'),
-        '[role="alert"]',
-      );
-      expect(alert.textContent).toBe(displayMessage);
-      expect(alert.closest('[inert], [aria-hidden="true"]')).toBeNull();
-      expect(errorToast.closest('[inert], [aria-hidden="true"]')).toBeNull();
       expect(container.querySelector<HTMLInputElement>(".workboard-draft__title")?.value).toBe(
         "Unsaved title",
       );
@@ -756,6 +735,7 @@ describe("WorkboardView", () => {
         "Unsaved notes",
       );
       if (operation === "conflict") {
+        expect(client.request).toHaveBeenCalledTimes(1);
         expect(
           container.querySelector<HTMLInputElement>('input[name="priority"]:checked')?.value,
         ).toBe("high");
@@ -819,15 +799,6 @@ describe("WorkboardView", () => {
       if (interruption === "failure") {
         await waitForFast(() => expect(state.error).toBe("Note unavailable"));
         renderView();
-        const errorToast = toast(container.querySelector("[data-test-dialog]")!);
-        await waitForFast(() => expect(errorToast?.querySelector('[role="alert"]')).not.toBeNull());
-        const alert = expectDefined(
-          errorToast?.querySelector<HTMLElement>('[role="alert"]'),
-          '[role="alert"]',
-        );
-        expect(alert.textContent).toContain("Note unavailable");
-        expect(alert.closest('[inert], [aria-hidden="true"]')).toBeNull();
-        expect(errorToast.closest('[inert], [aria-hidden="true"]')).toBeNull();
         expect(note.value).toBe(comment.body);
         textButton(container, "Add note").click();
       } else {

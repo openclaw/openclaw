@@ -83,19 +83,34 @@ export function isOlderCurrentWorkChange(
 
 export function reconcileCurrentWork(
   result: SessionsListResult,
-  changes: Iterable<CurrentWorkChange>,
+  changes: readonly CurrentWorkChange[],
+  source: "list" | "event",
 ) {
+  // Only an already published window has normalized membership and order. A single
+  // receipt for a held generation cannot change any other row in that window.
+  const singleIdentity =
+    source === "event" && changes.length === 1 ? currentWorkIdentity(changes[0]!) : undefined;
+  const heldIndex = singleIdentity
+    ? result.sessions.findIndex((row) => currentWorkIdentity(row) === singleIdentity)
+    : -1;
+  const held = result.sessions[heldIndex];
   const rows = new Map(
-    result.sessions.map((row) => [currentWorkIdentity(row), { row, requiresRefresh: false }]),
+    (held ? [held] : result.sessions).map((row) => [
+      currentWorkIdentity(row),
+      { row, requiresRefresh: false },
+    ]),
   );
   let requiresAncestorRefresh = false;
   let requiresMembershipRefresh = false;
   for (const change of changes) {
-    const identity = currentWorkIdentity(change);
+    const identity = singleIdentity ?? currentWorkIdentity(change);
     const state = rows.get(identity);
     // A stale read can seed a retired child whose lineage still identifies held parents.
     const lineage =
-      state?.row ?? result.sessions.find((row) => currentWorkIdentity(row) === identity);
+      state?.row ??
+      (!singleIdentity
+        ? result.sessions.find((row) => currentWorkIdentity(row) === identity)
+        : undefined);
     if (!lineage || !isOlderCurrentWorkChange(change, lineage)) {
       requiresAncestorRefresh ||= !hasSessionChangedAncestorCoverage(
         result.sessions,
@@ -222,7 +237,15 @@ export function reconcileCurrentWork(
     state.requiresRefresh = false;
   }
   const current = [...rows.values()].filter(({ row }) => row.hasActiveRun === true);
-  const sessions = current.map(({ row }) => row).toSorted(compareSessionRowsByUpdatedAt);
+  const retained = current[0]?.row;
+  let sessions = result.sessions;
+  if (!held) {
+    sessions = current.map(({ row }) => row).toSorted(compareSessionRowsByUpdatedAt);
+  } else if (!retained) {
+    sessions = sessions.toSpliced(heldIndex, 1);
+  } else if (retained !== held) {
+    sessions = sessions.with(heldIndex, retained).toSorted(compareSessionRowsByUpdatedAt);
+  }
   const canPublish = !current.some((state) => state.requiresRefresh);
   const requiresRefresh =
     requiresAncestorRefresh ||
@@ -230,12 +253,15 @@ export function reconcileCurrentWork(
     !canPublish ||
     (result.hasMore === true && sessions.length < result.sessions.length);
   return {
-    result: {
-      ...result,
-      count: sessions.length,
-      ...(!result.hasMore ? { totalCount: sessions.length } : {}),
-      sessions,
-    },
+    result:
+      sessions === result.sessions
+        ? result
+        : {
+            ...result,
+            count: sessions.length,
+            ...(!result.hasMore ? { totalCount: sessions.length } : {}),
+            sessions,
+          },
     requiresRefresh,
     canPublish,
   };

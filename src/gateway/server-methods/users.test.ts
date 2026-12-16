@@ -87,6 +87,7 @@ async function runUsersHandler(
     usersHandlers[method],
     `${method} test invariant`,
   )({
+    req: { type: "req", id: "test", method },
     client,
     context: { getRuntimeConfig: () => ({}), ...context },
     params,
@@ -399,7 +400,7 @@ it.each(["users.linkEmail", "users.merge"] as const)(
         movedAliasKinds: ["email"],
       });
     } else {
-      expectFailure(respond);
+      expect(respond).toHaveBeenCalledExactlyOnceWith(true, { profile });
     }
     expectUntouched(refresh, broadcast);
   },

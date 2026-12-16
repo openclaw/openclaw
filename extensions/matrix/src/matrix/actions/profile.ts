@@ -13,7 +13,6 @@ export async function updateMatrixOwnProfile(
   } = {},
 ): Promise<MatrixProfileSyncResult> {
   const runtime = getMatrixRuntime();
-  // Profile requests are HTTP-only; do not start the SDK’s background backup check.
   return await withResolvedActionClient({ ...opts, readiness: "none" }, async (client) => {
     const userId = await client.getUserId();
     return await syncMatrixOwnProfile({

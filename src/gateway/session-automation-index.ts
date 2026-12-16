@@ -187,10 +187,8 @@ function* enabledAutomationParentSessionKeys(): Generator<string> {
     if ("error" in principal) {
       continue;
     }
-    if (principal.kind === "parent") {
+    if (principal.kind === "parent" || principal.kind === "unbound-parent") {
       yield principal.parent.sessionKey;
-    } else if (principal.kind === "unbound-parent") {
-      yield principal.parentSessionKey;
     }
   }
 }

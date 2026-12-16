@@ -52,6 +52,8 @@ export const MentionableUserSchema = closedObject({
   displayName: MentionLabelSchema,
   avatarUrl: Type.Optional(MentionAvatarUrlSchema),
   online: Type.Boolean(),
+  /** Invited and not yet joined; sent only to clients advertising `invite-pending-profiles`. */
+  invitePending: Type.Optional(Type.Literal(true)),
   /** Present only when mentioning this person will invite a ceiling-role member. */
   inviteAccessOptions: Type.Optional(
     Type.Array(SessionMemberPermissionLevelSchema, {

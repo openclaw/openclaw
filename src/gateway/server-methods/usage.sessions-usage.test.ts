@@ -166,6 +166,26 @@ it.each(["sharing", "configuration"])(
   },
 );
 
+it("recomputes usage when its session store changes during the read", async () => {
+  await withOpenClawTestState({ label: "usage-store-reload" }, async (state) => {
+    const initialConfig = TEST_RUNTIME_CONFIG;
+    summaryLoader.mockImplementationOnce(async () => {
+      TEST_RUNTIME_CONFIG = {
+        ...initialConfig,
+        session: { ...initialConfig.session, store: state.path("replacement", "sessions.json") },
+      };
+      return tokenBatch(1, 123);
+    });
+    try {
+      const result = await readSessionsUsage({});
+      expect(summaryLoader).toHaveBeenCalledTimes(2);
+      expect(result.totals.totalTokens).toBe(0);
+    } finally {
+      TEST_RUNTIME_CONFIG = initialConfig;
+    }
+  });
+});
+
 it.each(["client cancellation", "time budget"] as const)(
   "cancels data work after %s while preserving the caller lifetime",
   async (cause) => {
@@ -356,7 +376,7 @@ it("keeps completed batches after exhausting the report allowance", async () => 
   }
 });
 
-it("keeps completed agent overviews after exhausting time", async () => {
+it("keeps completed agent overviews past 20,000 instances after exhausting time", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const started = createDeferred();
   const release = createDeferred();
@@ -365,7 +385,7 @@ it("keeps completed agent overviews after exhausting time", async () => {
   const originalOverview = overview.getMockImplementation()!;
   discovery.mockImplementation(async ({ agentId }) =>
     agentId === "main"
-      ? discoveredRows("budget-main", 256, true)
+      ? discoveredRows("budget-main", 20_000, true)
       : agentId === "opus"
         ? discoveredRows("budget-opus", 1)
         : [],
@@ -395,8 +415,8 @@ it("keeps completed agent overviews after exhausting time", async () => {
     const result = readResult(await pending);
     // Each agent reads its overview in one worker pass; a finished agent keeps its subtotal.
     expect(result).toMatchObject({
-      totals: { totalTokens: 256 * 7 },
-      cacheStatus: { status: "partial", cachedFiles: 256, pendingFiles: 1 },
+      totals: { totalTokens: 20_000 * 7 },
+      cacheStatus: { status: "partial", cachedFiles: 20_000, pendingFiles: 1 },
     });
     expect(result.sessions).toHaveLength(50);
     expect(result.partial?.reason).toBe("time-budget");
@@ -553,7 +573,7 @@ it("rejects all-agent scope with a specific agent or key", async () => {
   expect(discoverAllSessions).not.toHaveBeenCalled();
 });
 
-it("rejects oversized usage selections before loading summaries", async () => {
+it("rejects oversized usage detail selections before loading summaries", async () => {
   discovery.mockResolvedValueOnce(discoveredRows("budget", 20_001));
   const respond = await runSessionsUsage(BASE_USAGE_RANGE);
   expect(respond).toHaveBeenCalledExactlyOnceWith(
@@ -561,10 +581,24 @@ it("rejects oversized usage selections before loading summaries", async () => {
     undefined,
     expect.objectContaining({
       code: "INVALID_REQUEST",
-      message: expect.stringContaining("20,000"),
+      message: expect.stringContaining("narrow the date range or open a session"),
     }),
   );
   expect(loadSessionCostSummariesFromCache).not.toHaveBeenCalled();
+});
+
+it("reports the overview of more than 20,000 session instances", async () => {
+  discovery.mockResolvedValueOnce(discoveredRows("overview-large", 20_001));
+  const originalLoad = summaryLoader.getMockImplementation();
+  summaryLoader.mockImplementation(async ({ sessions }) => tokenBatch(sessions.length, 3));
+  try {
+    const result = await readSessionsUsage({ projection: "overview" });
+    expect(result.totals.totalTokens).toBe(60_003);
+    expect(result.overview).toMatchObject({ total: 20_001 });
+    expect(result.partial).toBeUndefined();
+  } finally {
+    summaryLoader.mockImplementation(originalLoad!);
+  }
 });
 
 it("applies the usage size budget to the selected creator", async () => {

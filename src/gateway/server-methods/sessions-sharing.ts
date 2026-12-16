@@ -10,6 +10,7 @@ import {
   type SessionPublicShare,
   type SessionMember,
   type SessionMemberEvidence,
+  type SessionMemberPermissionLevel,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { addSessionMember, removeSessionMember } from "../../config/sessions.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -40,6 +41,11 @@ import {
 } from "../control-ui-public-session-token.js";
 import { getGatewayLocalUserIngress } from "../local-user-ingress.js";
 import { projectSessionActor } from "../session-identity-projection.js";
+import {
+  higherSessionMemberAccess,
+  projectSessionMemberProfiles,
+  sessionMemberProfileId,
+} from "../session-member-profile.js";
 import { prepareSessionPublicShareGrant } from "../session-publication-grant.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { SessionSharingTarget } from "../session-sharing-policy.js";
@@ -231,7 +237,9 @@ function createSessionMembersListHandler(
             tokenCodec = prepared;
           }
         }
-        const { entry, members: storedMembers } = evidence;
+        const { entry } = evidence;
+        // Rows keep raw profile IDs; list each person once, under their merge head.
+        const storedMembers = projectSessionMemberProfiles(evidence.members);
         const publicShareGrant = resolveSessionPublicShare(entry);
         const currentCfg = context.getRuntimeConfig();
         const { target, role } = access.current(entry);
@@ -325,11 +333,12 @@ function createSessionMemberMutationHandler(
   return defineManagedSessionHandler<SessionMemberAddParams>(
     `session.members.${action}`,
     action === "add" ? validateSessionMemberAddParams : validateSessionMemberRemoveParams,
-    async ({ params, respond, client, context }, access) => {
+    async ({ params: rawParams, respond, client, context }, access) => {
+      const params = { ...rawParams, identityId: rawParams.identityId.trim() };
       const managed = access.target;
       let addActor: SharingActorFacts | undefined;
       let refused = false;
-      let stopped: Promise<void> | undefined;
+      let stopped: ReturnType<typeof stopWorkLosingSessionWrite> | undefined;
       if (action === "add") {
         const projection = requireSessionRowProjection(context);
         do {
@@ -390,14 +399,26 @@ function createSessionMemberMutationHandler(
           }
           grantedAccess = grant.value;
         } else {
-          const removed = await removeSessionMember(
-            scope,
-            params.identityId,
-            undefined,
-            current.entry.sessionId,
-            access.assertCurrent,
-            sharingExpectedEntry(current),
-          );
+          // Removing a person removes every row granted to one of their merged profiles.
+          const person = sessionMemberProfileId(params.identityId);
+          let removed: { access?: StoredSessionMember["access"] } | undefined;
+          for (const member of (await readSessionMembersInWorker(scope)).members) {
+            if (sessionMemberProfileId(member.identityId) !== person) {
+              continue;
+            }
+            const row = await removeSessionMember(
+              scope,
+              member.identityId,
+              undefined,
+              current.entry.sessionId,
+              access.assertCurrent,
+              sharingExpectedEntry(current),
+              person,
+            );
+            if (row) {
+              removed = { access: higherSessionMemberAccess(removed?.access, row.access) };
+            }
+          }
           if (!removed) {
             return;
           }
@@ -407,15 +428,10 @@ function createSessionMemberMutationHandler(
             context,
             actor,
             target: current,
-            identityId: params.identityId,
+            identityId: person,
             ts: now,
           });
-          stopped = stopWorkLosingSessionWrite(
-            context,
-            current,
-            removed.identityId,
-            removed.access,
-          );
+          stopped = stopWorkLosingSessionWrite(context, current, person, removed.access);
           return;
         }
         publishSharingChange({
@@ -434,10 +450,15 @@ function createSessionMemberMutationHandler(
       if (refused) {
         return;
       }
-      await stopped;
+      const workStop = (await stopped)?.status;
       respond(
         true,
-        { ok: true, sessionKey: managed.canonicalKey, identityId: params.identityId },
+        {
+          ok: true,
+          sessionKey: managed.canonicalKey,
+          identityId: params.identityId,
+          ...(workStop ? { workStop } : {}),
+        },
         undefined,
       );
     },
@@ -521,17 +542,22 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           });
         }
       });
+      // Withhold the token unless authority holds and the committed grant is still this request's.
       const { target: published } = access.current();
-      const currentGrant = resolveSessionPublicShare(published.entry);
-      if (currentGrant?.id !== publicShareGrant?.id) {
+      const committed = await readSessionMembersInWorker({
+        agentId: published.agentId,
+        sessionKey: published.storeKey,
+        storePath: published.storePath,
+      });
+      if (resolveSessionPublicShare(committed.entry)?.id !== publicShareGrant?.id) {
         throw new Error("session publication changed before sharing response");
       }
       const publicShare =
-        currentGrant && tokenCodec
+        publicShareGrant && tokenCodec
           ? projectPublicSessionShare({
               agentId: published.agentId,
               sessionKey: published.canonicalKey,
-              grant: currentGrant,
+              grant: publicShareGrant,
               codec: tokenCodec,
             })
           : undefined;
@@ -636,9 +662,10 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
   "session.members.setAccess": defineManagedSessionHandler(
     "session.members.setAccess",
     validateSessionMemberSetAccessParams,
-    async ({ params, respond, client, context }, access) => {
+    async ({ params: rawParams, respond, client, context }, access) => {
+      const params = { ...rawParams, identityId: rawParams.identityId.trim() };
       let refused = false;
-      let stopped: Promise<void> | undefined;
+      let stopped: ReturnType<typeof stopWorkLosingSessionWrite> | undefined;
       await runExclusiveSharingMutation(access.target, access.lifecycleStorePath, async () => {
         const { target } = access.current();
         const readGrant = () =>
@@ -653,17 +680,43 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           respondError(respond, ErrorCodes.INVALID_REQUEST, grant.error);
           return;
         }
-        const changed = await setSessionMemberAccess(
-          { agentId: target.agentId, sessionKey: target.storeKey, storePath: target.storePath },
-          {
-            identityId: params.identityId,
-            access: params.access,
-            expectedEntry: sharingExpectedEntry(target),
-          },
-          () => {
-            access.assertCurrent();
-          },
-        );
+        const scope = {
+          agentId: target.agentId,
+          sessionKey: target.storeKey,
+          storePath: target.storePath,
+        };
+        // A person's access spans every row granted to one of their merged profiles.
+        const person = sessionMemberProfileId(params.identityId);
+        let changed:
+          | { changed: boolean; previousAccess?: SessionMemberPermissionLevel }
+          | undefined;
+        for (const member of (await readSessionMembersInWorker(scope)).members) {
+          if (sessionMemberProfileId(member.identityId) !== person) {
+            continue;
+          }
+          const row = await setSessionMemberAccess(
+            scope,
+            {
+              identityId: member.identityId,
+              revokedProfileId: person,
+              access: params.access,
+              expectedEntry: sharingExpectedEntry(target),
+            },
+            () => {
+              access.assertCurrent();
+            },
+          );
+          if (row) {
+            const previousAccess = higherSessionMemberAccess(
+              changed?.previousAccess,
+              row.previousAccess,
+            );
+            changed = {
+              changed: (changed?.changed ?? false) || row.changed,
+              ...(previousAccess ? { previousAccess } : {}),
+            };
+          }
+        }
         if (!changed) {
           refused = true;
           respondError(respond, ErrorCodes.INVALID_REQUEST, "identity is not a session member");
@@ -680,7 +733,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             context,
             actor,
             target,
-            identityId: params.identityId,
+            identityId: person,
             access: params.access,
             ts,
           });
@@ -688,7 +741,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           stopped = stopWorkLosingSessionWrite(
             context,
             target,
-            params.identityId,
+            person,
             changed.previousAccess,
             params.access,
           );
@@ -700,19 +753,20 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
               action: "member-access-changed",
               sessionKey: target.canonicalKey,
               agentId: target.agentId,
-              identityId: params.identityId,
+              identityId: person,
               access: params.access,
               ts,
             },
           });
         }
       });
-      await stopped;
+      const workStop = (await stopped)?.status;
       if (!refused) {
         respond(true, {
           ok: true,
           sessionKey: access.target.canonicalKey,
           identityId: params.identityId,
+          ...(workStop ? { workStop } : {}),
         });
       }
     },

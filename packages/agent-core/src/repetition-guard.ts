@@ -3,6 +3,15 @@ const FIRST_CHECK_CHARS = 16_000;
 const TAIL_CHARS = 64_000;
 const WINDOW_CHARS = 60;
 const MIN_REPEATS = 5;
+const WHITESPACE_RUN_CHARS = 4096;
+
+export function trailingWhitespaceRun(delta: string, previous: number, limit: number): number {
+  let tail = 0;
+  while (tail < delta.length && tail < limit && /\s/u.test(delta.charAt(delta.length - 1 - tail))) {
+    tail += 1;
+  }
+  return tail === delta.length ? previous + tail : tail;
+}
 
 function isRepetitionDominated(text: string): boolean {
   const counts = new Map<string, number>();
@@ -83,9 +92,15 @@ export class RepetitionWatch {
   private chars = 0;
   private nextCheck = FIRST_CHECK_CHARS;
   private stopped = false;
+  private whitespaceRun = 0;
 
   feed(delta: string): boolean {
     if (this.stopped) {
+      return true;
+    }
+    this.whitespaceRun = trailingWhitespaceRun(delta, this.whitespaceRun, WHITESPACE_RUN_CHARS);
+    if (this.whitespaceRun >= WHITESPACE_RUN_CHARS) {
+      this.stopped = true;
       return true;
     }
     let offset = 0;

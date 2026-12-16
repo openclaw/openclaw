@@ -29,6 +29,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   sessionControllerMailboxes,
   submitSessionControllerTask,
+  submitSessionControllerInput,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -204,6 +205,10 @@ describe("Goal continuation eligibility", () => {
     if (marker) {
       const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
       expect(queued.goalContinuation).toEqual({ ...identity, [marker]: true });
+      const input = submitSessionControllerInput(f.params.queueKey, queued, f.params.settings, {
+        storePath: f.params.storePath,
+      });
+      expect(input.sourceAdapter?.initiatingPersonalOperator).toBe(f.params.base.operatorAuthority);
     }
   });
   it.each([
@@ -328,6 +333,19 @@ describe("Goal queue custody", () => {
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { calls: undefined, queued: false },
+    { calls: 0, queued: false },
+    { calls: 2, queued: true },
+  ])("continues after an automatic turn only when it called tools ($calls)", async (row) => {
+    const f = fixture();
+    f.params.base.goalContinuation = identity;
+    if (row.calls !== undefined) {
+      f.params.result.meta.toolSummary = { calls: row.calls, tools: [] };
+    }
+    expect(await enqueueTurnSuccessor(f.params)).toBe(row.queued);
+  });
 
   it("queues hidden individual work without cloning the source turn's identity or lifecycle", async () => {
     const f = fixture();
@@ -724,6 +742,7 @@ describe("Goal return from committed child custody", () => {
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1];
     expect(queued?.originatingThreadId).toBe("original-thread");
     expect(queued?.operatorAuthority).toBe(source);
+    expect(queued?.controllerInput?.sourceAdapter?.initiatingPersonalOperator).toBe(source);
     expect(queued?.goalContinuation).toEqual(identity);
     if (queued?.queuedFollowupReplyDisposition?.kind !== "deliver") {
       throw new Error("Goal lost its original reply route");

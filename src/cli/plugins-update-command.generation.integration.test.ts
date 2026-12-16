@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig as Config } from "../config/types.js";
 import type { PluginInstallRecord as Install } from "../config/types.plugins.js";
-import { listPluginDoctorStateMigrationEntries } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { attachPluginInstallTransaction } from "../plugins/install-transaction.js";
 import { installPluginFromNpmSpec } from "../plugins/install.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
@@ -126,7 +126,12 @@ it("publishes the replacement Doctor config when a ClawHub update reuses the ins
   await withInstalledPlugin("clawhub", async ({ state, config, previous, root }) => {
     // Load the old contract before replacement to exercise generation invalidation.
     expect(
-      listPluginDoctorStateMigrationEntries({ config, env: state.env, pluginIds: ["codex"] }),
+      await readPluginDoctorContracts({
+        config,
+        env: state.env,
+        pluginIds: ["codex"],
+        surface: "stateMigrations",
+      }),
     ).toHaveLength(2);
     const next = { ...previous, version: "2026.9.7" };
     vi.mocked(updateNpmInstalledPlugins).mockImplementation(async (params) => {
@@ -178,6 +183,7 @@ it("persists a missing-payload same-version reinstall and reports a plugin chang
   await withInstalledPlugin("npm", async ({ state, config, previous, root }) => {
     // Consent has separate staged-artifact coverage; keep this record identity unchanged.
     vi.spyOn(UpdateConsent, "preparePluginUpdateCapabilityConsent").mockReturnValue({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       acceptInstallRecord: (record) => record,
     });

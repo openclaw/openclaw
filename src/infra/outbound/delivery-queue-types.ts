@@ -75,7 +75,7 @@ export type QueuedReplyPayloadSendingHook = {
   context: PluginHookReplyPayloadSendingContext;
 };
 
-export type QueuedDeliveryPayload = {
+export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceipt"> & {
   sessionGeneration?: ChatRef;
   transcriptProvenance?: BackgroundSessionResultProvenance;
   channel: string;

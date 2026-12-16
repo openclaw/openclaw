@@ -5,12 +5,14 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   createModelProviderRouteOverrideResolver,
   resolveMergedModelProviderConfig,
+  resolveMergedModelProviderEntry,
 } from "../config/model-provider-config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderModelRouteSource } from "../plugin-sdk/provider-model-types.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { createProviderModelRoutesResolver } from "../plugins/provider-model-routes.js";
+import { getProviderOwnerIndex } from "../plugins/provider-owner-index.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -24,6 +26,7 @@ import {
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
+import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
 import {
   projectModelCatalogEntryForRoute,
@@ -500,7 +503,8 @@ type StatusModelCatalogViewRequest = {
 };
 
 type StatusModelCatalogView = ReturnType<typeof prepareModelCatalogView> & {
-  providerAuthLabels: Map<string, string>;
+  isUnconfiguredShadow: (provider: string, key: string) => boolean;
+  authLabelFor: (provider: string, visibleModels: readonly { id: string }[]) => string;
 };
 
 export function loadPreparedModelCatalogView(
@@ -535,10 +539,10 @@ export async function loadPreparedModelCatalogView(
       throw new Error("Prepared model runtime omitted auth display facts");
     }
     const authContext = { cfg: owner.config, store, metadataSnapshot: owner.metadataSnapshot };
-    const providerAuthLabels = new Map<string, string>();
+    const providerCredentials = new Map<string, string | undefined>();
     for (const entry of params.entries) {
       const provider = normalizeProviderId(entry.provider);
-      if (providerAuthLabels.has(provider)) {
+      if (providerCredentials.has(provider)) {
         continue;
       }
       const runtime =
@@ -576,8 +580,18 @@ export async function loadPreparedModelCatalogView(
           label = `via ${runtime} runtime / ${authProvider} ${runtimeLabel}`;
         }
       }
-      providerAuthLabels.set(provider, label);
+      providerCredentials.set(provider, label === "missing" ? undefined : label);
     }
+    const keyOf = createModelCatalogIdentityKeyResolver();
+    const captured = indexFirstByKey(owner.modelCatalog.entries, keyOf);
+    const configuredModels = indexFirstByKey(
+      buildInventoryCatalog({
+        cfg: owner.config,
+        catalog: captured,
+        manifestPlugins: owner.metadataSnapshot,
+      }),
+      (entry) => pickerModelKey(entry.provider, entry.id),
+    );
     return {
       ...prepareModelCatalogView({
         cfg: owner.config,
@@ -591,7 +605,38 @@ export async function loadPreparedModelCatalogView(
         metadataSnapshot: owner.metadataSnapshot,
         isCurrent: owner.isCurrent,
       }),
-      providerAuthLabels,
+      isUnconfiguredShadow: (provider, key) =>
+        !configuredModels.has(key) && !providerCredentials.get(provider),
+      authLabelFor(provider, visibleModels) {
+        const credential = providerCredentials.get(provider);
+        if (credential) {
+          return credential;
+        }
+        const configured = resolveMergedModelProviderEntry(owner.config, provider);
+        if (
+          configured?.providerConfig.auth !== "none" ||
+          (getProviderOwnerIndex(owner.metadataSnapshot.manifestRegistry).authScopes.get(
+            provider,
+          ) ?? "agent") !== "agent"
+        ) {
+          return "missing";
+        }
+        // Only rows left after wrapper filtering contribute to the header.
+        const supported = new Set(
+          visibleModels.map(({ id }) =>
+            supportsExplicitNoAuthApi(
+              configuredModels.get(pickerModelKey(provider, id))?.api ??
+                captured.get(keyOf({ provider, id }))?.api ??
+                configured.providerConfig.api,
+            ),
+          ),
+        );
+        return supported.size > 1
+          ? "varies by model"
+          : supported.has(true)
+            ? `none (models.providers.${configured.providerKey}.auth)`
+            : "missing";
+      },
     };
   }
   const view = await acquirePickerModelCatalogView(params);

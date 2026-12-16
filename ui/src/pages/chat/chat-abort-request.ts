@@ -54,7 +54,7 @@ export async function requestChatAbort(
     const sessionAbort = intent.runId === null || intent.sessionAbortable === true;
     const response = asOptionalRecord(
       await client.request(sessionAbort ? "sessions.abort" : "chat.abort", {
-        ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
+        [sessionAbort ? "key" : "sessionKey"]: intent.sessionKey,
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
         ...(intent.userInitiated ? { userInitiated: true } : {}),
         ...(intent.runId !== null
@@ -100,9 +100,8 @@ export function chatAbortTargetSession(
 export function currentChatAbortIntent(
   state: ChatAbortTargetState,
   sourceClient: GatewayBrowserClient,
-  scope: "run" | "session" = "run",
 ): ChatAbortIntent {
-  const runId = scope === "run" ? (state.chatRunId ?? null) : null;
+  const runId = state.chatRunId;
   const target = {
     sourceClient,
     recoveryScope: state.hello?.auth?.recoveryScope ?? sourceClient.recoveryScope,

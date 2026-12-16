@@ -52,7 +52,6 @@ describeLive("Agents API isolated hosted execution", () => {
           defaults: {
             models: {
               ["openai/" + modelId]: {
-                params: { responsesServerCompaction: true, responsesCompactThreshold: 700000 },
                 agentRuntime: { id: "openclaw" },
                 pickerRuntimes: ["agentsapi"],
               },

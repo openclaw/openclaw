@@ -668,19 +668,40 @@ export async function prewarmDefaultNativeModelCatalog(config: OpenClawConfig): 
   await loadProviderScopedThinkingCatalog({ config, agentId, provider, model, agentRuntime });
 }
 
+async function leasePreparedCatalogOwner(
+  input: PreparedModelRuntimeInput,
+): Promise<PreparedModelCatalogOwner> {
+  const lease = await acquirePreparedModelRuntimeSnapshot(input);
+  return {
+    snapshot: lease.snapshot,
+    run: lease.run,
+    release: () => lease[Symbol.asyncDispose](),
+  };
+}
+
 /** Retains published or temporary catalog resources through an asynchronous read. */
 export async function withPreparedModelCatalogOwner<T>(
   params: LoadPreparedModelCatalogParams,
   read: (snapshot: PreparedModelRuntimeSnapshot) => T | Promise<T>,
 ): Promise<T> {
-  return await withPreparedModelCatalogOwnerPolicy(params, "exact", read, async (input) => {
-    const lease = await acquirePreparedModelRuntimeSnapshot(input);
-    return {
-      snapshot: lease.snapshot,
-      run: lease.run,
-      release: () => lease[Symbol.asyncDispose](),
-    };
-  });
+  return await withPreparedModelCatalogOwnerPolicy(
+    params,
+    "exact",
+    read,
+    leasePreparedCatalogOwner,
+  );
+}
+
+export async function withPublishedPreparedModelCatalogOwner<T>(
+  params: LoadPreparedModelCatalogParams,
+  read: (snapshot: PreparedModelRuntimeSnapshot) => T | Promise<T>,
+): Promise<T> {
+  return await withPreparedModelCatalogOwnerPolicy(
+    params,
+    "published",
+    read,
+    leasePreparedCatalogOwner,
+  );
 }
 
 /** Resolves the lifecycle owner for an exact caller-supplied config. */

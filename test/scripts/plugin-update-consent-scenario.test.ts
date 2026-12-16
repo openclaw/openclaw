@@ -145,6 +145,11 @@ function cliReply(args: string[], child: FixtureChild): string {
       saveConfig();
       return "";
     }
+    if (releaseAware && args[1] === "update") {
+      expect(args).toEqual(["plugins", "update", pluginId, "--accept-capabilities"]);
+      install(available);
+      return "";
+    }
     if (args[1] === "install") {
       const spec = args[2] ?? "";
       const version = spec.startsWith("npm-pack:")
@@ -170,7 +175,7 @@ function cliReply(args: string[], child: FixtureChild): string {
   }
   if (!repair) {
     tagUpdates.push(args);
-    if (releaseAware && readJson(hostPackagePath()).version !== coreVersion) {
+    if (releaseAware) {
       return JSON.stringify({
         runId: coreVersion,
         status: "running",
@@ -183,17 +188,6 @@ function cliReply(args: string[], child: FixtureChild): string {
   }
   if (args.includes("--accept-capabilities")) {
     install(available);
-    if (releaseAware && !repair) {
-      return JSON.stringify({
-        runId: "explicit-consent",
-        status: "skipped",
-        reason: "already-current",
-        target: { version: coreVersion },
-        before: { version: coreVersion },
-        phase: "finished",
-        steps: [{ step: "plugins", status: "completed" }],
-      });
-    }
     return JSON.stringify({ status: "ok", after: { version: coreVersion } });
   }
   const result = makeDenial(coreVersion, repair);
@@ -239,10 +233,14 @@ beforeEach(() => {
     writeJson(hostPackagePath(), { version });
     return {
       receipt: run,
-      pluginStep:
-        run.phase === "finished"
-          ? run.steps[0]
-          : { status: "failed", detail: 'Plugin "' + pluginId + '" requires capability consent.' },
+      pluginStep: {
+        status: "failed",
+        failureFacts: [
+          {
+            message: `${pluginId} wants new permissions: run \`openclaw plugins update ${pluginId}\` to review and approve.`,
+          },
+        ],
+      },
     };
   });
   adapters.future.mockImplementation((_source: string, output: string, index: number) => {
@@ -366,12 +364,11 @@ it("requires a fresh explicit consent run after release-aware boot", async () =>
   releaseAware = true;
   await expect(runScenario()).resolves.toBeUndefined();
   expect(installed).toBe(3);
-  expect(tagUpdates).toHaveLength(3);
-  expect(tagUpdates[2]).toEqual(tagUpdates[1]);
-  const updateSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("--tag"));
-  expect(updateSpawns.map((call) => call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC)).toEqual(
-    tagUpdates.map((args) => args[args.indexOf("--tag") + 1]),
-  );
+  expect(tagUpdates).toHaveLength(2);
+  const { snapshots } = JSON.parse(vi.mocked(console.log).mock.lastCall?.[0]);
+  const repaired = snapshots.find(({ label }: { label: string }) => label === "repaired");
+  expect(repaired).toBeDefined();
+  expect(snapshots).toContainEqual({ ...repaired, label: "boot-denied-preserved" });
 });
 
 it.each(["another plugin", "update widening", "repair widening", "restart"])(

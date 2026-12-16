@@ -33,6 +33,7 @@ export type PackageUpdateTransaction = {
     outcome: { activationVerified: boolean },
     assertCurrent: () => void,
   ) => Promise<UpdateStepResult | void>;
+  afterVerifiedCommit?: () => Promise<void>;
 };
 
 // Service suspension and cancellation belong to the caller. Carry their exact

@@ -1,6 +1,7 @@
 import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveConfiguredModelEntries } from "../../agents/configured-model-entries.js";
+import { isAgentHarnessProvider } from "../../agents/model-selection-cli.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
@@ -77,7 +78,10 @@ function createModelReferenceInspector(params: ModelReferenceInspectionParams) {
     const provider = normalizeProviderId(candidate.provider);
     const model = candidate.model.trim();
     const ref = `${provider}/${model}`;
-    if (!knownProviders.has(provider)) {
+    if (
+      !knownProviders.has(provider) &&
+      !isAgentHarnessProvider(provider, params.cfg, snapshot, params.env)
+    ) {
       const unavailable =
         params.providerRegistryAvailable === false || snapshot.plugins.length === 0;
       return {

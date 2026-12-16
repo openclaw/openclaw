@@ -395,7 +395,7 @@ export function supportsCrabboxProjectPreparation(
   return supportsResolvedCrabboxProjectPreparation(resolved);
 }
 
-function supportsResolvedCrabboxProjectPreparation(resolved: CrabboxProfile): boolean {
+export function supportsResolvedCrabboxProjectPreparation(resolved: CrabboxProfile): boolean {
   return (
     Boolean(resolved.warmImage) ||
     Object.keys(resolved.setupSecrets ?? {}).length > 0 ||
@@ -456,21 +456,15 @@ export function resolveCrabboxProvisionProfile(
       `Crabbox profile setup for ${configured.target} cannot run on ${resolved.target}; select a profile with settings.target=${resolved.target} and a compatible ${shell} setup command`,
     );
   }
-  let provisionProfile: CrabboxProvisionProfile;
   if (!resolved.warmImage) {
-    provisionProfile = { ...resolved, warmImage: false };
-  } else {
-    // Resolve immutable sizing before allocation and replay.
-    if (!resolved.class) {
-      throw new WorkerProviderError(
-        "Crabbox warmImage requires a configured class or a placement machine class",
-      );
-    }
-    provisionProfile = { ...resolved, class: resolved.class, warmImage: true };
+    return { profile: { ...resolved, warmImage: false } };
   }
-  return {
-    profile: provisionProfile,
-  };
+  if (!resolved.class) {
+    throw new WorkerProviderError(
+      "Crabbox warmImage requires a configured class or a placement machine class",
+    );
+  }
+  return { profile: { ...resolved, class: resolved.class, warmImage: true } };
 }
 
 export function listCrabboxMachineOptions(
@@ -509,7 +503,7 @@ export function listCrabboxMachineOptions(
         ...(shape.class === configuredClass ? { default: true } : {}),
       });
     }
-    if (reserveDefault && remaining > 0 && configuredClass !== undefined) {
+    if (reserveDefault && remaining > 0) {
       options.push({ id: configuredClass, os, label: configuredClass, default: true });
     }
   }

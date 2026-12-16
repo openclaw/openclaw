@@ -24,7 +24,6 @@ import {
   upsertSessionEntryCore,
 } from "../src/config/sessions/session-accessor.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "../src/config/sessions/session-transcript-reconcile.js";
-import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import type { WorkerConnectionIdentity } from "../src/gateway/worker-environments/connection-identity.js";
 import { createWorkerTranscriptCommitStore } from "../src/gateway/worker-environments/transcript-commit-ledger.js";
 import { createWorkerTranscriptCommitter } from "../src/gateway/worker-environments/transcript-commit.js";
@@ -143,13 +142,6 @@ function percentile(samples: number[], fraction: number): number {
 
 async function seedFixture(state: OpenClawTestState, shape: typeof fixture) {
   const storePath = path.join(state.sessionsDir("main"), "sessions.json");
-  const config: OpenClawConfig = {
-    agents: { entries: { main: {} } },
-    session: {
-      mainKey: "main",
-      store: path.join(state.stateDir, "agents", "{agentId}", "sessions", "sessions.json"),
-    },
-  };
   for (let index = 0; index < shape.sessionCount; index += 1) {
     await upsertSessionEntryCore(
       {
@@ -199,7 +191,7 @@ async function seedFixture(state: OpenClawTestState, shape: typeof fixture) {
   const sessionRows = (await listSessionEntryKeysReadOnly({ agentId: "main", storePath })).length;
   assert.equal(sessionRows, shape.sessionCount);
   const seedSha256 = createHash("sha256").update(JSON.stringify(seed)).digest("hex");
-  return { target, config, baseLeafId, initialDagEvents, sessionRows, seedSha256 };
+  return { target, baseLeafId, initialDagEvents, sessionRows, seedSha256 };
 }
 
 async function captureNativeProfile(label: string) {
@@ -229,10 +221,11 @@ async function runSample(shape: typeof fixture, profilePath?: string, nativeProf
   const result = await withOpenClawTestState(
     { label: "worker-commit-benchmark" },
     async (state) => {
-      const { target, config, baseLeafId, initialDagEvents, sessionRows, seedSha256 } =
-        await seedFixture(state, shape);
+      const { target, baseLeafId, initialDagEvents, sessionRows, seedSha256 } = await seedFixture(
+        state,
+        shape,
+      );
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => config,
         store: createWorkerTranscriptCommitStore({ database: openOpenClawStateDatabase() }),
       });
       const updates: Array<{ messageId: string | undefined; messageSeq: number | undefined }> = [];

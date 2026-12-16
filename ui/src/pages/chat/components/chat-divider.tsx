@@ -26,6 +26,7 @@ export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
+  presented?: boolean;
   recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
@@ -46,6 +47,9 @@ const ChatSkillLearnedNotice = lazy(() => import("./chat-skill-learned-notice.ts
 });
 const ModelProviderIcon = lazy(() => import("../../../lib/reactive/provider-presentation.tsx"), {
   export: "ModelProviderIcon",
+});
+const PluginNoticeDisclosure = lazy(() => import("./chat-plugin-notice-disclosure.tsx"), {
+  export: "PluginNoticeDisclosure",
 });
 
 function SystemLine(props: {
@@ -219,7 +223,7 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange) },
+        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}
@@ -275,6 +279,20 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         />
       }
     >
+      <Match when={props.item.pluginNotice}>
+        <ChatLazyBoundary
+          fallback={<OrdinaryNotice item={props.item} />}
+          errorContent={<OrdinaryNotice item={props.item} />}
+        >
+          <PluginNoticeDisclosure
+            item={props.item}
+            agentId={props.recovery?.fullMessageAgentId ?? props.recovery?.currentAgentId}
+            sessionKey={props.recovery?.sessionKey}
+            presented={props.presented}
+            fallback={<OrdinaryNotice item={props.item} />}
+          />
+        </ChatLazyBoundary>
+      </Match>
       <Match when={props.item.permissionMissing}>
         <div data-chat-row-key={props.item.key} data-ts={String(props.item.timestamp)}>
           <ChatPermissionCard

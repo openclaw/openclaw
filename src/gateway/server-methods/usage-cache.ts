@@ -49,6 +49,7 @@ export async function loadUsageResultCached<T extends object>(params: {
   configRef: object;
   revision: string | number;
   load: () => Promise<T>;
+  canReuse?: (value: T) => boolean;
   isComplete?: (value: T) => boolean;
   revisionOnly?: boolean;
   maxEntries?: number;
@@ -58,7 +59,11 @@ export async function loadUsageResultCached<T extends object>(params: {
   const nowMonotonic = monotonicNow();
   const candidate = cache.get(cacheKey);
   const cached =
-    candidate?.configRef === configRef && candidate.revision === revision ? candidate : undefined;
+    candidate?.configRef === configRef &&
+    candidate.revision === revision &&
+    (!candidate.value || params.canReuse?.(candidate.value) !== false)
+      ? candidate
+      : undefined;
   if (cached) {
     cached.lastAccessedMonotonic = nowMonotonic;
   }

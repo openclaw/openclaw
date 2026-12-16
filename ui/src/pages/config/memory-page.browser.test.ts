@@ -46,7 +46,6 @@ describe.skipIf(!hasBrowserLayout)("Memory page browser layout", () => {
     const { page } = await import("vitest/browser");
     const viewport = { width: innerWidth, height: innerHeight };
     onTestFinished(() => page.viewport(viewport.width, viewport.height));
-    // This fixture has a desktop-width content column, not the mobile shell.
     await page.viewport(1280, 900);
     const find = mountMemory(true);
     const edges = (element: HTMLElement) => {

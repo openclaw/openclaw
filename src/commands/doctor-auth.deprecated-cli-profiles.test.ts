@@ -56,6 +56,7 @@ vi.mock("./doctor-auth-legacy-paths.js", () => ({
   listAuthProfileRepairCandidates: () => candidateMocks.candidates,
 }));
 
+// mock-isolation: drives a controlled in-memory auth-profile store; real on-disk store must not load.
 vi.mock("../agents/auth-profiles/store-runtime.js", () => ({
   ensureAuthProfileStoreWithoutExternalProfilesAsync: async () => authProfileStoreMock.store,
 }));

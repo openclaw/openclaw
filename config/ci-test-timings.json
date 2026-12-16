@@ -5552,6 +5552,7 @@
       "bun-all:test/scripts/check-temp-path-guardrails.test.ts": 1,
       "bun-all:test/scripts/check-test-mock-exports.test.ts": 1,
       "bun-all:test/scripts/check-test-timeout-race-ratchet.test.ts": 1,
+      "bun-all:test/scripts/check-update-lines-ratchet.test.ts": 1,
       "bun-all:test/scripts/check-workflows.test.ts": 2,
       "bun-all:test/scripts/check.test.ts": 1,
       "bun-all:test/scripts/ci-adaptive-costs.test.ts": 1,

@@ -1,4 +1,5 @@
 import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 
 const REQUEST_AFFORDABILITY_USER_MESSAGE =
   "⚠️ This request exceeds the available credit or spending allowance. Reduce the maximum output tokens (`max_tokens`), or check your account balance and key spending limit before trying again.";
@@ -39,7 +40,7 @@ export function formatBillingErrorMessage(
   if (detail) {
     return detail;
   }
-  const providerName = provider?.trim();
+  const providerName = provider?.trim() && resolveProviderDisplayName(provider.trim());
   const modelName = model?.trim();
   const providerLabel =
     providerName && modelName ? `${providerName} (${modelName})` : providerName || undefined;

@@ -112,6 +112,11 @@ export function mountPage(
   });
   return {
     fixture,
+    activeNotices: () =>
+      vi
+        .mocked(host.ui.showToast)
+        .mock.calls.map(([toast]) => toast)
+        .filter((toast) => !toast.signal?.aborted),
     hostListeners,
     workboard,
     container,
@@ -233,6 +238,3 @@ export function openSessionButton(container: Element) {
       (button.getAttribute("aria-label") ?? button.textContent?.trim()) === "Open session",
   );
 }
-
-export const visibleToast = (container: Element) =>
-  container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])");

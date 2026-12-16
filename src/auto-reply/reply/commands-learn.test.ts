@@ -118,6 +118,7 @@ describe("learn command", () => {
     });
     params.agentId = "isolated";
     params.sessionKey = "global";
+    params.runtimePolicySessionKey = "global";
 
     const result = await handleLearn(params);
 
@@ -143,7 +144,7 @@ describe("learn command", () => {
           },
         },
       });
-      params.ctx.RuntimePolicySessionKey = "agent:isolated:webchat:test";
+      params.runtimePolicySessionKey = "agent:isolated:webchat:test";
 
       const result = await handleLearn(params);
 

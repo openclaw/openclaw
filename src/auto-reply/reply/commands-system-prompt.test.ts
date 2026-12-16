@@ -138,6 +138,7 @@ function makeParams(overrides: Partial<HandleCommandsParams> = {}): HandleComman
       spawnedBy: "agent:parent",
     },
     sessionKey: "agent:main:default",
+    runtimePolicySessionKey: overrides.sessionKey ?? "agent:main:default",
     workspaceDir: "/tmp/workspace",
     resolvedReasoningLevel: "off",
     resolvedElevatedLevel: "off",
@@ -185,7 +186,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
     async ({ sessionKey, policySessionKey, policyAgentId }) => {
       const params = makeParams();
       params.ctx.SessionKey = "agent:main:telegram:slash-session";
-      params.ctx.RuntimePolicySessionKey = policySessionKey;
+      params.runtimePolicySessionKey = policySessionKey ?? sessionKey;
       params.sessionKey = sessionKey;
       params.agentId = "target";
       params.cfg = { agents: { ownership: "explicit", entries: { main: {}, target: {} } } };
@@ -207,7 +208,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
       sessionKey: "agent:target:main",
       cfg: { agents: { ownership: "explicit", entries: { main: {}, target: {} } } },
     });
-    params.ctx.RuntimePolicySessionKey = "global";
+    params.runtimePolicySessionKey = "global";
 
     await expect(resolveCommandsSystemPromptBundle(params)).rejects.toMatchObject({
       code: "AGENT_SELECTION_REQUIRED",
@@ -240,6 +241,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
       ),
     } as HandleCommandsParams["sessionStore"];
     params.sessionKey = "agent:target:telegram:direct:target-session";
+    params.runtimePolicySessionKey = params.sessionKey;
     params.agentId = "target";
 
     await resolveCommandsSystemPromptBundle(params);
@@ -330,6 +332,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
     const params = makeParams();
     params.workspaceDir = workspaceDir;
     params.sessionKey = "global";
+    params.runtimePolicySessionKey = "global";
     params.agentId = "target";
     params.cfg = {
       agents: {

@@ -186,10 +186,11 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
             Type.String({
               minLength: 1,
               maxLength: 160,
-              description: "Search official plugins/skills. Omit kind: plugins, then skills.",
+              description:
+                "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
             }),
           ),
-          kind: Type.Optional(stringEnum(["plugin", "skill"])),
+          kind: Type.Optional(stringEnum(["app", "plugin", "skill"])),
           plugin: Type.Optional(
             Type.String({
               minLength: 1,
@@ -353,6 +354,17 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       "reply",
       "thread-create",
     ],
+  },
+  {
+    build: () => ({
+      output: Type.Optional(
+        Type.Literal("file", {
+          description:
+            "For read/channel-list: save the complete JSON result to a private file; return path and bytes instead of inline content.",
+        }),
+      ),
+    }),
+    actions: ["read", "channel-list"],
   },
   {
     build: () => ({

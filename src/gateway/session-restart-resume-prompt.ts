@@ -1,6 +1,6 @@
 export const GATEWAY_RESTART_RESUME_TEXT =
   "The Gateway restarted while you were working. Resume without replaying the request. " +
-  "Child runs do not resume independently. Inspect saved work before continuing the same child. " +
+  "A running child resumes on its own only after a graceful restart. Inspect saved work before continuing or replacing a child. " +
   "A stop is not a yield; workspace and publication ownership do not transfer.";
 
 /** Preserve structured provenance even when an operator-supplied ID is unsuitable for prompt text. */

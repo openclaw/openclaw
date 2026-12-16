@@ -43,6 +43,23 @@ class RoomChatTranscriptCacheTest {
   private val store = RoomChatTranscriptCache(database = database)
 
   @Test
+  fun privateCommandCachesOnlyCanonicalContent() =
+    runTest {
+      val safe = listOf(ChatMessageContent(type = "text", text = "[login code redacted]"))
+      val message =
+        ChatMessage(
+          id = "pair-reply",
+          role = "assistant",
+          content = listOf(ChatMessageContent(type = "text", text = "synthetic-requester-code")),
+          timestampMs = 1000,
+          privateCommandRedactedContent = safe,
+        )
+      saveTranscript(listOf(message))
+      assertEquals(safe, loadTranscript().single().content)
+      assertEquals("synthetic-requester-code", message.content.single().text)
+    }
+
+  @Test
   fun completedWorkKeepsExplicitAnswersAndUnresolvedErrorsAfterOfflineReload() =
     runTest {
       val controller =

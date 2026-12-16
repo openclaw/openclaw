@@ -34,7 +34,9 @@ const RETAIN_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 export type NodeWorkerBundleRetention = {
   currentBuild: () => Promise<
-    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion">>
+    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion">> & {
+      readonly protocolFeatures?: readonly string[];
+    }
   >;
   isEnvironmentOwnedNode: (nodeId: string) => boolean;
   prefetch?: (
@@ -50,7 +52,7 @@ type NodeWorkspaceRetainCoordinatorOptions = {
     WorkerSessionPlacementStore,
     "prepareMaintenancePlacements" | "prepareRuntimeRefresh"
   >;
-  environments: Pick<WorkerEnvironmentService, "list">;
+  environments: Pick<WorkerEnvironmentService, "listForNode">;
   bundleRetention?: NodeWorkerBundleRetention;
   additionalManifestRefs?: (
     placement: WorkerSessionPlacementRecord,
@@ -62,12 +64,9 @@ type PreparedManifestRefs = ReadonlyMap<string, (() => readonly string[] | null)
 type PreparedPlacement = Awaited<ReturnType<WorkerSessionPlacementStore["prepareRuntimeRefresh"]>>;
 type PreparedPlacementFacts = ReadonlyMap<string, PreparedPlacement>;
 
-function nodeEnvironments(options: NodeWorkspaceRetainCoordinatorOptions, nodeId: string) {
-  return options.environments.list().filter((environment) => environment.nodeDeviceId === nodeId);
-}
-
 function bundleStatusTargetForNode(options: NodeWorkspaceRetainCoordinatorOptions, nodeId: string) {
-  return nodeEnvironments(options, nodeId)
+  return options.environments
+    .listForNode(nodeId)
     .filter(
       (environment) =>
         environment.bootstrapReceipt !== null &&
@@ -86,7 +85,8 @@ function snapshotEntriesForNode(
   preparedManifestRefs: PreparedManifestRefs,
   preparedPlacements: PreparedPlacementFacts,
 ): NodeWorkerWorkspaceRetainEntry[] {
-  return nodeEnvironments(options, nodeId)
+  return options.environments
+    .listForNode(nodeId)
     .flatMap((environment): NodeWorkerWorkspaceRetainEntry[] => {
       if (
         isTerminalWorkerEnvironmentState(environment.state) ||
@@ -205,7 +205,9 @@ export function createNodeWorkspaceRetainCoordinator(
       }
       if (options.additionalManifestRefs) {
         const environmentIds = new Set(
-          nodeEnvironments(options, node.nodeId).map((environment) => environment.environmentId),
+          options.environments
+            .listForNode(node.nodeId)
+            .map((environment) => environment.environmentId),
         );
         for (const { placement } of preparedPlacements.values()) {
           if (stopped) {
@@ -229,7 +231,7 @@ export function createNodeWorkspaceRetainCoordinator(
           inventory.release();
         }
       })();
-      const environments = nodeEnvironments(options, node.nodeId);
+      const environments = options.environments.listForNode(node.nodeId);
       // Provisioning and refresh install before recording receipts. Keep the current build until
       // every live environment records it, so an acknowledged generation cannot prune it.
       const retainCurrentBuild =
@@ -379,6 +381,7 @@ export function createNodeWorkspaceRetainCoordinator(
           ) {
             currentTransport.acceptBundleStatus?.(node, {
               bundleHash: bundleStatusTarget.bundleHash,
+              protocolFeatures: bundleStatusTarget.protocolFeatures,
               status:
                 bundleStatus.status === "installed"
                   ? { status: "installed", version: bundleStatusTarget.openclawVersion }
@@ -444,12 +447,14 @@ export function createNodeWorkspaceRetainCoordinator(
       const dispatch = { started: false };
       try {
         const sessionIds = new Set(
-          nodeEnvironments(options, node.nodeId).flatMap((environment) =>
-            !isTerminalWorkerEnvironmentState(environment.state) &&
-            environment.attachedSessionIds.length === 1
-              ? environment.attachedSessionIds
-              : [],
-          ),
+          options.environments
+            .listForNode(node.nodeId)
+            .flatMap((environment) =>
+              !isTerminalWorkerEnvironmentState(environment.state) &&
+              environment.attachedSessionIds.length === 1
+                ? environment.attachedSessionIds
+                : [],
+            ),
         );
         for (const sessionId of sessionIds) {
           if (stopped) {

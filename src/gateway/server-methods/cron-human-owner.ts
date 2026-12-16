@@ -3,17 +3,23 @@ import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
-import type { CronJob, CronJobPatch } from "../../cron/types.js";
+import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
-import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
+import {
+  prepareSessionMutationFacts,
+  type SessionFactsRead,
+  type PreparedSessionSourceFacts,
+} from "../session-sharing-preparation.js";
 import {
   prepareProjectedSessionSharing,
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
+import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 import type { GatewayClient } from "./types.js";
 
 /** Direct human management never substitutes for an agent turn's narrower capability. */
@@ -46,10 +52,28 @@ export function isHumanCronJobOwner(
   return Boolean(ownerId && profileId && ownerId === readResidentUserProfileId(profileId));
 }
 
+/** An offer lets its named recipient review the job, not edit or run it. */
+export function cronTransferRecipient(
+  client: GatewayClient | null | undefined,
+  job: CronJob,
+): string | undefined {
+  const id = client?.authenticatedUserProfile?.profileId;
+  return id &&
+    job.pendingOwnerProfileId === id &&
+    isDirectGatewayUserClient(client) &&
+    isDirectCronOwnerClient(client)
+    ? id
+    : undefined;
+}
+
 export function canHumanManageCronJob(
   client: GatewayClient | null | undefined,
   job: CronJob,
+  accepting?: string,
 ): boolean {
+  if (accepting && accepting === cronTransferRecipient(client, job)) {
+    return true;
+  }
   if (
     !client?.connect ||
     client.internal?.agentRuntimeIdentity ||
@@ -63,8 +87,9 @@ export function canHumanManageCronJob(
 export function assertHumanCronJobAccess(
   client: GatewayClient | null | undefined,
   job: CronJob,
+  accepting?: string,
 ): void {
-  if (!canHumanManageCronJob(client, job)) {
+  if (!canHumanManageCronJob(client, job, accepting)) {
     throw new TypeError(
       "Only the automation's human owner or an administrator can change or run it.",
     );
@@ -76,6 +101,7 @@ export async function prepareCronOwnerChange(
   client: GatewayClient | null | undefined,
   job: CronJob,
   patch: CronJobPatch,
+  accepting?: string,
 ): Promise<(() => void) | undefined> {
   if (patch.ownerProfileId === undefined) {
     return undefined;
@@ -83,7 +109,7 @@ export async function prepareCronOwnerChange(
   if (client?.internal?.agentRuntimeIdentity) {
     throw new TypeError("Change the human owner from the Automations page.");
   }
-  assertHumanCronJobAccess(client, job);
+  assertHumanCronJobAccess(client, job, accepting);
   const selection = await prepareUserProfileSelectionAuthority(patch.ownerProfileId);
   if (!selection) {
     throw new TypeError("Select an existing human owner.");
@@ -136,63 +162,77 @@ export function assertHumanCronExecutionAccess(
 }
 
 /** Retargeting uses the same agent ceiling and session access as an interactive run. */
-export async function prepareHumanCronTargetAccess(
+export async function assertHumanCronTargetAccess(
   client: GatewayClient | null,
-  getConfig: () => OpenClawConfig,
+  cfg: OpenClawConfig,
   previous: CronJob,
-  next: CronJob,
+  next: CronStoredJob,
   defaultAgentId?: string,
-): Promise<{ assertCurrent: () => void; release: () => void } | undefined> {
+  newExecution = false,
+): Promise<void> {
   if (!isDirectCronOwnerClient(client) || client?.connect?.scopes?.includes("operator.admin")) {
-    return undefined;
+    return;
   }
   if (
+    !newExecution &&
     previous.agentId === next.agentId &&
     previous.sessionKey === next.sessionKey &&
     previous.sessionTarget === next.sessionTarget
   ) {
-    return undefined;
+    return;
   }
-  const cfg = getConfig();
   const agentId = resolveCronJobEffectiveAgentId(next, defaultAgentId);
   const sessionKey =
     next.sessionTarget === "main"
       ? resolveAgentMainSessionKey({ cfg, agentId })
       : (resolveCronSessionTargetSessionKey(next.sessionTarget) ?? next.sessionKey);
   const profiles = await prepareSessionSharingProfiles(client);
-  const facts = sessionKey
-    ? await prepareSessionMutationFacts({ cfg, agentId, sessionKey, allowMissing: true })
-    : undefined;
-  const assertCurrent = () => {
-    const currentConfig = getConfig();
-    const agentError = authorizeGatewaySessionCreation({ cfg: currentConfig, client, agentId });
-    if (agentError) {
-      throw new TypeError(agentError.message);
-    }
-    if (!facts || !sessionKey) {
-      return;
-    }
-    const current = facts.readCurrent(currentConfig);
-    const projected = prepareProjectedSessionSharing({
-      cfg: currentConfig,
-      client,
-      profiles,
-      isMember: (_target, identityId) => current.membership.has(identityId),
-    });
-    const error = authorizePreparedSessionMutation(
-      { cfg: currentConfig, client, agentId, sessionKey },
-      current,
-      { policy: projected.policy, aliases: profiles.readCurrent().profile?.aliases ?? new Set() },
-    );
-    if (error) {
-      throw new TypeError(error.message);
-    }
-  };
+  // A handoff starts new execution. Receiving a job is not access to a former owner's
+  // linked conversation or workspace, even when its session target itself is isolated.
+  const keys = new Set([
+    sessionKey,
+    ...(newExecution ? [next.sourceConversation?.sessionKey, next.owner?.sessionKey] : []),
+  ]);
+  const reads: SessionFactsRead<PreparedSessionSourceFacts>[] = [];
   try {
-    assertCurrent();
-    return { assertCurrent, release: () => facts?.release() };
-  } catch (error) {
-    facts?.release();
-    throw error;
+    const allowed = authorizeGatewaySessionCreation({ cfg, client, agentId });
+    if (allowed) {
+      throw new TypeError(allowed.message);
+    }
+    for (const key of keys) {
+      if (!key) {
+        continue;
+      }
+      const targetAgent = parseAgentSessionKey(key)?.agentId ?? agentId;
+      const facts = await prepareSessionMutationFacts({
+        cfg,
+        agentId: targetAgent,
+        sessionKey: key,
+        allowMissing: true,
+      });
+      reads.push(facts);
+      const current = facts.readCurrent(cfg);
+      const projected = prepareProjectedSessionSharing({
+        cfg,
+        client,
+        profiles,
+        isMember: (_target, id) => current.membership.has(id),
+      });
+      const error = authorizePreparedSessionMutation(
+        { cfg, client, agentId: targetAgent, sessionKey: key },
+        current,
+        {
+          policy: projected.policy,
+          aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
+        },
+      );
+      if (error) {
+        throw new TypeError(error.message);
+      }
+    }
+  } finally {
+    for (const facts of reads) {
+      facts.release();
+    }
   }
 }

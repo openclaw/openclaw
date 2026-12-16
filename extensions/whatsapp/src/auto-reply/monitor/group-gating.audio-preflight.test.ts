@@ -125,7 +125,7 @@ describe("applyGroupGating audio preflight mention text", () => {
     expect(groupHistories.get("whatsapp:group:1203630")).toEqual([
       {
         sender: "Alice (+15550000002)",
-        body: `[STT generated (may contain transcription mistakes)]: ${JSON.stringify(transcript)}`,
+        body: `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(transcript)}`,
         timestamp: 1700000000,
         id: "msg-1",
         senderJid: undefined,

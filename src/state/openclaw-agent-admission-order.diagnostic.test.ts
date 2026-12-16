@@ -26,6 +26,7 @@ import {
   runOpenClawAgentWriteTransaction,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
+import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -543,7 +544,7 @@ describe("asynchronous canonical admission", () => {
 
   it("checks an older schema before the unchanged doctor migration refusal", async () => {
     const { options, writer } = seed();
-    writer.exec("PRAGMA user_version=18; UPDATE schema_meta SET schema_version=18;");
+    stampAgentSchemaForTest(writer, options.agentId, 18);
     const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
     await expect(openOpenClawAgentDatabaseAsync(options)).rejects.toThrow(
       /uses schema version 18; stop active agents/,

@@ -75,6 +75,10 @@ it.each<
   [NonNullable<Parameters<typeof runCiManifestFixture>[0]["eventName"]>, string, boolean, boolean?]
 >([
   ["pull_request", "src/infra/update-managed-service-handoff.ts", false],
+  ["pull_request", "scripts/install.sh", true],
+  ["pull_request", "scripts/install-policy.sh", true],
+  ["pull_request", ".github/workflows/ci.yml", true],
+  ["pull_request", "src/daemon/systemd.ts", true],
   ["push", "src/agents/context-window-guard.ts", true],
   ["workflow_dispatch", "src/plugins/plugin-native-assignments.ts", true],
   ["schedule", "src/state/openclaw-state-db-open.ts", true],

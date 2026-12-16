@@ -379,7 +379,7 @@ async function runDoctorConfigPreflightOperation(
     // Core migrations use the validated runtime projection; plugins retain source locators.
     postConvergenceStateConfig = automaticConfigRepair?.snapshot.config;
   }
-  const stateMigrationInput = resolveStateMigrationConfigInput({
+  const stateMigrationInput = await resolveStateMigrationConfigInput({
     snapshot,
     baseConfig,
     postConvergenceConfig: postConvergenceStateConfig,

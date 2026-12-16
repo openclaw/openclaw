@@ -1,15 +1,19 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import * as admittedContext from "../agents/admitted-run-context.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
-it("continues the original Responses request after moving into a project", async ({ signal }) => {
+it("lets an invited participant move the conversation into a project their role grants", async ({
+  signal,
+}) => {
+  const authorityReads = vi.spyOn(admittedContext, "readAdmittedRunOperatorAuthority");
   await withInvitedGuestGateway(
     signal,
-    async ({ sender, providerReplies, state }) => {
+    async ({ sender, invited, carol, providerReplies, state }) => {
       const repository = path.join(state.root, "private-project");
       await fs.mkdir(repository);
       await requireGit(repository, ["init", "-b", "main"]);
@@ -35,6 +39,11 @@ it("continues the original Responses request after moving into a project", async
         { signal },
       );
       const target = { agentId: "main", sessionKey: key };
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: carol.id, access: "send" },
+        { signal },
+      );
       const prompt = "What does marker.txt say in the private project?";
       const answer = "The marker says PROJECT_MARKER.";
       let moveRequests = 0;
@@ -69,7 +78,7 @@ it("continues the original Responses request after moving into a project", async
           responseId: "guest-move-response",
         });
       };
-      await sender.request(
+      await invited.request(
         "chat.send",
         { ...target, message: prompt, idempotencyKey: "guest-project-move" },
         { signal },
@@ -79,7 +88,7 @@ it("continues the original Responses request after moving into a project", async
       await expect
         .poll(
           async () => {
-            const { messages } = await sender.request<{
+            const { messages } = await invited.request<{
               messages: { role: string; content?: { type: string; text?: string }[] }[];
             }>("chat.history", target, { signal });
             return messages
@@ -96,8 +105,15 @@ it("continues the original Responses request after moving into a project", async
         sessions: Array<{ key: string; projectId?: string }>;
       }>("sessions.list", { agentId: "main" }, { signal });
       expect(sessions.find((session) => session.key === key)?.projectId).toBe(project.id);
+      const participant = authorityReads.mock.results.flatMap((result) =>
+        result.type === "return" && result.value?.profileId === carol.id ? [result.value] : [],
+      );
+      expect(participant.at(-1)?.participationCeiling?.source?.root).not.toBe(state.workspaceDir);
     },
     {
+      maxInvitedAccess: "send",
+      invitedScopes: ["operator.sessions.read", "operator.sessions.write"],
+      invitedProjects: "*",
       tools: { profile: "minimal", alsoAllow: ["read", "session_project"] },
     },
   );

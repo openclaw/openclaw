@@ -583,6 +583,10 @@ export async function runExtensionBatchPlan(
     } finally {
       try {
         await workers?.dispose({ interrupted: Boolean(termination.signal) });
+      } catch (error) {
+        // Keep the recorded native outcome when inherited worker cleanup also fails.
+        exitCode = vitestInfrastructureExitCode(exitCode);
+        console.error(error);
       } finally {
         process.off("SIGTERM", onSignal);
         process.off("SIGINT", onSignal);

@@ -465,13 +465,17 @@ def cleanup(args):
     resource, bridge, incoming, forwarded = names(data)
     containers = docker("ps", "--all", "--quiet", "--filter", "label=" + LABEL + "=" + data["owner"]).stdout.decode().split()
     for container in containers:
+        started = time.monotonic()
         remove_container(container, data["owner"])
+        print("cleanup: container removed in %.1fs" % (time.monotonic() - started), file=sys.stderr, flush=True)
     for kind in ("network", "volume"):
         info = inspect(kind, resource)
         if info is not None:
             if info.get("Labels", {}).get(LABEL) != data["owner"]:
                 raise RuntimeError("refusing to remove an unrelated " + kind)
+            started = time.monotonic()
             docker(kind, "rm", resource)
+            print("cleanup: %s removed in %.1fs" % (kind, time.monotonic() - started), file=sys.stderr, flush=True)
             if inspect(kind, resource) is not None:
                 raise RuntimeError("candidate " + kind + " survived removal")
     for parent, rule in (("INPUT", ["-i", bridge, "-j", incoming]),

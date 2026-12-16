@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
@@ -236,6 +237,9 @@ export async function createRequesterMcpConnect(params: {
   return {
     catalog: buildRequesterConnectCatalog(servers.keys(), params.safeServerNamesByServer),
     authorizedServerNames,
+    requesterListingKey: sha256Hex(
+      JSON.stringify([identities.map(({ storeKey }) => storeKey), authorizedServerNames]),
+    ),
     configFingerprint,
     createExecute: (serverName, options) => {
       const execute = servers.get(serverName);

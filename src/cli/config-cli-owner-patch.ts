@@ -10,6 +10,7 @@ import { getDatabaseEngineSelection } from "../infra/database-engine/context.js"
 import { resolveIdentityPathViaExistingAncestorSync as identity } from "../infra/path-existence.js";
 import { isPlainObject } from "../infra/plain-object.js";
 import { shortenHomePath } from "../utils.js";
+import { getAtPath } from "./config-cli-path.js";
 import type { OwnerRequest } from "./local-state-owner.js";
 
 // Matches the config.patch request schema.
@@ -152,12 +153,20 @@ export async function prepareConfigOwnerChange(
 function buildConfigOwnerPatch(
   change: { previous: OpenClawConfig; next: OpenClawConfig },
   owner: { hash?: unknown; config?: unknown },
+  replaceObjectPaths: string[][],
 ) {
   const { patch, replacePaths, apply } = createOwnerMergePatch(
     change.previous,
     change.next,
     owner.config,
   );
+  for (const path of replaceObjectPaths) {
+    if (
+      [change.previous, owner.config].some((base) => Array.isArray(getAtPath(base, path).value))
+    ) {
+      replacePaths.push(path.join("."));
+    }
+  }
   if (
     replacePaths.length > MAX_REPLACE_PATHS ||
     !isDeepStrictEqual(apply(change.previous), change.next)
@@ -197,13 +206,16 @@ export async function bindConfigOwner(requestOwner: OwnerRequest, env: NodeJS.Pr
       await import("../commands/config-preflight-snapshot.js");
     await readConfigSnapshotForEngineSelection();
   }
-  return async (change: { previous: OpenClawConfig; next: OpenClawConfig }) => {
+  return async (
+    change: { previous: OpenClawConfig; next: OpenClawConfig },
+    replaceObjectPaths: string[][] = [],
+  ) => {
+    const patch = buildConfigOwnerPatch(change, current, replaceObjectPaths);
     const result = await requestOwner<{
       restart?: unknown;
       restartPending?: unknown;
       billingRouteWarnings?: unknown;
-      warnings?: unknown;
-    }>("config.patch", buildConfigOwnerPatch(change, current)).catch(async (error: unknown) => {
+    }>("config.patch", patch).catch(async (error: unknown) => {
       if (!(await confirmSavedConfig(requestOwner, error))) {
         throw error;
       }
@@ -218,9 +230,9 @@ export async function bindConfigOwner(requestOwner: OwnerRequest, env: NodeJS.Pr
           ? "The Gateway is restarting to apply it."
           : undefined,
       // Older Gateways omit the field; the owner computed it against its own credentials.
-      warnings: [result.billingRouteWarnings, result.warnings].flatMap((warnings) =>
-        Array.isArray(warnings) ? warnings.filter((warning) => typeof warning === "string") : [],
-      ),
+      warnings: Array.isArray(result.billingRouteWarnings)
+        ? result.billingRouteWarnings.filter((warning) => typeof warning === "string")
+        : [],
     };
   };
 }

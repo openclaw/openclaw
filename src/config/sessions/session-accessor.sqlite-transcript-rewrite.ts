@@ -1,4 +1,5 @@
 import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { carryTranscriptUsageAcrossRewriteInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
@@ -162,6 +163,14 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       const generation = admissionUnchanged
         ? undefined
         : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
+      if (generation && previousGeneration && !options.legacyTextStorage) {
+        carryTranscriptUsageAcrossRewriteInTransaction(
+          database.db,
+          resolved,
+          { previous: previousGeneration, next: generation },
+          rewrites,
+        );
+      }
       if (
         priorWorkspace &&
         generation &&
@@ -187,7 +196,11 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       if (options.touchMutation !== false) {
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
           projectionReady: projectionUnchanged || rebuildSynchronously,
+          // Only a rewrite that kept the index current and every admitted fact intact
+          // (no generation rotation) leaves all searched rows byte-identical.
+          forwardSearchAppend: projectionUnchanged && admissionUnchanged,
           unchangedPrefix,
+          destructiveRewrite: generation !== undefined,
         });
       } else if (generation && unchangedPrefix) {
         retainSessionActorDeferredRewrite(database, generation, unchangedPrefix);
@@ -242,7 +255,7 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       database,
       sessionId,
       readTranscriptMutationStateInTransaction(database, sessionId).updatedAt,
-      rebuildSynchronously,
+      { projectionReady: rebuildSynchronously, destructiveRewrite: true },
     );
   });
 }

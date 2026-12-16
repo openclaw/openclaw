@@ -171,7 +171,6 @@ describe("context advancement through embedded attempt guards", () => {
         },
       });
       const guards = installEmbeddedAttemptContextGuards({
-        compactionEnabled: false,
         activeContextEngine: engine,
         activeSession: { agent },
         agentDir: process.cwd(),
@@ -195,7 +194,6 @@ describe("context advancement through embedded attempt guards", () => {
         getPrePromptMessageCount: () => history.length,
         getPromptCache: () => ({ retention: "none" }),
         getPromptCacheRetention: () => "none",
-        getCompactionReplayEnabled: () => false,
         getServerToolClearingEnabled: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "system boundary text ".repeat(64),

@@ -133,15 +133,15 @@ it.each([
   ),
   availability(
     "rate_limited",
-    "Couldn’t verify the GitHub account because of a rate limit. Wait and try publishing again; you don’t need to reconnect.",
+    "GitHub’s rate limit is blocking account verification. Wait, then select Refresh publication instead of reconnecting.",
   ),
   availability(
     "unverified",
-    "Couldn’t verify the GitHub account. Try publishing again or check gh auth status on the computer running OpenClaw.",
+    "Couldn’t verify the shared GitHub account. Select Refresh publication to check again, or ask an admin to check the account.",
   ),
   availability(
     "unsupported_workspace",
-    "Publishing a PR needs a repository workspace owned by this session. Agent gh commands still work; reconnecting GitHub won’t help.",
+    "This session needs its own workspace with a supported GitHub repository to publish a pull request here. Reconnecting GitHub won’t help.",
   ),
   availability(undefined, unknownAvailability),
   availability(undefined, unknownAvailability, {

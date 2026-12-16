@@ -81,6 +81,52 @@ describe("createDraftStreamLoop", () => {
     },
   );
 
+  it.each(["declined", "rejected"] as const)(
+    "sends a newer coalesced draft after an explicit flush is %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(10_000);
+      const olderSend = createDeferred();
+      const failure = new Error("older draft send failed");
+      const send = vi.fn(async (value: string) => {
+        if (value === "Older draft") {
+          await olderSend.promise;
+          if (outcome === "rejected") {
+            throw failure;
+          }
+          return false;
+        }
+        return true;
+      });
+      const loop = createDraftStreamLoop({
+        throttleMs: 1_000,
+        coalesceInFlight: true,
+        isStopped: () => false,
+        sendOrEditStreamMessage: send,
+      });
+      loop.update("Initial draft");
+      await loop.flush();
+      loop.update("Older draft");
+      const flush = loop.flush();
+      const settled =
+        outcome === "rejected"
+          ? expect(flush).rejects.toBe(failure)
+          : expect(flush).resolves.toBeUndefined();
+      try {
+        expect(send).toHaveBeenLastCalledWith("Older draft");
+        loop.update("Latest draft");
+      } finally {
+        olderSend.resolve();
+        await settled;
+      }
+      await vi.advanceTimersByTimeAsync(999);
+      expect(send.mock.calls).toEqual([["Initial draft"], ["Older draft"]]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send.mock.calls).toEqual([["Initial draft"], ["Older draft"], ["Latest draft"]]);
+      loop.stop();
+    },
+  );
+
   it("coalesces updates arriving during a send without delaying explicit attention flushes", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);

@@ -21,6 +21,7 @@ import {
 } from "../infra/node-runner-inventory.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { sameWorkerProtocolFeatures } from "../worker/worker-build-identity.js";
+import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import type { NodePairingLeaseResolution } from "./node-registry-pairing.js";
@@ -58,7 +59,10 @@ type PairingBoundNodeSession = NodeRunnerRegistrySession & { pairingIdentity: st
 type NodeWorkerPrivateCommand = (typeof NODE_WORKER_PRIVATE_COMMANDS)[number];
 
 export type NodeWorkerSupervisorTransport = {
-  getCurrentNode(nodeId: string): Promise<NodeWorkerSupervisorNodeProof | undefined>;
+  getCurrentNode(
+    nodeId: string,
+    reconnect?: { afterConnId?: string; signal: AbortSignal; assertCurrent: () => void },
+  ): Promise<NodeWorkerSupervisorNodeProof | undefined>;
   listCurrentNodes(): Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   hasCurrentRunner(nodeId: string): boolean;
   /** Diagnostic connection presence, independent of session-host eligibility. */
@@ -392,7 +396,15 @@ export function registerNodeRegistryPrivateRuntime(
     runnerState,
     generationBoundInvokes: new WeakMap(),
     workerSupervisorTransport: {
-      getCurrentNode: async (nodeId) => {
+      getCurrentNode: async (nodeId, reconnect) => {
+        if (reconnect) {
+          await waitForNodeRunnerAvailability(
+            runnerState,
+            state.workerSupervisorTransport,
+            nodeId,
+            reconnect,
+          );
+        }
         const node = await context.getCurrentConnected(nodeId);
         return node
           ? resolveNodeWorkerSupervisorProof(node, state.runnerInventoryByConn)
@@ -489,6 +501,11 @@ export function registerNodeRegistryPrivateRuntime(
                 isRecord(params.params) &&
                 (params.params.quiescence !== undefined ||
                   params.params.nativeProcessOwner === true),
+              workspaceGitInspection:
+                params.command === NODE_WORKER_WORKSPACE_EXEC_COMMAND &&
+                isRecord(params.params) &&
+                Array.isArray(params.params.argv) &&
+                params.params.argv[0] === NODE_WORKSPACE_GIT_INSPECTION_COMMAND,
               statusWait:
                 params.command === NODE_WORKER_SUPERVISOR_STATUS_COMMAND &&
                 typeof params.params === "object" &&

@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   publicationPullRequestResponse,
@@ -25,6 +29,7 @@ const mocks = githubPublicationTestMocks();
 const url = "https://github.com/openclaw/openclaw/pull/125200";
 const human = "Co-authored-by: alice <7+alice@users.noreply.github.com>";
 const marker = "OpenClaw-Publication: previous-writer";
+const publisher = "roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>";
 let f: Awaited<ReturnType<typeof historyFixture>>;
 
 async function historyFixture() {
@@ -38,6 +43,7 @@ async function historyFixture() {
   const fallback = mocks.runCommand.getMockImplementation()!;
   const calls: string[][] = [];
   let published = false;
+  let pushStatus = "";
   const pr = {
     url,
     userId: 42,
@@ -68,6 +74,7 @@ async function historyFixture() {
         const result = await workspace.local(
           argv.map((arg, i) => (i === remoteIndex ? remote : arg)),
         );
+        pushStatus = result.stdout.toString("utf8");
         if (published && result.code === 0) {
           pr.headSha = await remoteHead();
         }
@@ -149,6 +156,9 @@ async function historyFixture() {
     state,
     remote,
     remoteHead,
+    get pushStatus() {
+      return pushStatus;
+    },
     commit,
     publishMessage,
     commitFacts: async () => ({
@@ -336,7 +346,9 @@ describe("GitHub publication branch history", () => {
       const tree = await f.head("HEAD^{tree}");
       f.calls.length = 0;
       const repaired = await f.published(`repair-${index}`);
-      expect(await f.parsed()).toBe(`${human}\nOpenClaw-Publication: ${repaired.requestId}`);
+      expect(await f.parsed()).toBe(
+        `${human}\nSigned-off-by: ${publisher}\nOpenClaw-Publication: ${repaired.requestId}`,
+      );
       expect(await f.commitFacts()).toEqual({ parent: previous, tree });
       expect(await f.message(previous)).toBe(message);
       expect(f.calls.filter((args) => args.includes("commit-tree"))).toHaveLength(1);
@@ -385,6 +397,57 @@ describe("GitHub publication branch history", () => {
     );
     const uncredited = await f.remoteHead();
     await f.published("reuse-no-human", { headCommit: uncredited });
+  });
+
+  it("signs off only the empty marker when publishing a signed-off contribution", async () => {
+    await f.git("commit", "-am", "topic edit", "-m", human, "--signoff");
+    const source = await f.head();
+    const tree = await f.head("HEAD^{tree}");
+    const published = await f.publish("signed-off", true);
+    const head = await f.remoteHead();
+    expect(published).toMatchObject({ status: "published", url, headCommit: head });
+    expect(await f.commitFacts()).toEqual({ parent: source, tree });
+    const signoff = (ref: string) =>
+      f.git("show", "-s", "--format=%(trailers:key=Signed-off-by,valueonly)", ref);
+    for (const commit of [source, head]) {
+      expect(await signoff(commit)).toBe(await f.git("show", "-s", "--format=%an <%ae>", commit));
+    }
+    expect(await signoff(head)).toBe(publisher);
+    await f.unchanged(async () => expect(await f.publish("signed-off", true)).toEqual(published));
+
+    await f.write("uncommitted edit\n");
+    await f.published("edited");
+    expect(await f.git("show", "HEAD:artifact.txt")).toBe("uncommitted edit");
+    expect(await signoff(await f.remoteHead())).toBe("");
+  });
+
+  it("pushes the next edit when a transcript update overlaps source admission", async () => {
+    await f.published("initial");
+    const previous = await f.remoteHead();
+    await f.write("second edit\n");
+    let refreshed = false;
+    using _ = sqliteWorkerOwnerProbe.admission(operationAdmission, (request, grant, admit) => {
+      if (request.stage !== "prepare" || request.facts !== "sqlite-source-fence") {
+        return admit(request, grant);
+      }
+      admit(request, (prepare) =>
+        grant(() => {
+          prepare?.();
+          sessionChanges.emit({
+            sessionKey: SESSION_KEY,
+            scope: "transcript",
+            facts: { kind: "unchanged" },
+          });
+          refreshed = true;
+        }),
+      );
+    });
+    const result = await f.published("next-edit");
+    const head = await f.remoteHead();
+    expect(refreshed).toBe(true);
+    expect(head).not.toBe(previous);
+    expect(result).toMatchObject({ headCommit: head });
+    expect(await f.git("-C", f.remote, "show", `${head}:artifact.txt`)).toBe("second edit");
   });
 
   it("publishes initial work after its branch reflog is recreated", async () => {
@@ -454,6 +517,49 @@ describe("GitHub publication branch history", () => {
       expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
     },
   );
+
+  it("explains when the remote cannot lock the branch for a fast-forward update", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    const lock = path.join(f.remote, "refs", "heads", `${BRANCH}.lock`);
+    await fs.writeFile(lock, "");
+    const receipt = await f.publish("locked-ref");
+    const reason = /\[remote rejected\] \(([^)]+)\)/u.exec(f.pushStatus)?.[1];
+    expect(reason).toBeTruthy();
+    expect(await f.remoteHead()).toBe(before);
+    expect(receipt).toMatchObject({
+      code: "push_rejected",
+      nextAction: expect.stringContaining(reason!),
+    });
+    expect(JSON.stringify(receipt)).not.toContain(lock);
+    await fs.unlink(lock);
+    await f.published("lock-released");
+  });
+
+  it("reports the HTTP status of a failed fast-forward push without exposing transport output", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    await withServer(
+      (_req, res) => res.writeHead(503).end("private-server-detail"),
+      async (baseUrl) => {
+        const transport = mocks.runCommand.getMockImplementation()!;
+        mocks.runCommand.mockImplementation((argv: string[], options) =>
+          argv.includes("push")
+            ? f.local(argv.with(argv.indexOf("--") + 1, `${baseUrl}/private-path`))
+            : transport(argv, options),
+        );
+        const receipt = await f.publish("http-rejection");
+        expect(receipt).toMatchObject({
+          code: "push_rejected",
+          nextAction: expect.stringMatching(/(?:HTTP |returned error: )503\b/u),
+        });
+        expect(JSON.stringify(receipt)).not.toMatch(/private-path|private-server-detail/u);
+        expect(await f.remoteHead()).toBe(before);
+      },
+    );
+  });
 
   it("continues the canonical PR when the configured repository uses different casing", async () => {
     const repository = await mocks.resolveRepository(f.cwd);

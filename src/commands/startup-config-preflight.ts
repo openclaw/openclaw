@@ -9,6 +9,7 @@ import type { StartupMigrationLease } from "../infra/startup-migration-checkpoin
 import { recordStartupMigrationWarnings } from "../infra/state-migrations.messages.js";
 import { RetiredStateFormatError } from "../infra/state-migrations.retired-files.js";
 import { assertNoRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   getPluginCache,
   getPluginMetadataSnapshotCache,
@@ -219,15 +220,17 @@ async function prepareStartupConfig(
       // A concurrent CLI (e.g. `gateway status` loading the device identity) can hold a
       // transient schema lease here. Both steps are idempotent, so wait for it within the
       // busy timeout; offline maintenance (Doctor, migrations) still refuses immediately.
-      withStateDatabaseColdAdmission(
-        {
-          databasePath: resolveOpenClawStateSqlitePath(env),
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-        },
-        () => {
-          initializeNativeOpenClawStateDatabase({ env });
-          initializeFreshDaemonRuntimePinMigration(env);
-        },
+      await measureDoctorConfigPreflightStep("native-state-cold-admission", () =>
+        withStateDatabaseColdAdmission(
+          {
+            databasePath: resolveOpenClawStateSqlitePath(env),
+            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          },
+          () => {
+            initializeNativeOpenClawStateDatabase({ env });
+            initializeFreshDaemonRuntimePinMigration(env);
+          },
+        ),
       );
     }
     const {
@@ -235,9 +238,12 @@ async function prepareStartupConfig(
       prepareUnwrittenWebhookCompletion,
       readWebhookCompletion,
     } = await import("./doctor/shared/legacy-webhook-pins.js");
-    const webhookCompletion = await withLiveStateReads(
-      () => readWebhookCompletion(read.snapshot.sourceConfig, env),
-      { startupConfig: true },
+    const webhookCompletion = await measureDoctorConfigPreflightStep(
+      "webhook-completion-read",
+      () =>
+        withLiveStateReads(() => readWebhookCompletion(read.snapshot.sourceConfig, env), {
+          startupConfig: true,
+        }),
     );
     const pendingWebhookChannels =
       webhookCompletion === true
@@ -245,27 +251,18 @@ async function prepareStartupConfig(
         : HISTORICAL_WEBHOOK_CHANNELS.filter((id) => !Object.hasOwn(webhookCompletion ?? {}, id));
     if (pendingWebhookChannels.length) {
       const migration = await measureDoctorConfigPreflightStep("webhook-readiness", async () => {
-        const { applyPluginDoctorCompatibilityMigrations } =
-          await import("../plugins/doctor-contract-registry.js");
-        const { preparePluginDoctorContractModules } =
-          await import("../plugins/doctor-contract-preparation.js");
-        await preparePluginDoctorContractModules({
+        const contracts = await readPluginDoctorContracts({
           config: read.snapshot.sourceConfig,
           env,
           manifestRegistry: read.pluginMetadataSnapshot?.manifestRegistry,
           pluginIds: pendingWebhookChannels,
           historicalWebhookListeners: true,
-          surfaces: ["configRepair"],
+          surface: "configRepair",
           assertCurrent: assertLeaseCurrent,
         });
         assertLeaseCurrent();
         return withEngineStoreAdmission(() =>
-          applyPluginDoctorCompatibilityMigrations(read.snapshot.sourceConfig, {
-            config: read.snapshot.sourceConfig,
-            env,
-            manifestRegistry: read.pluginMetadataSnapshot?.manifestRegistry,
-            pluginIds: pendingWebhookChannels,
-            historicalWebhookListeners: true,
+          contracts.applyCompatibilityMigrations(read.snapshot.sourceConfig, {
             historicalWebhookCompletion: { marker: webhookCompletion },
             startup: true,
           }),

@@ -104,8 +104,7 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       throw error;
     }
   }
-  const files: { path: string; sha256: string }[] = [];
-  const repair = new Map<string, { base64: string; mode: number }>();
+  const files: { path: string; sha256: string; base64: string; mode: number }[] = [];
   const repairPath = path.join(packageRoot, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
   for (const name of listBundleDependencies(manifest)) {
     const relativeRoot = `node_modules/${name}`;
@@ -124,11 +123,14 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
     });
     for (const { relativePath, dirent } of entries) {
       if (dirent.isFile()) {
-        const file = `${relativeRoot}/${normalizeRelativePath(relativePath)}`;
         const source = path.join(packageDir, relativePath);
         const [bytes, stat] = await Promise.all([fs.readFile(source), fs.stat(source)]);
-        files.push({ path: file, sha256: createHash("sha256").update(bytes).digest("hex") });
-        repair.set(file, { base64: bytes.toString("base64"), mode: stat.mode & 0o777 });
+        files.push({
+          path: `${relativeRoot}/${normalizeRelativePath(relativePath)}`,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          base64: bytes.toString("base64"),
+          mode: stat.mode & 0o777,
+        });
       }
     }
   }
@@ -139,11 +141,18 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
   }
   await fs.mkdir(path.dirname(inventoryPath), { recursive: true });
   const orderedFiles = files.toSorted((left, right) => left.path.localeCompare(right.path));
-  await writeJson(inventoryPath, orderedFiles, { mode: 0o644, trailingNewline: true });
-  const orderedRepair = Object.fromEntries(
-    orderedFiles.map(({ path: file }) => [file, repair.get(file)]),
+  await writeJson(
+    inventoryPath,
+    orderedFiles.map(({ path: filePath, sha256 }) => ({ path: filePath, sha256 })),
+    {
+      mode: 0o644,
+      trailingNewline: true,
+    },
   );
-  await fs.writeFile(repairPath, gzipSync(JSON.stringify(orderedRepair)));
+  const repair = Object.fromEntries(
+    orderedFiles.map(({ path: filePath, base64, mode }) => [filePath, { base64, mode }]),
+  );
+  await fs.writeFile(repairPath, gzipSync(JSON.stringify(repair)));
 }
 
 export async function writePackageDistInventory(packageRoot: string): Promise<string[]> {

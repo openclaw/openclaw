@@ -374,7 +374,6 @@ export async function readNodeWorkspaceUpload(params: {
     try {
       await assertWorkspaceMatchesManifest({
         root: stagingRoot,
-        manifest: current,
         entries: transferEntries,
       });
     } catch (error) {

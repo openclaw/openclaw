@@ -6,6 +6,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { communicationEntryBinding } from "../../sessions/communication-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { writeSessionUsageSourceFacts } from "../../state/openclaw-agent-session-usage-schema.js";
 import { readSessionActivitySummary } from "./activity-summary.js";
 import { prepareLegacyAcpMigrationSourcesForEntryWrite } from "./session-accessor.sqlite-acp-provenance.js";
 import { prepareSessionArchiveUndoWrite } from "./session-accessor.sqlite-archive-undo.js";
@@ -40,7 +41,11 @@ import type {
 import { advanceSessionEntryMaintenanceAgeFact } from "./session-accessor.sqlite-maintenance-age.js";
 import { clearSessionCollaborationForKey } from "./session-accessor.sqlite-node-artifacts.js";
 import { prepareSessionEntryWindowRow } from "./session-accessor.sqlite-provenance.js";
-import { bindSessionNode, bindSessionRoot } from "./session-accessor.sqlite-session-row.js";
+import {
+  bindSessionNode,
+  bindSessionRoot,
+  bindSessionUsageSourceFacts,
+} from "./session-accessor.sqlite-session-row.js";
 import { hasValidSessionEntryIdentity } from "./session-accessor.sqlite-status.js";
 import { readCommittedShellReceipts } from "./session-accessor.sqlite-transcript-identity.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
@@ -244,6 +249,13 @@ function prepareSessionEntryWrite(
     }),
     ...legacySources,
   };
+  // Usage sources keep the session facts they are reported under; new sources take them
+  // from the entry when the usage writer adds them.
+  const usageFacts = bindSessionUsageSourceFacts(sessionKey, canonicalEntry);
+  const usageFactsChanged =
+    canonicalPreviousEntry !== undefined &&
+    JSON.stringify(usageFacts) !==
+      JSON.stringify(bindSessionUsageSourceFacts(sessionKey, canonicalPreviousEntry));
   const previousColumns = new Map(Object.entries(canonicalPreviousRow ?? {}));
   const nodeChanged =
     options.allowStoredAliases === true ||
@@ -378,6 +390,9 @@ function prepareSessionEntryWrite(
                       ? queries.retainWindow
                       : queries.claimWindow;
                     writeWindow(window.row);
+                  }
+                  if (usageFactsChanged) {
+                    writeSessionUsageSourceFacts(database.db, sessionKey, usageFacts);
                   }
                   if (conversation) {
                     linkSessionConversation({

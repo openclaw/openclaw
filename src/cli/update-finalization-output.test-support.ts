@@ -223,6 +223,15 @@ export const createUpdateConfigSnapshot = async () => { advanceFinalizationFixtu
       : "export const createUpdateConfigSnapshot = async () => {};",
 );
 override(
+  "../infra/openclaw-root.ts",
+  `import { resolveOpenClawPackageRoot as resolveRoot } from ${original("../infra/openclaw-root.ts")};
+export const resolveOpenClawPackageRoot = (options) => resolveRoot(
+  options.moduleUrl === ${JSON.stringify(sourceUrl("./update-cli/shared.ts"))}
+    ? { ...options, moduleUrl: ${JSON.stringify(pathToFileURL(installedEntry).href)} }
+    : options,
+);`,
+);
+override(
   "../daemon/gateway-entrypoint.ts",
   `export const resolveGatewayInstallEntrypoint = async () => ${JSON.stringify(installedEntry)};`,
 );

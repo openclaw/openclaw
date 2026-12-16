@@ -63,6 +63,22 @@ const widgetSnapshot = (
 ): ChatSessionSnapshot => ({ messages, pagination: { hasMore: false }, sessionId, ...extras });
 
 describe("session message cache", () => {
+  it("stores the canonical projection of requester-private command messages", () => {
+    const { write, read, append } = createCacheContext();
+    const content = [{ type: "text", text: "[login code redacted]" }];
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: "synthetic-requester-code" }],
+      openclawPrivateCommand: { content, text: "[login code redacted]" },
+    };
+    write(widgetSnapshot([message]));
+    expect(read()?.messages).toEqual([
+      { role: "assistant", content, text: "[login code redacted]" },
+    ]);
+    append("home", message);
+    expect(JSON.stringify(read())).not.toContain("synthetic-requester-code");
+    expect(message.content[0]?.text).toBe("synthetic-requester-code");
+  });
   it("publishes changed older edges without inventing numeric coverage", () => {
     const { cache, write, read } = createCacheContext();
     const persisted = vi.fn();

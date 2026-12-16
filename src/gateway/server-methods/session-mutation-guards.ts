@@ -6,8 +6,12 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { isGatewayWorkerApprovalMethod } from "../../infra/approval-gateway-runtime-methods.js";
+import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import type { SessionOperatorScope } from "../../shared/session-method-scopes-base.js";
-import { readGatewayDeviceRevocationGuard } from "../device-revocation.js";
+import {
+  readGatewayDeviceRevocationGuard,
+  readGatewayDeviceSourceAuthority,
+} from "../device-revocation.js";
 import type { ExpectedProfileBinding } from "../expected-profile.js";
 import { isInternalApprovalCommitGuard } from "../internal-approval-authority.js";
 import type {
@@ -48,6 +52,31 @@ function bindRequestMutationAuthority(
   requestMutationAuthorities.set(options, authority);
 }
 
+function captureDeviceSourceAssertion({
+  req,
+  signal,
+  hasCurrentClientAuthority,
+}: RequestMutationOptions): (() => void) | undefined {
+  if (req.method !== "wake") {
+    return undefined;
+  }
+  const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+  if (!sourceCurrent) {
+    return undefined;
+  }
+  const capturedAt = performance.now();
+  return () => {
+    signal?.throwIfAborted();
+    if (!sourceCurrent()) {
+      throw createOperatorAuthorityInactiveError(
+        "source-invalidated",
+        "source-current",
+        capturedAt,
+      );
+    }
+  };
+}
+
 /** Request lifetime only: Stop and the caller's own commit callback; admission checked authority. */
 export function readGatewayRequestMutationAuthority(
   options: RequestMutationOptions,
@@ -65,10 +94,13 @@ export function readGatewayRequestMutationAuthority(
       assertSource();
     },
   );
+  const assertAdmittedInputCurrent =
+    sessionMutationCommitGuard ?? captureDeviceSourceAssertion(options);
   const lifetime = {
     assertPreparationCurrent: assertNotAborted,
     assertCurrent: assertLifetimeCurrent,
     assertLifetimeCurrent,
+    ...(assertAdmittedInputCurrent ? { assertAdmittedInputCurrent } : {}),
   };
   // Device-attested requests without an SDK commit callback are host-owned workers.
   const authority: GatewayRequestMutationAuthority =
@@ -79,9 +111,6 @@ export function readGatewayRequestMutationAuthority(
       : {
           ...lifetime,
           family: "native-compatibility",
-          ...(sessionMutationCommitGuard
-            ? { assertAdmittedInputCurrent: sessionMutationCommitGuard }
-            : {}),
         };
   bindRequestMutationAuthority(options, authority);
   return authority;
@@ -142,7 +171,10 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     },
     ...(assertSourceCurrent
       ? {
-          assertAdmittedInputCurrent: assertSourceCurrent,
+          assertAdmittedInputCurrent: composeSessionSourceAssertion([
+            captureDeviceSourceAssertion(options),
+            assertSourceCurrent,
+          ]),
         }
       : {}),
   });

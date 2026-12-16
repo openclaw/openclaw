@@ -1,9 +1,12 @@
 import path from "node:path";
+import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
+import { normalizePackageTagInput } from "../infra/package-tag.js";
+import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import { resolveDevUpdateBranchGuard } from "../infra/update-dev-branch.js";
@@ -32,6 +35,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 
 export type UpdateTarget =
   | { kind: "git"; checkout: string; sha: string; version: string; replayedRoot?: string }
@@ -43,6 +47,50 @@ export type UpdateTarget =
       schemaVersions?: OpenClawSchemaVersions;
       archivePath?: string;
     };
+
+export function resolveGitReleaseTag({
+  tag,
+  sha,
+}: {
+  tag?: string;
+  sha?: string;
+}): string | undefined {
+  if (tag === undefined) {
+    return undefined;
+  }
+  const input = tag.trim();
+  const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
+  if (!version) {
+    const alias = normalizePackageTagInput(input, ["openclaw"]) ?? input;
+    const revision =
+      /^[a-f\d]{4,64}$/iu.test(alias) ||
+      /~\d*(?:[~^:]|$)|\.\.|^(?:HEAD|[A-Z_]+_HEAD|AUTO_MERGE)$/u.test(alias);
+    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(alias);
+    const namedAlias =
+      !revision && !versionLike && /^[\w.!~*'()-]+$/u.test(alias) && validRange(alias) === null;
+    const packageSpec =
+      !canResolveRegistryVersionForPackageTarget(input) &&
+      (!input.includes("#") || /^[^#]*[:/]/u.test(input));
+    if (!input.startsWith("refs/") && (namedAlias || packageSpec)) {
+      return undefined;
+    }
+    throw new Error(
+      `Invalid Git release tag ${JSON.stringify(input)}. Use an exact release version.`,
+    );
+  }
+  if (sha) {
+    throw new Error("Choose either --tag or --sha for a Git update.");
+  }
+  return `v${version.version}`;
+}
+
+/** Saved channels select a version; only an explicit request switches a Git install to npm. */
+export function resolveTargetKind(
+  installed: UpdateTarget["kind"],
+  requestedChannel?: UpdateChannel,
+): UpdateTarget["kind"] {
+  return requestedChannel === "stable" || requestedChannel === "beta" ? "package" : installed;
+}
 
 /** A replay may have the same contents as the serving build but a new commit timestamp. */
 export async function gitTargetIsCurrent(
@@ -94,11 +142,25 @@ export async function gitTargetSupportsReleaseUpdates(
   sha: string,
   timeoutMs: number,
 ): Promise<boolean> {
-  const result = await runCommandWithTimeout(
-    ["git", "-C", checkout, "cat-file", "-e", `${sha}:src/update/check-release.ts`],
-    { timeoutMs },
-  );
-  return result.code === 0;
+  const marker = "src/update/check-release.ts";
+  const deadline = Date.now() + timeoutMs;
+  const git = (args: string[]) =>
+    runCommandWithTimeout(["git", "-C", checkout, ...args], {
+      timeoutMs: Math.max(1, deadline - Date.now()),
+    });
+  const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
+  if (probe.termination === "exit") {
+    if (probe.code === 0) {
+      return true;
+    }
+    // A missing blob and an absent path both fail cat-file. Only an empty tree listing proves absence.
+    const tree = await git(["ls-tree", "--name-only", sha, "--", marker]);
+    if (tree.termination === "exit" && tree.code === 0 && !tree.stdout) {
+      return false;
+    }
+    throw new Error(tree.stderr || probe.stderr || "Git could not read the release-check file.");
+  }
+  throw new Error(probe.stderr || `Git lookup ended: ${probe.termination}`);
 }
 
 /** Resolve once; preparation and engine checks consume the same pinned target. */
@@ -186,8 +248,10 @@ export async function resolveTarget(params: {
   if (params.channel === "extended-stable") {
     throw new Error("unsupported_git_channel");
   }
-  const checkout = params.checkout;
   const deadline = Date.now() + timeoutMs;
+  const checkout = params.tag
+    ? await resolveGitReleaseCheckout(params.checkout, params.checkout, timeoutMs)
+    : params.checkout;
   const runCommand: RunStepOptions["runCommand"] = (argv, options) =>
     runCommandWithTimeout(argv, {
       ...options,
@@ -242,10 +306,10 @@ export async function resolveTarget(params: {
     });
     throw new Error(`${updateBranchRefusal.reason}: ${updateBranchRefusal.message}`);
   }
-  const explicit = params.sha ?? params.tag;
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
+    releaseTag: params.tag,
     ...(params.sha ? { devTarget: { mode: "detached" as const, ref: params.sha } } : {}),
     name: "fetch",
     step,
@@ -253,8 +317,15 @@ export async function resolveTarget(params: {
     steps,
   });
   if (!fetched.ok) {
-    throw new Error(steps.at(-1)?.stderrTail || fetched.reason || "Git target fetch failed.");
+    throw new Error(
+      steps.at(-1)?.stderrTail ||
+        fetched.reason ||
+        (params.tag
+          ? `Could not fetch Git release tag ${params.tag}.`
+          : "Git target fetch failed."),
+    );
   }
+  const explicit = params.sha ?? fetched.releaseRevision;
   const ref =
     explicit ??
     (params.channel === "dev"

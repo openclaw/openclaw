@@ -2,6 +2,10 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setDiscordTranscriptsVoiceManager } from "./transcripts-source.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
+// Voice join lazily loads the audio budget reader. Load it during collection so
+// cold worker preparation does not consume the first test's deadline.
+await import("openclaw/plugin-sdk/media-understanding-runtime");
+
 defineDiscordVoiceTests(
   ({
     expect,

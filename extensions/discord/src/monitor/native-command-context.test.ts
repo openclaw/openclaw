@@ -1,4 +1,5 @@
 import { ChannelType } from "discord-api-types/v10";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { CommandInteraction, createInteraction } from "../internal/interactions.js";
@@ -41,6 +42,7 @@ describe("buildDiscordNativeInteractionContext", () => {
       channel: { id: "dm-1", type: ChannelType.DM },
     });
     const { ctxPayload: ctx } = await buildDiscordNativeInteractionContext({
+      buildContext: buildChannelInboundEventContext,
       cfg: { channels: { discord: { guilds: { "*": { tools: { deny: ["exec"] } } } } } },
       prompt: "/status",
       commandArgs: {},
@@ -113,6 +115,7 @@ describe("buildDiscordNativeInteractionContext", () => {
     }
     vi.spyOn(interaction.guild, "name", "get").mockReturnValue("Ops");
     const { ctxPayload: ctx } = await buildDiscordNativeInteractionContext({
+      buildContext: buildChannelInboundEventContext,
       cfg: {
         channels: {
           discord: {

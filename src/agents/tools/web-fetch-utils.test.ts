@@ -17,16 +17,6 @@ const definitionText =
   "Region\nEMEA\nUnits\n120\nExamples\nUse [report](draft) and ![alt](image.png).\nType `value` exactly.\n# Ticket 42\n1. Version";
 
 describe("web-fetch-utils", () => {
-  it.each(["\u2028", "\u2029"])("keeps blank lines before list markers with %j", (lineEnd) => {
-    const markdown = ["Intro", "", "  - First", "", "  1. Second"].join(lineEnd);
-    expect(markdownToText(markdown)).toBe(["Intro", "", "First", "", "Second"].join(lineEnd));
-  });
-
-  it("normalizes ordinary mixed prose whitespace in Markdown and HTML", () => {
-    expect(markdownToText("Left  \t right \t \r\nNext")).toBe("Left right\nNext");
-    expect(htmlToMarkdown("<p>Left  \t right</p>").text).toBe("Left right");
-  });
-
   it("removes complete balanced link destinations without leaking URL suffixes", async () => {
     const markdown =
       "Read [Cassini](https://example.com/a_(b(c))) and ![diagram](images/a_(b).png).";
@@ -202,6 +192,24 @@ describe("web-fetch-utils", () => {
 
     expect(rendered).toContain("Visible");
     expect(rendered).not.toContain("script");
+  });
+
+  it.each(["\r", "\u2028", "\u2029"])(
+    "bounds list-marker scanning across line terminator %j",
+    (lineEnd) => {
+      const started = performance.now();
+      const text = markdownToText(`a${lineEnd.repeat(100_000)}b${lineEnd}  - c${lineEnd}1. d`);
+      expect(text.replaceAll(lineEnd, "")).toBe("abcd");
+      expect(performance.now() - started).toBeLessThan(2_000);
+    },
+  );
+
+  it.each([" ", "\t"])("bounds prose normalization for a long run of %j", (space) => {
+    const run = space.repeat(100_000);
+    const started = performance.now();
+    expect(markdownToText(`a${run}b  \nc`)).toBe("a b\nc");
+    expect(htmlToMarkdown(`<p>a${run}b</p>`).text).toBe("a b");
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   const nulPrefix = "\0".repeat(32_768);

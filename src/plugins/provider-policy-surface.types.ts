@@ -1,3 +1,4 @@
+import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 /** Lightweight contracts shared by provider policy resolution and its metadata cache. */
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -52,7 +53,7 @@ export type InspectEmbeddingProviderSetup = (params: {
 }) => EmbeddingProviderSetupInspection | null | Promise<EmbeddingProviderSetupInspection | null>;
 
 /** Provider policy hooks supported by bundled and trusted official plugins. */
-export type ProviderPolicySurface = {
+export type ProviderPolicySurface = ProviderModelProfilePolicy & {
   resolveModelAuthPolicy?: (
     ctx: ProviderModelAuthPolicyContext,
   ) => ProviderModelAuthPolicy | undefined;

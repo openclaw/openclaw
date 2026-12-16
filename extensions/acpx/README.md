@@ -32,7 +32,7 @@ Completion releases the worker; reset and deletion prevent reuse.
 
 ## Native agents in the model picker
 
-Install GitHub Copilot CLI, Google Antigravity's ACP runtime, Grok Build, Kilo Code, OpenCode, Pi ACP, Qoder CLI, or Qwen Code and complete its login on the Gateway host,
+Install GitHub Copilot CLI, Google Antigravity CLI, Grok Build, Kilo Code, OpenCode, Pi ACP, Qoder CLI, or Qwen Code and complete its login on the Gateway host,
 then refresh the model catalog. Choose one of its models to use that agent in ordinary chat.
 The agent owns its credentials; OpenClaw keeps the conversation transcript and asks for approval
 when the agent requests permission. Pi does not request tool approval unless an extension adds it.
@@ -85,9 +85,11 @@ for the Gateway's OS account. Qoder owns its login, account model catalog, custo
 providers, and billing. See the
 [Qoder setup notes](https://docs.openclaw.ai/tools/acp-agents-setup#qoder-cli-in-native-chat).
 
-Antigravity uses the pinned `agy_acp_server.par` launcher (`agy_acp_server.exe` on Windows), the
-ACP runtime from the ACP registry rather than the `agy` CLI. Antigravity owns its Google sign-in
-and account model catalog. See the
+Antigravity runs as `agy acp` when the Antigravity CLI (1.5 or later) is on `PATH`; it uses the
+CLI's own Google sign-in (`agy acp --login`) and account model catalog.
+Without the CLI on `PATH`, the standalone `agy_acp_server.par` runtime from the ACP registry
+(`agy_acp_server.exe` on Windows) is the fallback, with its own sign-in. A configured
+`agents.antigravity` command replaces both. See the
 [Antigravity setup notes](https://docs.openclaw.ai/tools/acp-agents-setup#google-antigravity-in-native-chat).
 
 Catalog refresh closes its local connection. The native agent owns any history it creates.

@@ -17,6 +17,7 @@ import {
   ignoreNonCleanupCommandError,
 } from "../process/exec-result.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
+import { spawnOutsideRetainedProcessJob } from "../process/supervisor/service-child-windows-job-native.js";
 import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
@@ -39,6 +40,7 @@ import {
 import {
   findInstalledGatewayChildPid,
   findInstalledProcessPid,
+  hasInstalledGatewayLauncher,
   isNodeHostArgv,
   readWindowsProcessSnapshot,
 } from "./schtasks-process-snapshot.js";
@@ -56,6 +58,7 @@ import {
   ScheduledTaskInspectionError,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import {
   createServiceRuntimeInspectionFailure,
@@ -199,6 +202,12 @@ export async function isRegisteredScheduledTask(env: GatewayServiceEnv): Promise
   }
 }
 
+function launcherParentEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^OPENCLAW_(?:UPDATE_|NO_RESPAWN$)/iu.test(key)),
+  );
+}
+
 export async function launchFallbackTaskScript(
   env: GatewayServiceEnv,
   installedCommand?: GatewayServiceCommandConfig | null,
@@ -222,7 +231,7 @@ export async function launchFallbackTaskScript(
         : command.programArguments;
     options = {
       cwd: command.workingDirectory || undefined,
-      env: mergeProcessEnv([process.env, command.environment]),
+      env: mergeProcessEnv([launcherParentEnv(), command.environment]),
     };
     const executable = argv[0];
     if (executable && isWindowsBatchCommand(executable)) {
@@ -267,7 +276,7 @@ export async function launchFallbackTaskScript(
     // Node's verbatim /s shell contract preserves inner quotes; percent expansion is nonrecursive.
     argv = [getWindowsCmdExePath(), "/d", "/s", "/v:off", "/c", '""%OPENCLAW_TASK_SCRIPT%""'];
     options = {
-      env: { ...process.env, OPENCLAW_TASK_SCRIPT: scriptPath },
+      env: { ...launcherParentEnv(), OPENCLAW_TASK_SCRIPT: scriptPath },
       windowsVerbatimArguments: true,
     };
   }
@@ -275,6 +284,7 @@ export async function launchFallbackTaskScript(
     assertCurrent,
     argv,
     options: { detached: true, stdio: "ignore", windowsHide: true, ...options },
+    spawnImpl: spawnOutsideRetainedProcessJob,
   });
   child.unref();
 }
@@ -409,8 +419,15 @@ export async function resolveFallbackRuntime(
       : null;
   const processPid =
     supervisorPid ??
-    (snapshot && installedArguments
-      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+    (snapshot && command
+      ? findInstalledGatewayChildPid(
+          snapshot,
+          port,
+          command.programArguments,
+          mode === "terminate"
+            ? command.programArguments
+            : resolveServiceRuntimeArguments(command.programArguments),
+        )
       : null);
   if (processPid) {
     return {
@@ -418,6 +435,9 @@ export async function resolveFallbackRuntime(
       pid: processPid,
       detail: `Startup-folder login item installed; matching gateway process detected for port ${port}.`,
     };
+  }
+  if (snapshot && installedArguments && hasInstalledGatewayLauncher(snapshot, installedArguments)) {
+    return unknownRuntime("OpenClaw may still be starting. Wait a moment and try again.");
   }
   // Control must match persisted argv; a same-port gateway may belong to another checkout.
   const requireCommandOwnership = mode !== "observe" && process.platform === "win32";
@@ -685,12 +705,17 @@ export async function readScheduledTaskRuntime(
   const probe = probeScheduledTaskState(resolveTaskName(env), opts?.timeoutMs);
   if (probe.status === "missing") {
     return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
-      ? resolveFallbackRuntime(
-          env,
-          opts?.commandInspection?.kind === "present" ? opts.commandInspection.command : undefined,
-          opts?.requireEffective ? "control" : "observe",
-          deadlineMs,
-        )
+      ? {
+          ...(await resolveFallbackRuntime(
+            env,
+            opts?.commandInspection?.kind === "present"
+              ? opts.commandInspection.command
+              : undefined,
+            opts?.requireEffective ? "control" : "observe",
+            deadlineMs,
+          )),
+          windowsStartupEntry: true,
+        }
       : { status: "stopped", missingUnit: true };
   }
   if (probe.status === "unknown") {

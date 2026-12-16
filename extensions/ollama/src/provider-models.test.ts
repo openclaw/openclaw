@@ -61,7 +61,7 @@ describe("ollama provider models", () => {
 
   it("keeps incomplete cloud metadata discoverable with remote host metadata", async () => {
     const listed = {
-      name: "deepseek-r1:671b",
+      name: "acme-chat-r1:671b",
       remote_host: "https://ollama.example",
       capabilities: ["vision"],
     };
@@ -72,7 +72,7 @@ describe("ollama provider models", () => {
         {
           id: listed.name,
           input: ["text", "image"],
-          reasoning: true,
+          reasoning: false,
           compat: { supportsTools: true },
         },
       ],

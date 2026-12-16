@@ -28,6 +28,7 @@ import {
   listUpdateRuns,
   listUpdateRunsAsync,
   recordUpdateRunPhase,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
 
@@ -69,6 +70,19 @@ function snapshotDatabaseFiles(filename: string) {
 }
 
 describe("update run history reads", () => {
+  it("loads a stored completion notice step", async () => {
+    const options = isolatedOptions();
+    const run = createUpdateRun({ trigger: "chat" }, options);
+    recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
+    finishUpdateRun(run.runId, { status: "succeeded" }, options);
+    const stored = getUpdateRun(run.runId, options)!;
+    expect(stored.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+    );
+    expect(await getUpdateRunAsync(run.runId, options)).toEqual(stored);
+    expect(await listUpdateRunsAsync({}, options)).toEqual([stored]);
+  });
+
   it("keeps reads non-creating and adds the table on first write without changing the older schema", async () => {
     const options = isolatedOptions();
     const runId = randomUUID();

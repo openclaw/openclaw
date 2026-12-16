@@ -48,8 +48,6 @@ const TRACKED_EXTENSION_TEST_PATHSPECS = [
   `:(glob)${BUNDLED_PLUGIN_ROOT_DIR}/**/*.test.ts`,
   `:(glob)${BUNDLED_PLUGIN_ROOT_DIR}/**/*.test.tsx`,
 ];
-// Eight batches put Discord, Feishu, and Knowledge in the same one-hour release
-// job, which timed out in consecutive FRVs (47583488164 and 47613396466).
 export const DEFAULT_EXTENSION_TEST_SHARD_COUNT = 10;
 export type ExtensionTestPlanGroup = {
   config: string;

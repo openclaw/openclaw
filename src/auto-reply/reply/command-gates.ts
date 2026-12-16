@@ -138,6 +138,7 @@ export function rejectNonOwnerCommand(
   const hint = formatCommandOwnerHint({
     cfg: params.cfg,
     channel: params.command.channel,
+    accountId: params.ctx.AccountId,
     id: params.command.senderId,
   });
   return commandReply(`You are not authorized to use this owner-only command. ${hint}`);

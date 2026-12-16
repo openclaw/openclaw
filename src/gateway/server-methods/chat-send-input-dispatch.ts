@@ -3,6 +3,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agent
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
+import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { lookupSessionGoalOperation } from "../../config/sessions/goals-operations-read.js";
 import type { SessionGoalOperationResult } from "../../config/sessions/goals-operations.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
@@ -26,7 +27,10 @@ import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import {
+  captureMemoryImportStart,
+  captureQueuedOperatorRecoverySource,
+} from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { chatAbortPendingInputEndCause } from "../server-chat-state.js";
@@ -55,7 +59,11 @@ import {
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
-import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
+import { isChatSendTextCommand } from "./chat-send-request.js";
+import {
+  readChatSendRetryComparison,
+  respondRecordedChatSend,
+} from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -135,6 +143,7 @@ export async function handleChatSendWithStorage(
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
     ...setup,
+    client,
     respond,
     context,
   });
@@ -173,6 +182,7 @@ export async function handleChatSendWithStorage(
     client,
     inputProvenance: systemInputProvenance,
     grant: admission.operatorAuthority?.grant,
+    operatorAuthority: admission.operatorAuthority,
     hasExplicitOrigin: request.explicitOrigin !== undefined,
     hasRestoredCronContinuation: entry?.cronRunContinuation !== undefined,
     isIncognitoEntry: entry?.incognito === true,
@@ -180,13 +190,26 @@ export async function handleChatSendWithStorage(
       request.suppressCommandInterpretation || request.systemProvenanceReceipt !== undefined,
     turnKind: request.turnKind,
   };
-  const cronCreatorAuthority = externalAuthorityAdmission?.resolve(externalAdmissionParams);
+  // Participation disables slash commands on human input. It is not a system message
+  // and must not erase that speaker’s personal edit grant. Keep dashboard read admission separate.
+  const plainParticipantInput =
+    request.participating &&
+    !request.p.suppressCommandInterpretation &&
+    !request.activeSteer &&
+    !request.systemProvenanceReceipt &&
+    !request.systemInputProvenance;
+  const cronCreatorAuthority = externalAuthorityAdmission?.resolve({
+    ...externalAdmissionParams,
+    isSystemGenerated:
+      (externalAdmissionParams.isSystemGenerated && !plainParticipantInput) ||
+      Boolean(request.activeSteer && externalAdmissionParams.hasRestoredCronContinuation),
+  });
 
   const admissionStartedAt = Date.now();
   const { commitInitialInput } = admission;
   let commitFreshInput = admission.localInputAdmission || commitInitialInput;
   let inputAdmissionAttempted = false;
-  let committedInput: { sessionId: string; lifecycleRevision?: string } | undefined;
+  let committedInput: Parameters<typeof handleChatSendSetupError>[0]["committedInput"];
   let releaseBeforeDispatch: void | (() => void) = undefined;
   let dashboardAuthority: Awaited<ReturnType<typeof createChatSendDashboardAuthority>> | undefined;
   let setupFailure: unknown;
@@ -235,6 +258,13 @@ export async function handleChatSendWithStorage(
       : undefined;
     const runtimeGoalCommitted = admission.runtimeGoal ? createDeferredCore() : undefined;
     const userTurn = createGatewayChatUserTurnController({
+      ...(isChatSendTextCommand(request)
+        ? {
+            commandTranscriptInput: {
+              text: await prepareCommandTranscriptInput(request.rawMessage),
+            },
+          }
+        : {}),
       onMessagePersisted: runtimeGoalCommitted?.resolve,
       ...setup,
       client,
@@ -259,6 +289,7 @@ export async function handleChatSendWithStorage(
     const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
       admission.withInputCommitPublication(run, (source, committedEntry) => {
         committedInput = {
+          recorder: userTurnRecorder,
           sessionId: committedEntry.sessionId,
           lifecycleRevision: committedEntry.lifecycleRevision,
         };
@@ -383,16 +414,7 @@ export async function handleChatSendWithStorage(
         assertInputAdmissionCurrent();
         admission.cleanupAdmittedRun();
         clearAgentRunContext(clientRunId, lifecycleGeneration);
-        respond(
-          true,
-          {
-            runId: clientRunId,
-            status: "ok",
-            ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
-          },
-          undefined,
-          { cached: true, runId: clientRunId },
-        );
+        respondRecordedChatSend(respond, clientRunId, comparison);
         return;
       }
       if (!staged) {
@@ -424,6 +446,12 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
+              ...captureMemoryImportStart(
+                clientRunId,
+                request.toolBindings?.knowledge_scribe,
+                admission.operatorAuthority,
+                ctx.OriginatingChannel,
+              ),
               lastRunId: undefined,
               lastInteractionAt: admissionStartedAt,
             },
@@ -598,6 +626,7 @@ export async function handleChatSendWithStorage(
       return;
     }
     context.addChatRun(clientRunId, {
+      chatSend: true,
       sessionKey,
       agentId: selectedAgent.agentId,
       clientRunId,

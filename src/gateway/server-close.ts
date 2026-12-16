@@ -20,6 +20,7 @@ import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-err
 import type { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
+import { runWithGatewayShutdownCleanupAdmission } from "../process/gateway-work-admission.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../process/supervisor/cancellation-policy.js";
 import { shutdownProcessSupervisor } from "../process/supervisor/index.js";
 import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
@@ -398,9 +399,11 @@ async function closeGatewayResources(
         Promise.resolve().then(async () => {
           // Bound plugin-service shutdown and name any plugin that exceeds the budget; otherwise a
           // stalled plugin stop holds the close scope open until the hard-exit watchdog (S-552).
-          const result = await params.pluginServices!.stop({
-            deadlineAtMs: Date.now() + PLUGIN_SERVICES_CLOSE_BUDGET_MS,
-          });
+          const result = await runWithGatewayShutdownCleanupAdmission(() =>
+            params.pluginServices!.stop({
+              deadlineAtMs: Date.now() + PLUGIN_SERVICES_CLOSE_BUDGET_MS,
+            }),
+          );
           if (result?.errors.length) {
             recordShutdownWarning(warnings, "plugin-services");
           }

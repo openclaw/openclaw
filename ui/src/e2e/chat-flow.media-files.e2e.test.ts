@@ -401,7 +401,7 @@ suite.define(() => {
           );
       }
       if (previewFails) {
-        const retry = page.getByRole("button", { name: "Retry", exact: true });
+        const retry = page.getByRole("button", { name: "Retry Attached image.png", exact: true });
         await retry.waitFor();
         expect(await page.getByRole("button", { name: "Open original", exact: true }).count()).toBe(
           0,

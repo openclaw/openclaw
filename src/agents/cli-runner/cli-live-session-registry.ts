@@ -19,7 +19,7 @@ import type { PreparedCliRunContext } from "./types.js";
 const MAX_LIVE_SESSIONS = 16;
 // A warm session measured ~490 MiB RSS: Claude Code (~200 MiB Linux, ~260 MiB macOS)
 // plus its supervisor helpers, more while it works. Keep room for about two.
-const MIN_FREE_MEMORY_BYTES = 1024 ** 3;
+const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
 type CliLiveSessionOwner = {
   backendId: string;
@@ -219,12 +219,19 @@ export async function ensureCliLiveSessionMemory(
     // Reuse or same-owner replacement adds no process.
     return;
   }
+  const minFreeMiB =
+    context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
+    DEFAULT_MIN_FREE_MEMORY_MIB;
+  if (minFreeMiB === 0) {
+    return;
+  }
+  const minFreeBytes = minFreeMiB * 1024 ** 2;
   // One pass in least recently used order; each close waits for that process to exit.
   for (const record of Array.from(liveSessions.values())) {
     if (!record.handle.isIdle()) {
       continue;
     }
-    if (readHostFreeMemoryBytes() >= MIN_FREE_MEMORY_BYTES) {
+    if (readHostFreeMemoryBytes() >= minFreeBytes) {
       return;
     }
     cliBackendLog.warn(
@@ -232,7 +239,7 @@ export async function ensureCliLiveSessionMemory(
     );
     await racePromiseWithAbortSignal(closeRecord(record, "idle"), signal);
   }
-  if (readHostFreeMemoryBytes() < MIN_FREE_MEMORY_BYTES) {
+  if (readHostFreeMemoryBytes() < minFreeBytes) {
     throw createCapacityError(
       context,
       "Host memory is too low for another CLI live session.",
@@ -262,8 +269,11 @@ export function createCliLiveSessionCapability(params: {
   abortSignal: AbortSignal;
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
+  /** Called when this turn runs on a process an earlier turn started. */
+  onProcessReused?: () => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
+  let startedHandle: CliBackendLiveSessionHandle | undefined;
   const context = params.context;
   const managedGrant = context.preparedBackend.mcpClientGrantCapture;
   const normalizeGrantToken = params.env.OPENCLAW_MCP_TOKEN === managedGrant?.transportToken;
@@ -468,6 +478,7 @@ export function createCliLiveSessionCapability(params: {
           : {}),
       };
       liveSessions.set(ownerKey, record);
+      startedHandle = handle;
       retainCleanup(params.context, record);
       cliBackendLog.info(
         `cli live session start: provider=${params.context.backendResolved.id} model=${params.context.normalizedModel} activeSessions=${liveSessions.size}`,
@@ -486,6 +497,9 @@ export function createCliLiveSessionCapability(params: {
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
+      if (handle !== startedHandle) {
+        params.onProcessReused?.();
+      }
       // Map order is least recently used first for idle eviction.
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);

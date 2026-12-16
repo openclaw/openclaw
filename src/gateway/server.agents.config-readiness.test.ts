@@ -20,12 +20,14 @@ import {
   readConfigFileSnapshot,
   registerConfigWriteListener,
 } from "../config/config.js";
+import * as configAudit from "../config/io.audit.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "../config/sessions/store-maintenance-preserve.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
+import { getActiveGatewayRootWorkHolders } from "../process/gateway-work-admission.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { setCanonicalUserPreferences } from "../state/user-preferences.js";
@@ -53,6 +55,8 @@ const publicationEntered = createDeferred();
 const releasePublication = createDeferred();
 const creationBookkeepingCompleted = createDeferred();
 let publicationHeld = false;
+const watcherFirstAgent = "watcher-first";
+let observeAcceptedWrite: (() => void) | undefined;
 let reloadScheduler: GatewayScheduler | undefined;
 const token = "agent-config-readiness-token";
 const recoveryRestart = vi.fn(() => {
@@ -92,6 +96,12 @@ beforeAll(async () => {
       reloadScheduler = options.scheduler;
       return startReloader({
         ...options,
+        onConfigAccepted: async (...args) => {
+          await options.onConfigAccepted?.(...args);
+          if (args[2].agents?.entries?.[watcherFirstAgent]) {
+            observeAcceptedWrite?.();
+          }
+        },
         onHotReload: async (...args) => {
           if (!publicationHeld && args[1].agents?.entries?.[agentId]) {
             publicationHeld = true;
@@ -490,6 +500,41 @@ it("repeats a completed keep-files deletion as a no-op and later deletes its rec
   expect(recoveryRestart).not.toHaveBeenCalled();
 });
 
+it("uses one reload root for an agent write already published by the watcher", async ({
+  signal,
+}) => {
+  const id = watcherFirstAgent;
+  const accepted = createDeferred();
+  const holders: string[][] = [];
+  observeAcceptedWrite = () => {
+    holders.push(getActiveGatewayRootWorkHolders());
+    accepted.resolve();
+  };
+  const append = configAudit.appendConfigAuditRecord;
+  const audit = vi
+    .spyOn(configAudit, "appendConfigAuditRecord")
+    .mockImplementation(async (...args) => {
+      await append(...args);
+      if (args[0].record.event === "config.write") {
+        await withinTest(accepted.promise, signal);
+      }
+    });
+  try {
+    await matches(rpc("agents.create", { name: id, workspace: path.join(state.home, id) }), {
+      agentId: id,
+    });
+    await matches(rpc("agents.list", {}), roster({ id }));
+    expect(holders.length).toBeGreaterThanOrEqual(2);
+    for (const owners of holders) {
+      expect(owners).toContain("reload:config");
+    }
+  } finally {
+    accepted.resolve();
+    observeAcceptedWrite = undefined;
+    audit.mockRestore();
+  }
+});
+
 it("reports unavailable publication and saved-only mutations", async ({ signal }) => {
   assert.isDefined(reloadScheduler);
   const clock = createGatewaySchedulerClock();
@@ -509,7 +554,7 @@ it("reports unavailable publication and saved-only mutations", async ({ signal }
     return scheduler.schedule(job);
   });
   try {
-    for (const reason of ["storage-error", "lifecycle-busy"] as const) {
+    for (const reason of ["storage-error", "lifecycle-busy", "lost-before-reload"] as const) {
       written = createDeferred();
       const unavailableAgent = `unavailable-${reason}`;
       awaitingAgent = unavailableAgent;
@@ -523,21 +568,29 @@ it("reports unavailable publication and saved-only mutations", async ({ signal }
           (error: unknown) => ({ error }),
         );
       await withinTest(written.promise, signal);
-      const acquire = vi
-        .spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync")
-        .mockRejectedValue(
+      const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+      const acquire = vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync");
+      if (reason === "lost-before-reload") {
+        acquire.mockImplementationOnce((options, run) =>
+          withLease(options, (lease) => {
+            vi.spyOn(lease, "assertOwned").mockRejectedValueOnce(new Error("lease lost"));
+            return run(lease);
+          }),
+        );
+      } else {
+        acquire.mockRejectedValue(
           new OpenClawStateLeaseAcquisitionError("plugin lifecycle lease", {
             kind: "store-unavailable",
             reason,
           }),
         );
+      }
       try {
-        for (const delay of reason === "storage-error"
-          ? [0]
-          : [0, 250, 500, 1000, 2000, 4000, 5000]) {
+        const delays = reason === "lifecycle-busy" ? [0, 250, 500, 1000, 2000, 4000, 5000] : [0];
+        for (const delay of delays) {
           await clock.advanceBy(delay);
         }
-        expect(acquire).toHaveBeenCalledTimes(reason === "storage-error" ? 1 : 7);
+        expect(acquire).toHaveBeenCalledTimes(delays.length);
         expect(await withinTest(failedCreation, signal)).toMatchObject({
           error: { code: "UNAVAILABLE", message: expect.stringContaining("(failed)") },
         });

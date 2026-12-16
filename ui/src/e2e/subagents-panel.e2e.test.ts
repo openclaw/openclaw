@@ -728,7 +728,9 @@ suite.define(() => {
           .waitFor();
         expect(await panel.getByText(persistent.label, { exact: true }).count()).toBe(0);
         const openRow = row.locator(".subagents-desktop__open");
-        await expect.poll(() => openRow.ariaSnapshot()).toContain("2 calls");
+        expect(await gateway.getRequests("chat.history", { sessionKey: child.key })).toHaveLength(
+          0,
+        );
 
         const activity = {
           sessionKey: child.key,
@@ -751,7 +753,7 @@ suite.define(() => {
         await gateway.emitGatewayEvent("agent", activity);
         await expect.poll(() => openRow.ariaSnapshot()).toContain("Reading notice component");
         await gateway.emitGatewayEvent("agent", activity);
-        expect(await openRow.ariaSnapshot()).toContain("2 calls");
+        expect(await openRow.ariaSnapshot()).toContain("1+ calls");
         await openRow.hover({ position: { x: 12, y: 34 } });
         expect(await openRow.getAttribute("title")).toBeNull();
         await gateway.emitGatewayEvent("agent", {
@@ -835,6 +837,8 @@ suite.define(() => {
         await detail.getByRole("button", { name: "Close Review", exact: true }).click();
         await detail.getByRole("button", { name: "Back to Subagents", exact: true }).click();
         await row.waitFor();
+        // The current run can include a bounded suffix of unpersisted calls.
+        await expect.poll(() => openRow.ariaSnapshot()).toContain("2+ calls");
         await gateway.deferNext("sessions.abort");
         const stop = otherRow.locator(".subagents-desktop__stop");
         await stop.click();

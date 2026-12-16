@@ -82,19 +82,12 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
     () => new WeakMap<CodexAppServerClient, NativeMonitor>(),
   )();
 
-  async function registerMonitor({
-    client,
-    runtime,
-    retainClient,
-    retainParentThread,
-    nativeProcessAuthority,
-    ...registration
-  }: NativeParentRegistration &
-    Pick<MonitorOptions, "retainClient" | "retainParentThread"> & {
-      client: CodexAppServerClient;
-      nativeProcessAuthority?: CodexNativeProcessAuthority;
-      runtime?: NativeSubagentMonitorRuntime;
-    }): Promise<ParentRegistrationHandle> {
+  function getMonitor(
+    client: CodexAppServerClient,
+    runtime: NativeSubagentMonitorRuntime | undefined,
+    retainClient: MonitorOptions["retainClient"],
+    retainParentThread: MonitorOptions["retainParentThread"],
+  ) {
     let monitor = monitors.get(client);
     if (!monitor) {
       // Native start/completion can race; serialize each child so only its
@@ -246,6 +239,23 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
       });
       monitors.set(client, monitor);
     }
+    return monitor;
+  }
+
+  async function registerMonitor({
+    client,
+    runtime,
+    retainClient,
+    retainParentThread,
+    nativeProcessAuthority,
+    ...registration
+  }: NativeParentRegistration &
+    Pick<MonitorOptions, "retainClient" | "retainParentThread"> & {
+      client: CodexAppServerClient;
+      nativeProcessAuthority?: CodexNativeProcessAuthority;
+      runtime?: NativeSubagentMonitorRuntime;
+    }): Promise<ParentRegistrationHandle> {
+    const monitor = getMonitor(client, runtime, retainClient, retainParentThread);
     return monitor.registerParent({
       ...registration,
       cancelChildProcesses: async (childThreadId, childTurnId, assertCurrent) => {

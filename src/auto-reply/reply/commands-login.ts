@@ -210,6 +210,7 @@ async function runChannelProviderLogin(
     };
   }
 
+  await commandParams.opts?.turnAdoptionLifecycle?.onAdopted();
   const reservation = reserveProviderLoginFlow({
     flows: activeProviderLoginFlows,
     flowKey,

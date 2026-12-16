@@ -521,6 +521,7 @@ it("keeps the Talk transcription provider editable when the catalog fails", asyn
       .getElementById(configSettingId(["talk", "transcription", "provider"])!)
       ?.querySelector("input");
   await waitForSolid(() => expect(input()?.value).toBe("openai"));
+  expect(input()?.classList.contains("settings-input")).toBe(true);
   input()!.value = "deepgram";
   input()!.dispatchEvent(new Event("change", { bubbles: true }));
   expect(runtimeConfig.patchForm).toHaveBeenCalledWith(

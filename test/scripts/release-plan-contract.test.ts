@@ -124,31 +124,54 @@ describe("release plan contract", () => {
     expect(() => validateReleasePlan(plan(overrides))).toThrow(error);
   });
 
-  it("rejects publication context, intent, and untrusted tooling in diagnostic plans", () => {
-    const diagnosticPlan = plan({
+  it("rejects publication context, intent, and untrusted tooling in main qualification plans", () => {
+    const mainQualificationPlan = plan({
+      purpose: "main-qualification",
+      tag: null,
+      target_context_ref: sourceFixture.candidate_sha,
+      tooling: { ref: "refs/heads/main" },
+      validation: { ...fullValidation, intent: "main-weekly" },
+    });
+
+    const invalid: [PlanOverrides, string][] = [
+      [
+        { tag: sourceFixture.tag, target_context_ref: sourceFixture.target_context_ref },
+        "main-qualification release plans require a null tag and candidate SHA context",
+      ],
+      [
+        { validation: { intent: "release-beta", profile: "beta", soak: false } },
+        "main-qualification does not allow validation intent",
+      ],
+      [
+        { tooling: { ref: "refs/heads/feature" } },
+        "main-qualification tooling must use trusted main or a protected release-publish tag",
+      ],
+    ];
+    for (const [overrides, error] of invalid) {
+      expect(() => validateReleasePlan(plan(overrides, mainQualificationPlan))).toThrow(error);
+    }
+  });
+
+  it("preserves the labels and digest of retained nonpublish plans", () => {
+    const diagnostic = plan({
       purpose: "diagnostic",
       tag: null,
       target_context_ref: sourceFixture.candidate_sha,
       tooling: { ref: "refs/heads/main" },
       validation: { ...fullValidation, intent: "diagnostic-full" },
     });
-
-    const invalid: [PlanOverrides, string][] = [
-      [
-        { tag: sourceFixture.tag, target_context_ref: sourceFixture.target_context_ref },
-        "diagnostic release plans require a null tag and candidate SHA context",
-      ],
-      [
-        { validation: { intent: "release-beta", profile: "beta", soak: false } },
-        "diagnostic does not allow validation intent",
-      ],
-      [
-        { tooling: { ref: "refs/heads/feature" } },
-        "diagnostic tooling must use trusted main or a protected release-publish tag",
-      ],
-    ];
-    for (const [overrides, error] of invalid) {
-      expect(() => validateReleasePlan(plan(overrides, diagnosticPlan))).toThrow(error);
+    const historicalPostpublish = plan({
+      purpose: "postpublish-confidence",
+      validation: { ...fullValidation, intent: "diagnostic-full" },
+    });
+    for (const retained of [diagnostic, historicalPostpublish]) {
+      const lock = createReleasePlanLock(retained);
+      expect(parseReleasePlanLockJson(canonicalReleasePlanLockJson(lock))).toEqual(lock);
+      expect(lock.plan.purpose).toBe(retained.purpose);
+      expect(lock.plan.validation.intent).toBe("diagnostic-full");
     }
+    expect(() =>
+      validateReleasePlan(plan({ purpose: "beta-publish" }, historicalPostpublish)),
+    ).toThrow("beta-publish does not allow validation intent");
   });
 });

@@ -82,10 +82,14 @@ extension OpenClawChatViewModel {
         self.replyTarget = nil
     }
 
-    func setReplyTarget(_ message: OpenClawChatMessage, text: String, fallbackLabel: String) {
+    func setReplyTarget(_ message: OpenClawChatMessage, assistantName: String?) {
+        let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallbackLabel = role != "assistant" ? String(localized: "You")
+            : name.isEmpty ? String(localized: "Assistant") : name
         self.setReplyTarget(
             messageID: message.id,
-            text: text,
+            text: ChatMessageVisibleText.visibleText(in: message),
             senderLabel: message.chatSender?.name ?? fallbackLabel,
             sourceMessageID: message.transcriptMessageID)
     }
@@ -104,8 +108,12 @@ extension OpenClawChatViewModel {
     /// the quote was delivered with the submitted message, and web behaves the
     /// same (chat-send.ts clears chatReplyTarget on accept by messageId alone).
     /// Selection identity is already stricter: a re-selected target survives.
-    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?) {
-        guard let target, self.replyTarget == target else { return }
-        self.replyTarget = nil
+    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?, sessionKey: String) {
+        guard let target else { return }
+        if self.replyTarget == target {
+            self.replyTarget = nil
+        } else if self.savedReplyTargetsBySession[sessionKey] == target {
+            self.savedReplyTargetsBySession.removeValue(forKey: sessionKey)
+        }
     }
 }

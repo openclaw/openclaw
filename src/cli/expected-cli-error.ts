@@ -1,5 +1,7 @@
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 
+export class CliArgumentError extends Error {}
+
 // Bootstrap argument parsers use this module; keep runtime dependencies out.
 export class ExpectedCliError extends Error {
   readonly humanOutput: string;

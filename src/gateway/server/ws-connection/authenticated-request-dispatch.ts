@@ -47,7 +47,7 @@ import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
-import { workerOverloadedErrorShape } from "../../worker-overload-error.js";
+import { workerCapacityErrorShape } from "../../worker-overload-error.js";
 import {
   formatForLog,
   formatRequestHandlerErrorForLog,
@@ -491,6 +491,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const cancelOnDisconnect =
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
+          req.method === "sessions.usage.logs" ||
+          req.method === "sessions.usage.timeseries" ||
           (req.method === "plugins.reload" &&
             asOptionalRecord(req.params)?.waitForDrain === true) ||
           (req.method === "node.invoke" &&
@@ -610,7 +612,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             false,
             undefined,
             staleInstall?.error ??
-              workerOverloadedErrorShape(err, req.method) ??
+              workerCapacityErrorShape(err, req.method) ??
               errorShapeFromError(ErrorCodes.UNAVAILABLE, err, {
                 message: formatForLog(err),
                 ...(err instanceof GatewayClientRequestError

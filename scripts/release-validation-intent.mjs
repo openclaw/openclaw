@@ -3,14 +3,13 @@ const RELEASE_VALIDATION_INTENTS = Object.freeze({
   "release-stable": Object.freeze({ profile: "stable", publishable: true, soak: true }),
   "main-daily": Object.freeze({ profile: "beta", publishable: false, soak: false }),
   "main-weekly": Object.freeze({ profile: "full", publishable: false, soak: true }),
-  "diagnostic-full": Object.freeze({ profile: "full", publishable: false, soak: true }),
+  "postpublish-full": Object.freeze({ profile: "full", publishable: false, soak: true }),
 });
 
 const PURPOSE_INTENTS = Object.freeze({
   "beta-publish": Object.freeze(["release-beta"]),
   "stable-publish": Object.freeze(["release-stable"]),
-  diagnostic: Object.freeze(["diagnostic-full"]),
-  "postpublish-confidence": Object.freeze(["diagnostic-full"]),
+  "postpublish-confidence": Object.freeze(["postpublish-full"]),
   "main-qualification": Object.freeze(["main-daily", "main-weekly"]),
 });
 
@@ -19,10 +18,15 @@ function displayValue(value) {
 }
 
 export function resolveReleaseValidationIntent(intent, assertions = {}) {
-  if (typeof intent !== "string" || !Object.hasOwn(RELEASE_VALIDATION_INTENTS, intent)) {
+  const policyIntent =
+    assertions.retained && intent === "diagnostic-full" ? "postpublish-full" : intent;
+  if (
+    typeof policyIntent !== "string" ||
+    !Object.hasOwn(RELEASE_VALIDATION_INTENTS, policyIntent)
+  ) {
     throw new Error(`unsupported release validation intent: ${displayValue(intent)}`);
   }
-  const policy = RELEASE_VALIDATION_INTENTS[intent];
+  const policy = RELEASE_VALIDATION_INTENTS[policyIntent];
   if (assertions.profile !== undefined && assertions.profile !== policy.profile) {
     throw new Error(
       `release validation intent ${intent} profile assertion conflicts: expected ${policy.profile}, got ${displayValue(assertions.profile)}`,
@@ -36,7 +40,18 @@ export function resolveReleaseValidationIntent(intent, assertions = {}) {
   return { intent, ...policy };
 }
 
-export function releaseValidationIntentForPurpose(purpose, requestedIntent) {
+export function releaseValidationIntentForPurpose(
+  purpose,
+  requestedIntent,
+  { retained = false } = {},
+) {
+  if (
+    retained &&
+    requestedIntent === "diagnostic-full" &&
+    (purpose === "diagnostic" || purpose === "postpublish-confidence")
+  ) {
+    return requestedIntent;
+  }
   if (typeof purpose !== "string" || !Object.hasOwn(PURPOSE_INTENTS, purpose)) {
     throw new Error(`unsupported release plan purpose: ${displayValue(purpose)}`);
   }

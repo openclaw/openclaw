@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { PresenceQueryParamsSchema } from "./presence.js";
+import { PresenceQueryParamsSchema } from "./presence-schemas.js";
 import {
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
   WorkerIdentifierSchema,

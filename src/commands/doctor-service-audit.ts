@@ -161,9 +161,16 @@ export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): bool
 }
 
 export function hasRepairableServiceDefinitionDrift(audit: ServiceConfigAudit): boolean {
+  const hostBlocksDelegation = audit.issues.some(
+    (issue) => issue.code === SERVICE_AUDIT_CODES.systemdExecDelegation && issue.repair === "host",
+  );
   return (
     !audit.definitionDriftError &&
-    audit.definitionDrift?.some((finding) => finding.kind === "outdated") === true &&
+    audit.definitionDrift?.some(
+      (finding) =>
+        finding.kind === "outdated" &&
+        !(hostBlocksDelegation && finding.key.startsWith("Service.Delegate")),
+    ) === true &&
     !audit.definitionDrift.some((finding) => finding.kind === "unknown-edit")
   );
 }

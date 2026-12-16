@@ -9,7 +9,10 @@ import {
 } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
-import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
+import {
+  getCurrentSessionControllerOwner,
+  isCurrentSessionControllerTurnInput,
+} from "../../../sessions/session-controller.context.js";
 import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
   waitForSessionControllerSettlement,
@@ -43,6 +46,7 @@ import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-me
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
+import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -74,6 +78,8 @@ export type KillSelection = {
   ownsRoot?: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   controller?: Pick<ResolvedSubagentController, "controllerSessionKey" | "controllerAgentId">;
+  /** Keep inert roots as discovery anchors without preparing their session storage. */
+  deferInertRoots?: boolean;
 };
 
 type PendingKillTree = { tree: KillTree; prepare: () => Promise<void> };
@@ -113,6 +119,7 @@ export async function withSubagentKillScope<T>(
   const unresolvedRunIds = new Set<string>();
   let selectedCount = 0;
   const releaseSessions: Array<SubagentKillSession["release"]> = [];
+  const deferredRoots = new Map<KillTree, PendingKillTree["prepare"]>();
   const retirements: Array<ReturnType<typeof subagentRuns.captureRetirement>> = [];
   const holds: Array<NonNullable<ReturnType<typeof holdQueuedSwarmRun>>> = [];
   const hold = (tree: KillTree) => {
@@ -285,14 +292,13 @@ export async function withSubagentKillScope<T>(
   const captureResidentDescendants = (pending: PendingKillTree[]) => {
     // Resident reservations can dispatch on the first await. Capture all known roots and
     // descendants first; persisted-only discovery below remains worker-owned.
-    const resident = new Map(subagentRuns);
     const hasRetainedWork = captureSubagentRetainedWork();
     for (const { tree } of pending) {
       const controller = controllerFor(tree);
       capture(
         pending,
         listRunsForControllerFromRuns(
-          resident,
+          subagentRuns,
           controller.controllerSessionKey,
           controller.controllerAgentId,
         ).filter(hasRetainedWork),
@@ -329,8 +335,15 @@ export async function withSubagentKillScope<T>(
     if (preparation) {
       await preparation;
     }
+    const hasRetainedWork =
+      params.deferInertRoots && !parent ? captureSubagentRetainedWork() : undefined;
     for (const item of pending) {
-      await item.prepare();
+      if (hasRetainedWork?.(item.tree.entry) === false) {
+        // Finished history has nothing to stop, and its original session may be gone.
+        deferredRoots.set(item.tree, item.prepare);
+      } else {
+        await item.prepare();
+      }
     }
   };
   const refreshTree = async (tree: KillTree) => {
@@ -338,6 +351,18 @@ export async function withSubagentKillScope<T>(
       return;
     }
     try {
+      const prepareDeferred = deferredRoots.get(tree);
+      if (prepareDeferred) {
+        // Work started beneath a finished root gets the normal fenced preparation.
+        if (!captureSubagentRetainedWork()(tree.entry)) {
+          return;
+        }
+        deferredRoots.delete(tree);
+        await prepareDeferred();
+        if (tree.discoveryFailed) {
+          return;
+        }
+      }
       for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
         await pending;
       }
@@ -355,8 +380,7 @@ export async function withSubagentKillScope<T>(
             runIds: [...snapshot.values()]
               .filter(
                 (candidate) =>
-                  (candidate.controllerSessionKey?.trim() || candidate.requesterSessionKey) ===
-                  controller.controllerSessionKey,
+                  resolveControllerSessionKey(candidate) === controller.controllerSessionKey,
               )
               .map((candidate) => candidate.runId),
             sessionKeys: [controller.controllerSessionKey],
@@ -560,6 +584,7 @@ export async function withSubagentKillScope<T>(
     }
     if (
       capturedExecution &&
+      !isCurrentSessionControllerTurnInput(capturedExecution.execution.input) &&
       (!currentOperation || currentOperation !== capturedExecution.execution.input.claim?.operation)
     ) {
       try {

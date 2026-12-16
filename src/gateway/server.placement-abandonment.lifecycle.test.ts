@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { expect, test, vi, type TestContext } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
@@ -53,10 +54,13 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
     return state;
   });
   const child = Object.assign(new EventEmitter(), {
-    stdout: { resume() {} },
+    stdout: new PassThrough(),
     stderr: { resume() {} },
   });
-  const spawn = vi.fn(() => child);
+  const spawn = vi.fn(() => {
+    child.stdout.end("mock-openai listening on 1\n");
+    return child;
+  });
   const stopChild = vi.fn(async () => {});
   const disconnect = vi.fn(async () => {});
   const close = vi.fn(async () => {
@@ -70,7 +74,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
     "vitest",
     "node:child_process",
     "../../scripts/lib/gateway-bench-child.js",
-    "../../scripts/lib/gateway-bench-probes.js",
     "../../scripts/lib/managed-child-process.mts",
     "../test-utils/openclaw-test-state.js",
     "./test-helpers.e2e.js",
@@ -104,9 +107,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
         spawn,
       }));
       vi.doMock("../../scripts/lib/gateway-bench-child.js", () => ({ stopChild }));
-      vi.doMock("../../scripts/lib/gateway-bench-probes.js", () => ({
-        getFreePort: async () => 1,
-      }));
       vi.doMock("../../scripts/lib/managed-child-process.mts", async () => ({
         ...(await vi.importActual<typeof import("../../scripts/lib/managed-child-process.mts")>(
           "../../scripts/lib/managed-child-process.mts",

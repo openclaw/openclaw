@@ -23,6 +23,7 @@ export const ModelsAuthSetApiKeyParamsSchema = Type.Object(
   {
     provider: Type.String({ pattern: "\\S" }),
     apiKey: Type.String({ pattern: "\\S" }),
+    profileId: Type.Optional(Type.String({ pattern: "\\S" })),
     agentId: Type.Optional(Type.String()),
   },
   // Existing wire clients may send extra fields; the handler ignores them.
@@ -33,6 +34,8 @@ export const ModelsAuthSetApiKeyResultSchema = closedObject({
   provider: NonEmptyString,
   profileId: NonEmptyString,
   warning: Type.Optional(Type.String()),
+  /** Billing-route moves this save caused; the save itself succeeded. */
+  billingRouteWarnings: Type.Optional(Type.Array(Type.String())),
 });
 
 /** Removes saved model-provider credentials from one agent; `revoke` first revokes one OAuth grant. */

@@ -56,6 +56,7 @@ export type ManagedServiceUpdateHandoffResult = {
  */
 export type ActiveManagedServiceUpdateHandoff = {
   handoffId: string;
+  updateRunId?: string;
   operatorRestartWarning?: string;
   recoveryTimeoutMs: number;
   parentExitTimeoutMs: number;

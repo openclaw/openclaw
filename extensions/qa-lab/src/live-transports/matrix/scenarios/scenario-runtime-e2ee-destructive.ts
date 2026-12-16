@@ -764,7 +764,6 @@ export async function runMatrixQaE2eeSyncStateLossCryptoIntactScenario(
     startupVerification: "off",
     userId: account.userId,
   };
-  // Only cursor deletion needs the Gateway stopped. Account swaps use Matrix config reload.
   const setupStartedAt = Date.now() - 1;
   await replaceMatrixQaGatewayMatrixAccount({ accountConfig, accountId, configPath });
   let driver: MatrixQaE2eeScenarioClient | undefined;

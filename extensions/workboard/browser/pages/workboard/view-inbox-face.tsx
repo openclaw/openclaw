@@ -17,7 +17,7 @@ import type {
   WorkboardInboxEntry,
 } from "../../lib/workboard/operator-attention.ts";
 import type { WorkboardDecisionOption } from "../../lib/workboard/types.ts";
-import { openCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
+import { selectCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
 import { RelativeTime } from "./view-card-time.tsx";
 import { canMutate, formatStatusLabel, type WorkboardProps } from "./view-helpers.tsx";
 
@@ -415,10 +415,7 @@ export function WorkboardInboxFace(props: {
     setError(t("workboard.face.busy"));
   };
 
-  const openDrawer = () => {
-    openCardDetails(getWorkboardState(props.workboard.host), card());
-    props.workboard.onRequestUpdate?.();
-  };
+  const openDrawer = () => selectCardDetails(props.workboard, card().id);
 
   const onPanelKeyDown = (event: KeyboardEvent) => {
     // Digits act only while this panel has focus, so several decision faces in the lens never

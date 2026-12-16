@@ -7,6 +7,7 @@ import { bindSessionMcpStoreOwner } from "../../config/sessions/session-mcp-stor
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
+import type { transferredCronAuthContext } from "../owner-transfer-account.js";
 import type { CronIdleAdmissionWait } from "../service/state.js";
 import type {
   CronAgentExecutionPhaseUpdate,
@@ -19,6 +20,7 @@ import { logWarn } from "./run.runtime.js";
 import type { CronLaneWaitCallback, RunCronAgentTurnResult } from "./run.types.js";
 
 export type RunCronAgentTurnParams = {
+  manualRun?: boolean;
   /** The occurrence admitted by the cron service, or by a hook or join-intro caller. */
   occurrence: import("../scheduled-occurrence.js").ScheduledOccurrence;
   waitForIdle?: CronIdleAdmissionWait;
@@ -166,6 +168,7 @@ export async function resolveCronAuthSelection(params: {
   cronSession: MutableCronSession;
   sessionKey: string;
   isNewSession: boolean;
+  transferAuth?: ReturnType<typeof transferredCronAuthContext>;
 }) {
   const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
     params.agentRuntime,
@@ -184,6 +187,7 @@ export async function resolveCronAuthSelection(params: {
     sessionKey: params.sessionKey,
     storePath: params.cronSession.storePath,
     isNewSession: params.isNewSession,
+    ...params.transferAuth,
   });
 }
 

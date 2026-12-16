@@ -7,6 +7,8 @@ export function isTransientStateSchemaOwner(
   return holder?.role === "sqlite-maintenance" && holder.stateOwnerKind === "schema";
 }
 
+export type GatewayStateOwnerHolderLock = "compatibility" | "verified-compatibility";
+
 const GATEWAY_STATE_PROCESS_OWNER_RETIRED_MESSAGE =
   "OpenClaw state process owner is no longer current";
 
@@ -38,6 +40,7 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         public readonly holderDetail?: string,
         /** Recorded holder identity: diagnostic evidence for waiting, never ownership authority. */
         public readonly holder?: Pick<LockPayload, "pid" | "role" | "stateOwnerKind">,
+        public readonly holderLock?: GatewayStateOwnerHolderLock,
       ) {
         super(
           `OpenClaw state database is busy at ${databasePath}. ${holderDetail ? `${holderDetail} ` : ""}Wait for the other OpenClaw process to finish, then retry. If it persists, run \`openclaw gateway status\` and check for other OpenClaw processes using the same state directory. A running Gateway can hold this ownership until it stops; stop it through its service manager or original terminal before retrying.`,
@@ -49,7 +52,11 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         remainingMs: number,
         pollIntervalMs: number,
       ): false | { delayMs: number } {
-        return remainingMs > 0 && isTransientStateSchemaOwner(this.holder)
+        return remainingMs > 0 &&
+          (isTransientStateSchemaOwner(this.holder) ||
+            (this.holderLock === "verified-compatibility" &&
+              this.holder?.role === "agent-embedded" &&
+              this.holder.stateOwnerKind === "schema"))
           ? { delayMs: Math.min(pollIntervalMs, remainingMs) }
           : false;
       }

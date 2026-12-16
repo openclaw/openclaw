@@ -5,7 +5,12 @@ import {
 import type { QaParitySuiteSummary } from "./agentic-parity-report.js";
 import { pushQaReportListSection } from "./report.js";
 import type { RuntimeId } from "./runtime-id.js";
-import { normalizeRuntimePair, resolveRuntimeParityUsagePolicy } from "./runtime-parity.js";
+import {
+  hasCompleteCodexYieldUsage,
+  normalizeRuntimePair,
+  resolveRuntimeParityUsagePolicy,
+  runtimeParityCellStatus,
+} from "./runtime-parity.js";
 import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 
 type ProcessedTokenEvidence = "measured" | "derived" | "unavailable";
@@ -111,6 +116,7 @@ function runtimeUsage(cell: RuntimeParityCell) {
   }
   return {
     runtimeSelection: cell.runtimeSelection,
+    cacheEvidenceComplete: cacheDiagnostics?.evidenceComplete === true,
     usageRuntimes: cell.usageRuntimes,
     inputTokens,
     outputTokens,
@@ -232,12 +238,6 @@ function buildAggregate(rows: readonly TokenEfficiencyRow[]) {
 
 function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
   const failures: string[] = [];
-  if (row.openclaw.totalTokens <= 0) {
-    failures.push(`${row.scenarioId} openclaw live usage totalTokens=${row.openclaw.totalTokens}`);
-  }
-  if (row.codex.totalTokens <= 0) {
-    failures.push(`${row.scenarioId} codex live usage totalTokens=${row.codex.totalTokens}`);
-  }
   for (const runtime of ["openclaw", "codex"] as const) {
     if (row[runtime].processedTokenEvidence === "unavailable") {
       failures.push(
@@ -248,12 +248,29 @@ function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
   return failures;
 }
 
-function liveUsageShapeFailures(
+function liveCaptureFailures(
   scenarioId: string,
   runtime: RuntimeId,
-  usage: RuntimeParityCell["usage"],
+  cell: RuntimeParityResult["cells"][RuntimeId],
 ): string[] {
+  const { usage, runtimeSelection, usageRuntimes } = cell;
   const failures: string[] = [];
+  const status = runtimeParityCellStatus(cell);
+  if (status !== "pass") {
+    failures.push(`${scenarioId} ${runtime}: status=${status}; unsuccessful pair excluded.`);
+  }
+  if (usage.totalTokens === 0) {
+    failures.push(`${scenarioId} ${runtime} live usage totalTokens=0`);
+  }
+  if (
+    runtimeSelection !== "configured" ||
+    usageRuntimes?.length !== 1 ||
+    usageRuntimes[0] !== runtime
+  ) {
+    failures.push(
+      `${scenarioId} ${runtime}: expected configured ${runtime} usage, selection=${runtimeSelection ?? "unknown"}, observed=${usageRuntimes?.join(",") || "unknown"}`,
+    );
+  }
   for (const key of ["inputTokens", "outputTokens", "totalTokens"] as const) {
     const value: unknown = usage[key];
     if (
@@ -312,7 +329,10 @@ export function buildTokenEfficiencyReport(params: {
       notApplicableScenarios,
       aggregate: ZERO_AGGREGATE,
       pass: !liveUsage,
+      costDiagnosticPass: !liveUsage,
       failures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
+      cachePass: liveUsage ? false : undefined,
+      cacheFailures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
       ...(liveUsage ? {} : { skipReason: noApplicableReason }),
       notes: [
         parityResults.length === 0
@@ -322,22 +342,21 @@ export function buildTokenEfficiencyReport(params: {
     } as const;
   }
 
-  const selectionFailures: string[] = [];
+  const captureFailures: string[] = [];
   const measuredResults = usageApplicableResults.filter((result) => {
     if (!liveUsage) {
       return true;
     }
-    const failures = runtimePair.flatMap((runtime) => {
-      const { runtimeSelection, usageRuntimes } = result.cells[runtime];
-      return runtimeSelection === "configured" &&
-        usageRuntimes?.length === 1 &&
-        usageRuntimes[0] === runtime
-        ? []
-        : [
-            `${result.scenarioId} ${runtime}: expected configured ${runtime} usage, selection=${runtimeSelection ?? "unknown"}, observed=${usageRuntimes?.join(",") || "unknown"}`,
-          ];
-    });
-    selectionFailures.push(...failures);
+    const failures = runtimePair.flatMap((runtime) =>
+      liveCaptureFailures(result.scenarioId, runtime, result.cells[runtime]),
+    );
+    if (!failures.length && !hasCompleteCodexYieldUsage(result.cells.codex)) {
+      const captured = buildRow({ result, usageSource });
+      failures.push(
+        `${result.scenarioId} codex: missing billed assistant usage for a sessions_yield turn; pair excluded. Captured processed tokens: openclaw=${formatProcessedCount(captured.openclaw)}, codex=${formatProcessedCount(captured.codex)}${captured.flagged ? ` (already ${formatPercent(captured.deltaPercent)} vs OpenClaw, above the ${DEFAULT_THRESHOLD_PERCENT}% threshold)` : ""}.`,
+      );
+    }
+    captureFailures.push(...failures);
     return failures.length === 0;
   });
   const rows = measuredResults.map((result) =>
@@ -347,16 +366,10 @@ export function buildTokenEfficiencyReport(params: {
     }),
   );
   const aggregate = rows.length ? buildAggregate(rows) : ZERO_AGGREGATE;
-  const failures = rows.flatMap((row, index) => {
-    const result = measuredResults[index];
-    const rowFailures =
-      liveUsage && result
-        ? [
-            ...liveUsageShapeFailures(row.scenarioId, "openclaw", result.cells.openclaw.usage),
-            ...liveUsageShapeFailures(row.scenarioId, "codex", result.cells.codex.usage),
-            ...liveEvidenceFailures(row),
-          ]
-        : [];
+  const evidenceFailures: string[] = [];
+  const failures = rows.flatMap((row) => {
+    const rowFailures = liveUsage ? liveEvidenceFailures(row) : [];
+    evidenceFailures.push(...rowFailures);
     if (row.flagged) {
       rowFailures.push(
         `${row.scenarioId} token delta=${formatPercent(row.deltaPercent)} exceeds ${DEFAULT_THRESHOLD_PERCENT.toFixed(1)}% Codex increase threshold`,
@@ -364,7 +377,29 @@ export function buildTokenEfficiencyReport(params: {
     }
     return rowFailures;
   });
-  failures.push(...missingCaptures, ...selectionFailures);
+  failures.push(...missingCaptures, ...captureFailures);
+  evidenceFailures.push(...missingCaptures, ...captureFailures);
+  const cacheFailures = [...evidenceFailures];
+  if (liveUsage) {
+    for (const row of rows) {
+      for (const runtime of runtimePair) {
+        const diagnostic = row[runtime];
+        if (!diagnostic.cacheEvidenceComplete) {
+          cacheFailures.push(
+            `${row.scenarioId} ${runtime}: transcript cache evidence missing or incomplete`,
+          );
+        }
+        if (diagnostic.unmeasuredPostWarmTurns?.length) {
+          cacheFailures.push(`${row.scenarioId} ${runtime}: post-warm cache usage is unmeasured`);
+        }
+        if (diagnostic.cacheMisses?.length) {
+          cacheFailures.push(
+            `${row.scenarioId} ${runtime}: measured zero-read cache loss after warmth`,
+          );
+        }
+      }
+    }
+  }
 
   return {
     status: liveUsage ? "evaluated" : "estimated",
@@ -376,18 +411,21 @@ export function buildTokenEfficiencyReport(params: {
     rows,
     notApplicableScenarios,
     aggregate,
-    pass: failures.length === 0,
+    pass: liveUsage ? cacheFailures.length === 0 : failures.length === 0,
+    costDiagnosticPass: failures.length === 0,
     failures,
+    cachePass: liveUsage ? cacheFailures.length === 0 : undefined,
+    cacheFailures,
     skipReason: undefined,
     notes: [
       "Token totals are read from RuntimeParityCell.usage, which is captured from normalized AssistantMessage.usage.",
       "Efficiency deltas and percentiles compare newly processed uncached input, cache-write input, and output; reused cached input remains separately reported and never masks a regression.",
       "Missing cache-write counts are derived only when measured cache reads and coherent usage totals prove the exact processed input; otherwise live efficiency proof fails.",
-      "Post-warm cache misses require measured zero cache reads and newly processed input after the same conversation has already established a cache; cache rewrites are included and unavailable telemetry is N/A.",
+      "The live cache verdict detects measured zero-read losses only after warmth in the same session, provider/model and committed compaction segment; partial read decreases remain diagnostic.",
       "Codex savings are reported as savings and do not fail the gate; only positive Codex-over-OpenClaw live deltas exceed the threshold.",
       usageSource === "mock-estimate"
         ? "Mock-provider token totals are labeled as estimates and do not block the token-efficiency gate."
-        : "The report does not inspect provider transport payload token counters.",
+        : "Cost accounting uses normalized assistant usage; auxiliary compaction usage stays with the session accounting owner, outside conversational cache warmth.",
     ],
   } as const;
 }
@@ -411,6 +449,14 @@ export function renderTokenEfficiencyMarkdownReport(report: TokenEfficiencyRepor
 
   if (report.skipReason) {
     lines.push(`- Skip reason: ${report.skipReason}`, "");
+  }
+  if (report.cachePass !== undefined) {
+    lines.push(
+      `- Cache continuity gate: ${report.cachePass ? "pass" : "fail"}`,
+      "- Cross-runtime cost comparison is diagnostic only.",
+      "",
+    );
+    pushQaReportListSection(lines, "Cache Continuity Failures", report.cacheFailures);
   }
 
   lines.push(
@@ -448,7 +494,7 @@ export function renderTokenEfficiencyMarkdownReport(report: TokenEfficiencyRepor
   }
 
   if (report.failures.length > 0) {
-    pushQaReportListSection(lines, "Gate Failures", report.failures);
+    pushQaReportListSection(lines, "Cost Comparison Findings", report.failures);
   }
 
   pushQaReportListSection(lines, "Notes", report.notes);

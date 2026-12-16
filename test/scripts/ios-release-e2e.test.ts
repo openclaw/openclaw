@@ -1092,6 +1092,7 @@ it.each([
   "provider-extra",
   "test-timeout-output",
   "reply-failure-evidence",
+  "reply-failure-stable-client",
   "reply-failure-history-error",
   "reply-failure-source-only",
   "reply-failure-app-log-error",
@@ -1633,7 +1634,9 @@ it.each([
         const failureMessage =
           scenario === "reply-failure-source-only"
             ? ""
-            : "IOS_RELEASE_CHAT_FAILURE relaunch reply draft=false keyboard=true reply=false writing=false jump=true foreground=true input=true transcript=true send=false";
+            : scenario === "reply-failure-stable-client"
+              ? "IOS_RELEASE_CHAT_FAILURE second reply draft=true keyboard=true reply=false working=false jump=true foreground=true input=true transcript=true send=false"
+              : "IOS_RELEASE_CHAT_FAILURE relaunch reply draft=false keyboard=true reply=false writing=false jump=true foreground=true input=true transcript=true send=false";
         stdout.write(
           "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testLiveGatewayPairChatAndRelaunch]' started.\n" +
             `/private/checkout/OpenClawSnapshotUITests+Chat.swift:1913: error: private ${failureMessage}\n` +
@@ -1696,6 +1699,8 @@ it.each([
         "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [private] private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send failed sessionKey=private error=private\n" +
           "[2026-09-26T00:00:00Z] chat.send skipped before dispatch: route changed\n" +
           "[2026-09-26T00:00:00Z] unknown event private credential\n",
@@ -2080,9 +2085,13 @@ it.each([
           ...(scenario === "reply-failure-source-only"
             ? []
             : [
-                "chat-stage:relaunch",
+                scenario === "reply-failure-stable-client"
+                  ? "chat-stage:second"
+                  : "chat-stage:relaunch",
                 "chat-checkpoint:reply",
-                "chat-draft-retained:false",
+                scenario === "reply-failure-stable-client"
+                  ? "chat-draft-retained:true"
+                  : "chat-draft-retained:false",
                 "chat-keyboard:true",
                 "chat-reply-present:false",
                 "chat-writing:false",
@@ -2106,6 +2115,7 @@ it.each([
                 "app-send-stage:optimistic-message",
                 "app-send-stage:transport-start",
                 "app-send-stage:failed",
+                "app-send-rpc-error:INVALID_REQUEST",
                 "app-send-stage:dispatch-route-changed",
               ]),
           ...(scenario === "reply-failure-history-error"

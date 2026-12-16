@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   replaceSessionEntry,
   replaceSessionEntrySync,
@@ -19,6 +20,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createDirectOutboundTestAdapter,
@@ -127,6 +129,24 @@ async function withCurrentOrigin(
     await check({ cfg, job, preview: () => resolveCronDeliveryPreview({ cfg, job }) });
   });
 }
+
+it("previews the outgoing Telegram topic when an automation keeps a separate thread ID", () =>
+  withCurrentOrigin({}, async ({ job, preview }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    for (const [to, expected] of [
+      ["-100123:topic:222", "-100123:topic:111"],
+      ["-100123:direct-topic:222", "-100123:direct-topic:222"],
+    ] as const) {
+      job.delivery = { mode: "announce", channel: "telegram", to, threadId: 111 };
+      expect(await preview()).toEqual(externalPreview(expected));
+    }
+  }));
 
 it("prefers the persistent target over the creator's route", () =>
   withCurrentOrigin({ source: sourceRoute }, async ({ cfg, job, preview }) => {

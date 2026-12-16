@@ -7,7 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { listPluginDoctorStateMigrationEntries } from "../plugins/doctor-contract-registry.js";
+import type { PluginDoctorStateMigrationEntry as Entry } from "../plugins/doctor-contract-module.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -23,14 +24,22 @@ import {
 } from "./state-migrations.plugin-doctor.js";
 
 const controls = vi.hoisted(() => ({
-  entries: [] as ReturnType<typeof listPluginDoctorStateMigrationEntries>,
+  entries: [] as Entry[],
   failSettlement: false,
 }));
 
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorStateMigrationEntries: () => controls.entries,
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "stateMigrations"
+        ? controls.entries
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/plugin-lifecycle-lease.js")>();
@@ -60,7 +69,6 @@ vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
 
 const tempDirs = createTrackedTempDirs();
 
-type Entry = ReturnType<typeof listPluginDoctorStateMigrationEntries>[number];
 type Migration = Pick<Entry["migration"], "detectLegacyState"> &
   Partial<Omit<Entry["migration"], "id" | "detectLegacyState">>;
 const unchanged = () => ({ changes: [], warnings: [] });

@@ -22,7 +22,7 @@ import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daem
 import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
-  resolvePreferredNodePath,
+  resolveReplacementServiceNode,
   resolvePinnedDaemonRuntimePath,
 } from "../../daemon/runtime-paths.js";
 import {
@@ -36,6 +36,7 @@ import {
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -49,7 +50,11 @@ import {
   assertGatewayServiceUpdateCurrent,
   isUpdateOwnedGatewayServiceCommand,
 } from "../../daemon/service-update-authority.js";
-import { resolveGatewayService, type GatewayServiceCommandConfig } from "../../daemon/service.js";
+import {
+  resolveGatewayService,
+  stageGatewayBunLaunchAgent,
+  type GatewayServiceCommandConfig,
+} from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
 import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
@@ -66,9 +71,8 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { parseTcpPort } from "../../infra/tcp-port.js";
+import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
-import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
@@ -86,7 +90,7 @@ export function mergeInstallInvocationEnv(params: {
   const normalizeInstallEnvKey = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const currentEnv: NodeJS.ProcessEnv = {};
   for (const [rawKey, rawValue] of Object.entries(
-    omitSecretEgressProxyEnvironment(params.env, platform),
+    omitProcessLocalServiceEnv(params.env, platform),
   )) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key || isDangerousHostEnvVarName(key)) {
@@ -98,7 +102,12 @@ export function mergeInstallInvocationEnv(params: {
     return currentEnv;
   }
   const preservedServiceEnv: NodeJS.ProcessEnv = {};
-  for (const [rawKey, rawValue] of Object.entries(params.existingServiceEnv)) {
+  for (const [rawKey, rawValue] of Object.entries(
+    omitProcessLocalServiceEnv(params.existingServiceEnv, platform),
+  )) {
+    if (rawValue === undefined) {
+      continue;
+    }
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key) {
       continue;
@@ -154,6 +163,32 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   const service = resolveGatewayService();
+  if (
+    opts.stageOnly &&
+    process.platform === "darwin" &&
+    opts.force &&
+    opts.runtime === "bun" &&
+    opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli
+  ) {
+    try {
+      const staged = await stageGatewayBunLaunchAgent({
+        env: process.env,
+        runtimePath: opts.runtimePath,
+      });
+      emitMessage({
+        ok: true,
+        result: staged ? "installed" : "already-installed",
+        message: staged
+          ? "Gateway service files refreshed."
+          : "Keeping the Gateway’s custom launcher and its saved settings.",
+      });
+    } catch (error) {
+      fail(`Gateway refresh failed: ${String(error)}`);
+    }
+    return;
+  }
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
     existingServiceCommand = await service.readCommand(process.env, {
@@ -181,7 +216,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     loaded = false;
   }
   if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
-    fail("File-only refresh requires an installed, enabled Linux Gateway service and --force.");
+    fail(
+      "File-only refresh requires --force and an enabled Linux Gateway or a saved macOS Gateway with an explicit Bun runtime path.",
+    );
     return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
@@ -284,7 +321,13 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     fail(formatInvalidPortOption("--port"));
     return;
   }
-  const port = portOverride ?? resolveGatewayPort(cfg);
+  const installedPort =
+    loaded && !opts.force && !existingServiceCommand?.foreignServiceAccount
+      ? parseTcpPortFromArgs(existingManagedCommand?.programArguments)
+      : null;
+  const port =
+    portOverride ??
+    resolveGatewayPort({ gateway: { port: cfg.gateway?.port ?? installedPort ?? undefined } });
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
     fail(formatInvalidConfigPort("gateway.port"));
     return;
@@ -404,11 +447,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         : undefined;
     if (replacement) {
       try {
-        runtimePath = await resolvePreferredNodePath({
-          env: installEnv,
-          runtime: "node",
-          preferCurrentExecPath: true,
-        });
+        runtimePath = await resolveReplacementServiceNode(installEnv);
       } catch (error) {
         fail(`Gateway runtime selection failed: ${String(error)}`);
         return;

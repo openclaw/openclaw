@@ -2,6 +2,7 @@ import os from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isLinkLocalIpAddress, isUnspecifiedIpAddress } from "@openclaw/net-policy/ip";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
   ensureDevicePairSetupBootstrapToken,
@@ -82,7 +83,11 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
   const commandRunner = async (argv: string[], runOptions: { timeoutMs: number }) =>
     await runCommandWithTimeout(argv, { timeoutMs: runOptions.timeoutMs });
 
-  const prepare = async (record: WorkerEnvironmentRecord, enrollmentSignal?: AbortSignal) => {
+  const prepare = async (
+    record: WorkerEnvironmentRecord,
+    enrollmentSignal: AbortSignal | undefined,
+    phase: "archive" | "install",
+  ) => {
     const preparationSignal = enrollmentSignal ?? signal;
     preparationSignal.throwIfAborted();
     const config = options.getConfig();
@@ -107,6 +112,10 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     }
     preparationSignal.throwIfAborted();
     const artifact = await options.prepareArtifact(record, preparationSignal);
+    const installLock =
+      phase === "install"
+        ? await racePromiseWithAbortSignal(Promise.resolve(artifact.installLock), preparationSignal)
+        : undefined;
     preparationSignal.throwIfAborted();
     const tlsFingerprint = url.url.startsWith("wss://")
       ? url.source?.startsWith("gateway.bind=")
@@ -115,7 +124,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
           ? config.gateway?.remote?.tlsFingerprint
           : undefined
       : undefined;
-    return { artifact, url: url.url, tlsFingerprint };
+    return { artifact, installLock, url: url.url, tlsFingerprint };
   };
 
   const reserve = (record: WorkerEnvironmentRecord, operationSignal?: AbortSignal) => {
@@ -197,8 +206,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     prepared: Awaited<ReturnType<typeof prepare>>,
     enrollmentSignal: AbortSignal,
     isAuthorized: () => boolean,
-    transferBytes = prepared.artifact.tarballBytes +
-      (prepared.artifact.installLock?.tarballBytes ?? 0),
+    transferBytes = prepared.artifact.tarballBytes + (prepared.installLock?.tarballBytes ?? 0),
   ) => ({
     bootstrapTimeoutMs: workerBootstrapOperationTimeoutMs({ tarballBytes: transferBytes }),
     nodeBootstrap: {
@@ -212,11 +220,11 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
         prepared.artifact.install === "bundle"
           ? BUNDLE_NODE_TOOLCHAIN_SETUP_SH
           : DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
-      ...(prepared.artifact.installLock
+      ...(prepared.installLock
         ? {
             installLock: grantArtifact(
               prepared,
-              prepared.artifact.installLock,
+              prepared.installLock,
               enrollmentSignal,
               isAuthorized,
               transferBytes,
@@ -235,7 +243,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     await options.store.ready();
     const { binding, enrollmentSignal, current } = reserve(record, operationSignal);
     try {
-      const prepared = await prepare(record, enrollmentSignal);
+      const prepared = await prepare(record, enrollmentSignal, "install");
       const owner = current();
       const isAuthorized = () => {
         const live = current();
@@ -244,7 +252,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       const transferBytes =
         prepared.artifact.tarballBytes +
         bundle.tarballBytes +
-        (prepared.artifact.installLock?.tarballBytes ?? 0);
+        (prepared.installLock?.tarballBytes ?? 0);
       const runtime: WorkerNodeRuntimePreparation = {
         ...grantRuntime(prepared, enrollmentSignal, isAuthorized, transferBytes),
         workerBundle: {
@@ -267,7 +275,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     await options.store.ready();
     const { binding, enrollmentSignal, current: requireCurrent } = reserve(record, operationSignal);
     try {
-      const prepared = await prepare(record, enrollmentSignal);
+      const prepared = await prepare(record, enrollmentSignal, "install");
       let workerCodex: WorkerNodeEnrollment["workerCodex"];
       // Only the prepared runtime's plugin inventory may opt into private Codex inputs.
       if (prepared.artifact.enabledPluginIds.includes("codex")) {
@@ -416,6 +424,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       const prepared = await prepare(
         record,
         operationSignal ? AbortSignal.any([signal, operationSignal]) : signal,
+        "archive",
       );
       return prepared.artifact.tarballSha256;
     },

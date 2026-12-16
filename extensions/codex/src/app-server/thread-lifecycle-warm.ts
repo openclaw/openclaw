@@ -44,7 +44,10 @@ import {
   fingerprintCodexThreadConfig,
   fingerprintRestrictedThreadConfig,
 } from "./thread-fingerprints.js";
-import { CodexThreadBindingConflictError } from "./thread-lifecycle-errors.js";
+import {
+  CodexThreadBindingConflictError,
+  CodexThreadBusyError,
+} from "./thread-lifecycle-errors.js";
 import {
   buildCodexThreadRequestConfig,
   prepareCodexThreadFinalConfigPatch,
@@ -258,7 +261,7 @@ export async function releaseCodexBoundLiveThread(
         protected: protectedWork,
         backgroundOnly: isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId),
       });
-      throw new AgentHarnessPreflightError(
+      throw new CodexThreadBusyError(
         options.waitForBackgroundCleanup && !claimed && protectedWork
           ? `Codex thread ${options.threadId} still has background work after waiting for cleanup; stop its running work and retry.`
           : `Codex thread ${options.threadId} is claimed by active work; stop it first.`,

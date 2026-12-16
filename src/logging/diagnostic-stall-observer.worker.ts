@@ -43,6 +43,7 @@ let kernelPending = false;
 let reportPending = false;
 const interruptStacks = !process.versions.bun && Number(process.versions.node.split(".")[0]) < 26;
 let stackAttempts = 0;
+let nextStackAt = 0;
 let stackPending = false;
 // Normal long stalls last tens of seconds; five minutes leaves ample recovery headroom.
 const RECOVERY_AFTER_MS = 5 * 60_000;
@@ -185,32 +186,18 @@ async function reportStall(beat: bigint, at: number) {
 
 async function sampleStack(beat: bigint, at: number) {
   stackPending = true;
-  stackAttempts++;
+  nextStackAt = at + (++stackAttempts < 3 ? 250 : 2_000);
   const session = new Session();
   try {
     session.connectToMainThread();
     // Node's inspector typings omit the documented disableBreaks parameter.
     const params: Runtime.EvaluateParameterType & { disableBreaks: boolean } = {
-      expression: 'globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.()',
+      expression: `globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.(${at}, ${beat})`,
       returnByValue: true,
       silent: true,
       disableBreaks: true,
     };
-    const { result } = await session.post("Runtime.evaluate", params);
-    // SAFETY: Only the recorder's private capture function supplies this snapshot.
-    const snapshot = result.value as StallProfileSnapshot | undefined;
-    const sample = snapshot?.stacks?.[0];
-    // Native calls can defer the interrupt until unrelated JS resumes. Its stack
-    // can still fall inside the heartbeat gap, so reject late dispatch as well.
-    if (
-      sample &&
-      sample.at - at <= 100 &&
-      Atomics.load(clock, 0) === beat &&
-      Atomics.load(clock, 2) > 0n
-    ) {
-      Atomics.sub(clock, 2, 1n);
-      port.postMessage(sample);
-    }
+    await session.post("Runtime.evaluate", params);
   } catch {
     // Kernel observations remain available when the isolate cannot be interrupted.
   } finally {
@@ -226,6 +213,7 @@ setInterval(() => {
     observed = beat;
     attempts = 0;
     stackAttempts = 0;
+    nextStackAt = Number(beat) + 500;
     nextKernelAt = Number(beat) + 1000;
     nextReportAt = Number(beat) + 30_000;
     nextRecoveryAt = Number(beat) + RECOVERY_AFTER_MS;
@@ -235,14 +223,7 @@ setInterval(() => {
     nextRecoveryAt = at + RECOVERY_AFTER_MS;
   }
   lastPollAt = Math.floor(at);
-  if (
-    interruptStacks &&
-    !stackPending &&
-    stackAttempts < 3 &&
-    at - Number(beat) >= 500 &&
-    Atomics.load(clock, 1) === 0n &&
-    Atomics.load(clock, 2) > 0n
-  ) {
+  if (interruptStacks && !stackPending && at >= nextStackAt && Atomics.load(clock, 1) === 0n) {
     void sampleStack(beat, at);
   }
   if (!recoveryPending && at >= nextRecoveryAt) {

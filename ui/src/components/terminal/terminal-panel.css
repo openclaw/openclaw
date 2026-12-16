@@ -542,6 +542,9 @@ openclaw-terminal-panel {
     padding: 6px 8px;
     caret-color: transparent;
   }
+  .tp-viewport--replay .tp-host {
+    touch-action: pan-x pinch-zoom;
+  }
   .tp-error {
     display: flex;
     align-items: center;
@@ -677,7 +680,8 @@ openclaw-terminal-panel {
     background: var(--accent);
   }
   .tp-upload-progress__fill {
-    transition: width 180ms ease-out;
+    width: 100%;
+    transition: transform 180ms ease-out;
   }
   .tp-upload-progress__activity {
     width: 26%;

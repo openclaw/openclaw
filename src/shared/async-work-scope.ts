@@ -36,6 +36,7 @@ export class AsyncWorkScope {
   private readonly pending = new Set<Promise<unknown>>();
   private controller?: AbortController;
   private phase: "open" | "closing" | "closed" = "open";
+  private closedWithReason = false;
 
   constructor(private readonly failures?: Set<unknown>) {}
 
@@ -56,6 +57,11 @@ export class AsyncWorkScope {
 
   get isClosing(): boolean {
     return this.phase !== "open";
+  }
+
+  /** Drained by its owner finishing, not closed with a cancellation reason. */
+  get isRetired(): boolean {
+    return this.isClosing && !this.closedWithReason;
   }
 
   private enter<T>(run: () => T): T {
@@ -122,6 +128,7 @@ export class AsyncWorkScope {
       return;
     }
     this.phase = "closing";
+    this.closedWithReason = reason !== undefined;
     // A default abort reason is only needed once the cancellation signal escapes.
     const controller =
       reason === undefined ? this.controller : (this.controller ??= new AbortController());
@@ -304,6 +311,14 @@ export function runOutsideAsyncWorkScope<T>(run: () => T): T {
     currentWorkScopeAncestry.enterWith(undefined);
     return run();
   });
+}
+
+/**
+ * Work admitted under a scope that has since retired (its owner finished and drained it)
+ * must not inherit that scope's unlabeled abort. Explicit closes keep their reason.
+ */
+export function runOutsideRetiredAsyncWorkScope<T>(run: () => T): T {
+  return currentWorkScope.getStore()?.isRetired ? runOutsideAsyncWorkScope(run) : run();
 }
 
 export function getAsyncWorkSignal(): AbortSignal | undefined {

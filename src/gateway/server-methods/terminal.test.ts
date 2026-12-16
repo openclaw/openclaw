@@ -165,11 +165,20 @@ async function startCatalogLookup() {
 }
 
 function openOwnedTerminal(opts: ReturnType<typeof makeOpts>["opts"], sessionKey: string) {
-  return openTerminalSession(opts, { agentId: "main", sessionKey, cols: 80, rows: 24 });
+  return openTerminalSession(
+    { ...opts, req: { type: "req", id: "test", method: "terminal.open" } },
+    { agentId: "main", sessionKey, cols: 80, rows: 24 },
+  );
 }
 
 function runTerminal(method: string, opts: ReturnType<typeof makeOpts>["opts"]) {
-  return expectDefined(terminalHandlers[method], method)(opts);
+  return expectDefined(
+    terminalHandlers[method],
+    method,
+  )({
+    ...opts,
+    req: { type: "req", id: "test", method },
+  });
 }
 
 function expectFailure(respond: ReturnType<typeof vi.fn>, error: Record<string, unknown>) {

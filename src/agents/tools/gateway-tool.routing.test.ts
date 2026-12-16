@@ -54,12 +54,9 @@ describe("gateway config tool routing", () => {
 
   afterEach(() => clearRuntimeConfigSnapshot());
 
-  it.each([
-    { action: "config.get", scopes: ["operator.read", "operator.admin"] },
-    { action: "config.schema.lookup", scopes: ["operator.read"] },
-  ] as const)(
-    "dispatches $action locally with its default projection scopes",
-    async ({ action, scopes }) => {
+  it.each(["config.schema.lookup"] as const)(
+    "dispatches admitted %s reads locally with least privilege",
+    async (action) => {
       const result = await runAsCaller(() => read(action));
 
       expect(result.details).toMatchObject({ ok: true });
@@ -68,7 +65,7 @@ describe("gateway config tool routing", () => {
           req: expect.objectContaining({ method: action }),
           context,
           client: expect.objectContaining({
-            connect: expect.objectContaining({ scopes }),
+            connect: expect.objectContaining({ scopes: ["operator.read"] }),
           }),
         }),
       );

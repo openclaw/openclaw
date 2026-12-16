@@ -334,18 +334,34 @@ struct ChatSourcePreviewTests {
         #expect((projector.project([answer, inline])[answer.id] ?? []).isEmpty)
     }
 
-    @Test func `unfinished replies and unwrapped source prose never become completed previews`() {
+    @Test func `unfinished replies never become previews and unframed or whole-framed fields are read`() throws {
         let commentary = OpenClawChatMessage(
             role: "assistant",
             content: [.init(type: "text", text: "[source](\(self.first))", mimeType: nil, fileName: nil, content: nil)],
             timestamp: 3, transcriptRunID: self.runID, phase: "commentary")
         let answer = self.answer("[source](\(self.first))")
-        let result = self.search([["url": self.first, "title": "Unwrapped title", "snippet": "Unwrapped snippet"]])
+        let rows: [[String: Any]] = [["url": self.first, "title": "Unwrapped title", "snippet": "Unwrapped snippet"]]
+        let result = self.search(rows)
         var projector = ChatSourcePreviewProjector()
         let previews = projector.project([result, commentary, answer])
         #expect(previews[commentary.id] == nil)
-        #expect(previews[answer.id]?.first?.title == "example.com")
-        #expect(previews[answer.id]?.first?.excerpt == nil)
+        #expect(previews[answer.id]?.first?.title == "Unwrapped title")
+        #expect(previews[answer.id]?.first?.excerpt == "Unwrapped snippet")
+        let jsonText = try String(
+            decoding: JSONSerialization.data(withJSONObject: self.searchPayload(rows)), as: UTF8.self)
+        let framedText = OpenClawChatMessage(
+            role: "toolResult",
+            content: [.init(
+                type: "text", text: self.wrap(jsonText, name: "web_search"), mimeType: nil, fileName: nil,
+                content: nil)],
+            timestamp: 2, transcriptRunID: self.runID, toolName: "web_search")
+        var wholeFrame = ChatSourcePreviewProjector()
+        #expect(wholeFrame.project([framedText, answer])[answer.id]?.first?.title == "Unwrapped title")
+        let clippedSnippet = self.wrap("Recorded snippet", name: "web_search")
+            .components(separatedBy: "\n<<<END_")[0]
+        let clipped = self.search([["url": self.first, "title": "Guide", "snippet": clippedSnippet]])
+        var clippedProjector = ChatSourcePreviewProjector()
+        #expect(clippedProjector.project([clipped, answer])[answer.id]?.first?.excerpt == nil)
     }
 
     @Test func `bare cited URLs retain reading order without using URLs inside code`() {

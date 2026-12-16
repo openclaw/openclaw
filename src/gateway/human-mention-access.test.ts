@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ensureOpenClawIdInvitePlaceholder } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { createHumanMentionPolicy } from "./human-mention-policy.js";
 import { SESSION_KEY, mentionRoles, withMentionInbox } from "./mention-inbox.test-support.js";
@@ -100,5 +102,48 @@ it("validates per-recipient mention grants while preserving legacy recipient eli
     } finally {
       policy.dispose();
     }
+  }, cfg);
+});
+
+it("governs an invite placeholder by its role when OpenClaw ID roles have no default", () => {
+  const cfg: OpenClawConfig = {
+    gateway: {
+      openclawId: { enabled: true },
+      roles: {
+        definitions: {
+          guest: {
+            agents: "*",
+            scopes: ["operator.sessions.read"],
+            sessions: { others: "invited", maxInvitedAccess: "send" },
+          },
+        },
+      },
+    },
+  };
+  return withMentionInbox(async (f) => {
+    const placeholder = ensureOpenClawIdInvitePlaceholder(
+      { name: "dana@example.test", role: "guest", reuseProfileIds: [] },
+      {},
+    );
+    expect(
+      await f.call("users.mentionable", { sessionKey: SESSION_KEY, query: "dana" }, f.aliceClient),
+    ).toMatchObject({
+      ok: true,
+      payload: {
+        users: [
+          expect.objectContaining({
+            profileId: placeholder.id,
+            inviteAccessOptions: ["read", "suggest", "send"],
+          }),
+        ],
+      },
+    });
+    const scope = { agentId: "main", sessionKey: SESSION_KEY };
+    const target = { ...scope, entry: loadSessionEntry(scope)! };
+    expect(
+      f.inbox.prepareInvitation(f.aliceClient, target, [
+        { profileId: placeholder.id, token: "@dana@example.test", access: "send" },
+      ])?.invitation.profiles,
+    ).toMatchObject([{ profileId: placeholder.id, access: "send" }]);
   }, cfg);
 });

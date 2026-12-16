@@ -229,6 +229,10 @@ describe("skills cli commands", () => {
           "Config default: `./config/example.json`.",
           "Read [installed](../installed.md) and `{baseDir}/guide#v2.md`. Read `./guide#v2.md` in peer.",
           "Read [directory](directory.md). Read `referencez/gone.md`.",
+          "[Examples](directory.md/#examples) [missing](gone/) [not a folder](SKILL.md/)",
+          "![icon][assets]",
+          "",
+          "[assets]: directory.md/",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +246,9 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 8, target: "../gone/SKILL.md" },
           { skill: "sample", file, line: 9, target: "./scripts/render.py" },
           { skill: "sample", file, line: 12, target: "directory.md" },
+          { skill: "sample", file, line: 13, target: "gone/" },
+          { skill: "sample", file, line: 13, target: "SKILL.md/" },
+          { skill: "sample", file, line: 16, target: "directory.md/" },
         ],
       });
     });

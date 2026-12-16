@@ -84,7 +84,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   NODE_VERSION: "24.22.1"
   CLAWHUB_REGISTRY: "https://clawhub.ai"
-  CLAWHUB_CLI_PACKAGE: "clawhub@0.23.3"
+  CLAWHUB_CLI_PACKAGE: "clawhub@0.27.0"
 
 jobs:
   preview_plugins_clawhub:

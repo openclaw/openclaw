@@ -1,8 +1,11 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { hasUsableOAuthCredential } from "./credential-state.js";
+import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import type {
   AuthProfileCooldownClassification,
   AuthProfileCredential,
@@ -11,9 +14,9 @@ import type {
 } from "./types.js";
 import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-failure-state.js";
 import {
-  isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
-  isProviderManagedCooldownReason,
+  withoutProviderManagedCooldowns,
+  releaseModelCooldown,
 } from "./usage-state.js";
 
 export type WhamCooldownProbeResult = {
@@ -70,6 +73,7 @@ function applyWhamCooldownResult(params: {
       cooldownClassification: undefined,
       cooldownModel: undefined,
       rateLimitReset: undefined,
+      otherModelCooldowns: undefined,
     };
   }
   const { cooldownClassification } = params.whamResult;
@@ -101,6 +105,7 @@ function applyWhamCooldownResult(params: {
     cooldownClassification,
     cooldownModel: cooldownClassification ? undefined : params.computed.cooldownModel,
     rateLimitReset: undefined,
+    otherModelCooldowns: undefined,
   };
 }
 
@@ -126,19 +131,14 @@ export function reconcileWhamBlock(
     blockedScope: result.available ? undefined : stats.blockedScope,
     ...(stats.cooldownReason === "rate_limit" &&
     isBlockedWindowActiveForModel(stats, now, stats.cooldownModel ?? null)
-      ? {
-          cooldownUntil: undefined,
-          cooldownReason: undefined,
-          cooldownClassification: undefined,
-          cooldownModel: undefined,
-          rateLimitReset: undefined,
-        }
+      ? releaseModelCooldown(stats, stats.blockedScope === "model" ? stats.blockedModel : undefined)
       : {}),
   };
 }
 
 export type AuthProfileFailureReduction = {
   expectedProfile: AuthProfileCredential;
+  rejectedOAuthAccessHash?: string;
   observedAt: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
@@ -165,6 +165,20 @@ export function reduceAuthProfileFailure(
     return undefined;
   }
   const { expectedProfile, reason, modelId, retryAfterMs, whamResult } = input;
+  if (reason === "auth") {
+    if (profile.type === "oauth" && isPendingOAuthRefreshFence(profile)) {
+      return undefined;
+    }
+    if (
+      input.rejectedOAuthAccessHash &&
+      expectedProfile.type === "oauth" &&
+      (isPendingOAuthRefreshFence(expectedProfile) ||
+        (hasUsableOAuthCredential(expectedProfile, { now, refreshMarginMs: 0 }) &&
+          sha256Hex(expectedProfile.access) !== input.rejectedOAuthAccessHash))
+    ) {
+      return undefined;
+    }
+  }
   const currentWhamResult =
     whamResult &&
     input.probeEligible &&
@@ -184,28 +198,21 @@ export function reduceAuthProfileFailure(
   // before the provider opted in). Treat it as already expired, so a later failure
   // neither inherits its deadline nor escalates from its stale failure count.
   const stored =
-    previousStats &&
-    input.providerManagesAvailability &&
-    isProviderManagedCooldownReason(previousStats.cooldownReason) &&
-    isActiveUnusableWindow(previousStats.cooldownUntil, now)
-      ? { ...previousStats, cooldownUntil: now }
+    previousStats && input.providerManagesAvailability
+      ? withoutProviderManagedCooldowns(previousStats, now)
       : previousStats;
   const existing =
     currentWhamResult?.available && stored?.blockedReason === "subscription_limit"
       ? reconcileWhamBlock(stored, currentWhamResult, now)
       : (stored ?? {});
-  const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
-  // One model's reply cannot disprove an overlapping, explicitly shared provider floor.
-  const previous = existing.rateLimitReset;
-  if (
-    input.sharedRateLimit !== undefined &&
-    computed !== existing &&
-    computed.rateLimitReset?.model &&
-    (input.sharedRateLimit || (previous && !previous.model && previous.at > now)) &&
-    resolveUsageWindowUntil(now, retryAfterMs ?? 0) > now
-  ) {
-    return { ...computed, rateLimitReset: { at: computed.rateLimitReset.at } };
-  }
+  const computed = computeNextProfileUsageStats({
+    existing,
+    now,
+    reason,
+    modelId,
+    retryAfterMs,
+    sharedRateLimit: input.sharedRateLimit,
+  });
   return currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
     : computed;

@@ -2,12 +2,20 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerUpdateCli } from "../cli/update-cli.js";
+import * as nodeSqlite from "../infra/node-sqlite.js";
+import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
+import type * as AttachLauncherModule from "./attach-launcher.js";
 
-const mocks = vi.hoisted(() => ({ root: "", check: vi.fn(), attach: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  root: "",
+  buildId: "new-build",
+  check: vi.fn(),
+  attach: vi.fn(),
+}));
 vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
   resolveOpenClawPackageRoot: async () => mocks.root,
@@ -18,7 +26,7 @@ vi.mock("../infra/install-owner.js", async (importOriginal) => ({
 }));
 vi.mock("../infra/update-git-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-git-runtime.js")>()),
-  readBuiltGatewayBuildId: async () => "new-build",
+  readBuiltGatewayBuildId: async () => mocks.buildId,
 }));
 vi.mock("./run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run.js")>()),
@@ -28,11 +36,23 @@ vi.mock("./attach-launcher.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./attach-launcher.js")>()),
   attachLauncher: mocks.attach,
 }));
-import { readTrial, resolvePrefix, writeTrial, type Trial } from "./store.js";
+import { publishAppRelease } from "./publish-app.js";
+import {
+  acquireUpdateLock,
+  readTrial,
+  readUpdateLock,
+  resolvePrefix,
+  writeTrial,
+  type Trial,
+} from "./store.js";
 
 let state: string | undefined;
+beforeEach(() => {
+  mocks.check.mockReset();
+  mocks.attach.mockReset();
+  mocks.buildId = "new-build";
+});
 afterEach(async () => {
-  vi.resetAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   if (state) {
@@ -52,7 +72,7 @@ it("resumes the pending trial of an interrupted app handoff instead of refusing 
   // Publication succeeded, then the restart failed or the app quit before dispatch.
   const pending: Trial = {
     v: 2,
-    runId: "app-run",
+    runId: "f3b0dfd0-263f-4ed5-b809-fab5661ad036",
     phase: "pending",
     target: path.relative(prefix, release),
     previous: path.relative(prefix, serving),
@@ -63,70 +83,127 @@ it("resumes the pending trial of an interrupted app handoff instead of refusing 
   };
   await writeTrial(pending, prefix);
 
-  const { publishAppRelease } = await import("./publish-app.js");
   await expect(publishAppRelease(env)).resolves.toEqual(pending);
   expect(mocks.check).not.toHaveBeenCalled();
   expect(await readTrial(prefix)).toEqual(pending);
 });
 
-it.each([true, false])(
-  "publishes through the app CLI only after the staged release passes its check (%s)",
-  async (ok) => {
-    state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-"));
-    vi.stubEnv("OPENCLAW_STATE_DIR", state);
-    const prefix = resolvePrefix();
-    mocks.root = path.join(state, "runtime/new-build/lib/node_modules/openclaw");
-    const serving = path.join(state, "runtime/old-build/lib/node_modules/openclaw");
-    const release = path.join(prefix, "releases/new-build/openclaw");
-    const runtime = path.join(state, "runtime/service/bun");
-    const previous = path.relative(prefix, serving);
-    await Promise.all(
-      [mocks.root, serving, prefix].map((dir) => fs.mkdir(dir, { recursive: true })),
-    );
-    await fs.writeFile(path.join(mocks.root, "entry.mjs"), "candidate");
-    await fs.symlink(previous, path.join(prefix, "openclaw"));
-    mocks.check.mockImplementation(async (root: string) => {
-      expect(await fs.readFile(path.join(root, "entry.mjs"), "utf8")).toBe("candidate");
-      expect(await readTrial(prefix)).toBeNull();
-      return { ok, reason: "fixture refusal" };
-    });
-    mocks.attach.mockResolvedValue({ previous });
-    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
-    const program = new Command().exitOverride().configureOutput({ writeErr: () => undefined });
-    registerUpdateCli(program);
+async function seedPublication(converted = false) {
+  state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
+  const env = process.env;
+  const prefix = resolvePrefix(env);
+  mocks.root = path.join(state, "seed/openclaw");
+  const serving = converted
+    ? path.join(prefix, "releases/old-build/openclaw")
+    : path.join(state, "old/openclaw");
+  await fs.mkdir(mocks.root, { recursive: true });
+  await fs.writeFile(path.join(mocks.root, "package.json"), "{}");
+  await fs.mkdir(serving, { recursive: true });
+  await fs.mkdir(prefix, { recursive: true });
+  await fs.symlink(serving, path.join(prefix, "openclaw"));
+  mocks.check.mockResolvedValue({ ok: true });
+  mocks.attach.mockResolvedValue({ previous: path.relative(prefix, serving) });
+  return { env, prefix };
+}
 
-    const result = program.parseAsync(
-      ["update", "publish-app", "--service-runtime", runtime, "--json"],
-      { from: "user" },
+it("refuses a held update lock without publishing a trial", async () => {
+  const { env, prefix } = await seedPublication();
+  const lock = await acquireUpdateLock({ runId: "ordinary-update", deadlineMs: 60_000 }, prefix);
+  if (!lock.acquired) {
+    throw new Error("fixture lock was not acquired");
+  }
+  try {
+    await expect(publishAppRelease(env)).rejects.toThrow(
+      "Update ordinary-update is already running.",
     );
-    if (!ok) {
-      await expect(result).rejects.toThrow("The new version failed its checks: fixture refusal");
-      expect(mocks.attach).not.toHaveBeenCalled();
-      expect(output).not.toHaveBeenCalled();
-      expect(await readTrial(prefix)).toBeNull();
-    } else {
-      await result;
-      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith({
-        prefix,
-        runningRoot: serving,
-        serviceRuntime: runtime,
-        env: process.env,
-      });
-      const trial = await readTrial(prefix);
-      expect(trial).toMatchObject({
-        phase: "pending",
-        previous,
-        target: path.relative(prefix, release),
-        buildId: "new-build",
-      });
-      expect(output).toHaveBeenCalledExactlyOnceWith(trial, 0);
-    }
-    expect(mocks.check).toHaveBeenCalledExactlyOnceWith(
-      release,
-      process.execPath,
-      process.env,
-      45 * 60_000,
+    expect(await readTrial(prefix)).toBeNull();
+    expect(mocks.check).not.toHaveBeenCalled();
+  } finally {
+    await lock.release();
+  }
+});
+
+it("serializes racing app publications and preserves the first trial", async () => {
+  const { env, prefix } = await seedPublication();
+  const checking = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  mocks.check.mockImplementationOnce(async () => {
+    checking.resolve();
+    await proceed.promise;
+    return { ok: true };
+  });
+  const first = publishAppRelease(env);
+  try {
+    await checking.promise;
+    const lock = await readUpdateLock(prefix);
+    mocks.buildId = "other-build";
+    await expect(publishAppRelease(env)).rejects.toThrow(
+      `Update ${lock!.runId} is already running.`,
     );
-    expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(previous);
-  },
-);
+  } finally {
+    proceed.resolve();
+    await first.catch(() => undefined);
+  }
+  const pending = await first;
+  expect(await readUpdateLock(prefix)).toBeNull();
+  expect(await readTrial(prefix)).toEqual(pending);
+  // No Gateway started that trial; the next launch's build replaces it instead of blocking.
+  const replacement = await publishAppRelease(env);
+  expect(replacement).toMatchObject({ phase: "pending", buildId: "other-build" });
+  expect(replacement.runId).not.toBe(pending.runId);
+  await writeTrial({ ...replacement, phase: "trial" }, prefix);
+  mocks.buildId = "third-build";
+  await expect(publishAppRelease(env)).rejects.toThrow(
+    `Update ${replacement.runId} is already running.`,
+  );
+  expect(await readUpdateLock(prefix)).toBeNull();
+});
+
+it("opens no store when publishing for an already-converted service", async () => {
+  const { env, prefix } = await seedPublication(true);
+  const realAttachment = await vi.importActual<typeof AttachLauncherModule>("./attach-launcher.js");
+  mocks.attach.mockImplementation(realAttachment.attachLauncher);
+  const nativeOpen = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation(() => {
+    throw new Error("Unexpected native store open during publication");
+  });
+  const workerOpen = vi
+    .spyOn(SqliteWorkerBroker.prototype, "open")
+    .mockRejectedValue(new Error("Unexpected worker store open during publication"));
+  await expect(publishAppRelease(env)).resolves.toMatchObject({ phase: "pending" });
+  expect(mocks.check).toHaveBeenCalledExactlyOnceWith(
+    path.join(prefix, "releases", "new-build", "openclaw"),
+    process.execPath,
+    env,
+    45 * 60_000,
+  );
+  expect(nativeOpen).not.toHaveBeenCalled();
+  expect(workerOpen).not.toHaveBeenCalled();
+});
+
+it("releases the preparation lock after a failed candidate check", async () => {
+  const { env, prefix } = await seedPublication();
+  const program = new Command().exitOverride().configureOutput({ writeErr: () => undefined });
+  registerUpdateCli(program);
+  const runtime = path.join(prefix, "runtime", "bun");
+  const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
+  const publish = () =>
+    program.parseAsync(["update", "publish-app", "--service-runtime", runtime, "--json"], {
+      from: "user",
+    });
+  mocks.check.mockResolvedValue({ ok: false, reason: "invalid candidate" });
+  await expect(publish()).rejects.toThrow("invalid candidate");
+  expect(mocks.attach).not.toHaveBeenCalled();
+  expect(output).not.toHaveBeenCalled();
+  expect(await readTrial(prefix)).toBeNull();
+  expect(await readUpdateLock(prefix)).toBeNull();
+  mocks.check.mockResolvedValue({ ok: true });
+  await publish();
+  expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ serviceRuntime: runtime, env }),
+  );
+  const trial = await readTrial(prefix);
+  expect(trial).toMatchObject({ phase: "pending", buildId: "new-build" });
+  expect(output).toHaveBeenCalledExactlyOnceWith(trial, 0);
+});

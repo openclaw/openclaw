@@ -13,7 +13,7 @@ export async function* walkBackupTar(params: {
   paths: readonly string[];
   signal?: AbortSignal;
   skip: (sourcePath: string) => boolean;
-  filter: (sourcePath: string, stat: Stats) => boolean;
+  filter: (sourcePath: string, stat: Stats, identity: BigIntStats) => boolean;
   onEntry: (sourcePath: string, header: HeaderData) => void;
   onVanished: (sourcePath: string) => void;
   onProgress: (sourcePath: string, bytes?: number) => void;
@@ -47,7 +47,7 @@ export async function* walkBackupTar(params: {
         if (parent) {
           await assertDirectory(parent);
         }
-        if (!params.filter(sourcePath, stat)) {
+        if (!params.filter(sourcePath, stat, identity)) {
           return;
         }
         if (stat.isDirectory()) {

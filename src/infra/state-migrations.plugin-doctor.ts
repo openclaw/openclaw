@@ -3,9 +3,9 @@ import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-con
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
+import type { PluginDoctorStateMigrationEntry } from "../plugins/doctor-contract-module.js";
 import {
-  listPluginDoctorStateMigrationEntries,
+  readPluginDoctorContracts,
   PluginDoctorStateMigrationDeclarationError,
   type PluginDoctorStateMigration,
   type PluginDoctorStateMigrationDetection,
@@ -193,19 +193,11 @@ export async function collectPluginDoctorStateMigrationPlans(
     assertResourceScope() {},
   };
   const { config, env } = input;
-  let entries: ReturnType<typeof listPluginDoctorStateMigrationEntries>;
+  let entries: PluginDoctorStateMigrationEntry[];
   try {
-    await preparePluginDoctorContractModules({
-      config,
-      env,
-      inventory: params.inventory,
-      pluginIds: params.pluginIds,
-      includeDisabled: params.includeDisabled,
-      surfaces: ["stateMigrations"],
+    entries = await readPluginDoctorContracts({
+      surface: "stateMigrations",
       assertCurrent: () => params.repairAuthority?.assertCurrent(),
-    });
-    params.repairAuthority?.assertCurrent();
-    entries = listPluginDoctorStateMigrationEntries({
       config,
       env,
       inventory: params.inventory,

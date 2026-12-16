@@ -20,7 +20,6 @@ import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/sess
 import type { SkillSnapshot } from "../../skills/types.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import type { HandleCommandsParams } from "./commands-types.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const log = createSubsystemLogger("auto-reply/commands-system-prompt");
 
@@ -41,12 +40,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
       warn: (message) => log.warn(message),
     }),
   });
-  const toolPolicySessionKey = resolveRuntimePolicySessionKey({
-    agentId: sessionAgentId,
-    cfg: params.cfg,
-    ctx: params.ctx,
-    sessionKey: params.sessionKey,
-  });
+  const toolPolicySessionKey = params.runtimePolicySessionKey;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
     agentId: sessionAgentId,

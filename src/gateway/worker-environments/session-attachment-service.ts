@@ -200,7 +200,7 @@ export function createWorkerEnvironmentSessionAttachments(
     return Boolean(prepared && matchesSession(prepared, identity));
   };
   const project = (
-    record: WorkerEnvironmentAttachmentRecord | undefined,
+    record: Omit<WorkerEnvironmentAttachmentRecord, "createdAtMs" | "lastUsedAtMs"> | undefined,
     prepared?: WorkerEnvironmentSessionIdentity,
   ): WorkerEnvironmentAttachment | undefined => {
     if (
@@ -241,7 +241,7 @@ export function createWorkerEnvironmentSessionAttachments(
     binding: WorkerEnvironmentAttachment,
     prepared?: WorkerEnvironmentSessionIdentity,
   ) => {
-    const current = project(store.getSessionAttachmentRecord(binding.sessionId), prepared);
+    const current = project(store.getSessionAttachmentBinding(binding.sessionId), prepared);
     if (
       !current ||
       current.environmentId !== binding.environmentId ||
@@ -260,10 +260,16 @@ export function createWorkerEnvironmentSessionAttachments(
   ) => {
     await store.ready();
     assertCurrent();
-    await store.touchSessionAttachment(
-      store.getSessionAttachmentRecord(binding.sessionId)!,
-      assertCurrent,
-    );
+    try {
+      await store.touchSessionAttachment(
+        store.getSessionAttachmentRecord(binding.sessionId)!,
+        assertCurrent,
+      );
+    } catch (error) {
+      options.warn(
+        `Conversation environment activity update failed (${binding.environmentId}); check Gateway storage if this continues: ${boundedWorkerError(error)}`,
+      );
+    }
     assertCurrent();
   };
   const close = async (
@@ -307,7 +313,7 @@ export function createWorkerEnvironmentSessionAttachments(
     captureSessionAttachment(identity: WorkerEnvironmentSessionIdentity) {
       // Admission already read the canonical session. Its identity plus synchronous
       // retirement fences avoid repeating that SQLite read on each proxy connection.
-      const binding = project(store.getSessionAttachmentRecord(identity.sessionId), identity);
+      const binding = project(store.getSessionAttachmentBinding(identity.sessionId), identity);
       if (!binding) {
         throw new Error("No current environment is attached to this conversation");
       }
@@ -331,10 +337,10 @@ export function createWorkerEnvironmentSessionAttachments(
     getSessionAttachment: (sessionId: string) =>
       closingAttachments.has(sessionId)
         ? undefined
-        : project(store.getSessionAttachmentRecord(sessionId)),
+        : project(store.getSessionAttachmentBinding(sessionId)),
     findSessionAttachment: (
       identity: Pick<WorkerEnvironmentSessionIdentity, "agentId" | "sessionKey">,
-    ) => project(store.findSessionAttachmentRecord(identity)),
+    ) => project(store.findSessionAttachmentBinding(identity)),
     getSessionAttachmentStatus(sessionId: string) {
       const record = store.getSessionAttachmentRecord(sessionId);
       if (!record) {

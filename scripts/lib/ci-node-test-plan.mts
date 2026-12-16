@@ -465,8 +465,6 @@ const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
   ["agentic-commands-status-tools", 64],
   ["agentic-commands-doctor", 64],
 ]);
-// FRV2 and FRV3 spent over 33 minutes in a single 104-file runtime-state
-// stripe on hosted runners, before the rest of the 60-minute row could finish.
 const COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES = new Map([
   ["agentic-control-plane-runtime-state", 32],
   ["agentic-control-plane-runtime-server", 64],
@@ -477,9 +475,6 @@ const HOSTED_MAIN_UPDATE_TEST = "src/cli/update-cli.test.ts";
 // profile must fit the same runner-registration allowance.
 const COMPACT_NODE_TEST_JOB_CAP = 90;
 const COMPACT_GITHUB_NODE_TEST_JOB_CAP = 96;
-// Full hosted validation has its own two-runtime matrix (256 jobs max).
-// Reserve rows for bounded slow owners without repacking the whole
-// inventory at a higher serial budget. Hourly and PR caps are unchanged.
 const COMPACT_GITHUB_FULL_NODE_TEST_JOB_CAP = 112;
 const COMPACT_NODE_TEST_JOB_GROUPS = 10;
 const COMPACT_TOOLING_NODE_TEST_GROUPS = 16;
@@ -5256,7 +5251,6 @@ function createCompactNodeTestShardBundles(
           (fullHostedInventory &&
             (COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES.has(group.shard_name) ||
               group.shard_name === "agentic-control-plane-agent-chat" ||
-              // FRV2 large-41 spent ~12 minutes in this command group alone.
               group.shard_name === "agentic-commands-doctor-sessions-cron")) ||
           (compactMode === "push" &&
             (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||

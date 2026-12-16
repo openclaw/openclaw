@@ -53,6 +53,7 @@ describe.each(["codex.terminal.start.v1", "anthropic.claude.terminal.resume.v1"]
       const respond = vi.fn();
       const isConnectionActive = vi.fn(() => true);
       const opts = {
+        req: { type: "req", id: "test", method: "terminal.open" },
         client: { connId: "conn-1", connect: {} },
         respond,
         context: {

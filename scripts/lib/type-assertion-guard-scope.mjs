@@ -110,7 +110,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "packages/ai/src/transports/openai-responses-websocket.ts", // dual SDK ESM declarations split one client across nominal private fields
   "src/acp/client.ts", // Node and Web ReadableStream types live in separate namespaces.
   "src/acp/server.ts", // Node and Web ReadableStream types live in separate namespaces.
-  "src/agents/agent-hooks/compaction-safeguard.ts", // AgentMessage custom roles exceed the Copilot header message contract.
   "src/agents/agent-model-discovery.ts", // Persisted registry rows need a fully resolved model parser owner.
   "src/agents/embedded-agent-helpers/images.ts", // Assistant blocks cross the tool-image sanitizer's narrower block namespace.
   "src/agents/embedded-agent-runner/run/attempt-stream.ts", // Synthetic yield stream metadata is wider than the provider model contract.

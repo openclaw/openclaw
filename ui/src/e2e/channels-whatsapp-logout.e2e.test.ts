@@ -1,11 +1,11 @@
 import type { Locator, Page } from "playwright";
-import QRCode from "qrcode";
 import { expect, it } from "vitest";
 import { buildChannelWizardMocks } from "../../../scripts/control-ui-mock-channels.ts";
 import { emptyPairingSnapshot } from "../pages/channels/pairing.test-support.ts";
 import {
   installMockGateway,
   type MockGatewayControls,
+  reconnectMockGateway,
   waitForConfirmModal,
 } from "../test-helpers/control-ui-e2e.ts";
 import { selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
@@ -104,7 +104,6 @@ const button = (surface: Page | Locator, name: string) =>
 
 suite.define(() => {
   it("shows the wizard QR after the Gateway applies the saved WhatsApp config", async () => {
-    const qrDataUrl = await QRCode.toDataURL("Synthetic WhatsApp setup QR; does not link a device");
     await withChannels(
       {
         "channels.status": channelStatus(
@@ -128,9 +127,10 @@ suite.define(() => {
           channels: ["whatsapp"],
           accounts: [{ channel: "whatsapp", accountId: "work" }],
         },
-        "web.login.start": { message: "Scan this QR.", qrDataUrl },
+        "web.login.start": { qrDataUrl: QR_DATA_URL },
       },
       async (page, gateway) => {
+        await gateway.setMethodDelay("web.login.wait", "forever");
         await gateway.deferNext("web.login.start");
         const row = page.locator(".channels-item", { hasText: "WhatsApp" }).first();
         await button(row, "Set up WhatsApp").click();
@@ -146,7 +146,7 @@ suite.define(() => {
 
         const qr = wizard.getByRole("img", { name: "WhatsApp QR" });
         await qr.waitFor({ timeout: 5_000 });
-        expect(await qr.getAttribute("src")).toBe(qrDataUrl);
+        expect(await qr.getAttribute("src")).toBe(QR_DATA_URL);
         expect((await gateway.getRequests("web.login.start")).map(({ params }) => params)).toEqual(
           Array.from({ length: 2 }, () => ({
             channel: "whatsapp",
@@ -190,6 +190,91 @@ suite.define(() => {
       },
       contextOptions,
       ["channels.status", "channels.pairing.list", "wizard.start", "wizard.next"],
+    );
+  });
+
+  it("opens the receiving agent chat for a bound WhatsApp account", async () => {
+    const accountId = "work";
+    const cfg = {
+      agents: { entries: { main: {}, helper: {} } },
+      bindings: [{ agentId: "helper", match: { channel: "whatsapp", accountId } }],
+      channels: { whatsapp: { accounts: { work: { selfChatMode: false } } } },
+    };
+    const before = channelStatus(
+      { whatsapp: "WhatsApp" },
+      { whatsapp: { configured: false } },
+      { channelMeta: [{ id: "whatsapp", label: "WhatsApp" }] },
+    );
+    await withChannels(
+      {
+        "channels.status": before,
+        "config.get": { ...configSnapshot(cfg, "binding"), runtimeConfig: cfg },
+        "wizard.start": {
+          done: true,
+          status: "done",
+          channels: ["whatsapp"],
+          accounts: [{ channel: "whatsapp", accountId }],
+        },
+        "web.login.start": { connected: true, message: "Already linked." },
+      },
+      async (page, gateway) => {
+        await button(page, "Set up WhatsApp").waitFor();
+        await gateway.setMethodResponse("channels.status", {
+          ...before,
+          channelAccounts: {
+            whatsapp: [{ accountId, lastConnectedAt: 100, lastDirectDispatchAt: 200 }],
+          },
+          channels: { whatsapp: linked },
+        });
+        await button(page, "Set up WhatsApp").click();
+        await button(page.locator(".channels-wizard"), "Open chat").click();
+        await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/chat\/helper(?:\/|$)/u);
+      },
+    );
+  });
+
+  it("resumes an open WhatsApp setup on reconnect without replacing a phone link", async () => {
+    await withChannels(
+      {
+        "channels.status": channelStatus(
+          { whatsapp: "WhatsApp" },
+          { whatsapp: { configured: false } },
+          {
+            channelMeta: [{ id: "whatsapp", label: "WhatsApp" }],
+          },
+        ),
+        "wizard.start": {
+          done: true,
+          status: "done",
+          channels: ["whatsapp"],
+          accounts: [{ channel: "whatsapp", accountId: "work" }],
+        },
+        "web.login.start": { qrDataUrl: QR_DATA_URL },
+      },
+      async (page, gateway) => {
+        await gateway.setMethodDelay("web.login.wait", "forever");
+        await button(page, "Set up WhatsApp").click();
+        const dialog = page.locator(".channels-wizard");
+        await dialog.getByRole("img", { name: "WhatsApp QR" }).waitFor();
+        await gateway.waitForRequest("web.login.wait");
+        // A phone that finished scanning while the Gateway was offline needs no second scan.
+        await gateway.setMethodResponse("web.login.start", {
+          connected: true,
+          message: "Already linked.",
+        });
+        await reconnectMockGateway(page, gateway, "whatsapp-new-boot");
+        await expectRequests(gateway, "web.login.start", 2);
+        expect((await gateway.getRequests("web.login.start"))[1]?.params).toMatchObject({
+          channel: "whatsapp",
+          accountId: "work",
+          force: false,
+        });
+        await dialog.getByText("WhatsApp is connected", { exact: true }).waitFor();
+        expect(await dialog.getByRole("img", { name: "WhatsApp QR" }).count()).toBe(0);
+        await button(dialog, "Done").click();
+        await reconnectMockGateway(page, gateway);
+        await expectRequests(gateway, "web.login.start", 2);
+      },
     );
   });
 
@@ -288,6 +373,8 @@ suite.define(() => {
         },
       },
       async (page, gateway, assets) => {
+        // The phone has not scanned yet, so the view's wait on the shown code stays open.
+        await gateway.setMethodDelay("web.login.wait", "forever");
         const detail = await openChannel(page);
         const logout = detail.getByRole("button", { name: "Logout" });
         await logout.waitFor();
@@ -299,6 +386,12 @@ suite.define(() => {
         const qr = detail.getByRole("img", { name: "WhatsApp QR" });
         await qr.waitFor();
         await expect(qr.getAttribute("src")).resolves.toBe(QR_DATA_URL);
+        await gateway.waitForRequest("web.login.wait");
+        expect((await gateway.getRequests("web.login.wait"))[0]?.params).toMatchObject({
+          channel: "whatsapp",
+          timeoutMs: 180_000,
+          currentQrDataUrl: QR_DATA_URL,
+        });
 
         await logout.click();
         await expectRequests(gateway, "channels.logout", 0);

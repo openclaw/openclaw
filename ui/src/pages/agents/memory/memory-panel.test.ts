@@ -9,6 +9,7 @@ import { ShellLayoutOwner } from "../../../app/shell-layout-owner.ts";
 import { ShellLayoutProvider } from "../../../app/shell-layout-traits-solid.tsx";
 import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
 import { configSnapshot } from "../../../lib/config/config-snapshot.test-support.ts";
+import * as toast from "../../../lib/toast.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
@@ -35,6 +36,7 @@ afterEach(() => {
   cleanupSolid();
   document.body.replaceChildren();
   vi.mocked(showConfirmDialog).mockReset();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -87,7 +89,11 @@ it.each(["rejected", "declined"] as const)(
     } else {
       pending.resolve(false);
     }
-    await waitForSolid(() => expect(page.query(".oc-dialog .callout.danger")).not.toBeNull());
+    await waitForSolid(() =>
+      expect(page.text(".oc-dialog .callout.danger")).toBe(
+        "OpenClaw couldn’t confirm the change to dreaming. Select Cancel, then Refresh to check the current setting.",
+      ),
+    );
     expect(page.toggle.open).toBe(true);
     expect(page.query<HTMLButtonElement>(CONFIRM_BUTTON)?.disabled).toBe(false);
     const retry = deferred<boolean>();
@@ -101,6 +107,34 @@ it.each(["rejected", "declined"] as const)(
     expect(page.query(".oc-dialog .callout.danger")).toBeNull();
   },
 );
+
+it("toasts a confirmed validation rejection without replacing the disable warning or controls", async () => {
+  const page = await createPage();
+  page.context.setConfig({});
+  const pending = deferred<boolean>();
+  const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const patch = vi.mocked(page.context.runtimeConfig.patch);
+  patch.mockImplementationOnce(() => pending.promise);
+  page.state.setEnabled(false);
+  flush();
+  click(page.container, CONFIRM_BUTTON);
+  await waitForSolid(() => expect(patch).toHaveBeenCalledOnce());
+  expect(showToast).not.toHaveBeenCalled();
+  patch.mock.calls[0]?.[0].onValidationRejected?.();
+  pending.resolve(false);
+  await waitForSolid(() => {
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "OpenClaw rejected the Dreaming settings change.",
+    });
+    expect(page.query<HTMLButtonElement>(CONFIRM_BUTTON)?.disabled).toBe(false);
+  });
+  expect(page.toggle.open).toBe(true);
+  expect(page.query(".oc-dialog .callout.warn")?.textContent).toContain("not only this agent");
+  expect(page.query(".oc-dialog .callout.danger")).toBeNull();
+  expect(page.query(".dreams__controls-error")).toBeNull();
+  expect(patch).toHaveBeenCalledOnce();
+});
 
 it.each(["reconnect", "agent", "client", "access", "unmount"] as const)(
   "releases the admitted toggle receipt immediately on %s retirement",
@@ -437,7 +471,7 @@ it.each([false, true])(
     flush();
     const message = confirmed
       ? "Dream cache repair complete"
-      : "Connection lost before the memory action was confirmed. It may have completed.";
+      : "The connection dropped before OpenClaw could confirm whether the memory action completed. After you reconnect, select Refresh and check the results before trying again.";
     expect(page.text("[role='status']")).toContain(message);
     expect(page.dreaming).toMatchObject({
       access: { canRepairDreamingArtifacts: false },
@@ -463,6 +497,42 @@ it.each([false, true])(
     });
   },
 );
+
+it("toasts a confirmed archive copy failure without replacing the repair receipt", async () => {
+  const archiveDir = "/tmp/synthetic-dreaming-repair";
+  const page = await createPage(
+    { [REPAIR]: () => ({ archivedSessionCorpus: true, archiveDir }) },
+    "main",
+    gatewayHelloForMethods([REPAIR], ["operator.read", "operator.write"]),
+  );
+  vi.mocked(showConfirmDialog).mockResolvedValueOnce(true);
+  page.dreaming.onRepairDreamingArtifacts();
+  await waitForSolid(() => expect(page.dreaming.dreamDiaryActionArchivePath).toBe(archiveDir));
+  const receipt = page.dreaming.dreamDiaryActionMessage;
+  expect(receipt?.text).toContain(archiveDir);
+
+  const pending = deferred();
+  const writeText = vi.fn(() => pending.promise);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const copy = getByRole<HTMLButtonElement>(page.container, "button", {
+    name: "Copy archive path",
+  });
+  await waitForSolid(() => expect(copy.disabled).toBe(false));
+  copy.click();
+  await waitForSolid(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(archiveDir));
+  expect(showToast).not.toHaveBeenCalled();
+  pending.reject(new Error("clipboard denied"));
+  await waitForSolid(() =>
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t copy the archive path. Try again.",
+    }),
+  );
+  expect(page.dreaming.dreamDiaryActionMessage).toEqual(receipt);
+  expect(page.dreaming.dreamDiaryActionArchivePath).toBe(archiveDir);
+  expect(copy.disabled).toBe(false);
+});
 
 it("shows the replacement agent's diary while the retired action is pending", async () => {
   const pending = deferred<unknown>();
