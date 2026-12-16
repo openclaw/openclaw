@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
 import type { Expression, ImportDeclaration, Node, SourceFile } from "typescript/ast";
@@ -523,6 +524,14 @@ async function collectKyselyGuardrails() {
     repoRoot,
     sourceRoots,
     includeTests: true,
+    skipFile: (filePath) => {
+      if (isSqliteStorePath(filePath)) {
+        return false;
+      }
+      const content = readFileSync(filePath, "utf8");
+      // Escapes can hide module specifiers, constructor names, and binding properties.
+      return !["kysely", "sqlite", "DatabaseSync", "\\"].some((text) => content.includes(text));
+    },
     findViolations: (_content, filePath, sourceFile) => {
       const relativePath = path.relative(repoRoot, filePath).split(path.sep).join("/");
       const found = collectKyselyGuardrailViolations(sourceFile, relativePath);
@@ -538,6 +547,10 @@ async function collectKyselyGuardrails() {
     repoRoot,
     sourceRoots: additionalSqliteBoundaryRoots,
     includeTests: false,
+    skipFile: (filePath) => {
+      const content = readFileSync(filePath, "utf8");
+      return !content.includes("DatabaseSync") && !content.includes("\\");
+    },
     findViolations: (_content, filePath, sourceFile) =>
       collectNodeSqliteBoundaryViolations(
         sourceFile,
