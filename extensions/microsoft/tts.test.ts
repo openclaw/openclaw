@@ -11,13 +11,17 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 import plugin from "./index.js";
 import { buildMicrosoftSpeechProvider } from "./speech-provider.js";
 
-const profileFixture = vi.hoisted(() => vi.fn<() => { voice: string } | undefined>());
+const profileFixture = vi.hoisted(() =>
+  vi.fn<() => { voice?: string; language?: string } | undefined>(),
+);
 vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
   return {
     ...actual,
     get MICROSOFT_SPEECH_DEFAULTS() {
-      return profileFixture() ?? actual.MICROSOFT_SPEECH_DEFAULTS;
+      const defaults = actual.MICROSOFT_SPEECH_DEFAULTS;
+      const overrides = profileFixture();
+      return overrides ? { ...defaults, ...overrides } : defaults;
     },
   };
 });
@@ -111,6 +115,39 @@ describe("Microsoft speech synthesis", () => {
     }
   });
 
+  it("uses the profile language while preserving Talk and CJK precedence", async () => {
+    profileFixture.mockReturnValue({ language: "pt-BR" });
+    const context = { cfg: {}, timeoutMs: 10000 };
+    const talk = (lang: string, languageCode: string) =>
+      provider.resolveTalkConfig?.({
+        ...context,
+        baseTtsConfig: { providers: { microsoft: { lang } } },
+        talkProviderConfig: { languageCode },
+      });
+    expect(provider.resolveConfig?.({ ...context, rawConfig: {} })?.lang).toBe("pt-BR");
+    expect(talk(" ", " ")?.lang).toBe("pt-BR");
+    const configured = talk(" fr-CA ", " ");
+    const explicit = talk("fr-CA", " de-DE ");
+    assert(configured && explicit);
+    expect(configured.lang).toBe("fr-CA");
+    expect(explicit.lang).toBe("de-DE");
+    const voice = "en-US-MichelleNeural";
+    const stream = vi.spyOn(EdgeTTS.prototype, "streamAudio").mockImplementation(streamAudio);
+    for (const [text, providerConfig, providerOverrides, expectedVoice, lang] of [
+      ["Hello", {}, {}, voice, "pt-BR"],
+      ["Hello", { lang: " " }, {}, voice, "pt-BR"],
+      ["Hello", configured, {}, voice, "fr-CA"],
+      ["Hello", explicit, { lang: "it-IT" }, voice, "de-DE"],
+      ["你好", explicit, { voice: " " }, "zh-CN-XiaoxiaoNeural", "zh-CN"],
+      ["你好", {}, { voice }, voice, "pt-BR"],
+    ] as const) {
+      stream.mockClear();
+      await provider.synthesize({ ...request(text), providerConfig, providerOverrides });
+      expect(stream).toHaveBeenCalledExactlyOnceWith(text);
+      expect(stream.mock.contexts[0]).toMatchObject({ voice: expectedVoice, lang });
+    }
+  });
+
   it("uses the supported Microsoft synthesis endpoint and authentication parameter", async () => {
     const webSocketModule: typeof import("ws") = createRequire(import.meta.url)("ws");
     let requestUrl: URL | undefined;
@@ -151,9 +188,11 @@ describe("Microsoft speech synthesis", () => {
   });
 
   it("retries once when Edge TTS resolves without creating an output file", async () => {
+    profileFixture.mockReturnValue({ language: "pt-BR" });
     const tts = vi.fn(writeAudio).mockResolvedValueOnce(undefined);
     await expect(synthesize(tts)).resolves.toMatchObject({ audioBuffer });
     expect(tts.mock.calls.map(([text]) => text)).toEqual(["Hello", "Hello"]);
+    expect(tts.mock.contexts).toMatchObject([{ lang: "pt-BR" }, { lang: "pt-BR" }]);
   });
 
   it("does not retry provider errors", async () => {
@@ -165,6 +204,7 @@ describe("Microsoft speech synthesis", () => {
   });
 
   it("falls back to the default format when the configured format fails", async () => {
+    profileFixture.mockReturnValue({ language: "pt-BR" });
     const tts = vi
       .spyOn(EdgeTTS.prototype, "ttsPromise")
       .mockRejectedValueOnce(new Error("unsupported output format"))
@@ -172,6 +212,7 @@ describe("Microsoft speech synthesis", () => {
     await expect(
       provider.synthesize(request("Hello", "ogg-24khz-16bit-mono-opus")),
     ).resolves.toMatchObject(expectedAudio);
+    expect(tts.mock.contexts).toMatchObject([{ lang: "pt-BR" }, { lang: "pt-BR" }]);
     const stagedPaths = tts.mock.calls.map(([, filePath]) => filePath);
     expect(stagedPaths).toEqual([
       expect.stringMatching(/speech[.]ogg.*[.]part$/),

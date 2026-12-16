@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { PluginManifestRegistry } from "../../src/plugins/manifest-registry.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: { allocation: { type: "boolean" }, "base-dir": { type: "string" } },
@@ -94,9 +94,7 @@ try {
   let sampledBytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-    sampledBytes = bytes(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
   }
   samples.sort((a, b) => a - b);
   console.log(

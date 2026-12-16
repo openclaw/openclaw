@@ -6,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -23,10 +24,7 @@ const ownerPath = "src/gateway/artifacts-content.ts";
 const source = values["baseline-dir"]
   ? path.resolve(values["baseline-dir"], ownerPath)
   : fileURLToPath(new URL(`../../${ownerPath}`, import.meta.url));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { selectSessionArtifacts } = await import("../../src/gateway/session-artifact-read.js");
 const payload = Buffer.alloc(12 * 1024, 97).toString("base64");
 const blocks = [

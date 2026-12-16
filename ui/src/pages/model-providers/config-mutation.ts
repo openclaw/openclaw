@@ -358,6 +358,7 @@ export async function runModelProviderApiKeyMutation(
     agentId: string;
     provider: string;
     apiKey: string;
+    profileId?: string;
     success: string;
   },
 ): Promise<{ ok: false } | { ok: true; warning: string | null; rejected: boolean }> {
@@ -370,12 +371,12 @@ export async function runModelProviderApiKeyMutation(
         if (client !== params.client) {
           throw new Error(t("modelProviders.requestFailed"));
         }
-        const target = { provider: params.provider, agentId: params.agentId };
+        const { provider, agentId, profileId, apiKey } = params;
         const receipt = await client.request<{
           warning?: string;
           billingRouteWarnings?: string[];
           profileId?: string;
-        }>("models.authSetApiKey", { ...target, apiKey: params.apiKey });
+        }>("models.authSetApiKey", { provider, agentId, profileId, apiKey });
         invalidateModelAuthStatusRequests(client);
         return receipt;
       },

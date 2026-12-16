@@ -676,9 +676,12 @@ export async function uninstallSystemdService({
   }
   const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
   const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
+  const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
   const profileUnit =
-    implicitGateway && !installed && !fragmentPath
-      ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+    implicitGateway && !fragmentPath && (!installed || defaultProfile)
+      ? defaultProfile
+        ? "openclaw.service"
+        : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
       : undefined;
   const legacy = profileUnit && (await resolveLegacySystemdUninstallTarget(env, profileUnit));
   if (typeof legacy === "string") {
@@ -708,9 +711,9 @@ export async function uninstallSystemdService({
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
   } else {
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }
-  if (implicitGateway && !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)) {
+  if (implicitGateway && defaultProfile) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
       const legacyName = `${name}.service`;
       const target = await resolveLegacySystemdUninstallTarget(env, legacyName);

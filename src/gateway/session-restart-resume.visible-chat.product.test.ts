@@ -1,13 +1,16 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID } from "node:crypto";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
+import { retryAsync } from "../../packages/retry/src/index.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { waitForSessionRunEnd } from "../sessions/session-controller.native-runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { isGatewayProtocolResponseError } from "./client.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
@@ -81,27 +84,56 @@ it(
           await withinTest(reached.promise, signal);
           await fixture.restart();
           await withinTest(resumed.promise, signal);
-          await vi.waitFor(
-            async () => {
-              const history = await fixture.client.request<{ messages: unknown[] }>(
-                "chat.history",
-                { sessionKey: target.sessionKey },
+          const timeoutMs = 10_000;
+          const deadline = performance.now() + timeoutMs;
+          expect(
+            await waitForSessionRunEnd(target.sessionId, timeoutMs),
+            "resumed task settled before reading history",
+          ).toBe(true);
+          const readHistory = async (phase: "task" | "parent", sessionKey: string) => {
+            const remaining = () => Math.floor(deadline - performance.now());
+            try {
+              return await retryAsync(
+                async () => {
+                  const budget = remaining();
+                  if (budget <= 0) {
+                    throw new Error("History read budget exhausted");
+                  }
+                  return fixture.client.request<{ messages: unknown[] }>(
+                    "chat.history",
+                    { sessionKey },
+                    { timeoutMs: budget, signal },
+                  );
+                },
+                {
+                  attempts: Math.ceil(timeoutMs / 250),
+                  minDelayMs: 0,
+                  shouldRetry: (error) =>
+                    isGatewayProtocolResponseError(error) &&
+                    error.code === "UNAVAILABLE" &&
+                    error.retryable &&
+                    error.retryAfterMs !== undefined &&
+                    Number.isSafeInteger(error.retryAfterMs) &&
+                    error.retryAfterMs > 0 &&
+                    error.retryAfterMs < remaining(),
+                  retryAfterMs: (error) =>
+                    isGatewayProtocolResponseError(error) ? error.retryAfterMs : undefined,
+                },
               );
-              expect(JSON.stringify(history.messages).includes(answer), "reply in task chat").toBe(
-                true,
-              );
-            },
-            { timeout: 10_000 },
-          );
+            } catch (error) {
+              throw new Error(`${phase} chat.history failed`, { cause: error });
+            }
+          };
+          const task = await readHistory("task", target.sessionKey);
+          expect(JSON.stringify(task.messages).includes(answer), "reply in task chat").toBe(true);
           expect(fixture.requests.map((body) => body.includes(restartNotice))).toEqual([
             false,
             true,
           ]);
-          const parentHistory = await fixture.client.request<{ messages: unknown[] }>(
-            "chat.history",
-            { sessionKey: parent },
+          const parentHistory = await readHistory("parent", parent);
+          expect(JSON.stringify(parentHistory.messages), "no reply in parent chat").not.toContain(
+            answer,
           );
-          expect(JSON.stringify(parentHistory.messages)).not.toContain(answer);
           expect(fixture.errors).toEqual([]);
         },
         () => fixture.close(),
