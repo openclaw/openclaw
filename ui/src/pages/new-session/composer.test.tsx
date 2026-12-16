@@ -9,6 +9,7 @@ import {
   getSkillCommandCompletions,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
+import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -268,19 +269,21 @@ describe("new-session composer keyboard submission", () => {
   it("requests the new project's slash catalog while the previous project's is pending", async () => {
     const first = createDeferred<CommandsListResult>();
     const second = createDeferred<CommandsListResult>();
-    const request = vi.fn((_method: string, params?: unknown) => {
-      const projectId =
-        typeof params === "object" && params !== null && "projectId" in params
-          ? params.projectId
-          : undefined;
-      if (projectId === "project-alpha") {
-        return first.promise;
-      }
-      if (projectId === "project-beta") {
-        return second.promise;
-      }
-      throw new Error("Unexpected command project");
-    });
+    const request = vi
+      .fn((_method: string, params?: unknown) => {
+        const projectId =
+          typeof params === "object" && params !== null && "projectId" in params
+            ? params.projectId
+            : undefined;
+        if (projectId === "project-alpha") {
+          return first.promise;
+        }
+        if (projectId === "project-beta") {
+          return second.promise;
+        }
+        throw new Error("Unexpected command project");
+      })
+      .mockResolvedValueOnce({ commands: [skillEntry("alpha_only")] });
     const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
     vi.spyOn(client, "request").mockImplementation(request);
     vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
@@ -291,7 +294,8 @@ describe("new-session composer keyboard submission", () => {
       context,
     });
     const textarea = getComposerTextarea(composer);
-    replaceSlashCommands([skill("alpha_only")]);
+    await refreshSlashCommands({ client, agentId: "writer", projectId: "project-alpha" });
+    request.mockClear();
     typeDraft(textarea, "/");
     expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/alpha_only");
     expect(request).toHaveBeenLastCalledWith(

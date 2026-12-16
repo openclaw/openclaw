@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import { i18n } from "../../i18n/index.ts";
+import { invalidateChatMetadataForSessionEvent } from "../../lib/chat/chat-metadata-cache.ts";
 import { beginChatMetadataPublication } from "../../lib/chat/chat-metadata-store.ts";
 import {
   SLASH_COMMANDS,
@@ -14,6 +15,7 @@ import {
   invalidateSessionSlashCommands,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
+import { beginModelCatalogRead, publishModelCatalogResult } from "../../lib/model-catalog-cache.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   gatewayHelloForMethods,
@@ -21,6 +23,8 @@ import {
 } from "../../test-helpers/gateway-methods.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { invalidateChatCommands, refreshChatCommands } from "./chat-session-commands.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 
 const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
 const commandResult = (name: string) => ({ commands: [remoteCommand(name, name)] });
@@ -86,7 +90,8 @@ describe("refreshSlashCommands", () => {
     const { promise: pending, resolve: settle } =
       createDeferred<ReturnType<typeof commandResult>>();
     request.mockImplementationOnce(async () => pending).mockResolvedValue(commandResult("new_pin"));
-    const stale = refresh(scope.sessionKey);
+    const onResolved = vi.fn();
+    const stale = refreshSlashCommands({ client, ...scope, onResolved });
     invalidateSessionSlashCommands(client, scope);
     await refresh(scope.sessionKey);
     settle(commandResult("old_pin"));
@@ -94,6 +99,112 @@ describe("refreshSlashCommands", () => {
     await refresh(scope.sessionKey);
     expect(request).toHaveBeenCalledTimes(2);
     expect(commandByName("new_pin")).toBeDefined();
+    expect(commandByName("old_pin")).toBeUndefined();
+    expect(onResolved).not.toHaveBeenCalled();
+  });
+
+  it.each(["start", "reply"])("ignores a parked chat at command %s", async (phase) => {
+    const { client, request, refresh } = catalogFixture();
+    const parked = createDeferred<ReturnType<typeof commandResult>>();
+    request.mockResolvedValueOnce(commandResult("draft_skill")).mockReturnValueOnce(parked.promise);
+    await refresh();
+    let presented = phase === "reply";
+    const host = makeChatHost({
+      client,
+      sessionKey: "agent:main:parked",
+      assistantAgentId: "main",
+    }) as ChatPageHost;
+    host.chatMetadataIsPresented = () => presented;
+    const pending = refreshChatCommands(host);
+    presented = false;
+    parked.resolve(commandResult("parked_private_skill"));
+    await pending;
+    if (phase === "start") {
+      expect(commandByName("draft_skill")).toBeDefined();
+    }
+    expect(commandByName("parked_private_skill")).toBeUndefined();
+  });
+
+  it("publishes background metadata only for the active command scope", async () => {
+    const { client, request, refresh } = catalogFixture();
+    const sessionKey = "agent:main:other";
+    let otherSkill = "other_skill";
+    request.mockImplementation(async (_method, params) => {
+      const key =
+        typeof params === "object" && params !== null && "sessionKey" in params
+          ? params.sessionKey
+          : undefined;
+      return commandResult(key === sessionKey ? otherSkill : "draft_skill");
+    });
+    await refresh();
+    const host = makeChatHost({ client, sessionKey, assistantAgentId: "main" }) as ChatPageHost;
+    host.chatMetadataIsPresented = () => true;
+    invalidateChatCommands(host);
+    await vi.waitFor(() =>
+      expect(
+        host.chatSessionCommandCatalog?.commands.some((command) => command.name === otherSkill),
+      ).toBe(true),
+    );
+    expect(commandByName("draft_skill")).toBeDefined();
+    expect(commandByName(otherSkill)).toBeUndefined();
+    await refreshChatCommands(host);
+    expect(commandByName(otherSkill)).toBeDefined();
+    otherSkill = "updated_skill";
+    invalidateChatCommands(host);
+    await vi.waitFor(() => expect(commandByName(otherSkill)).toBeDefined());
+    expect(commandByName("other_skill")).toBeUndefined();
+  });
+
+  it("retires changed session pins without canceling an unrelated foreground read", async () => {
+    const { client, request } = catalogFixture();
+    const hello = {
+      ...gatewayHelloForMethods(["commands.list"]),
+      snapshot: {
+        sessionDefaults: {
+          defaultAgentId: "main",
+          mainKey: "main",
+          mainSessionKey: "agent:main:main",
+        },
+      },
+    };
+    vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+    const scope = { agentId: "work", sessionKey: "main" };
+    publishModelCatalogResult(beginModelCatalogRead(client, scope), scope, {
+      models: [],
+      sessionModelRevision: "same-selection",
+    });
+    const foreground = createDeferred<ReturnType<typeof commandResult>>();
+    request
+      .mockResolvedValueOnce(commandResult("old_pin"))
+      .mockResolvedValueOnce(commandResult("new_pin"))
+      .mockReturnValueOnce(foreground.promise)
+      .mockResolvedValueOnce(commandResult("latest_pin"));
+    const refresh = () => refreshSlashCommands({ client, ...scope });
+    await refresh();
+    const event = {
+      agentId: "work",
+      key: "agent:work:main",
+      session: { key: "agent:work:main", sessionModelRevision: "same-selection" },
+    };
+    invalidateChatMetadataForSessionEvent(client, { ...event, reason: "message" }, { hello });
+    await refresh();
+    expect(request).toHaveBeenCalledOnce();
+    invalidateChatMetadataForSessionEvent(client, { ...event, reason: "patch" }, { hello });
+    expect(commandByName("old_pin")).toBeUndefined();
+    await refresh();
+    expect(commandByName("new_pin")).toBeDefined();
+    const pending = refreshSlashCommands({
+      client,
+      agentId: "main",
+      sessionKey: "agent:main:foreground",
+    });
+    invalidateChatMetadataForSessionEvent(client, { ...event, reason: "patch" }, { hello });
+    foreground.resolve(commandResult("foreground_skill"));
+    await pending;
+    expect(commandByName("foreground_skill")).toBeDefined();
+    await refresh();
+    expect(commandByName("latest_pin")).toBeDefined();
+    expect(commandByName("new_pin")).toBeUndefined();
     expect(commandByName("old_pin")).toBeUndefined();
   });
 

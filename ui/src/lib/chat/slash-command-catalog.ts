@@ -2,13 +2,22 @@ import type { CommandsListResult } from "../../../../packages/gateway-protocol/s
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { canPresentGatewayMethod } from "../gateway-methods.ts";
 import {
+  resolveUiConversationIdentity,
+  type UiSessionDefaultsHost,
+} from "../sessions/session-key.ts";
+import {
   buildFallbackSlashCommands,
   buildSlashCommandsFromEntries,
   replaceSlashCommands,
   type SlashCommandDef,
 } from "./commands.ts";
 
-let refreshSeq = 0;
+type SlashCommandOwner = {
+  client: GatewayBrowserClient | null;
+  scope: string;
+  variant: string;
+};
+let activeOwner: SlashCommandOwner | undefined;
 const REMOTE_SLASH_COMMAND_CACHE_TTL_MS = 60_000;
 
 type RemoteSlashCommandCacheEntry = {
@@ -29,8 +38,27 @@ type RemoteSlashCommandScope = {
   sessionSkillScope?: string;
 };
 
-function sessionCacheKey(scope: { agentId?: string; sessionKey?: string }): string {
-  return JSON.stringify([scope.agentId ?? null, scope.sessionKey ?? null]);
+function variantCacheKey(scope: RemoteSlashCommandScope): string {
+  return JSON.stringify([scope.projectId ?? null, scope.sessionSkillScope ?? null]);
+}
+
+function sameCommandOwner(left: SlashCommandOwner | undefined, right: SlashCommandOwner): boolean {
+  return Boolean(
+    left &&
+    left.client === right.client &&
+    left.scope === right.scope &&
+    left.variant === right.variant,
+  );
+}
+
+function sessionCacheKey(
+  scope: { agentId?: string; sessionKey?: string },
+  defaults: UiSessionDefaultsHost,
+): string {
+  const resolved = scope.sessionKey
+    ? resolveUiConversationIdentity(defaults, scope.sessionKey, scope.agentId)
+    : scope;
+  return JSON.stringify([scope.agentId ?? resolved.agentId ?? null, resolved.sessionKey ?? null]);
 }
 
 function loadRemoteSlashCommands(
@@ -50,12 +78,13 @@ function loadRemoteSlashCommands(
     cache = new Map();
     remoteSlashCommandCache.set(client, cache);
   }
-  let variants = cache.get(sessionCacheKey(scope));
+  const scopeKey = sessionCacheKey(scope, { hello: client.hello });
+  let variants = cache.get(scopeKey);
   if (!variants) {
     variants = new Map();
-    cache.set(sessionCacheKey(scope), variants);
+    cache.set(scopeKey, variants);
   }
-  const key = JSON.stringify([projectId ?? null, scope.sessionSkillScope ?? null]);
+  const key = variantCacheKey(scope);
   const cached = variants.get(key);
   const now = Date.now();
   if (cached?.commands && cached.expiresAt > now) {
@@ -100,22 +129,28 @@ function loadRemoteSlashCommands(
   return inFlight;
 }
 
-export function resetSlashCommands(): void {
-  refreshSeq += 1;
+function resetSlashCommands(): void {
+  activeOwner = undefined;
   replaceSlashCommands(buildFallbackSlashCommands());
 }
 
 export function clearSlashCommandCache(client: GatewayBrowserClient): void {
   remoteSlashCommandCache.delete(client);
-  resetSlashCommands();
+  if (activeOwner?.client === client) {
+    resetSlashCommands();
+  }
 }
 
 export function invalidateSessionSlashCommands(
   client: GatewayBrowserClient,
   scope: { agentId?: string; sessionKey: string },
+  defaults: UiSessionDefaultsHost = { hello: client.hello },
 ): void {
-  refreshSeq += 1;
-  remoteSlashCommandCache.get(client)?.delete(sessionCacheKey(scope));
+  const key = sessionCacheKey(scope, defaults);
+  remoteSlashCommandCache.get(client)?.delete(key);
+  if (activeOwner?.client === client && activeOwner.scope === key) {
+    replaceSlashCommands(buildFallbackSlashCommands());
+  }
 }
 
 export async function refreshSlashCommands(params: {
@@ -124,29 +159,43 @@ export async function refreshSlashCommands(params: {
   sessionKey?: string;
   projectId?: string;
   sessionSkillScope?: string;
+  publish?: boolean;
   shouldApply?: () => boolean;
   onResolved?: (commands: readonly SlashCommandDef[]) => void;
 }): Promise<void> {
-  const seq = ++refreshSeq;
   const agentId = params.agentId?.trim() || undefined;
   const projectId = params.sessionKey ? undefined : params.projectId?.trim() || undefined;
-  const pending = params.client
-    ? loadRemoteSlashCommands(params.client, {
-        agentId,
-        sessionKey: params.sessionKey,
-        projectId,
-        sessionSkillScope: params.sessionKey ? params.sessionSkillScope || undefined : undefined,
-      })
+  const scope = {
+    agentId,
+    sessionKey: params.sessionKey,
+    projectId,
+    sessionSkillScope: params.sessionKey ? params.sessionSkillScope || undefined : undefined,
+  };
+  const owner: SlashCommandOwner = {
+    client: params.client,
+    scope: sessionCacheKey(scope, { hello: params.client?.hello }),
+    variant: variantCacheKey(scope),
+  };
+  const publish = params.publish !== false;
+  if (publish) {
+    const changed = !sameCommandOwner(activeOwner, owner);
+    activeOwner = owner;
+    if (changed) {
+      replaceSlashCommands(buildFallbackSlashCommands());
+    }
+  }
+  const pending = params.client ? loadRemoteSlashCommands(params.client, scope) : undefined;
+  const cache = params.client
+    ? remoteSlashCommandCache.get(params.client)?.get(owner.scope)
     : undefined;
-  const cache = params.client ? remoteSlashCommandCache.get(params.client) : undefined;
   const commands = await pending;
   if (
-    (params.client && remoteSlashCommandCache.get(params.client) !== cache) ||
+    (params.client && remoteSlashCommandCache.get(params.client)?.get(owner.scope) !== cache) ||
     params.shouldApply?.() === false
   ) {
     return;
   }
-  if (seq === refreshSeq) {
+  if (publish ? activeOwner === owner : sameCommandOwner(activeOwner, owner)) {
     replaceSlashCommands(commands ?? buildFallbackSlashCommands());
   }
   if (commands) {

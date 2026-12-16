@@ -12,6 +12,7 @@ import {
 } from "../model-catalog-cache.ts";
 import { readSessionChangedEvent } from "../sessions/reconcile.ts";
 import type { UiSessionDefaultsHost } from "../sessions/session-key.ts";
+import { invalidateSessionSlashCommands } from "./slash-command-catalog.ts";
 
 export type ChatMetadataResult = CommandsListResult & {
   revision?: string;
@@ -143,6 +144,14 @@ export function invalidateChatMetadataForSessionEvent(
   const agent = session?.agentId ?? source?.agentId;
   const agentId = typeof agent === "string" ? agent : undefined;
   const scope = changed ? { agentId, sessionKey: changed.key } : undefined;
+  const commandsChanged =
+    source?.phase === "reset" ||
+    ["reset", "patch", "command-metadata", "create", "new", "delete", "recovery", "cleanup"].some(
+      (reason) => reason === source?.reason,
+    );
+  if (scope && commandsChanged) {
+    invalidateSessionSlashCommands(client, scope, sessionDefaults);
+  }
   const sessionModelRevision =
     source?.phase !== "reset" &&
     source?.reason !== "reset" &&
@@ -162,18 +171,7 @@ export function invalidateChatMetadataForSessionEvent(
   if (
     !sessionModelRevision &&
     source?.catalogChanged !== true &&
-    ((!scope && source?.reason !== "delete" && source?.reason !== "cleanup") ||
-      (source?.phase !== "reset" &&
-        ![
-          "reset",
-          "patch",
-          "command-metadata",
-          "create",
-          "new",
-          "delete",
-          "recovery",
-          "cleanup",
-        ].some((reason) => reason === source?.reason)))
+    ((!scope && source?.reason !== "delete" && source?.reason !== "cleanup") || !commandsChanged)
   ) {
     return;
   }
