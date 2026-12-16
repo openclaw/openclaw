@@ -363,8 +363,7 @@
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1.55;
-  overflow-x: auto;
-  overflow-y: auto;
+  overflow: auto;
   max-height: min(480px, 55vh);
 }
 
@@ -825,10 +824,7 @@
 }
 
 .chat-tool-card__preview[data-widget-actions-above] .chat-tool-card__preview-actions {
-  top: auto;
-  bottom: 100%;
-  left: 0;
-  right: auto;
+  inset: auto auto 100% 0;
   flex-direction: row;
   padding: 0;
   opacity: 0.6;

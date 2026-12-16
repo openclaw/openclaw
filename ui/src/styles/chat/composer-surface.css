@@ -1064,8 +1064,7 @@
 @media (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .agent-chat__input:where(:not([data-mobile-composer="true"] *)) {
     max-height: min(36vh, 164px);
-    overflow-x: hidden;
-    overflow-y: auto;
+    overflow: hidden auto;
     overscroll-behavior: contain;
 
     &:has(.chat-attachments-preview) {
