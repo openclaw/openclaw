@@ -563,7 +563,9 @@ export function emitCronDefinitionChanges(
       if (previousRevision === nextRevision) {
         inventoryChanged ||=
           previous.state.oneShotEnded !== next.state.oneShotEnded ||
-          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId;
+          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId ||
+          previous.state.review?.reviewedAtMs !== next.state.review?.reviewedAtMs ||
+          Boolean(previous.state.review?.offer) !== Boolean(next.state.review?.offer);
         continue;
       }
     }
