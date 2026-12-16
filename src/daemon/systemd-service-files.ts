@@ -536,8 +536,8 @@ async function readSystemdServiceCommand(
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
+  let options = initialOptions;
   try {
-    let options = initialOptions;
     const timeoutMs = options?.timeoutMs;
     if (timeoutMs && Number.isFinite(timeoutMs) && timeoutMs > 0) {
       const now = getServiceInspectionClock();
