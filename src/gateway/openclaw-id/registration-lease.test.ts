@@ -245,7 +245,9 @@ describe("registration lease", () => {
           ops.push(op);
           if (op === "renew" && stall) {
             return new Promise((_, reject) => {
-              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+              signal.addEventListener("abort", () => reject(new Error("lease request aborted")), {
+                once: true,
+              });
             });
           }
           return Promise.resolve({ status: "granted", holder, validForMs: 3_000, current: "head" });
