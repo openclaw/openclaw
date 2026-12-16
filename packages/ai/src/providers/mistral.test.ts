@@ -320,11 +320,11 @@ describe("Mistral provider", () => {
   ] as const)(
     "%s maps %s thinking through %s",
     async (modelId, reasoning, key, value, absentKey) => {
-      await runSimpleMistralFixture(
-        context,
-        reasoning === undefined ? {} : { reasoning },
-        { ...makeMistralModel(), id: modelId, reasoning: true },
-      );
+      await runSimpleMistralFixture(context, reasoning === undefined ? {} : { reasoning }, {
+        ...makeMistralModel(),
+        id: modelId,
+        reasoning: true,
+      });
       expect(payload()[key]).toBe(value);
       if (value === undefined) {
         expect(payload()).not.toHaveProperty(key);

@@ -263,7 +263,10 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
   const { owner, defaults, result, registered } = await registerMistral(bundledRoot);
   const sources = captureProfileDefaultSources(registered.map((row) => row.compat));
   expect(sources).toHaveLength(profiles.length);
-  const source = expectDefined(sources.find((entry) => entry.model === modelId), "model source");
+  const source = expectDefined(
+    sources.find((entry) => entry.model === modelId),
+    "model source",
+  );
   expect(source).toEqual({
     profileId,
     pluginId: provider,
