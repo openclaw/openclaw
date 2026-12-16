@@ -3297,6 +3297,7 @@
                     "pages": [
                       "reference/scripts/pr-preparation",
                       "reference/scripts/pr-tooling",
+                      "reference/scripts/pr-orphan-refs",
                       "reference/scripts/remote-gates",
                       "reference/scripts/github-transport",
                       "reference/scripts/prior-ci",

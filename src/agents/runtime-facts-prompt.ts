@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { buildTemporalContextText, TEMPORAL_CONTEXT_HEADING } from "./date-time.js";
-import { WORKSPACE_PERMISSIONS_HEADING } from "./embedded-agent-runner/session-prompt-update.js";
 import {
   getOpenClawSystemUpdateKind,
   readRuntimeContextFragments,
@@ -23,6 +22,7 @@ import {
   buildActiveSubagentRuntimeContext,
   SUBAGENT_SNAPSHOT_HEADINGS,
 } from "./subagents/registry/subagent-active-context.js";
+import { TURN_ENVIRONMENT_HEADING } from "./system-prompt-runtime.js";
 import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "./tool-search-directory.js";
 import { WATCHED_SESSIONS_HEADING } from "./watched-sessions-prompt.js";
 
@@ -39,12 +39,12 @@ const SNAPSHOTS: readonly Snapshot[] = [
   data(MEDIA_TASKS_HEADING),
   data(TEMPORAL_CONTEXT_HEADING),
   data(WATCHED_SESSIONS_HEADING),
-  { kind: "runtime-instruction", headings: [WORKSPACE_PERMISSIONS_HEADING] },
   {
     kind: "runtime-instruction",
     headings: [RUN_GRANTED_TOOLS_HEADING],
     absent: NO_RUN_GRANTED_TOOLS,
   },
+  { kind: "runtime-instruction", headings: [TURN_ENVIRONMENT_HEADING] },
 ];
 
 function snapshotSlot({ kind, text }: RuntimeContextFragment): number {

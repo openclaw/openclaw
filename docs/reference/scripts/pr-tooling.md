@@ -9,10 +9,10 @@ title: "PR wrapper tooling"
 
 ## Finalized task closeout
 
-Ordinary `scripts/pr gc [--pr <number>] [--dry-run]` discovers native `pr-*`
-worktrees. If worktree removal succeeds but local branch cleanup is refused, GC
-reports the removed worktree and incomplete branch cleanup. Scoped GC still
-exits nonzero, and the branch guards retain those refs.
+`scripts/pr gc [--pr <number>] [--dry-run]` discovers native `pr-*` worktrees.
+Scoped GC exits nonzero if branch cleanup remains incomplete after worktree
+removal. For an already-absent checkout, use [explicit orphan-ref recovery](/reference/scripts/pr-orphan-refs);
+ordinary GC preserves its remaining refs.
 
 To close an already-authorized, completed task with a custom worktree
 name or root proof directories, select its exact resources:
