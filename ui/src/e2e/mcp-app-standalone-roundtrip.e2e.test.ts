@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 import { createSandboxHostHttpServer } from "../../../src/gateway/mcp-app-sandbox-http.js";
 import {
   issueTicket,
@@ -34,7 +34,10 @@ document.querySelector("#resource").textContent = response.contents[0].text;
   };
   mocks.getMcpAppViewLease.mockReturnValue(appView);
   const { ticket } = issueTicket({ sessionKey: runtime.sessionKey, view: appView });
-  await using browser = await chromium.launch();
+  const { executablePath, wsEndpoint } = inject("controlUiE2eChromium");
+  await using browser = wsEndpoint
+    ? await chromium.connect(wsEndpoint, { timeout: 30_000 })
+    : await chromium.launch({ executablePath });
   const gateway = await startStandaloneHttp({ sandboxPort, policyContext });
   try {
     const page = await browser.newPage();
