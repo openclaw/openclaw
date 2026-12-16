@@ -83,6 +83,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   signal?: AbortSignal;
   readSnapshot?: () => ModelCatalogSnapshot | undefined;
   onSnapshot?: (snapshot: ModelCatalogSnapshot) => Promise<void>;
+  runCatalog?: (runtime: string, observe: () => Promise<void>) => Promise<void>;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;
@@ -290,6 +291,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       if (!harness?.loadModelCatalog) {
         return;
       }
+      const loadModelCatalog = harness.loadModelCatalog.bind(harness);
       const discoveryProviders =
         harness.modelCatalogProviderIds ?? (params.requireProviderOwnership ? [] : [...providers]);
       const scopedProviders = discoveryProviders.filter(
@@ -304,64 +306,68 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       ) {
         return;
       }
-      for (const provider of scopedProviders) {
-        params.onDiscoveryStarted?.(provider);
-      }
-      let accepting = true;
-      const publishSnapshot = (loaded: AgentHarnessModelCatalogResult, settled: boolean) => {
-        params.signal?.throwIfAborted();
-        if (!settled && !accepting) {
-          return Promise.reject(new Error("Native model catalog observation has settled"));
+      const observe = async () => {
+        for (const provider of scopedProviders) {
+          params.onDiscoveryStarted?.(provider);
         }
-        return publish(async () => {
+        let accepting = true;
+        const publishSnapshot = (loaded: AgentHarnessModelCatalogResult, settled: boolean) => {
           params.signal?.throwIfAborted();
           if (!settled && !accepting) {
-            throw new Error("Native model catalog observation has settled");
+            return Promise.reject(new Error("Native model catalog observation has settled"));
           }
-          await accept(loaded, runtime, settled);
-        });
-      };
-      try {
-        const loaded = await harness.loadModelCatalog({
-          config: params.observationConfig ?? params.cfg,
-          agentId: params.agentId,
-          agentDir: params.agentDir,
-          workspaceDir: params.workspaceDir,
-          configuredModelRefs,
-          ...(requestedProviderIds ? { providerIds: requestedProviderIds } : {}),
-          signal: params.signal,
-          onSnapshot: async (snapshot) => await publishSnapshot(snapshot, false),
-        });
-        accepting = false;
-        await publishSnapshot(loaded, true);
-      } catch (error) {
-        accepting = false;
-        await publish(async () => {
+          return publish(async () => {
+            params.signal?.throwIfAborted();
+            if (!settled && !accepting) {
+              throw new Error("Native model catalog observation has settled");
+            }
+            await accept(loaded, runtime, settled);
+          });
+        };
+        try {
           params.signal?.throwIfAborted();
-          result = params.readSnapshot?.() ?? result;
-          const failedProviders = new Set(
-            [
-              ...scopedProviders,
-              ...[...result.entries, ...result.routeVariants]
-                .filter((entry) => entry.nativeRuntime === runtime && !outsideScope(entry))
-                .map((entry) => entry.provider),
-            ].map(normalizeProvider),
-          );
-          result = {
-            ...result,
-            nativeProviderOutcomes: replaceRuntimeScope<ProviderCatalogOutcome>(
-              result.nativeProviderOutcomes,
-              runtime,
-              [...failedProviders].map((provider) => ({ provider, status: "unavailable" })),
-              outsideScope,
-            ),
-          };
-          params.onError?.(error, scopedProviders);
-          await params.onSnapshot?.(result);
-        });
-      } finally {
-        accepting = false;
-      }
+          const loaded = await loadModelCatalog({
+            config: params.observationConfig ?? params.cfg,
+            agentId: params.agentId,
+            agentDir: params.agentDir,
+            workspaceDir: params.workspaceDir,
+            configuredModelRefs,
+            ...(requestedProviderIds ? { providerIds: requestedProviderIds } : {}),
+            signal: params.signal,
+            onSnapshot: async (snapshot) => await publishSnapshot(snapshot, false),
+          });
+          accepting = false;
+          await publishSnapshot(loaded, true);
+        } catch (error) {
+          accepting = false;
+          await publish(async () => {
+            params.signal?.throwIfAborted();
+            result = params.readSnapshot?.() ?? result;
+            const failedProviders = new Set(
+              [
+                ...scopedProviders,
+                ...[...result.entries, ...result.routeVariants]
+                  .filter((entry) => entry.nativeRuntime === runtime && !outsideScope(entry))
+                  .map((entry) => entry.provider),
+              ].map(normalizeProvider),
+            );
+            result = {
+              ...result,
+              nativeProviderOutcomes: replaceRuntimeScope<ProviderCatalogOutcome>(
+                result.nativeProviderOutcomes,
+                runtime,
+                [...failedProviders].map((provider) => ({ provider, status: "unavailable" })),
+                outsideScope,
+              ),
+            };
+            params.onError?.(error, scopedProviders);
+            await params.onSnapshot?.(result);
+          });
+        } finally {
+          accepting = false;
+        }
+      };
+      await (params.runCatalog ? params.runCatalog(runtime, observe) : observe());
     }),
   );
   if (discovered) {
@@ -454,6 +460,7 @@ export function augmentPreparedModelCatalogWithAgentHarness(params: {
   signal?: AbortSignal;
   readSnapshot?: () => ModelCatalogSnapshot | undefined;
   onSnapshot?: (snapshot: ModelCatalogSnapshot) => Promise<void>;
+  runCatalog?: (runtime: string, observe: () => Promise<void>) => Promise<void>;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;

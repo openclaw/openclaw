@@ -152,20 +152,13 @@ export function createPersistentModelCatalogAccess(
     nativeCatalogAcquired: !hasNativeCatalog,
   };
   let pending: PendingCatalogAcquisition | undefined;
-  type PendingNativeCatalog = {
-    runtimes: Set<string>;
-    pendingProviders: Set<string>;
-    promise: Promise<ModelCatalogSnapshot>;
-  };
-  const nativePending = new Set<PendingNativeCatalog>();
+  const nativePending = new Map<string, Promise<void>>();
+  const pendingNativeProviders = new Set<Set<string>>();
+  let fullNativePending: Promise<ModelCatalogSnapshot> | undefined;
   const reportNativePending = () => {
     if (params.isCurrent()) {
       attempt.setPending(
-        [
-          ...new Set(
-            [...nativePending].flatMap(({ pendingProviders }) => Array.from(pendingProviders)),
-          ),
-        ],
+        [...new Set([...pendingNativeProviders].flatMap((providers) => Array.from(providers)))],
         "native",
       );
     }
@@ -493,21 +486,10 @@ export function createPersistentModelCatalogAccess(
     if (readyCatalog) {
       return Promise.resolve(readyCatalog);
     }
-    const runtimes = new Set(
-      selection
-        ? [selection.runtime]
-        : (params.pluginGeneration.pluginRegistry?.agentHarnesses ?? [])
-            .filter(
-              ({ harness }) =>
-                harness.loadModelCatalog &&
-                (!providerIds ||
-                  !harness.modelCatalogProviderIds ||
-                  harness.modelCatalogProviderIds.some((id) =>
-                    providerIds.includes(normalizeProvider(id)),
-                  )),
-            )
-            .map(({ harness }) => harness.id),
-    );
+    const full = !selection && !providerIds && !refresh && !requireProviderOwnership;
+    if (full && fullNativePending) {
+      return fullNativePending;
+    }
     let checkPrivateSelection: ((catalog: ModelCatalogSnapshot) => void) | undefined;
     const waitForSelection = (load: Promise<ModelCatalogSnapshot>) => {
       if (!selection) {
@@ -530,21 +512,20 @@ export function createPersistentModelCatalogAccess(
         AsyncLocalStorage.bind(() => check()),
       );
       check();
-      return Promise.race([load, ready.promise]).then((catalog) => {
-        assertObservationCurrent();
-        return catalog;
-      }).finally(() => {
-        checkPrivateSelection = undefined;
-        unlisten();
-      });
+      return Promise.race([load, ready.promise])
+        .then((catalog) => {
+          assertObservationCurrent();
+          return catalog;
+        })
+        .finally(() => {
+          checkPrivateSelection = undefined;
+          unlisten();
+        });
     };
-    const previousNative = [...nativePending].filter((acquisition) =>
-      [...runtimes].some((runtime) => acquisition.runtimes.has(runtime)),
-    );
     const pendingProviders = new Set<string>();
+    pendingNativeProviders.add(pendingProviders);
     let failedProviders: readonly string[] | undefined;
     const promise = runWithPreparedPluginGeneration(params, async () => {
-      await Promise.all(previousNative.map((previous) => previous.promise.catch(() => undefined)));
       const settledCatalog = readyCatalog ?? readReadyCatalog();
       assertObservationCurrent();
       if (settledCatalog) {
@@ -567,6 +548,23 @@ export function createPersistentModelCatalogAccess(
         preparedSnapshot: readCatalog(),
         pluginRegistry: params.pluginGeneration.pluginRegistry,
         signal: borrowed ? undefined : params.retirementSignal,
+        runCatalog: (runtime, observe) => {
+          const previous = nativePending.get(runtime);
+          const work = (async () => {
+            await previous?.catch(() => undefined);
+            assertObservationCurrent();
+            if (selection && (readyCatalog ?? readReadyCatalog())) {
+              return;
+            }
+            await observe();
+          })();
+          nativePending.set(runtime, work);
+          return work.finally(() => {
+            if (nativePending.get(runtime) === work) {
+              nativePending.delete(runtime);
+            }
+          });
+        },
         readSnapshot: () => {
           assertObservationCurrent();
           return params.isCurrent()
@@ -645,20 +643,22 @@ export function createPersistentModelCatalogAccess(
         throw failures[0]!.error;
       }
       return catalog;
-    }).catch((error: unknown) => {
-      attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
-      throw error;
-    });
-    const acquisition: PendingNativeCatalog = {
-      runtimes,
-      pendingProviders,
-      promise: promise.finally(() => {
-        nativePending.delete(acquisition);
+    })
+      .catch((error: unknown) => {
+        attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
+        throw error;
+      })
+      .finally(() => {
+        pendingNativeProviders.delete(pendingProviders);
+        if (fullNativePending === promise) {
+          fullNativePending = undefined;
+        }
         reportNativePending();
-      }),
-    };
-    nativePending.add(acquisition);
-    return waitForSelection(acquisition.promise);
+      });
+    if (full) {
+      fullNativePending = promise;
+    }
+    return waitForSelection(promise);
   };
 
   const authOwner = {

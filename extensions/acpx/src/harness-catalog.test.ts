@@ -7,6 +7,8 @@ import { inspectNativeModelCatalog } from "./harness-catalog.js";
 const catalog = vi.hoisted(() => ({
   initial: ["big", "haiku"],
   persistInitial: true,
+  current: "big",
+  advertised: true,
   started: vi.fn<() => void>(),
   update: vi.fn<(ids: string[] | undefined) => Promise<void>>(),
   switched: vi.fn<(id: string) => void>(),
@@ -16,6 +18,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   catalog.initial = ["big", "haiku"];
   catalog.persistInitial = true;
+  catalog.current = "big";
+  catalog.advertised = true;
   catalog.started.mockReset();
   catalog.switched.mockClear();
 });
@@ -25,7 +29,10 @@ const efforts: Record<string, [string, ...string[]] | undefined> = {
   big: undefined,
   haiku: ["high", "max", "default"],
   medium: ["off", "high"],
+  "native-default": ["high", "off"],
 };
+
+const defaults: Record<string, string> = { haiku: "high", medium: "off", "native-default": "off" };
 
 type ConfigOptions = NonNullable<NonNullable<AcpSessionRecord["acpx"]>["config_options"]>;
 
@@ -39,7 +46,7 @@ const configOptions = (model: string, ids = Object.keys(efforts)): ConfigOptions
     options: ids.map((value) => ({
       value,
       name: value,
-      _meta: { thinking_levels: efforts[value] ?? ["off"] },
+      _meta: catalog.advertised ? { thinking_levels: efforts[value] ?? ["off"] } : undefined,
     })),
   },
   ...(efforts[model]
@@ -49,7 +56,7 @@ const configOptions = (model: string, ids = Object.keys(efforts)): ConfigOptions
           name: "Effort",
           category: "thought_level",
           type: "select" as const,
-          currentValue: efforts[model][0],
+          currentValue: defaults[model] ?? "off",
           options: efforts[model].map((value) => ({ value, name: value })),
         },
       ]
@@ -68,13 +75,13 @@ vi.mock("acpx/runtime", () => ({
       acpxRecordId: "catalog",
       acpx: {
         available_models: catalog.initial,
-        current_model_id: "big",
-        config_options: configOptions("big", catalog.initial),
+        current_model_id: catalog.current,
+        config_options: configOptions(catalog.current, catalog.initial),
       },
     };
     catalog.update.mockImplementation(async (ids) => {
       record.acpx!.available_models = ids;
-      record.acpx!.config_options = ids ? configOptions("big", ids) : [];
+      record.acpx!.config_options = ids ? configOptions(catalog.current, ids) : [];
       await sessionStore.save(record);
     });
     return {
@@ -87,7 +94,7 @@ vi.mock("acpx/runtime", () => ({
       },
       getStatus: async () => ({
         models: {
-          currentModelId: "big",
+          currentModelId: catalog.current,
           availableModels: record.acpx!.available_models!.map((modelId) => ({
             modelId,
             name: modelId,
@@ -104,8 +111,12 @@ vi.mock("acpx/runtime", () => ({
   },
 }));
 
-function startVibeInspection(onSnapshot?: Parameters<typeof inspectNativeModelCatalog>[3]) {
-  catalog.initial = ["big"];
+function startVibeInspection(
+  onSnapshot?: Parameters<typeof inspectNativeModelCatalog>[3],
+  model = "big",
+) {
+  catalog.initial = [model];
+  catalog.current = model;
   const ready = createDeferred();
   catalog.started.mockImplementation(ready.resolve);
   const controller = new AbortController();
@@ -145,6 +156,31 @@ it("includes models advertised after Vibe opens its discovery session", async ()
   expect(catalog.switched).not.toHaveBeenCalled();
 });
 
+it("publishes fallback thinking capabilities before a native row becomes selectable", async () => {
+  catalog.advertised = false;
+  const snapshots: Awaited<ReturnType<typeof inspectNativeModelCatalog>>[] = [];
+  const settled = vi.fn();
+  const { ready, entries } = startVibeInspection(async (rows) => {
+    snapshots.push(rows);
+  }, "native-default");
+  void entries.then(settled);
+  await ready;
+  await vi.advanceTimersByTimeAsync(0);
+  const first = snapshots[0];
+  const completedBeforeObservation = settled.mock.calls.length;
+  await vi.runAllTimersAsync();
+  await entries;
+  expect(first).toMatchObject([
+    {
+      id: "native-default",
+      reasoning: true,
+      compat: { thinkingLevels: ["high", "off"], defaultThinkingLevel: "off" },
+    },
+  ]);
+  expect(completedBeforeObservation).toBe(0);
+  expect(catalog.switched).not.toHaveBeenCalled();
+});
+
 it("keeps the initial Vibe catalog when no update arrives within the discovery window", async () => {
   const { ready, entries } = startVibeInspection();
   await ready;
@@ -161,21 +197,37 @@ it("cancels Vibe discovery without waiting for a model update", async () => {
   await rejected;
 });
 
-it("reads each model's advertised thinking levels for any ACP agent", async () => {
-  const entries = await inspectNativeModelCatalog(
-    "opencode",
-    { agentCommand: ["opencode", "acp"], cwd: "/workspace", signal: new AbortController().signal },
-    createPluginRuntimeMock().agent.normalizeThinkingLevel,
-  );
-  expect(entries.map(({ id, reasoning, compat }) => ({ id, reasoning, compat }))).toEqual([
-    { id: "big", reasoning: false, compat: undefined },
-    {
-      id: "haiku",
-      reasoning: true,
-      compat: { thinkingLevels: ["high", "max"], defaultThinkingLevel: "high" },
-    },
-  ]);
-});
+it.each(["opencode", "vibe"])(
+  "inspects every initially advertised model's thinking profile for %s",
+  async (agent) => {
+    catalog.initial = ["big", "haiku", "medium"];
+    const loading = inspectNativeModelCatalog(
+      agent,
+      { agentCommand: [agent], cwd: "/workspace", signal: new AbortController().signal },
+      createPluginRuntimeMock().agent.normalizeThinkingLevel,
+    );
+    await vi.runAllTimersAsync();
+    const entries = await loading;
+    expect(entries.map(({ id, reasoning, compat }) => ({ id, reasoning, compat }))).toEqual([
+      {
+        id: "big",
+        reasoning: false,
+        compat: agent === "vibe" ? { thinkingLevels: ["off"] } : undefined,
+      },
+      {
+        id: "haiku",
+        reasoning: true,
+        compat: { thinkingLevels: ["high", "max"], defaultThinkingLevel: "high" },
+      },
+      {
+        id: "medium",
+        reasoning: true,
+        compat: { thinkingLevels: ["off", "high"], defaultThinkingLevel: "off" },
+      },
+    ]);
+    expect(catalog.switched.mock.calls).toEqual([["haiku"], ["medium"]]);
+  },
+);
 
 it("falls back to inspected rows when no session record was saved", async () => {
   catalog.persistInitial = false;

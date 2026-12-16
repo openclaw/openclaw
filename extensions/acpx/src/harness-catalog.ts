@@ -123,32 +123,7 @@ export async function inspectNativeModelCatalog(
         return entry;
       });
     };
-    if (agent === "vibe") {
-      const publishSnapshot = (snapshot: ModelCatalogEntry[]) => {
-        publication = publication.then(async () => {
-          signal.throwIfAborted();
-          await onSnapshot?.(snapshot);
-        });
-        return publication;
-      };
-      publishRecord = async (record) => {
-        if (record.acpxRecordId === recordKey) {
-          await publishSnapshot(projectRecord(record));
-        }
-      };
-      await publishSnapshot(projectRecord(records.get(recordKey)));
-    }
     for (const entry of entries) {
-      if (
-        agent === "vibe" &&
-        applyVibeThinking(
-          entry,
-          records.get(handle.acpxRecordId ?? handle.sessionKey),
-          normalizeLevel,
-        )
-      ) {
-        continue;
-      }
       let configOptions = initial;
       if (entry.id !== status.models?.currentModelId) {
         if (!model || signal.aborted) {
@@ -185,6 +160,19 @@ export async function inspectNativeModelCatalog(
     if (agent !== "vibe") {
       return entries;
     }
+    const publishSnapshot = (snapshot: ModelCatalogEntry[]) => {
+      publication = publication.then(async () => {
+        signal.throwIfAborted();
+        await onSnapshot?.(snapshot);
+      });
+      return publication;
+    };
+    publishRecord = async (record) => {
+      if (record.acpxRecordId === recordKey) {
+        await publishSnapshot(projectRecord(record));
+      }
+    };
+    await publishSnapshot(projectRecord(records.get(recordKey)));
     const timer = setTimeout(() => observationFinished.resolve(), 15_500);
     try {
       await observationFinished.promise;

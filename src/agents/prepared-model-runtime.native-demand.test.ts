@@ -35,8 +35,14 @@ import { resolveEmbeddedRunModelSetup } from "./embedded-agent-runner/run/model-
 import type { AgentHarnessModelCatalogResult, AgentHarness } from "./harness/types.js";
 import { harnessRegistry, snapshot } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
-import { loadPreparedModelCatalogSnapshot as loadCatalog, loadProviderScopedThinkingCatalog } from "./prepared-model-catalog.js";
-import { scopePreparedModelRuntimeLease, withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
+import {
+  loadPreparedModelCatalogSnapshot as loadCatalog,
+  loadProviderScopedThinkingCatalog,
+} from "./prepared-model-catalog.js";
+import {
+  scopePreparedModelRuntimeLease,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
@@ -884,7 +890,7 @@ describe("native selection authority", () => {
   });
 });
 
-it("readies scoped thinking selections without waiting for another native observation", async ({
+it("starts uncovered runtimes when a full catalog queues behind scoped Vibe", async ({
   signal,
 }) => {
   const config = nativeConfig("custom/saved-model", {});
@@ -902,7 +908,13 @@ it("readies scoped thinking selections without waiting for another native observ
     await release.promise;
     return [initial, later];
   });
-  const loadOther = vi.fn(async () => [other]);
+  const otherStarted = createDeferredCore();
+  const otherRelease = createDeferredCore();
+  const loadOther = vi.fn(async () => {
+    otherStarted.resolve();
+    await otherRelease.promise;
+    return [other];
+  });
   installHarnesses(
     { id: "acp-vibe", modelCatalogProviderIds: ["acp-vibe"], loadModelCatalog: loadVibe },
     {
@@ -913,31 +925,46 @@ it("readies scoped thinking selections without waiting for another native observ
   );
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
   const owner = await prepareOwner(config);
-  await using lease = scopePreparedModelRuntimeLease(await acquirePreparedModelRuntimeSnapshot(fixture.agentInput("pro", config)));
+  await using lease = scopePreparedModelRuntimeLease(
+    await acquirePreparedModelRuntimeSnapshot(fixture.agentInput("pro", config)),
+  );
   const select = (row: ModelCatalogEntry) =>
     loadProviderScopedThinkingCatalog({
-      config, agentId: "pro", provider: row.provider, model: row.id, agentRuntime: row.nativeRuntime,
+      config,
+      agentId: "pro",
+      provider: row.provider,
+      model: row.id,
+      agentRuntime: row.nativeRuntime,
     });
   const initialSelection = select(initial);
+  const calls: Promise<unknown>[] = [initialSelection];
   const absent = { ...initial, id: "absent" };
   try {
     const emit = await withinTest(observed.promise, signal);
     const first = await withinTest(initialSelection, signal);
     expect(first).toContainEqual(expect.objectContaining(initial));
+    const full = owner.loadNativeModelCatalog!();
+    const disjoint = lease.run(() => select(other));
+    calls.push(full, disjoint);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(loadOther).toHaveBeenCalledOnce();
+    await withinTest(otherStarted.promise, signal);
+    expect(loadVibe).toHaveBeenCalledOnce();
+    otherRelease.resolve();
+    expect(await withinTest(disjoint, signal)).toContainEqual(expect.objectContaining(other));
+    expect(loadOther).toHaveBeenCalledOnce();
     const waiting = lease.run(() => select(later));
     const missing = select(absent);
+    calls.push(waiting, missing);
     const settled = vi.fn();
     const missingSettled = vi.fn();
     void waiting.then(settled);
     void missing.then(missingSettled);
-    expect(loadOther).not.toHaveBeenCalled();
-    const disjoint = await withinTest(lease.run(() => select(other)), signal);
-    expect(disjoint).toContainEqual(expect.objectContaining(other));
     expect(settled).not.toHaveBeenCalled();
     await emit([initial, later]);
-    expect(await withinTest(waiting, signal)).toContainEqual(
-      expect.objectContaining(later),
-    );
+    expect(await withinTest(waiting, signal)).toContainEqual(expect.objectContaining(later));
     expect(owner.readFullModelCatalog!()!.entries).toContainEqual(expect.objectContaining(other));
     expect(owner.readFullModelCatalog!()!.authoritative).toBe(false);
     expect(missingSettled).not.toHaveBeenCalled();
@@ -945,11 +972,11 @@ it("readies scoped thinking selections without waiting for another native observ
     expect(read.entries).toContainEqual(expect.objectContaining(later));
     expect(loadVibe).toHaveBeenCalledOnce();
     release.resolve();
-    expect(await withinTest(missing, signal)).not.toContainEqual(
-      expect.objectContaining(absent),
-    );
+    expect(await withinTest(missing, signal)).not.toContainEqual(expect.objectContaining(absent));
   } finally {
     release.resolve();
+    otherRelease.resolve();
+    await Promise.allSettled(calls);
     await owner.loadFullModelCatalog!({ wait: true });
   }
 });
