@@ -52,7 +52,8 @@ pairing).
 | Probe window                 | 10 s, or 3× the last probe round trip; then the socket is replaced |
 
 Hidden tabs do not probe. Returning to a suspended tab or regaining network
-connectivity rechecks a stale connection immediately. A visible tab that is
+connectivity can recover a stale connection, but does not retry one that needs a
+page reload, corrected credentials, or a new pairing request. A visible tab that is
 reconnecting also checks same-origin reachability, so it recovers even when the
 OS never reports an offline or online change.
 
@@ -82,8 +83,9 @@ Gateways are not checked.
 ## Warm reload
 
 After a successful sign-in, the browser can reopen its cached shell, sidebar,
-conversation, and drafts while the Gateway is unreachable. This works for token,
-device-token, trusted-proxy, Tailscale, and password sign-ins. One-time bootstrap
+conversation, and drafts while the Gateway is unreachable. This works for token
+and device-token sign-ins, and for trusted-proxy, Tailscale, and password
+sign-ins when the Gateway supplies a stable recovery identity. One-time bootstrap
 credentials are never kept for offline use, and no password or new bearer
 credential is saved.
 
@@ -138,14 +140,14 @@ Sending waits during the first connection and account recovery; the draft stays
 in the composer. After that, ordinary text and attachment messages queue in a
 per-tab browser outbox and send automatically after reconnect.
 
-| State                     | Meaning                                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------ |
-| **Waiting for reconnect** | Sent or queued while offline; resends with its original `runId` and `idempotencyKey` |
-| **Needs review**          | Its conversation is unknown; **Retry** binds it to the conversation you are viewing  |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                |
+| State                     | Meaning                                                                             |
+| ------------------------- | ----------------------------------------------------------------------------------- |
+| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`        |
+| **Needs review**          | Its conversation is unknown; **Retry** binds it to the conversation you are viewing |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                               |
 
-- The Gateway recognizes a recorded submission, so a resend never starts a
-  second turn. Reusing a key with different content is rejected.
+- The Gateway recognizes a recorded submission in the same session, so a resend
+  does not start a second turn. Reusing a key with different content is rejected.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
 - Queued messages keep their original conversation and agent. Edit, reorder, or
@@ -221,7 +223,8 @@ it before **Reload**.
 Production builds install a service worker that caches the app shell, the Chat
 and New Session views, and the signed-out fallback. After that, reloading a
 built-in route can open from cache when the Gateway is unreachable. Navigation
-tries the network first and falls back after 10 seconds.
+tries the network first and falls back after 10 seconds; HTTP authentication
+responses are not replaced.
 
 When the browser is online and idle, the service worker also downloads the rest
 of the built-in interface so offline menus work. It skips this download on

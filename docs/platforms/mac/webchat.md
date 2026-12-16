@@ -89,16 +89,16 @@ main threads cannot be snoozed.
 
 Open **View options** beside the **Threads** heading.
 
-| Option                   | Values                                               | Default  |
-| ------------------------ | ---------------------------------------------------- | -------- |
-| Status                   | **Active**, **Snoozed**, **Archived**, **All**       | Active   |
-| Owners                   | Search owners, yourself, or **Involving me**         | All      |
-| Group by                 | **Category**, **Project**, **Person**, **None**      | Category |
-| Hide empty groups        | **When filtering**, **Always**, **Never**            | —        |
-| Sort                     | **Created**, **Last updated**, **People**            | Created  |
-| Show message preview     | On or off                                            | Off      |
-| Show automation sessions | On or off (cron conversations)                       | Off      |
-| Show system sessions     | On or off (includes unnamed heartbeat conversations) | Off      |
+| Option                   | Values                                               | Default        |
+| ------------------------ | ---------------------------------------------------- | -------------- |
+| Status                   | **Active**, **Snoozed**, **Archived**, **All**       | Active         |
+| Owners                   | Search owners, yourself, or **Involving me**         | All            |
+| Group by                 | **Category**, **Project**, **Person**, **None**      | Category       |
+| Hide empty groups        | **When filtering**, **Always**, **Never**            | When filtering |
+| Sort                     | **Created**, **Last updated**, **People**            | Created        |
+| Show message preview     | On or off                                            | Off            |
+| Show automation sessions | On or off (cron conversations)                       | Off            |
+| Show system sessions     | On or off (includes unnamed heartbeat conversations) | Off            |
 
 **Reset** restores the defaults. Choices are saved per app profile. **All
 agents** shows an expandable roster in configured agent order; **Selected agent**
