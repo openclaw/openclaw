@@ -217,6 +217,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/deepseek/model-profiles/v4-pro.yml",
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
   ],
+  [
+    "TENCENT_TOKENHUB_HY4",
+    "extensions/tencent/model-profiles/tokenhub-hy4.yml",
+    { provider: "tencent-tokenhub", model: ["hy4", "hy4-flash"], scope: "catalog" },
+  ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
