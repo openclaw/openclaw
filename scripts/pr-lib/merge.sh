@@ -664,6 +664,10 @@ merge_run() {
   local retired_auto_admin=false stale_admin_head=false qualified_immediate_recovery=false
   local MERGE_REQUIRED_CHECKS_PASSED=false
   local reviewed_head="${14:-}"
+  local rest_refusal="REST fallback supports ordinary immediate squash only; auto, queue, and admin routes require GraphQL"
+  if [ -n "$reviewed_head" ]; then
+    rest_refusal="--reviewed-head requires GraphQL; retry the same reviewed SHA after quota returns."
+  fi
   local retain_resources="${13:-false}" retention_resources="" retention_reader=retention-select default_fork_proof=""
   local retention_fork_proof="" MERGE_RETENTION_SYNC_REQUIRED=false
   local MERGE_REFUSAL_DIRECTORY=""
@@ -1031,7 +1035,7 @@ merge_run() {
     fi
     if [ "$MERGE_TRANSPORT" = rest ] && [ "$MERGE_PRIOR_CI_REST_OBSERVATION" = false ] &&
       { [ -n "$reviewed_head" ] || [ "$merge_method" != squash ] || [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ]; }; then
-      merge_outcome_stop "REST fallback supports ordinary immediate squash only; auto, queue, and admin routes require GraphQL"
+      merge_outcome_stop "$rest_refusal"
       return 1
     fi
     if ! printf '%s\n%s\n' "$MERGE_OBSERVATION" "${recovery_record:-null}" | jq -se --arg head "$PREP_HEAD_SHA" \
@@ -1228,7 +1232,7 @@ merge_run() {
         [ "$route" = admin ] && [ "$merge_method" = squash ] && [ "$auto_merge_requested" = false ] || return 1
     elif [ -n "$reviewed_head" ] || [ "$merge_method" != squash ] || [ "$route" != immediate ] ||
       [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ]; then
-      merge_outcome_stop "REST fallback supports ordinary immediate squash only; auto, queue, and admin routes require GraphQL"
+      merge_outcome_stop "$rest_refusal"
       return 1
     fi
     if [ "$MERGE_PRIOR_CI_REST_OBSERVATION" = false ] &&
