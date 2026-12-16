@@ -778,8 +778,8 @@ repair and recovery coverage; see [shard weights](ci/capacity.md#measured-shard-
 
 The complete [startup corpus](ci/pipeline.md) uses eight state test files so existing workers can share its release/config matrix. Its explicit fallback prepares the runtime once and uses up to four workers, capped by available CPU parallelism; historical frozen targets retain their legacy process layout with CPU-bounded admission.
 
-| Page                                                           | Read it when                                                                                                        |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Page                                                             | Read it when                                                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | [CI pipeline jobs](ci/pipeline.md)                               | The job table, job ordering and failure reporting, and the Control UI size budgets.                                 |
 | [Watch a CI run](ci/watching-runs.md)                            | Wait on one pull request head, recover a stuck run, and pass the evidence gate.                                     |
 | [CI checkout ownership](ci/checkout.md)                          | Shared checkout anchors, fetch retry budgets, and trusted action policy.                                            |

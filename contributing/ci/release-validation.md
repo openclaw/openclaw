@@ -17,8 +17,8 @@ Pull requests and exact-head PR fallbacks omit Docker seed and QA Smoke.
 See [full release coverage](release-validation/full-release-validation.md)
 for the exact survivor contract and target compatibility limits.
 
-| Page                                                                                | Read it when                                                                                                   |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Page                                                                               | Read it when                                                                                                   |
+| ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | [Full Release Validation](release-validation/full-release-validation.md)           | The release umbrella: Validation/Tooling SHA binding, release publish, Docker Release, profiles, and recovery. |
 | [Live and E2E shards](release-validation/live-and-e2e-shards.md)                   | The named live/E2E shards, their coverage, and the images they run in.                                         |
 | [Package Acceptance](release-validation/package-acceptance.md)                     | Validating one installable tarball: jobs, candidate sources, suite profiles, and examples.                     |

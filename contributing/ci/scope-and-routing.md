@@ -23,8 +23,8 @@ the resulting main tree independently. See
 [selection](scope-and-routing/selection.md) and
 [manual dispatches](scope-and-routing/manual-dispatches.md).
 
-| Page                                                                | Read it when                                                                                   |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Page                                                               | Read it when                                                                                   |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | [Scope selection](scope-and-routing/selection.md)                  | Why a lane was or was not selected: changed-scope detection and the per-area routing rules.    |
 | [Node test lanes](scope-and-routing/node-test-lanes.md)            | How the slowest Node test families are split, balanced, packed, and cached.                    |
 | [Job budgets and platform lanes](scope-and-routing/job-budgets.md) | UI shards, concurrency and matrix budgets, lint memory policy, Android rows, and sticky disks. |
