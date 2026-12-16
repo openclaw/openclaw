@@ -867,6 +867,34 @@ describe("ollama plugin", () => {
     expect(discoveryMock).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps exact show metadata on the matching server before probing configured refs", async () => {
+    const alternate = "http://localhost:12434";
+    const compatible = `${localBaseUrl}/v1`;
+    const config = {
+      ...configuredRefs("ollama/other"),
+      ...ollamaConfig({
+        baseUrl: localBaseUrl,
+        models: [
+          { ...createModel("other", "Other"), baseUrl: alternate },
+          { ...createModel("same", "Same"), baseUrl: compatible, api: "openai-completions" },
+        ],
+      }),
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config,
+      entries: [
+        { provider: "ollama", id: "other", name: "Other", baseUrl: alternate },
+        { provider: "ollama", id: "unrelated", name: "Different host", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Same", baseUrl: compatible },
+      ],
+    });
+    expect(showMock.mock.calls).toEqual([[localBaseUrl, "same", {}]]);
+    expect(rows).toMatchObject([
+      { id: "same", baseUrl: compatible, api: "openai-completions", parameterCount: 500_000_000 },
+    ]);
+  });
+
   it("reconciles configured refs and incomplete catalog rows without probing complete rows", async () => {
     showMock.mockResolvedValue({
       contextWindow: 1_048_576,

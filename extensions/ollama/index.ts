@@ -448,38 +448,33 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   capContextTokens?: boolean;
 }): Promise<ProviderAugmentModelCatalogContext["entries"]> {
   const providerPrefix = `${params.provider.toLowerCase()}/`;
-  const modelsById = new Map<
-    string,
-    {
-      id: string;
-      api?: ProviderAugmentModelCatalogContext["entries"][number]["api"];
-      name?: string;
-    }
-  >();
-  const addModelId = (
-    modelId: string,
-    api?: ProviderAugmentModelCatalogContext["entries"][number]["api"],
-    name?: string,
-  ) => {
-    const trimmed = modelId.trim();
-    if (!trimmed || trimmed === "*") {
+  const configuredProvider = resolveConfiguredOllamaProviderConfig({
+    config: params.config,
+    providerId: params.provider,
+  });
+  const baseUrl = readProviderBaseUrl(configuredProvider) ?? params.defaultBaseUrl;
+  const apiBase = resolveOllamaApiBase(baseUrl);
+  const matchesServer = (url?: string) => !url || resolveOllamaApiBase(url) === apiBase;
+  const configuredModels = new Map(configuredProvider?.models?.map((model) => [model.id, model]));
+  type Entry = ProviderAugmentModelCatalogContext["entries"][number];
+  const modelsById = new Map<string, Pick<Entry, "id" | "api" | "baseUrl"> & { name?: string }>();
+  const addModelId = (modelId: string, entry?: Entry) => {
+    const id = modelId.trim();
+    if (!id || id === "*") {
       return;
     }
-    const trimmedName = name?.trim();
-    const existing = modelsById.get(trimmed);
-    if (existing) {
-      if (!existing.api && api) {
-        existing.api = api;
-      }
-      if (!existing.name && trimmedName) {
-        existing.name = trimmedName;
-      }
+    // Every show request goes to the provider server. A configured ref can precede
+    // its catalog row, so check both sources before consuming a probe slot.
+    const configured = configuredModels.get(id);
+    if (!matchesServer(configured?.baseUrl) || !matchesServer(entry?.baseUrl)) {
       return;
     }
-    modelsById.set(trimmed, {
-      id: trimmed,
-      ...(api ? { api } : {}),
-      ...(trimmedName ? { name: trimmedName } : {}),
+    const existing = modelsById.get(id);
+    modelsById.set(id, {
+      id,
+      name: existing?.name || entry?.name?.trim() || undefined,
+      api: configured?.api ?? existing?.api ?? entry?.api,
+      baseUrl: configured?.baseUrl || entry?.baseUrl || baseUrl,
     });
   };
   for (const ref of collectConfiguredModelRefValues(params.config)) {
@@ -499,18 +494,13 @@ async function augmentConfiguredOllamaCatalogModels(params: {
       entry.id.trim() &&
       needsOllamaCatalogMetadata(entry)
     ) {
-      addModelId(entry.id.trim(), entry.api, entry.name);
+      addModelId(entry.id, entry);
     }
   }
   const models = [...modelsById.values()];
   if (models.length === 0) {
     return [];
   }
-  const configuredProvider = resolveConfiguredOllamaProviderConfig({
-    config: params.config,
-    providerId: params.provider,
-  });
-  const baseUrl = readProviderBaseUrl(configuredProvider) ?? params.defaultBaseUrl;
   const isLocalBaseUrl = isLocalOllamaBaseUrl(baseUrl);
   const env = params.env;
   const allowAmbientEnvFallback = !isLocalBaseUrl;
@@ -570,6 +560,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
               name: model.name ?? requested.name,
               provider: requested.provider,
               api: model.api ?? providerConfig.api,
+              baseUrl: model.baseUrl,
               reasoning: requested.reasoning,
               input: requested.input,
               contextWindow: requested.contextWindow,
