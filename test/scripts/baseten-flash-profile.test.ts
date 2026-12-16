@@ -28,7 +28,7 @@ async function loadBaseten() {
   assert(result && "provider" in result);
   const { api, baseUrl, models } = result.provider;
   assert(api === "openai-completions");
-  const catalog = models.map((row) => ({ ...row, provider, api, baseUrl }));
+  const catalog = models.map((row) => Object.assign({}, row, { provider, api, baseUrl }));
   const flash = catalog.find(({ id }) => id === modelId);
   assert(flash);
   const query = {
