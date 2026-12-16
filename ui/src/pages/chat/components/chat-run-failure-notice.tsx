@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
+import { ErrorDetails } from "../../../components/config-error.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -66,12 +67,7 @@ export function ChatRunFailureNotice(props: {
               {props.description}
             </p>
           </Show>
-          <Show when={props.files}>
-            <details class="chat-run-failure__details">
-              <summary>{t("common.showDetails")}</summary>
-              <div style={{ "white-space": "pre-wrap" }}>{props.files}</div>
-            </details>
-          </Show>
+          <ErrorDetails error={props.files} label={props.title} />
           <Show when={props.details}>
             <p class="chat-run-failure__details" dir="auto">
               {props.details}

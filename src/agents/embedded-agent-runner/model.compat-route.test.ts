@@ -7,6 +7,10 @@ import { assert, describe, expect, it } from "vitest";
 import { applyCommonResponsesParams } from "../../../packages/ai/src/providers/openai-responses-shared.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
+import {
+  resolveThinkingSelectionForModel,
+  toThinkingCatalogEntry,
+} from "../../auto-reply/thinking.js";
 import { materializeRuntimeConfig } from "../../config/materialize.js";
 import { cloneConfigWithResolutionFacts } from "../../config/resolution-facts.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
@@ -14,20 +18,29 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../../config/zod-schema.model-compat.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
 import { createDiscoveredAgentModelNormalizer } from "../model-discovery-normalize.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { mergeProviderModels } from "../models-config.merge.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
+import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
+import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
 import { createEmptyPreparedModelRuntimeFixture } from "./model.fixture.test-support.js";
 import { buildInlineProviderModels } from "./model.inline-provider.js";
 import { createEmptyAgentDiscoveryStores, resolveModelAsync } from "./model.js";
 import { resolveRuntimeHooks } from "./model.provider-hooks.js";
 import { normalizeConfiguredProviderModel } from "./model.registry-resolution.js";
+import {
+  createBundledStaticCatalogModelResolver,
+  resolveManifestModelCatalogProviderAliasMetadata,
+} from "./model.static-catalog.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "./model.static-id.js";
+import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
 const provider = "route-compat-fixture";
 const agentDir = join(tmpdir(), provider);
@@ -115,6 +128,78 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it.each(["same", "port", "api", "missing", "native"] as const)(
+    "binds an augmented Ollama total to the attempted compatible route (%s)",
+    async (variant) => {
+      const providerId = "ollama";
+      const id = "alias-70b";
+      const route = {
+        api: "openai-completions" as const,
+        baseUrl: "http://localhost:11434/v1",
+      };
+      const config = providerConfig(
+        route,
+        [{ ...configuredModel, id, params: { parameterCount: 70_000_000_000 } }],
+        providerId,
+      );
+      const catalogModel = {
+        ...makeProviderModelFixture({ provider: providerId, id, ...route }),
+        contextWindow: 32_768,
+      };
+      const { preparedModelRuntime } = createResolutionOptions(
+        config,
+        {
+          route,
+          catalogModel,
+          metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        },
+        providerId,
+      );
+      const row = {
+        provider: providerId,
+        id,
+        name: id,
+        ...route,
+        ...(variant === "port" ? { baseUrl: "http://localhost:12434/v1" } : {}),
+        ...(variant === "api" ? { api: "ollama" as const } : {}),
+        ...(variant === "native" ? { nativeRuntime: "native" } : {}),
+        ...(variant === "missing" ? {} : { parameterCount: 500_000_000 }),
+      };
+      const captured = { entries: [row], routeVariants: [row] };
+      const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+        preparedModelRuntime: {
+          ...preparedModelRuntime,
+          capturedModelCatalog: { admitted: captured, published: captured },
+        },
+        selectedModelStores: true,
+        skipAgentDiscovery: true,
+        skipProviderRuntimeHooks: true,
+      });
+      assert(resolved.model);
+      expect(resolved.model).toMatchObject({ provider: providerId, id, ...route });
+      const identity = { provider: providerId, modelId: id };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        ...identity,
+        config,
+        runtime: "openclaw",
+        wireModelId: id,
+        selectedModel: row,
+      });
+      const plan = buildAgentRuntimePlan({
+        ...identity,
+        config,
+        model: resolved.model,
+        preparedModelProfile,
+        harnessRuntime: "openclaw",
+        providerRuntimeHandle: { ...identity, prepared: true },
+      });
+      expect(resolved.model.parameterCount).toBe(variant === "same" ? 500_000_000 : undefined);
+      expect(plan.modelProfile?.resolved.context.modelSizeClass).toBe(
+        variant === "same" ? "tiny" : undefined,
+      );
+    },
+  );
+
   it("marks provider normalization only after merging the selected model's overrides", () => {
     const { catalogModel, metadataSnapshot } = createCatalogFixture();
     const config = providerConfig({ baseUrl: catalogRoute.baseUrl }, [
@@ -731,6 +816,116 @@ describe("model route compatibility", () => {
       expect(clampThinkingLevel(resolved.model!, "max")).toBe("max" in expected ? "max" : "high");
     },
   );
+
+  it("drops OpenAI-specific profile defaults while the Azure alias owns the route", () => {
+    const alias = "azure-openai-responses";
+    const modelId = "gpt-5.6-sol";
+    const endpoint = "https://example.openai.azure.com/openai/v1";
+    let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+    for (const baseUrl of [undefined, endpoint, undefined]) {
+      const aliasConfig = baseUrl ? { baseUrl, models: [] } : undefined;
+      const cfg: OpenClawConfig = aliasConfig
+        ? { models: { providers: { [alias]: aliasConfig } } }
+        : {};
+      const manifestAlias = resolveManifestModelCatalogProviderAliasMetadata({
+        provider: alias,
+        modelId,
+        cfg,
+      });
+      const providerId = manifestAlias.provider;
+      const discoveredModel = createBundledStaticCatalogModelResolver({
+        cfg,
+        includeRuntimeDiscovery: true,
+      })({ provider: providerId, modelId });
+      assert(discoveredModel);
+      const row = applyConfiguredProviderOverrides({
+        provider: providerId,
+        modelId,
+        discoveredModel,
+        manifestAlias,
+        cfg,
+        providerConfig: aliasConfig,
+      });
+      assert(row);
+      expect(row).toMatchObject({
+        id: modelId,
+        provider: baseUrl ? alias : "openai",
+        api: baseUrl ? alias : "openai-responses",
+        baseUrl: baseUrl ?? "https://api.openai.com/v1",
+      });
+      const selected = prepareCandidateModelProfile({
+        provider: providerId,
+        modelId,
+        wireModelId: row.id,
+        selectedModel: row,
+        modelParams: row.params,
+        runtime: "openclaw",
+        policy: resolveProviderModelProfilePolicy({ provider: providerId }),
+        previous,
+      });
+      expect(selected).not.toBe(previous);
+      previous = selected;
+      const { profileId, common } = selected.modelProfile.resolved;
+      expect(profileId).toBe(baseUrl ? "openclaw/gpt-5" : "openclaw/openai-gpt-5");
+      const defaults = common?.behavior?.chat?.defaults;
+      expect([defaults?.tools?.parallelCalls, defaults?.generation?.verbosity]).toStrictEqual(
+        baseUrl ? [undefined, undefined] : [true, "low"],
+      );
+    }
+  });
+
+  it("restricts Cloudflare Responses effort mapping to the selected gateway", async () => {
+    const providerId = "cloudflare-ai-gateway";
+    const id = "gpt-5.5";
+    const route = {
+      api: "openai-responses",
+      baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/openai",
+    } as const;
+    const catalogModel = {
+      ...makeProviderModelFixture({
+        provider: providerId,
+        id,
+        ...route,
+        reasoning: true,
+        thinkingLevelMap: { high: "medium" },
+      }),
+      contextWindow: 16_000,
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture();
+
+    for (const [baseUrl, mapped, effort] of [
+      [route.baseUrl, "medium", "medium"],
+      ["https://foreign.example/v1", undefined, "high"],
+    ] as const) {
+      const config = providerConfig(
+        { ...route, baseUrl },
+        [{ ...configuredModel, id, name: id, reasoning: true }],
+        providerId,
+      );
+      const resolved = await resolveModelAsync(providerId, id, undefined, config, {
+        ...createResolutionOptions(config, { route, catalogModel, metadataSnapshot }, providerId),
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.error).toBeUndefined();
+      const model = resolved.model;
+      assert(model);
+      expect(model).toMatchObject({ provider: providerId, id, api: route.api, baseUrl });
+      expect(model.thinkingLevelMap?.high).toBe(mapped);
+
+      const selected = resolveThinkingSelectionForModel({
+        provider: providerId,
+        model: id,
+        agentRuntime: "openclaw",
+        catalog: [toThinkingCatalogEntry(model)],
+        level: "high",
+      });
+      expect(selected).toMatchObject({ requestedLevel: "high", level: "high", supported: true });
+      const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, model));
+      const request = buildOpenAIResponsesParams(model, { messages: [] }, { reasoning });
+      expect(request).toMatchObject({ model: id, reasoning: { effort } });
+      expect(request).not.toHaveProperty("reasoning_effort");
+    }
+  });
 
   it.each([
     { name: "inherited API", route: { baseUrl: customRoute.baseUrl } },

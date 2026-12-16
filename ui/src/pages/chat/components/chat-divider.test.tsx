@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
 
 it("keeps row-specific provider presentation after the lazy notice icon resolves", async () => {
@@ -109,7 +110,8 @@ it.each(["queued", "cancelled", "history"] as const)(
   },
 );
 
-it("retains actionable update outcomes rather than collapsing them", () => {
+it("retains actionable update outcomes rather than collapsing them", async () => {
+  await loadNoticeContent.preload();
   const text =
     "Update failed. Run openclaw doctor to inspect the installation before trying again.";
   const [item] = projectChatSystemNotice({
