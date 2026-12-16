@@ -1,22 +1,29 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as apiUsers from "./internal/api.users.js";
 import { sendMessageDiscord } from "./send.outbound.js";
 import { makeDiscordRest } from "./send.test-harness.js";
 
 it("W1_discord_dm_open_refuses_before_createUserDmChannel", async () => {
   const { rest, postMock } = makeDiscordRest();
+  const createDmSpy = vi.spyOn(apiUsers, "createUserDmChannel");
   const blocked = new Error("Continuation effect blocked: blocked_by_inherited_unknown");
 
-  await expect(
-    sendMessageDiscord("user:987654321", "replacement dm", {
-      rest,
-      token: "test-token",
-      cfg: { channels: { discord: { token: "test-token" } } } as never,
-      onPlatformSendDispatch: () => {
-        throw blocked;
-      },
-    }),
-  ).rejects.toThrow(blocked);
+  try {
+    await expect(
+      sendMessageDiscord("user:987654321", "replacement dm", {
+        rest,
+        token: "test-token",
+        cfg: { channels: { discord: { token: "test-token" } } } as never,
+        onPlatformSendDispatch: () => {
+          throw blocked;
+        },
+      }),
+    ).rejects.toThrow(blocked);
 
-  // First real external effect (POST /users/@me/channels via createUserDmChannel) MUST have 0 calls!
-  expect(postMock).toHaveBeenCalledTimes(0);
+    // First real external effect (`createUserDmChannel` -> POST /users/@me/channels) MUST have 0 calls!
+    expect(createDmSpy).toHaveBeenCalledTimes(0);
+    expect(postMock).toHaveBeenCalledTimes(0);
+  } finally {
+    createDmSpy.mockRestore();
+  }
 });

@@ -31,6 +31,13 @@ import {
 } from "../../../infra/outbound/session-binding-service.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
+  claimContinuationEffectOperation,
+  computeEffectPayloadDigest,
+} from "../../../state/continuation-effect-ledger.js";
+import { runWithContinuationTurnContext } from "../../../state/continuation-turn-context.js";
+import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
+import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
@@ -1052,5 +1059,63 @@ describe("spawnAcpDirect", () => {
         closeRuntimeOnFailure: hoisted.closeRuntimeOnFailureMock,
       }),
     );
+  });
+
+  it("T2b_acp_spawn_refuses_before_setup_runtime_or_thread_bind", async () => {
+    const tmpStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-t2b-acp-"));
+    try {
+      const db = openOpenClawAgentDatabase({
+        env: { ...process.env, OPENCLAW_STATE_DIR: tmpStateDir },
+        agentId: "main",
+      }).db as import("node:sqlite").DatabaseSync;
+      const now = Date.now();
+      const seed = (entryId: string, rootId: string, turnId: string) =>
+        db
+          .prepare(
+            `INSERT INTO agent_delivery_adoptions(
+              entry_id, root_entry_id, source_record_id, origin_summary_json,
+              adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+              execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+              agent_id, session_key, owner_lineage_id, recovery_principal_id,
+              authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+              adopted_recipient_epoch, dispatch_target_session_id,
+              dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+              transcript_event_seq, dispatch_state, adopted_at, updated_at
+            ) VALUES (?, ?, ?, '{}', ?, ?, 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-1', 'p-1', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, 'uncertain', ?, ?)`,
+          )
+          .run(entryId, rootId, `src-${entryId}`, turnId, turnId, now, now);
+
+      seed("entry-acp-old", "root-acp", "T_ACP_OLD");
+      claimContinuationEffectOperation(db, {
+        opId: "op-acp-old",
+        turnRunId: "T_ACP_OLD",
+        entryIds: ["entry-acp-old"],
+        rootEntryIds: ["root-acp"],
+        effectKind: "child_spawn",
+        conflictScopeKey: "acp:agent:main:acp:prev",
+        payloadDigestSha256: computeEffectPayloadDigest({ prev: 1 }),
+        payloadJson: '{"prev":1}',
+        now,
+      });
+      seed("entry-acp-new", "root-acp", "T_ACP_NEW");
+
+      const result = await runWithContinuationTurnContext(
+        {
+          db,
+          turnRunId: "T_ACP_NEW",
+          entryIds: ["entry-acp-new"],
+          rootEntryIds: ["root-acp"],
+        },
+        () => spawn({}),
+      );
+
+      expect(expectFailedSpawn(result, "error").error).toContain("Continuation effect blocked");
+      // Refused BEFORE initializeAcpSpawnRuntime, bindPreparedAcpThread, and gateway launch (all counts = 0)!
+      expect(hoisted.initializeSessionMock).toHaveBeenCalledTimes(0);
+      expect(hoisted.callGatewayMock).toHaveBeenCalledTimes(0);
+    } finally {
+      closeOpenClawAgentDatabasesForTest();
+      await fs.rm(tmpStateDir, { recursive: true, force: true });
+    }
   });
 });

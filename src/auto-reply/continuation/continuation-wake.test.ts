@@ -49,6 +49,11 @@ import {
 } from "../../plugins/runtime.js";
 import { markUserTurnInputDispatched } from "../../sessions/user-turn-transcript-input-run.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  acquireAgentDeliveryLease,
+  commitDeliveryAdoptionInAgentDatabase,
+} from "../../state/continuation-lineage-adoption.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -969,3 +974,60 @@ it.for([
     });
   },
 );
+
+it("T2e_continuation_wake_commits_canonical_adoption_receipt_and_refuses_second_adopter", async ({
+  signal,
+}) => {
+  await withWakeFixture("t2e-canonical-receipt", async ({ sessionKey, prompts }) => {
+    answerTurns(prompts, "Adopted and handled.");
+    const row = await produceReturn(sessionKey, "canonical receipt proof");
+    await withinTest(settleContinuationWakesForTest(), signal);
+
+    const db = openOpenClawAgentDatabase({ agentId: "main", env: process.env })
+      .db as import("node:sqlite").DatabaseSync;
+    const receipts = db
+      .prepare(
+        `SELECT entry_id, adopted_turn_run_id, dispatch_state FROM agent_delivery_adoptions WHERE entry_id = ?`,
+      )
+      .all(row) as Array<{
+      entry_id: string;
+      adopted_turn_run_id: string;
+      dispatch_state: string;
+    }>;
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.entry_id).toBe(row);
+
+    // A second adopter attempting to adopt the exact same delivery identity MUST be refused!
+    const now = Date.now();
+    const lease2 = acquireAgentDeliveryLease(db, {
+      entryId: row,
+      turnRunId: "second-adopter-turn",
+      leaseTtlMs: 30_000,
+      now,
+    });
+    const secondAttempt = commitDeliveryAdoptionInAgentDatabase(db, {
+      entryId: row,
+      rootEntryId: row,
+      sourceRecordId: null,
+      originSummaryJson: "{}",
+      turnRunId: "second-adopter-turn",
+      fencingGeneration: lease2.fencingGeneration,
+      bootEpoch: 1,
+      agentId: "main",
+      sessionKey,
+      ownerLineageId: "lin-2",
+      recoveryPrincipalId: null,
+      authorityEpoch: 1,
+      expectedSessionId: (
+        db
+          .prepare(`SELECT current_session_id FROM session_nodes WHERE session_key = ?`)
+          .get(sessionKey) as { current_session_id: string }
+      ).current_session_id,
+      expectedLifecycleRevision: "v0",
+      expectedRecipientEpoch: null,
+      payloadJson: '{"text":"dup"}',
+      now: now + 5,
+    });
+    expect(secondAttempt.adopted).toBe(false);
+  });
+});
