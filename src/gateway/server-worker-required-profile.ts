@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import {
   assertRequiredWorkerSelection,
@@ -11,6 +12,7 @@ import { repositoryChatDispatchCredentialReader } from "./repository-dispatch.js
 import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dispatch-admission.js";
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
 import { workerInferenceProfileError } from "./worker-environments/inference-placement.js";
+import { resolveWorkerPlacementCapabilities } from "./worker-environments/placement-capabilities.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
 export function createRequiredWorkerSessionPreparation(options: {
@@ -97,11 +99,8 @@ export function createRequiredWorkerSessionPreparation(options: {
             requiredProfile: required,
             runSetupScript: false,
             readNativeCredential,
-            devicePlacement: {
-              requiredNodeCommands: [],
-              consumesWorkerSlot: false,
-              sandboxExec: true,
-            },
+            devicePlacement:
+              resolveWorkerPlacementCapabilities(OPENCLAW_AGENT_RUNTIME_ID).devicePlacement,
           },
           assertCurrent,
           authorizeDispatch: assertPolicyCurrent,

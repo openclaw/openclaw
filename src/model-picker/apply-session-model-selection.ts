@@ -300,7 +300,7 @@ export async function applySessionModelSelectionInternal(
   const nextRuntimeId = placementRuntime(params.cfg, nextEntry);
   const environmentService = resolveSessionWorkerPlacementContext().workerEnvironmentService;
   const devicePlacement =
-    nextEntry.sessionId && placement && placement.state !== "local" && placement.environmentId
+    nextEntry.sessionId && placement?.state === "active" && placement.environmentId
       ? placement
       : undefined;
   const previousRuntime = devicePlacement

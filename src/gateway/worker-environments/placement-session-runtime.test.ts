@@ -13,6 +13,7 @@ import {
 } from "../../plugins/runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "../server-methods/sessions-shared.js";
+import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import {
   projectWorkerPlacementAgentRuntime,
   resolveDefaultWorkerPlacementExecutionMode,
@@ -423,6 +424,62 @@ it("sessions.patch lets an inherited child on a device select an explicit model"
       sessionKey: key,
       validateModelRuntime: true,
     });
+    try {
+      expect(prepared.validate()).toBeUndefined();
+    } finally {
+      prepared.release();
+    }
+  });
+});
+
+it("sessions.patch checks only the attached device when switching runtimes", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    registerHarness("device-harness", { autoSelection: { providerIds: ["device-harness"] } });
+    const active = activePlacement("s10", { executionMode: "remote-exec" });
+    const reclaimed: WorkerSessionPlacementRecord = {
+      ...active,
+      state: "reclaimed",
+      turnClaim: null,
+      terminalReason: "stopped",
+      terminalAtMs: 1,
+    };
+    const key = `agent:main:${active.sessionId}`;
+    const previousEntry = {
+      sessionId: active.sessionId,
+      updatedAt: 1,
+      providerOverride: "some-provider",
+      modelOverride: "some-model",
+    };
+    const switchRuntime = (placement: WorkerSessionPlacementRecord) =>
+      prepareSessionWorkerPlacementPatchValidation({
+        agentId: "main",
+        cfg: {},
+        context: {
+          workerSessionPlacementService: {
+            getMany: () => new Map([[placement.sessionId, placement]]),
+            prepareSessionPlacement: async () => ({
+              prepareRead: () => undefined,
+              current: () => placement,
+              release() {},
+            }),
+          },
+          workerEnvironmentService: {
+            get: () => {
+              throw new Error("read the attached environment");
+            },
+          },
+        },
+        entry: { ...previousEntry, providerOverride: "device-harness", modelOverride: "model-x" },
+        previousEntry,
+        key,
+        patch: { key, model: "device-harness/model-x" },
+        sessionKey: key,
+        validateModelRuntime: true,
+      });
+
+    await expect(switchRuntime(active)).rejects.toThrow("read the attached environment");
+    const prepared = await switchRuntime(reclaimed);
     try {
       expect(prepared.validate()).toBeUndefined();
     } finally {

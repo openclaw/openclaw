@@ -67,13 +67,14 @@ use Gateway inference.
 
 ## Troubleshooting
 
-| Diagnostic                                                               | What to fix                                                                                                                                                                                           |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `uses worker-local inference, which OpenClaw sessions no longer support` | Set `cloudWorkers.profiles.<id>.settings.inference` to `"gateway"` or remove it, then dispatch again.                                                                                                 |
-| `This session was placed with worker-local inference`                    | Stop the cloud device for that session, change the profile as above, then dispatch the session again.                                                                                                 |
-| `settings.inference must be "gateway" or "worker"`                       | Set the profile's `settings.inference` to `"gateway"`, or omit it.                                                                                                                                    |
-| `which OpenClaw device sessions don't support`                           | Set `nodeHost.workerRuns.isolation` to `"none"` on that device, or run the session on the Gateway. A device that reports an update is required needs `openclaw update`, then `openclaw node restart`. |
-| `This device runs Windows`                                               | OpenClaw device sessions need a Linux or macOS node. Pair one, or run the session on the Gateway.                                                                                                     |
+| Diagnostic                                                               | What to fix                                                                                           |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `uses worker-local inference, which OpenClaw sessions no longer support` | Set `cloudWorkers.profiles.<id>.settings.inference` to `"gateway"` or remove it, then dispatch again. |
+| `This session was placed with worker-local inference`                    | Stop the cloud device for that session, change the profile as above, then dispatch the session again. |
+| `settings.inference must be "gateway" or "worker"`                       | Set the profile's `settings.inference` to `"gateway"`, or omit it.                                    |
+| `which OpenClaw device sessions don't support yet`                       | Keep the device's isolation; choose another approved device or run the session on the Gateway.        |
+| `update-required`                                                        | Run `openclaw update` on the device, then `openclaw node restart`.                                    |
+| `This device runs Windows`                                               | OpenClaw device sessions need a Linux or macOS node. Pair one, or run the session on the Gateway.     |
 
 ## Upgrade and downgrade
 

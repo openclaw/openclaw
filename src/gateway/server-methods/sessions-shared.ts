@@ -55,8 +55,10 @@ export async function prepareSessionWorkerPlacementPatchValidation(
         : undefined;
     const nextRuntimeId = runtime && entry ? runtime(params.cfg, entry) : undefined;
     const previousEntry = params.previousEntry;
+    const attachedEnvironmentId =
+      currentPlacement?.state === "active" ? currentPlacement.environmentId : undefined;
     const previousRuntime =
-      nextRuntimeId && previousEntry && currentPlacement?.environmentId
+      nextRuntimeId && previousEntry && attachedEnvironmentId
         ? await prepareWorkerPlacementSessionRuntime({
             cfg: params.cfg,
             entry: previousEntry,
@@ -65,11 +67,9 @@ export async function prepareSessionWorkerPlacementPatchValidation(
           })
         : undefined;
     const deviceSwitchError =
-      nextRuntimeId && previousRuntime && previousEntry && currentPlacement?.environmentId
+      nextRuntimeId && previousRuntime && previousEntry && attachedEnvironmentId
         ? await resolveDevicePlacementRuntimeSwitchError({
-            environment: params.context.workerEnvironmentService?.get(
-              currentPlacement.environmentId,
-            ),
+            environment: params.context.workerEnvironmentService?.get(attachedEnvironmentId),
             environmentService: params.context.workerEnvironmentService,
             previousRuntimeId: previousRuntime(params.cfg, previousEntry),
             runtimeId: nextRuntimeId,
