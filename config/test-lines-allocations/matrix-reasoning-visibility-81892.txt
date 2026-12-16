@@ -1,0 +1,2 @@
+22
+# Matrix reasoning visibility (#81892): handler regression proving the configured reasoning level opts Matrix into reasoning payloads and delivers them for on, with off as the control.

@@ -1,3 +1,4 @@
+import { formatReasoningMessage } from "openclaw/plugin-sdk/agent-runtime";
 import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
@@ -112,6 +113,7 @@ export function createMatrixReplyDispatcher(config: {
   replyToEventId?: string;
   accountId: string;
   mediaLocalRoots: readonly string[];
+  reasoningPayloadsEnabled?: boolean;
   logVerboseMessage: (message: string) => void;
 }) {
   const {
@@ -130,6 +132,7 @@ export function createMatrixReplyDispatcher(config: {
     replyToEventId,
     accountId,
     mediaLocalRoots,
+    reasoningPayloadsEnabled,
     logVerboseMessage,
   } = config;
   const quietDraftStreaming = streaming === "quiet" || streaming === "progress";
@@ -257,6 +260,10 @@ export function createMatrixReplyDispatcher(config: {
       onIdle: typingCallbacks.onIdle,
     },
     deliverReply: async (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => {
+      if (payload.isReasoning === true && reasoningPayloadsEnabled) {
+        const text = formatReasoningMessage(payload.text ?? "");
+        return await deliverPayload({ ...payload, text, isReasoning: undefined });
+      }
       const createDraftReceipt = (id: string): MessageReceipt =>
         createPreviewMessageReceipt({
           id,
