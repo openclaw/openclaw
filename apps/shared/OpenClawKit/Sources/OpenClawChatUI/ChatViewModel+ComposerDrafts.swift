@@ -24,6 +24,57 @@ extension OpenClawChatViewModel {
         var isApplying = false
     }
 
+    struct NewChatComposer {
+        let input: String
+        let excerpt: OpenClawChatReplyTarget?
+        let attachments: [OpenClawPendingAttachment]
+        let positions: [OpenClawPendingAttachment.ID: Int]
+        let key: String?
+        let revision: UInt64
+    }
+
+    var newChatComposer: NewChatComposer {
+        NewChatComposer(
+            input: self.input,
+            excerpt: self.replyTarget?.isExcerpt == true ? self.replyTarget : nil,
+            attachments: self.attachments,
+            positions: self.composerDraftAttachmentPositions,
+            key: self.composerDraftKey,
+            revision: self.composerRevisionsBySession[self.visibleComposerKey, default: 0])
+    }
+
+    public func inheritNewChatDraft(from previous: OpenClawChatViewModel) {
+        guard previous.isTransportDetached, !self.isTransportDetached,
+              let draft = previous.newChatDraft, draft.key == self.sessionKey else { return }
+        self.newChatDraft = draft
+        if previous.isNewChatDraft, previous.sessionKey == self.sessionKey {
+            self.restoreNewChatComposer(previous.newChatComposer)
+        }
+    }
+
+    func restoreNewChatComposer(_ composer: NewChatComposer) {
+        self.replyTarget = composer.excerpt
+        self.applyComposerDraft(text: composer.input, attachments: composer.attachments)
+        guard let source = composer.key, let key = self.durableComposerDraftKey, let store = self.composerDraftStore
+        else { return }
+        self.cancelComposerDraftLoad()
+        self.composerDraftKey = key
+        self.composerRevisionsBySession[key] = composer.revision
+        self.composerDraftAttachmentPositions = composer.positions
+        guard source != key else { return }
+        let positions = Array(composer.positions.values)
+        if !positions.isEmpty { self.beginAttachmentStaging() }
+        self.chainComposerDraftWrite { [weak self] in
+            let moved = await store.moveNewChatDraft(from: source, to: key, positions: positions)
+            guard let self else { return }
+            if !moved, self.composerDraftKey == key {
+                self.composerDraftAttachmentPositions = [:]
+                self.flushComposerDraftText()
+            }
+            if !positions.isEmpty { self.endAttachmentStaging() }
+        }
+    }
+
     /// The presenter has kept the same editor across a transport replacement. Both late keystrokes
     /// and a send that gives back its in-memory draft belong to that editor.
     public func handOffComposerDraft(

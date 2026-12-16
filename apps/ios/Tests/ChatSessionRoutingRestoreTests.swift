@@ -223,6 +223,68 @@ struct ChatSessionRoutingRestoreTests {
         #expect(model.chatSessionRoutingContract == identity.contract)
     }
 
+    @Test(arguments: [(true, true), (false, true), (false, false)])
+    @MainActor func `changing agents keeps the new chat composer`(withFiles: Bool, configured: Bool) async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            fixture.close()
+        }
+        if configured {
+            app.activeGatewayConnectConfig = try GatewayConnectConfig(
+                url: #require(URL(string: "ws://draft.invalid")),
+                stableID: fixture.gatewayID,
+                token: "synthetic-account",
+                nodeOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        try #require(draft.startNewChatDraft(agentID: "main"))
+        await draft.composerDraftSync.load?.value
+        let originalKey = draft.sessionKey
+        let files = withFiles ? ["Brief.txt", "Notes.txt"] : []
+        for name in files {
+            draft.attachments.append(.init(
+                url: nil, data: Data(name.utf8), fileName: name, mimeType: "text/plain", preview: nil))
+        }
+        await draft.persistComposerDraft()
+        if withFiles {
+            let removed = OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "Removed.txt", mimeType: "text/plain", preview: nil)
+            draft.attachments.append(removed)
+            draft.removeAttachment(removed.id)
+        }
+        let excerpt = withFiles ? nil : OpenClawChatReplyTarget(
+            messageID: UUID(), excerpt: "composer", senderLabel: "Writer")
+        draft.replyTarget = excerpt
+        let caption = withFiles ? "Compare these files" : ""
+        draft.input = caption
+        func checkComposer(_ chat: OpenClawChatViewModel) {
+            #expect(chat.input == caption)
+            #expect(chat.attachments.map(\.data) == files.map { Data($0.utf8) })
+            #expect(chat.replyTarget == excerpt)
+        }
+        try #require(draft.startNewChatDraft(agentID: "reviewer"))
+        checkComposer(draft)
+        await draft.composerDraftWrites?.value
+        owner.sync(appModel: app)
+        let chat = try #require(owner.viewModel)
+        #expect(chat.activeAgentId == "reviewer")
+        #expect(chat.isNewChatDraft)
+        checkComposer(chat)
+        await chat.persistComposerDraft()
+        let store = try #require(app.makeChatOfflineStore())
+        let saved = try #require(await store.loadComposerDraft(key: chat.sessionKey))
+        #expect(saved.text == caption)
+        #expect(saved.attachments.map(\.attachment.fileName) == files)
+        #expect(await store.loadComposerDraft(key: originalKey) == .empty)
+    }
+
     @Test @MainActor func `selecting the open conversation cancels a pending switch`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model

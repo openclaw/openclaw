@@ -1235,16 +1235,15 @@ extension OpenClawChatViewModel {
     @discardableResult
     public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
         guard !self.isCreatingSession, self.canCreateSessionForImmediateSwitch() else { return false }
-        let preservedInput = self.isNewChatDraft && agentID != nil ? self.input : nil
-        let excerptKey = preservedInput != nil && self.replyTarget?.isExcerpt == true ? self.visibleComposerKey : nil
+        let composer = self.isNewChatDraft && agentID != nil ? self.newChatComposer : nil
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
             ?? self.selectedAgentID
         let key = self.generatedNewSessionKey(agentID: agentID)
+        if composer?.excerpt != nil { self.clearReplyTarget() }
         self.newChatDraft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
         self.switchSession(to: key)
         guard self.sessionKey == key else { return false }
-        if let preservedInput { self.input = preservedInput }
-        if let excerptKey { self.replyTarget = self.savedReplyTargetsBySession.removeValue(forKey: excerptKey) }
+        if let composer { self.restoreNewChatComposer(composer) }
         return true
     }
 
