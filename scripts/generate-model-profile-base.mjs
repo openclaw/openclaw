@@ -657,6 +657,7 @@ const profileSources = /** @type {const} */ ([
       provider: "clawrouter",
       task: "speech-synthesis",
       classId: "openclaw:clawrouter-openai-speech",
+      outputFormats: ["mp3", "opus", "aac", "flac", "wav", "pcm"],
     },
   ],
   [
