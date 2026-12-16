@@ -9,7 +9,7 @@ import {
 } from "./session-import-item.js";
 
 const SESSION_ID_REFERENCE = /\bSession ID:\s*([^;\s]+)/giu;
-const SESSION_PATH_REFERENCE = /(?:\[([^/\s\]]+)\/)?\bsessions\/([^\]#\r\n]+)#L\d+\b/gu;
+const SESSION_PATH_REFERENCE = /(?:\[([^/\s\]]+)\/)?\bsessions\/([^\s\]#)]+)/gu;
 
 export function citesUnselectedSession(
   line: string,

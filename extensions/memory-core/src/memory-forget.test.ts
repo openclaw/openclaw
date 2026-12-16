@@ -447,7 +447,8 @@ describe("memory forget", () => {
       `Unrelated example: ${example}`,
       example.replace("/target#", "/other#"),
       `- ${example} See [main/sessions/main/other#L2-L4].\n` +
-        `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n`,
+        `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
+        `- [main/sessions/main/target#L1] See [conversation](sessions/main/other) ${marker}\n`,
     ]) {
       expect(scrub(content)).toBe(content);
     }
