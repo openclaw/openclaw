@@ -60,7 +60,7 @@ it("reads an admitted registry without enumerating the canonical schema on cold 
   using tableNames = vi.spyOn(schemaContract, "getCanonicalSqliteTableNames");
   const schemaLineSplits = () =>
     split.mock.calls.filter(
-      ([separator], index) =>
+      ([separator]: readonly unknown[], index) =>
         separator === "\n" && split.mock.contexts[index] === OPENCLAW_STATE_SCHEMA_SQL,
     ).length;
   const { readRegisteredAgentDatabaseRows } = await import("./openclaw-agent-db-registry.read.js");
