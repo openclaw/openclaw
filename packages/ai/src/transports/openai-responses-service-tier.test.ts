@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import type { ResponseError, ResponseErrorEvent } from "openai/resources/responses/responses.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { buildBaseOptions } from "../providers/simple-options.js";
 import { modelDictationRecording, bindModelInputMessage } from "./dictation.js";
@@ -252,9 +252,10 @@ it.each(["http", "stream"])(
     });
     const source = { role: "user" as const, content: "Hello", timestamp: 1 };
     const options = {};
+    const take = vi.fn(() => "YQ==");
     modelDictationRecording.set(options, {
       matchesInput: bindModelInputMessage(source),
-      take: () => "YQ==",
+      take,
       onCompleted() {},
     });
     const input = convertResponsesMessages(
@@ -274,7 +275,7 @@ it.each(["http", "stream"])(
       service_tier: "priority",
       input,
     } satisfies Parameters<typeof createResponsesStreamWithRecovery>[0]["request"];
-    for (const invalid of [input.slice(1), [...input, input[0]]]) {
+    for (const invalid of [structuredClone(input), input.slice(1), [...input, input[0]]]) {
       await expect(
         prepareResponsesBody(
           routed,
@@ -282,6 +283,7 @@ it.each(["http", "stream"])(
         )({ ...request, input: invalid }),
       ).rejects.toThrow("cannot be replayed");
     }
+    expect(take).not.toHaveBeenCalled();
     const strict = { ...routed, compat: { ...routed.compat, supportsStore: false } };
     const strictBody = await prepareResponsesBody(
       strict,
@@ -316,5 +318,6 @@ it.each(["http", "stream"])(
       { content: [{ type: "input_text", text: "Background result" }] },
     ]);
     await expect(encodeBody(request)).rejects.toThrow("cannot be replayed");
+    expect(take).toHaveBeenCalledTimes(2);
   },
 );

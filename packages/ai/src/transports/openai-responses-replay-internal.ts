@@ -53,13 +53,19 @@ export function prepareResponsesBody(model: Model, options?: object) {
       const matches: unknown[] = payload.input.filter(recording.matchesInput);
       const source = matches[0];
       if (
-        !audio ||
         matches.length !== 1 ||
         !isRecord(source) ||
         source.role !== "user" ||
         !Array.isArray(source.content) ||
         !source.content.some((part) => isRecord(part) && part.type === "input_text")
       ) {
+        throw new Error("Dictation audio cannot be replayed. Send again as text.");
+      }
+      if (initial) {
+        initial = false;
+        audio = recording.take();
+      }
+      if (!audio) {
         throw new Error("Dictation audio cannot be replayed. Send again as text.");
       }
       const content = [...source.content, encodeResponsesWav(audio)];
@@ -81,9 +87,8 @@ export function prepareResponsesBody(model: Model, options?: object) {
   );
   return async (payload: unknown, tierRejected = false) => {
     if (!tierRejected) {
-      audio = initial ? recording.take() : undefined;
+      audio = undefined;
     }
-    initial = false;
     const encoded = await encodeBody(payload);
     if (encoded.body.byteLength > 32_000_000) {
       throw new Error("Request with audio exceeds 32 MB. Send again as text.");

@@ -1,5 +1,8 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
+import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
+import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -11,7 +14,15 @@ import {
 } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { requestChatSend } from "./chat-send-request.ts";
+import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
+import {
+  loadCapturedChatComposerState,
+  persistChatComposerState,
+} from "./composer-draft-storage.ts";
+import { chatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
+import { resolveChatComposerDurableScope } from "./composer-persistence-state.ts";
 import { formatConnectError } from "./connect-error.ts";
+import { loadDurableComposerStore } from "./durable-composer-persistence.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
 export async function sendDictationAudio(
@@ -56,6 +67,57 @@ export async function sendDictationAudio(
   } finally {
     if (failure && ownsDraft()) {
       setChatError(host, failure);
+    } else if (failure && connectionIsCurrent()) {
+      surfaceChatDeliveryFailure(host, params.sessionKey, params.agentId, failure);
+    }
+  }
+}
+
+export async function clearHiddenRecordedDraft(
+  host: ChatHost,
+  scope: StoredChatOutboxScope,
+  draft: string,
+) {
+  const { snapshot, revisions } = loadCapturedChatComposerState(host, scope);
+  if (!snapshot || snapshot.draft !== draft) {
+    return;
+  }
+  const durable = resolveChatComposerDurableScope(host, scope);
+  const revision = nextDraftRevision(revisions.latestAttempt);
+  const report = () =>
+    surfaceChatDeliveryFailure(
+      host,
+      scope.sessionKey,
+      scope.agentId,
+      chatComposerDraftStorageError(),
+    );
+  if (
+    !persistChatComposerState(host, scope.sessionKey, {
+      agentId: scope.agentId,
+      draft: "",
+      mentions: [],
+      goalMode: null,
+      replyTarget: null,
+      draftRevision: revision,
+      expectedDraftRevision: revisions.committed,
+    })
+  ) {
+    report();
+    return;
+  }
+  if (durable) {
+    try {
+      const { writeDurableComposerDraft } = await loadDurableComposerStore();
+      const result = await writeDurableComposerDraft(
+        durable,
+        { revision, text: "", attachments: [] },
+        { expectedRevision: revisions.committed, writeId: generateUUID() },
+      );
+      if (result.status === "storage-failed") {
+        report();
+      }
+    } catch {
+      report();
     }
   }
 }

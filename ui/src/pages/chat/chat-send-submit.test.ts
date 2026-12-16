@@ -33,7 +33,11 @@ import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-ac
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
-import { markChatComposerEdit } from "./composer-draft-storage.ts";
+import {
+  loadChatComposerState,
+  markChatComposerEdit,
+  persistChatComposerState,
+} from "./composer-draft-storage.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -1103,3 +1107,50 @@ it("does not dispatch audio across a reconnect while loading delivery", async ()
   expectRequestCounts(host.request, { "chat.send": 0 });
   expect(host.chatMessage).toBe("Voice draft");
 });
+
+it.each(["accepted", "replaced", "rejected"])(
+  "settles a hidden recording after a chat switch: %s",
+  async (outcome) => {
+    const reply = createDeferred<unknown>();
+    const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const sessionKey = "agent:main:voice";
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Voice draft",
+      requestHandlers: { "chat.send": () => reply.promise },
+    });
+    expect(persistChatComposerState(host)).toBe(true);
+    const sending = handleSendChat(host, undefined, { dictationAudio: "recording" });
+    await vi.waitFor(() =>
+      expect(findChatSendPayload(host)).toMatchObject({ dictationAudio: "recording" }),
+    );
+    if (outcome === "replaced") {
+      markChatComposerEdit(host);
+      expect(persistChatComposerState(host)).toBe(true);
+    }
+    host.sessionKey = "agent:main:other";
+    host.chatMessage = "Other draft";
+    host.chatError = "Other error";
+    expect(persistChatComposerState(host)).toBe(true);
+    if (outcome === "rejected") {
+      reply.reject(new Error("connection closed"));
+    } else {
+      reply.resolve({ status: "started", runId: findChatSendPayload(host)?.idempotencyKey });
+    }
+    expect(await sending).toBe(outcome !== "rejected");
+    expect(host.chatMessage).toBe("Other draft");
+    expect(host.chatError).toBe("Other error");
+    expect(loadChatComposerState(host, host.sessionKey).snapshot?.draft).toBe("Other draft");
+    expect(loadChatComposerState(host, sessionKey).snapshot?.draft ?? "").toBe(
+      outcome === "accepted" ? "" : "Voice draft",
+    );
+    if (outcome === "rejected") {
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          severity: "error",
+          message: expect.stringMatching(/voice.*Check the conversation/i),
+        }),
+      );
+    }
+  },
+);

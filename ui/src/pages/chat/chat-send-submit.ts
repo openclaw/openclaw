@@ -606,13 +606,18 @@ export async function handleSendChat(
       return false;
     }
     if (audio) {
-      const ownsRecordingDraft = captureChatComposerReplacement(host, submittedSessionKey);
+      const ownsRecordingDraft = captureChatComposerReplacement(
+        host,
+        submittedSessionKey,
+        submittedAgentId,
+      );
       let delivered = false;
       const scopeKey = storedChatOutboxScopeKey(submitGuardOptions.scope);
       host.chatSendingScopeKey = scopeKey;
       host.chatSending = true;
       try {
-        const { sendDictationAudio } = await import("./chat-send-dictation.ts");
+        const { sendDictationAudio, clearHiddenRecordedDraft } =
+          await import("./chat-send-dictation.ts");
         if (
           !submittedConnectionIsCurrent() ||
           !submissionOwnerIsCurrent() ||
@@ -643,6 +648,15 @@ export async function handleSendChat(
           },
           submissionOwnerIsCurrent,
         );
+        if (
+          delivered &&
+          submittedConnectionIsCurrent() &&
+          submittedOwnerIsCurrent() &&
+          !submissionOwnerIsCurrent() &&
+          ownsRecordingDraft()
+        ) {
+          await clearHiddenRecordedDraft(host, submitGuardOptions.scope, previousDraft);
+        }
       } catch {
         if (submissionOwnerIsCurrent() && submittedConnectionIsCurrent()) {
           setChatError(host, t("chat.composer.dictationAudioBlocked"));

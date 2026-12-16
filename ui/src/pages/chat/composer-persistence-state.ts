@@ -140,7 +140,7 @@ export function isIncognitoComposerScope(
 }
 
 export function resolveChatComposerDurableScope(
-  state: DurableChatComposerPersistenceState,
+  state: ChatComposerPersistenceState,
   scope: StoredChatOutboxScope = resolveUiConversationIdentity(state, state.sessionKey),
 ) {
   const recoveryScope = readOfflineStorageScope(state);
