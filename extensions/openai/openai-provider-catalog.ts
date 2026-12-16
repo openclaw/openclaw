@@ -289,25 +289,24 @@ function resolveOpenAICatalogBaseUrl(ctx: {
   );
 }
 
-async function applyPlatformModelDefaults(
-  provider: ModelProviderConfig,
-  ctx: ProviderCatalogContext,
-) {
-  const models = ctx.manifestModelDefaults?.models.filter(({ id }) => {
-    const row = provider.models.find((model) => model.id === id);
-    return (
-      row &&
-      row.inference?.chat !== false &&
-      (row.api ?? provider.api) === "openai-responses" &&
-      isOpenAIApiBaseUrl(row.baseUrl ?? provider.baseUrl)
-    );
-  });
-  if (!models?.length) {
+function applyPlatformModelDefaults(provider: ModelProviderConfig, ctx: ProviderCatalogContext) {
+  const defaults = ctx.manifestModelDefaults?.models;
+  if (!defaults?.length) {
     return provider;
   }
-  const { applyProviderManifestModelDefaults } =
-    await import("openclaw/plugin-sdk/provider-catalog-shared");
-  return applyProviderManifestModelDefaults(provider, { models });
+  const models = provider.models.map((row) => {
+    const match = defaults.find(({ id }) => id === row.id);
+    if (
+      !match ||
+      row.inference?.chat === false ||
+      (row.api ?? provider.api) !== "openai-responses" ||
+      !isOpenAIApiBaseUrl(row.baseUrl ?? provider.baseUrl)
+    ) {
+      return row;
+    }
+    return { ...row, compat: { ...row.compat, ...match.compat } };
+  });
+  return { ...provider, models };
 }
 
 export function buildOpenAIProviderCatalog(): Pick<
@@ -408,7 +407,7 @@ export function buildOpenAIProviderCatalog(): Pick<
           if (!discoveryApiKey && isNonSecretApiKeyMarker(auth.apiKey)) {
             return {
               providers: {
-                [PROVIDER_ID]: await applyPlatformModelDefaults(
+                [PROVIDER_ID]: applyPlatformModelDefaults(
                   buildOpenAIStaticPlatformProviderConfig(auth.apiKey, baseUrl),
                   ctx,
                 ),
@@ -428,7 +427,7 @@ export function buildOpenAIProviderCatalog(): Pick<
             baseUrl,
             discoveryApiKey,
           });
-          const provider = await applyPlatformModelDefaults(catalog.provider, ctx);
+          const provider = applyPlatformModelDefaults(catalog.provider, ctx);
           return projectOpenAICatalog({ ...catalog, provider }, auth.profileId);
         }
         return null;
@@ -438,7 +437,7 @@ export function buildOpenAIProviderCatalog(): Pick<
       order: "simple",
       run: async (ctx) =>
         projectOpenAICatalog({
-          provider: await applyPlatformModelDefaults(OPENAI_MANIFEST_PROVIDER, ctx),
+          provider: applyPlatformModelDefaults(OPENAI_MANIFEST_PROVIDER, ctx),
         }),
     },
     augmentModelCatalog: (ctx) => {
