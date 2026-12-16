@@ -14,6 +14,7 @@ import {
   pluginDetail,
   pluginInstalled,
   pluginList,
+  pluginSearch,
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
@@ -100,7 +101,7 @@ describe("Codex plugin inventory", () => {
     ]);
   });
 
-  it("reads the curated catalog only for an explicitly requested missing plugin", async () => {
+  it("searches only for an explicitly requested missing plugin", async () => {
     const calls: Array<{ method: string; params: unknown }> = [];
     const inventory = await readCodexPluginInventory({
       pluginConfig: pluginConfig({ calendar: curatedPlugin("calendar") }),
@@ -109,8 +110,8 @@ describe("Codex plugin inventory", () => {
         if (method === "plugin/installed") {
           return pluginInstalled([]);
         }
-        if (method === "plugin/list") {
-          return pluginList([pluginSummary("calendar")]);
+        if (method === "plugin/search") {
+          return pluginSearch([pluginSummary("calendar")]);
         }
         if (method === "plugin/read") {
           return pluginDetail("calendar", []);
@@ -121,7 +122,7 @@ describe("Codex plugin inventory", () => {
 
     expect(calls).toEqual([
       { method: "plugin/installed", params: {} },
-      { method: "plugin/list", params: {} },
+      { method: "plugin/search", params: { searchTerm: "calendar", scope: "global", limit: 16 } },
       {
         method: "plugin/read",
         params: { marketplacePath: "/marketplaces/openai-curated", pluginName: "calendar" },
@@ -132,6 +133,40 @@ describe("Codex plugin inventory", () => {
       summary: { id: "calendar", installed: false },
     });
   });
+
+  it.each(["ambiguous", "repeated cursor", "truncated", "offline"])(
+    "does not use a partial plugin match if search is %s",
+    async (failure) => {
+      const calls: string[] = [];
+      const inventory = await readCodexPluginInventory({
+        pluginConfig: pluginConfig({ calendar: curatedPlugin("calendar") }),
+        request: async (method) => {
+          calls.push(method);
+          if (method === "plugin/installed") {
+            return pluginInstalled([]);
+          }
+          if (method === "plugin/search" && calls.length === 2) {
+            return pluginSearch([pluginSummary("calendar")], {}, "more");
+          }
+          if (method === "plugin/search" && failure === "ambiguous") {
+            return pluginSearch([pluginSummary("calendar")]);
+          }
+          if (method === "plugin/search" && failure === "repeated cursor") {
+            return pluginSearch([], {}, "more");
+          }
+          if (method === "plugin/search" && failure === "truncated") {
+            return { data: [] };
+          }
+          throw new Error("search unavailable");
+        },
+      });
+      expect(calls).toEqual(["plugin/installed", "plugin/search", "plugin/search"]);
+      expect(inventory.records).toEqual([]);
+      expect(inventory.diagnostics).toContainEqual(
+        expect.objectContaining({ code: "plugin_search_failed" }),
+      );
+    },
+  );
 
   it("matches namespaced curated plugin ids by normalized path segment", async () => {
     const appCache = await cachedApps(appInfo("github-app", true));

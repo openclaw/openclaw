@@ -121,6 +121,11 @@ describe("requestCodexAppServerJson sandbox guard", () => {
       response: { marketplaces: [], marketplaceLoadErrors: [] },
     },
     {
+      method: "plugin/search" as const,
+      requestParams: { searchTerm: "calendar", limit: 16, scope: "global" as const },
+      response: { data: [], nextCursor: null },
+    },
+    {
       method: "experimentalFeature/list" as const,
       requestParams: {},
       response: { data: [], nextCursor: null },

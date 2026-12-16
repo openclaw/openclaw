@@ -1,20 +1,35 @@
-import type { v2 } from "./protocol.js";
+import type { CodexAppServerRequestParams, v2 } from "./protocol.js";
 
 // Matches the sibling app-inventory cache window: upstream refreshes its remote
 // catalog in the background, so settled negatives must expire rather than deny
 // a configured plugin for the whole process lifetime.
 const CODEX_PLUGIN_METADATA_CACHE_TTL_MS = 60 * 60 * 1_000;
 
-export type CodexPluginMetadataQueryKind = "curated-global" | "installed";
+const metadataMethods = {
+  "curated-global": "plugin/list",
+  installed: "plugin/installed",
+  search: "plugin/search",
+} as const;
+
+export type CodexPluginMetadataQueryKind = keyof typeof metadataMethods;
 
 type CodexPluginMetadataMethod<QueryKind extends CodexPluginMetadataQueryKind> =
-  QueryKind extends "installed" ? "plugin/installed" : "plugin/list";
+  (typeof metadataMethods)[QueryKind];
 
 type CodexPluginMetadataRequestParams<QueryKind extends CodexPluginMetadataQueryKind> =
-  QueryKind extends "installed" ? v2.PluginInstalledParams : v2.PluginListParams;
+  CodexAppServerRequestParams<CodexPluginMetadataMethod<QueryKind>>;
 
-type CodexPluginMetadataResponse<QueryKind extends CodexPluginMetadataQueryKind> =
-  QueryKind extends "installed" ? v2.PluginInstalledResponse : v2.PluginListResponse;
+export type CodexPluginSearchSnapshot = {
+  hasMarketplace: boolean;
+  match?: v2.PluginSearchResponse["data"][number];
+  failure?: "ambiguous" | "incomplete" | "unavailable";
+};
+
+type CodexPluginMetadataResponse<QueryKind extends CodexPluginMetadataQueryKind> = {
+  "curated-global": v2.PluginListResponse;
+  installed: v2.PluginInstalledResponse;
+  search: CodexPluginSearchSnapshot;
+}[QueryKind];
 
 type CodexPluginMetadataRequest<QueryKind extends CodexPluginMetadataQueryKind> = (
   method: CodexPluginMetadataMethod<QueryKind>,
@@ -120,10 +135,10 @@ export class CodexPluginMetadataCache {
     const generation = this.generations.get(params.appCacheKey) ?? 0;
     const clearGeneration = this.clearGeneration;
     const promise = (async () => {
-      const method = (
-        params.queryKind === "installed" ? "plugin/installed" : "plugin/list"
-      ) as CodexPluginMetadataMethod<QueryKind>;
-      const response = await params.request(method, params.requestParams);
+      const response = await params.request(
+        metadataMethods[params.queryKind],
+        params.requestParams,
+      );
       const snapshot = {
         appCacheKey: params.appCacheKey,
         queryKind: params.queryKind,
@@ -134,7 +149,9 @@ export class CodexPluginMetadataCache {
       if (
         generation === (this.generations.get(params.appCacheKey) ?? 0) &&
         clearGeneration === this.clearGeneration &&
-        response.marketplaceLoadErrors.length === 0 &&
+        ("marketplaceLoadErrors" in response
+          ? response.marketplaceLoadErrors.length === 0
+          : !response.failure) &&
         (params.cacheable?.(response) ?? true)
       ) {
         this.entries.set(entryKey, {
@@ -182,9 +199,12 @@ export const defaultCodexPluginMetadataCache = new CodexPluginMetadataCache();
 function buildMetadataCacheEntryKey(
   appCacheKey: string,
   queryKind: CodexPluginMetadataQueryKind,
-  requestParams?: v2.PluginListParams | v2.PluginInstalledParams,
+  requestParams?: CodexPluginMetadataRequestParams<CodexPluginMetadataQueryKind>,
   catalogScope?: string,
 ): string {
+  if (requestParams && "searchTerm" in requestParams) {
+    return JSON.stringify([appCacheKey, queryKind, catalogScope, requestParams]);
+  }
   // Workspace roots, catalog kinds, and install suggestions each scope discovery.
   const names =
     queryKind === "installed"

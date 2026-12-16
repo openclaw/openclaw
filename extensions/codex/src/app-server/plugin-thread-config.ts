@@ -21,7 +21,10 @@ import {
   type CodexPluginInventoryDiagnostic,
   type CodexPluginRuntimeRequest,
 } from "./plugin-inventory.js";
-import type { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
+import type {
+  CodexPluginMetadataCache,
+  CodexPluginSearchSnapshot,
+} from "./plugin-metadata-cache.js";
 import {
   collectCodexPluginOwnedAppIds,
   collectCodexReservedPluginAppIds,
@@ -103,6 +106,7 @@ type BuildCodexPluginThreadConfigParams = {
   appCache?: CodexAppInventoryCache;
   appCacheKey: string;
   metadataCache?: CodexPluginMetadataCache;
+  searchDeadlineMs?: number;
   /** Successful unscoped manifests owned by one startup attempt. */
   pluginDetailCache?: Map<string, unknown>;
   nowMs?: number;
@@ -214,11 +218,14 @@ export async function buildCodexPluginThreadConfig(
     });
   }
 
+  const startupSearches = new Map<ResolvedCodexPluginPolicy, CodexPluginSearchSnapshot>();
   const readInventory = (suppressAppInventoryRefresh?: true) =>
     readCodexPluginInventory({
       pluginConfig: params.pluginConfig,
       policy,
       request: inventoryRequest,
+      startupSearches,
+      searchDeadlineMs: params.searchDeadlineMs,
       appCache,
       appCacheKey: params.appCacheKey,
       appInventoryCacheKey: threadAppCacheKey,
@@ -266,6 +273,7 @@ export async function buildCodexPluginThreadConfig(
     params.pluginDetailCache?.clear();
     const activation = await ensureCodexPluginActivation({
       identity: record.policy,
+      inventoryPlugin: record,
       request: threadRequest,
       appCache,
       appCacheKey: params.appCacheKey,
@@ -344,6 +352,7 @@ export async function buildCodexPluginThreadConfig(
             (diagnostic) =>
               diagnostic.plugin?.configKey === pluginPolicy.configKey &&
               (diagnostic.code === "plugin_disabled" ||
+                diagnostic.code === "plugin_search_failed" ||
                 diagnostic.code === "plugin_missing" ||
                 diagnostic.code === "marketplace_missing"),
           );
@@ -370,6 +379,15 @@ export async function buildCodexPluginThreadConfig(
       (item) => item.identity.configKey === record.policy.configKey,
     );
     if (activation?.ok === false || (record.activationRequired && !activation?.ok)) {
+      continue;
+    }
+    // Search results are not evidence that an install took effect.
+    if (record.activationRequired && activation?.installAttempted) {
+      diagnostics.push({
+        code: "plugin_activation_failed",
+        plugin: record.policy,
+        message: `Codex did not confirm activation of ${record.policy.pluginName} in ${record.policy.marketplaceName}.`,
+      });
       continue;
     }
     if (record.appOwnership !== "proven") {
