@@ -32,7 +32,9 @@ vi.mock("./session-utils-store-worker.js", () => ({
 
 const { startCronRunReview } = await import("./server-cron-review.js");
 
-function setup(params: { runs?: number; otherJobs?: CronStoredJob[] } = {}) {
+function setup(
+  params: { runs?: number; otherJobs?: CronStoredJob[]; currentRecorded?: boolean } = {},
+) {
   const job: CronStoredJob = {
     ...createDueIsolatedJob({ id: "disk", nowMs: 0, nextRunAtMs: 0 }),
     agentId: "main",
@@ -40,9 +42,12 @@ function setup(params: { runs?: number; otherJobs?: CronStoredJob[] } = {}) {
     payload: { kind: "agentTurn", message: "Check disk usage." },
   };
   candidates.mockResolvedValue({
-    records: Array.from({ length: params.runs ?? 5 }, (_, index) => ({
+    records: Array.from({ length: params.runs ?? 4 }, (_, index) => ({
       id: `r${index}`,
       createdAt: index + 1,
+      ...(params.currentRecorded && index === 0
+        ? { sessionKey: "agent:main:cron:disk:run:1" }
+        : {}),
     })),
   });
   const recordReview = vi.fn(async () => {});
@@ -98,7 +103,7 @@ describe("startCronRunReview", () => {
       tools: ["exec"],
       session: { key: "agent:main:cron:disk:run:1", sessionId: "run-session" },
     });
-    expect(fork.mock.calls[0]?.[0].prompt).toContain("run r4");
+    expect(fork.mock.calls[0]?.[0].prompt).toContain("run r3");
     expect(recordReview).toHaveBeenCalledWith("disk", {
       reviewedAtMs: expect.any(Number),
       configRevision: expect.any(String),
@@ -127,9 +132,12 @@ describe("startCronRunReview", () => {
     });
   });
 
-  it("waits for five runs and for the agent's daily window", async () => {
-    const early = setup({ runs: 4 });
+  it("waits for five runs, counting the finished run once, and for the agent's daily window", async () => {
+    const early = setup({ runs: 3 });
     await early.settled;
+    const counted = setup({ runs: 4, currentRecorded: true });
+    await counted.settled;
+    expect(counted.recordReview).not.toHaveBeenCalled();
     const recent = {
       ...createDueIsolatedJob({ id: "other", nowMs: 0, nextRunAtMs: 0 }),
       agentId: "main",

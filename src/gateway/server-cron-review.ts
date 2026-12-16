@@ -57,11 +57,13 @@ async function readReviewRuns(context: GatewayRequestContext, run: CronCompleted
   const storeKey = context.cron.getStoreKey?.() ?? cronStoreKey(context.cronStorePath);
   const since = run.job.state.review?.reviewedAtMs ?? 0;
   const { records } = await readCronRunHistoryCandidates(storeKey, run.job.id);
-  const recent = records.filter((record) => record.createdAt > since);
-  if (recent.length < CRON_REVIEW_MIN_RUNS) {
+  const earlier = records.filter(
+    (record) => record.createdAt > since && record.sessionKey !== run.sessionKey,
+  );
+  if (earlier.length + 1 < CRON_REVIEW_MIN_RUNS) {
     return undefined;
   }
-  const newest = recent.slice(-BRIEF_RUNS).map((record) => record.id);
+  const newest = earlier.slice(-BRIEF_RUNS).map((record) => record.id);
   return (await readCronRunHistoryRecords(storeKey, newest, "summary"))
     .flatMap((record) => cronRunRecordToRunLogEntry(record) ?? [])
     .toSorted((a, b) => b.ts - a.ts);
