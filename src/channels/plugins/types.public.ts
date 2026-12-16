@@ -25,6 +25,7 @@ export type {
   ChannelStatusIssue,
   ChannelStructuredComponents,
   ChannelThreadingAdapter,
+  ChannelThreadActions,
   ChannelThreadingContext,
   ChannelThreadingToolContext,
   ChannelToolSend,

@@ -920,6 +920,17 @@ Write colocated tests in `src/channel.test.ts`:
     └── runtime.ts            # Runtime store (if needed)
 ```
 
+## Thread action discovery
+
+`channels capabilities` recognizes the account's advertised `thread-create`,
+`thread-list`, `thread-reply` and `topic-edit` actions. If your adapter uses a
+different action for an operation, declare the mapping in `actions.threadActions`
+using `ChannelThreadActions` from `openclaw/plugin-sdk/channel-contract`.
+For example, use `{ reply: "send" }` only when a send can target a thread.
+Share that mapping with `resolveCliActionRequest` and validate the destination
+before mapping a thread reply to a send. Discovery filters these declarations
+through the account's available actions. They grant no permissions.
+
 ## Delegated context reads
 
 Bundled actions can prove equivalence between provider-native delivery aliases and

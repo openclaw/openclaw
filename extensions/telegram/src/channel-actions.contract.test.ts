@@ -198,6 +198,14 @@ describe("telegram actions contract", () => {
     },
   );
 
+  it("declares the same thread operations that the CLI routes", () => {
+    expect(pluginActions?.threadActions).toEqual({
+      create: "topic-create",
+      edit: "topic-edit",
+      reply: "send",
+    });
+  });
+
   it("exposes Telegram thread create CLI remapping through the exported plugin", () => {
     const args = { channel: "telegram", target: "-1003894873578", message: "hello" };
     const request = pluginActions?.resolveCliActionRequest?.({

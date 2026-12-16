@@ -127,6 +127,30 @@ describe("channelsCapabilitiesCommand", () => {
     });
   });
 
+  it.each([
+    {
+      actions: ["thread-create", "thread-list", "thread-reply"],
+      expected: { create: "thread-create", list: "thread-list", reply: "thread-reply" },
+    },
+    { actions: ["thread-reply"], expected: { reply: "thread-reply" } },
+    { actions: ["send"], expected: {} },
+    {
+      actions: ["topic-create", "topic-edit"],
+      routes: { create: "topic-create", reply: "send" },
+      expected: { create: "topic-create", edit: "topic-edit" },
+    },
+    { actions: ["send"], routes: { reply: "send" }, expected: { reply: "send" } },
+    { actions: [], routes: { reply: "send" }, expected: {} },
+  ] as const)("reports enabled thread operations for $actions", async (example) => {
+    const plugin = selectPlugin();
+    plugin.actions = {
+      ...("routes" in example ? { threadActions: example.routes } : {}),
+      describeMessageTool: () => ({ actions: [...example.actions] }),
+    };
+    await channelsCapabilitiesCommand({ channel: plugin.id, json: true }, runtime);
+    expect(JSON.parse(logs[0] ?? "{}").channels[0].threadActions).toEqual(example.expected);
+  });
+
   it.each([undefined, "all"])("keeps %s capabilities listing read-only", async (channel) => {
     await channelsCapabilitiesCommand({ channel }, runtime);
     expect(mocks.readConfigFileSnapshot).toHaveBeenCalledOnce();

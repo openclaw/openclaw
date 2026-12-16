@@ -9,6 +9,7 @@ import type {
   ChannelMessageActionAdapter,
   ChannelMessageActionName,
   ChannelMessageToolSchemaContribution,
+  ChannelThreadActions,
 } from "openclaw/plugin-sdk/channel-contract";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -104,7 +105,14 @@ export function telegramMessageToolHints({
     : [];
 }
 
+const threadActions = {
+  create: "topic-create",
+  reply: "send",
+  edit: "topic-edit",
+} as const satisfies ChannelThreadActions;
+
 export const telegramMessageActions: ChannelMessageActionAdapter = {
+  threadActions,
   describeMessageTool: ({ cfg, accountId }) => {
     const discovery = resolveTelegramActionDiscovery({ cfg, accountId });
     if (!discovery) {
@@ -269,14 +277,14 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       if (target.messageThreadId === undefined && target.directMessagesTopicId === undefined) {
         throw new Error("Telegram thread replies need a topic target such as -1001:topic:23.");
       }
-      return { action: "send", args };
+      return { action: threadActions.reply, args };
     }
     if (action !== "thread-create") {
       return { action, args };
     }
     const { threadName, ...rest } = args;
     return {
-      action: "topic-create",
+      action: threadActions.create,
       args: {
         ...rest,
         name: readStringValue(threadName),
