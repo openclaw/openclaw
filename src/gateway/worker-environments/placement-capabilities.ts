@@ -1,21 +1,10 @@
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import { workerInferencePlacement } from "./inference-placement.js";
 import type {
   WorkerPlacementExecutionMode,
   WorkerSessionPlacementRecord,
 } from "./placement-record.js";
 import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
-
-type PlacementEnvironmentInference = Parameters<typeof workerInferencePlacement>[0];
-
-function usesWorkerInference(environment: PlacementEnvironmentInference): boolean {
-  try {
-    return workerInferencePlacement(environment) === "worker";
-  } catch {
-    return true;
-  }
-}
 
 export function resolveWorkerPlacementRuntimeChangeError(
   placement: Pick<WorkerSessionPlacementRecord, "executionMode" | "state">,

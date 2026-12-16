@@ -85,8 +85,8 @@ it.each([
     const parsed = parseNodeRunnerInventoryDeclaration(
       declaration({ ...workerHost, ...(isolation ? { sandboxExecIsolation: isolation } : {}) }),
     );
-    if (!parsed || !("workerHost" in parsed)) {
-      throw new Error("expected a worker host declaration");
+    if (!parsed || !("workerHost" in parsed) || !parsed.workerHost?.enabled) {
+      throw new Error("expected an enabled worker host declaration");
     }
     const issue = resolveNodeSandboxExecIssue(parsed.workerHost);
     if (typeof expected === "string") {
