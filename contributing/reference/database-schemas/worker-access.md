@@ -1303,7 +1303,9 @@ source checks, and commit observers keep their worker path. Live host authority
 still gates no-op completion, and returned entries retain caller-owned copies.
 This adds no cache or deferred writes and changes no durability or stored format.
 
-Trajectory logs have a per-session write queue. A SQLite session deletion
+Trajectory reads, appends and cleanup coordinate per session. The file logging
+transport queues private batches alongside ordinary records and acknowledges
+them after the file writer syncs the bytes. A SQLite session deletion
 invalidates pending publication for that session. Ordinary log appends do not
 reserve the agent writer or invalidate unrelated session and transcript facts.
 Archive watermarks and retirement of imported SQL events use the agent worker.

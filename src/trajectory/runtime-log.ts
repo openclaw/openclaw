@@ -8,12 +8,9 @@ import {
   openSync,
   readSync,
   fstatSync,
-  mkdirSync,
-  writeFileSync,
-  linkSync,
   rmSync,
 } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import { lstat, open, readdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress } from "node:zlib";
@@ -21,6 +18,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
+import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import {
@@ -275,54 +273,41 @@ export async function appendLogBatch(
   records: LogRecord[],
   assertCurrent: () => void,
 ) {
-  const data = encodeRecords(records, "", "\n");
-  const handle = await open(file, "r+");
+  const append = encodeRecords(records, "", "\n");
   try {
-    const { size } = await handle.stat();
+    await fileLogTransport.writeBatch({ file, append, assertCurrent });
+  } catch (error) {
     assertCurrent();
-    try {
-      const { bytesWritten } = await handle.write(data, 0, data.length, size);
-      if (bytesWritten !== data.length) {
-        throw new Error("Incomplete trajectory log batch");
-      }
-      await handle.sync();
-    } catch (error) {
-      await handle.truncate(size);
+    await using handle = await open(file, "r");
+    const { size } = await handle.stat();
+    if (size < append.length) {
       throw error;
     }
-  } finally {
-    await handle.close();
+    const tail = Buffer.allocUnsafe(append.length);
+    const { bytesRead } = await handle.read(tail, 0, tail.length, size - tail.length);
+    if (bytesRead !== tail.length || !tail.equals(append)) {
+      throw error;
+    }
   }
 }
 
 function* encodeLog({ records, ...header }: TrajectoryLog) {
-  yield Buffer.from(JSON.stringify(header));
-  for (let offset = 0; offset < records.length; offset += 32) {
-    yield encodeRecords(records.slice(offset, offset + 32), "\x1e", "");
+  const start = JSON.stringify(header);
+  if (!records.length) {
+    yield Buffer.from(start + "\n");
+    return;
   }
-  yield Buffer.from("\n");
+  for (let offset = 0; offset < records.length; offset += 32) {
+    yield encodeRecords(
+      records.slice(offset, offset + 32),
+      offset === 0 ? start + "\x1e" : "\x1e",
+      offset + 32 >= records.length ? "\n" : "",
+    );
+  }
 }
 
-export async function publishTrajectoryLog(
-  file: string,
-  log: TrajectoryLog,
-  assertCurrent: () => void,
-) {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + ".tmp";
-  await rm(temp, { force: true });
-  try {
-    {
-      await using handle = await open(temp, "wx", 0o600);
-      await handle.writeFile(encodeLog(log));
-      await handle.sync();
-    }
-    assertCurrent();
-    await rename(temp, file);
-  } catch (error) {
-    await rm(temp, { force: true });
-    throw error;
-  }
+export function publishTrajectoryLog(file: string, log: TrajectoryLog, assertCurrent: () => void) {
+  return fileLogTransport.writeBatch({ file, replace: encodeLog(log), assertCurrent });
 }
 
 export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessionId: string) {
@@ -369,20 +354,7 @@ export function readTrajectoryLogSync(database: string, sessionId: string) {
 export function copyTrajectoryLogForRepair(database: string, source: TrajectoryLog) {
   const file = trajectoryLogPath(database, source.sessionId);
   const records = source.records.map(({ cursor: _cursor, ...row }) => row);
-  const text = encodeLog({ sessionId: source.sessionId, records });
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + ".tmp";
-  rmSync(temp, { force: true });
-  try {
-    writeFileSync(temp, Buffer.concat(Array.from(text)), {
-      flag: "wx",
-      mode: 0o600,
-      flush: true,
-    });
-    linkSync(temp, file);
-  } finally {
-    rmSync(temp, { force: true });
-  }
+  fileLogTransport.installSync(file, encodeLog({ sessionId: source.sessionId, records }));
 }
 
 function* reverseRecords(fd: number, file: string, log?: TrajectoryLog) {

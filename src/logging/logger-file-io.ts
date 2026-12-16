@@ -111,10 +111,74 @@ export function resolveDefaultFileLogTarget(file: string, root: DefaultFileLogRo
   return path.join(resolvePreferredOpenClawTmpDir(defaultFileLogRootOptions(root)), file);
 }
 
+type FileLogBlock = {
+  type: "append";
+  file: string;
+  payload: Uint8Array;
+  create: boolean;
+  flush: boolean;
+};
+
+export function* fileLogBlocks(
+  file: string,
+  chunks: Iterable<Uint8Array>,
+): Generator<FileLogBlock> {
+  let create = true;
+  let previous: Uint8Array | undefined;
+  for (const payload of chunks) {
+    if (previous) {
+      yield { type: "append", file, payload: previous, create, flush: false };
+      create = false;
+    }
+    previous = payload;
+  }
+  if (!previous) {
+    throw new Error("Missing file log data");
+  }
+  yield { type: "append", file, payload: previous, create, flush: true };
+}
+
+function writeFileLogBlock({ file, create, payload, flush }: FileLogBlock) {
+  if (create) {
+    ensureLogDirectorySync(path.dirname(file), true, 0o700);
+    fs.rmSync(file, { force: true });
+  }
+  const fd = fs.openSync(file, create ? "wx" : "r+", 0o600);
+  try {
+    const { size } = fs.fstatSync(fd);
+    try {
+      if (fs.writeSync(fd, payload, 0, payload.byteLength, size) !== payload.byteLength) {
+        throw new Error("Incomplete file log write");
+      }
+      if (flush) {
+        fs.fsyncSync(fd);
+      }
+    } catch (error) {
+      fs.ftruncateSync(fd, size);
+      throw error;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function installFileLogSync(file: string, chunks: Iterable<Uint8Array>) {
+  const temp = file + ".tmp";
+  try {
+    for (const block of fileLogBlocks(temp, chunks)) {
+      writeFileLogBlock(block);
+    }
+    fs.linkSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
 export type FileLogIORequest =
   | { type: "resolveDefault"; file: string; root: DefaultFileLogRoot }
   | { type: "prepare"; file: string; rolling: boolean }
   | { type: "size"; file: string }
+  | FileLogBlock
   | { type: "append"; file: string; payload: string; rotate: boolean };
 export type FileLogIOResults = {
   resolveDefault: string;
@@ -138,6 +202,10 @@ export async function executeFileLogIO(
         return 0;
       }
     case "append": {
+      if ("create" in request) {
+        writeFileLogBlock(request);
+        return { rotation: "none", appended: true };
+      }
       const rotation = request.rotate
         ? rotateLogFile(request.file)
           ? "rotated"

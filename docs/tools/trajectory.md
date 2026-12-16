@@ -154,8 +154,10 @@ omitted when the session did not capture the corresponding runtime data.
 With SQLite, OpenClaw writes a private log for each session next to the agent
 database, under `openclaw-agent.sqlite.trajectories/` for the default store.
 The directory follows the database name for custom and shared stores. File names
-use a hash of the session ID. Logs contain unredacted data and can include
-binary Brotli records. Use the export command to inspect or share a session.
+use a hash of the session ID. OpenClaw uses its shared file writer but keeps
+trajectory events out of the Gateway log and its OpenTelemetry log export.
+Trajectory files contain unredacted data and can include binary Brotli records.
+Use the export command to inspect or share a session.
 Stop the Gateway before copying and restoring the directory and database together.
 The [agent snapshot command](/cli/backup#sqlite-snapshots) and Git backup embed
 logged events in the private backup copy. Full state archives and session

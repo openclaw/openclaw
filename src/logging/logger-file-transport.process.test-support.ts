@@ -298,6 +298,18 @@ await runWithWorkerStartObserver(
     const recovered = fs.readFileSync(failed, "utf8");
     assert.match(recovered, /recovered target/);
     assert.doesNotMatch(recovered, /rejected target/);
+    const privateFile = path.join(directory, "private", "records.log");
+    const destination = { file: privateFile, assertCurrent() {} };
+    const bytes = Buffer.from([0, 10, 30, 126, 255]);
+    await withoutSyncFs(async () => {
+      const first = fileLogTransport.writeBatch({ ...destination, replace: [bytes, bytes] });
+      getLogger().info("interleaved");
+      const last = fileLogTransport.writeBatch({ ...destination, append: bytes });
+      await fileLogTransport.flush();
+      await Promise.all([first, last]);
+    });
+    assert.deepEqual(fs.readFileSync(privateFile), Buffer.concat([bytes, bytes, bytes]));
+    assert.match(fs.readFileSync(failed, "utf8"), /interleaved/);
     assert.equal(starts.length, 1, "One serial logger worker owns all file targets");
 
     const { readConfiguredLogTailInWorker } = await import("./log-tail-worker.js");

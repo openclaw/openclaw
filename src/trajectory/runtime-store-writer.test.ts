@@ -17,6 +17,7 @@ import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sh
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
+import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -407,6 +408,11 @@ it("persists repeated events and retains the worker owner without a main-thread 
     expect(sink.describeFlushState()).toBeUndefined();
     expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual([event, event]);
     expect(getOpenClawAgentDatabaseIfOpen(databaseOptions)).toBeUndefined();
+    const write = fileLogTransport.writeBatch;
+    vi.spyOn(fileLogTransport, "writeBatch").mockImplementationOnce(async (batch) => {
+      await write(batch);
+      throw new Error("Lost file writer response");
+    });
     sink.write({ ...event }, line);
     await sink.flush();
     await retention.accepted;
@@ -589,7 +595,7 @@ it("rolls back the successful attempt's diagnostic prefix with its terminal even
         state: { terminal: { kind: "ok" }, beforeAgentRunBlockedBy: undefined },
         transcriptLifecycle: { beginCleanup: async () => {}, dispose: async () => {} },
       });
-      vi.spyOn(logs, "publishTrajectoryLog").mockRejectedValueOnce(
+      vi.spyOn(fileLogTransport, "writeBatch").mockRejectedValueOnce(
         new Error("synthetic trajectory commit refusal"),
       );
       await owner.complete();
