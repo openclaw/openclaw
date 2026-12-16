@@ -125,6 +125,13 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-32 (node)",
       "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.12-beta.2; this job failed only on decision-inference.google.integration (Google deadline), and the release owner verifies each FRV that no non-Google case failed."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "Approved Kova-only exception for this stable patch. Retain raw performance evidence and all other gates."
     }
   ]
 }
