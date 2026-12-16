@@ -143,6 +143,7 @@ export function createComposerKeyDownHandler({
     if (
       (event.key === "ArrowUp" || event.key === "ArrowDown") &&
       props.onHistoryKeydown &&
+      !target.readOnly &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
