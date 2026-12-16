@@ -49,18 +49,24 @@ export function formatSessionTitleContext(messages: readonly TitleMessage[]) {
     remaining -= text.length + 2;
   };
 
-  const firstUser = sections.find((section) => section.role === "user");
-  if (!firstUser) {
+  const users = sections.filter((section) => section.role === "user");
+  if (!users.length) {
     return "";
   }
-  add(firstUser, MAX_MESSAGE);
-  const laterUsers = sections.filter((section) => section.role === "user" && section !== firstUser);
+  const opening = users.slice(0, 2);
+  for (const section of opening) {
+    add(section, MAX_MESSAGE);
+  }
+  const laterUsers = users.slice(opening.length);
+  const assistantBudget = sections.some((section) => section.role === "assistant")
+    ? MAX_MESSAGE
+    : 0;
   const share = Math.max(
     MIN_LATER_USER_MESSAGE,
-    Math.floor((remaining - 2_000) / Math.max(1, laterUsers.length)),
+    Math.floor((remaining - assistantBudget) / Math.max(1, laterUsers.length)),
   );
   for (const section of laterUsers.toReversed()) {
-    add(section, Math.min(MAX_MESSAGE, share, remaining - 2_000));
+    add(section, Math.min(MAX_MESSAGE, share, remaining - assistantBudget));
   }
   for (const section of sections.toReversed()) {
     if (section.role === "assistant") {

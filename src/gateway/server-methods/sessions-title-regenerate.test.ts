@@ -44,7 +44,7 @@ async function fixture(empty = false) {
     : [
         { role: "system", content: "hidden system" },
         { role: "user", content: "Internal event", provenance: { kind: "internal_system" } },
-        { role: "user", content: "Plan a garden" },
+        { role: "user", text: "Plan a garden" },
         { role: "toolResult", content: "tool output" },
         {
           role: "assistant",

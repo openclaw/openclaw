@@ -47,7 +47,7 @@ function titleMessages(messages: unknown[]): TitleMessage[] {
     ) {
       return [];
     }
-    const content = message.content;
+    const content = message.content ?? message.text;
     const raw = extractProjectedText(
       Array.isArray(content)
         ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))

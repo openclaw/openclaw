@@ -10,6 +10,9 @@ const githubSubject =
 export function sessionTitleLinks(message: string) {
   const links = new Map<string, string>();
   for (const [token] of message.matchAll(/\bhttps?:\/\/[^\s<>|"')\]`]+/gi)) {
+    if (token.endsWith("...") || token.endsWith("…")) {
+      continue;
+    }
     const match = githubSubject.exec(token);
     if (!match) {
       continue;

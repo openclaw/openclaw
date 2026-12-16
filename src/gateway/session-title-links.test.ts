@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import { resolveSessionTitleLinks } from "./session-title-links.js";
 
 vi.mock(import("../infra/net/fetch-guard.js"), async (original) => ({
@@ -66,6 +67,17 @@ describe("resolveSessionTitleLinks", () => {
         ].join(" "),
       ),
     ).toBeUndefined();
+    expect(fetchSubject).not.toHaveBeenCalled();
+  });
+
+  it("never resolves the partial number in a truncated transcript preview", async () => {
+    const prefix = "x".repeat(236 - issue.length) + " ";
+    const preview = projectSessionDisplayMessage(
+      { role: "user", content: `${prefix}${issue}123 for context` },
+      { maxChars: 240 },
+    );
+    expect(preview?.text).toBe(`${prefix}${issue}...`);
+    expect(await resolveSessionTitleLinks(preview?.text ?? "")).toBeUndefined();
     expect(fetchSubject).not.toHaveBeenCalled();
   });
 

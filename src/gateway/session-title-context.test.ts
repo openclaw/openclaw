@@ -16,3 +16,16 @@ it("preserves the opening and recent request in order without splitting Unicode"
   expect(text).toMatch(/Opening.*original.*Explanation.*detail.*Revised.*actual goal/su);
   expect(text).not.toMatch(/\p{Surrogate}/u);
 });
+
+it("keeps the opening clarification alongside recent user turns", () => {
+  const text = formatSessionTitleContext([
+    { role: "user", text: "Fix this" },
+    { role: "user", text: "Keep CSV leading zeros" },
+    ...Array.from({ length: 60 }, (_, i) => ({
+      role: "user" as const,
+      text: `Update ${i} ${"x".repeat(250)}`,
+    })),
+  ]);
+  expect(text).toMatch(/Fix this.*Keep CSV leading zeros.*Update 59/su);
+  expect(text.length).toBeLessThanOrEqual(8000);
+});
