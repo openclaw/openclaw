@@ -409,7 +409,7 @@ A liveness check sent to your own number can therefore become agent input with `
 
     If someone shares a contact card, mention the assistant and ask for the name and phone numbers, or quote the card in your question. In pending history, the name and numbers appear as untrusted JSON beside the contact placeholder on the same line. The same sender visibility rules apply as for other messages.
 
-    Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
+    Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply. With `followup` queueing, a mention still waiting to start keeps its group context across a graceful Gateway restart. The current sender visibility rules and history limit still apply. A zero limit excludes all earlier messages. Once a broadcast starts, restarting does not replay it for individual agents. Later broadcast rounds do not repeat the group history. Quiet messages without an accepted mention are not persisted by this mechanism.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 
     If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.
@@ -462,6 +462,7 @@ A liveness check sent to your own number can therefore become agent input with `
   <Accordion title="Media size limits and fallback behavior">
     - inbound save cap and outbound send cap: `channels.whatsapp.mediaMaxMb` (default `50`)
     - per-account override: `channels.whatsapp.accounts.<id>.mediaMaxMb`
+    - inbound downloads, including quoted media, stop after 4 minutes; the message is still delivered with its text and `[whatsapp attachment unavailable]` (or the quoted variant)
     - images auto-optimize (resize/quality sweep) to fit limits unless `forceDocument`/`asDocument` requests document delivery
     - on media send failure, the first-item fallback sends a text warning instead of dropping the response silently
 

@@ -306,7 +306,7 @@ export function readPendingSendStatus(message: unknown): {
 } | null {
   const metadata = asRecord(asRecord(message)?.["__openclaw"]);
   const state = metadata?.state;
-  const id = metadata?.id;
+  const id = metadata?.id ?? metadata?.idempotencyKey;
   if (
     metadata?.kind !== "pending-send" ||
     (state !== "failed" &&

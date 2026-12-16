@@ -88,6 +88,8 @@ export async function finalizeCompletedCronRunOutcomes(
               ...completed
             }) => ({
               ...completed,
+              onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
+              onceDisarmBlocked: activeJobMarker?.onceNonTimingEdit?.completion === "blocked",
               executionPending: executionSettlement !== undefined,
               errorReason: resolveCronRunErrorReason(
                 cronRunResultEvent(completed.job, completed).error,
@@ -96,7 +98,10 @@ export async function finalizeCompletedCronRunOutcomes(
               ),
               activeJobMarker: activeJobMarker && {
                 jobRemoved: activeJobMarker.jobRemoved,
-                scheduleMutated: activeJobMarker.scheduleMutated,
+                scheduleMutated:
+                  activeJobMarker.onceNonTimingEdit?.retryReplacement && completed.status !== "ok"
+                    ? (true as const)
+                    : activeJobMarker.scheduleMutated,
                 triggerMutated: activeJobMarker.triggerMutated,
               },
               request: request && {
@@ -181,7 +186,12 @@ export async function finalizeCompletedCronRunOutcomes(
           const recovered = outcome.status === "ok" && previous !== undefined;
           from = recovered && toMs !== undefined && toMs < previous ? outcome.job : undefined;
         }
-        if (toMs !== undefined && from !== undefined && !outcome.activeJobMarker?.scheduleMutated) {
+        if (
+          toMs !== undefined &&
+          from !== undefined &&
+          !outcome.activeJobMarker?.scheduleMutated &&
+          !outcome.activeJobMarker?.onceNonTimingEdit?.retryReplacement
+        ) {
           try {
             await rescheduleDeferredNotices(state, plan.job, from, toMs);
           } catch (error) {

@@ -16,6 +16,7 @@ import {
   getChatSessionProjection,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
+  setActiveChatRun,
 } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
@@ -183,6 +184,6 @@ export function applySessionMessagePayload(
     steerTargetRunId &&
     (!currentRunId || currentRunId === steerTargetRunId || currentRunId === incoming.runId)
   ) {
-    state.chatRunId = steerTargetRunId;
+    setActiveChatRun(state, steerTargetRunId);
   }
 }

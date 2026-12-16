@@ -81,6 +81,9 @@ export function resolveAnthropicTransportOptions(
     signal: options?.signal,
     apiKey,
     cacheRetention: options?.cacheRetention,
+    ...(options?.cacheRetentionDefault !== undefined
+      ? { cacheRetentionDefault: options.cacheRetentionDefault }
+      : {}),
     ...(options?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     sessionId: options?.sessionId,
     headers: options?.headers,

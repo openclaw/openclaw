@@ -22,7 +22,7 @@ import {
 import { PORTABLE_PLUGIN_ICON_PATH } from "../plugins/portable-icon-paths.js";
 import { AVATAR_MAX_BYTES, isSupportedLocalAvatarExtension } from "../shared/avatar-policy.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
-import { TEMPLATE_BOOTSTRAP_FILE_NAMES } from "./manifest-contract.js";
+import { TEMPLATE_BOOTSTRAP_FILE_NAMES, TEMPLATE_SCRIPTS } from "./manifest-contract.js";
 import { buildTemplateProject, extractBuiltTemplateArtifact } from "./project-build.js";
 import { TemplateProjectError } from "./project.js";
 import { parseTemplateMarkdown } from "./reader.js";
@@ -439,14 +439,16 @@ export async function prepareTemplateDraft(params: {
     for (const file of files) {
       await root.create(file.path, file.content, { mkdir: true, mode: 0o600 });
     }
-    const built = await buildTemplateProject(project, staging.path("template.tgz"));
+    const built = await buildTemplateProject(project, staging.path("template.tgz"), "clawhub");
     await using extracted = await extractBuiltTemplateArtifact(built.artifact);
     const archiveRoot = await fsSafeRoot(extracted.packageRoot);
     const workspaceFiles = [
       ...Object.entries(draftManifest.workspace.bootstrapFiles).flatMap(([path, entry]) =>
         entry ? [{ path, source: entry.source }] : [],
       ),
-      ...draftManifest.workspace.files,
+      ...draftManifest.workspace.files.filter(
+        (file) => !built.files.includes(TEMPLATE_SCRIPTS + "/" + file.path),
+      ),
     ];
     const publishedFiles: TemplatesDraftsReviewResult["files"] = [];
     for (const path of built.files) {

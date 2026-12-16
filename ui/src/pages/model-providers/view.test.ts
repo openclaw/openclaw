@@ -2,6 +2,7 @@
 
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModelAuthStatusProvider } from "../../api/types.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -928,11 +929,22 @@ describe("renderModelProviders", () => {
 
   it("keeps the key editor focused while typing and uses the original config key for mutations", () => {
     const onSaveKey = vi.fn();
+    const owner: ModelAuthStatusProvider = {
+      provider: "openai",
+      displayName: "OpenAI",
+      status: "static",
+      apiKey: { source: "config" },
+      profiles: [
+        { profileId: "openai:manual", type: "api_key", status: "static", displayName: "Studio" },
+      ],
+    };
     let viewProps = props({
+      authStatus: { ts: 1, providers: [owner] },
       cards: [
         card({
           configKey: "OpenAI",
-          apiKey: { source: "config" },
+          apiKey: owner.apiKey,
+          profiles: owner.profiles,
           configApiKeys: [{ key: "OpenAI", reference: false }],
         }),
       ],
@@ -952,6 +964,18 @@ describe("renderModelProviders", () => {
     const provider = container.querySelector('[data-provider-id="openai"]');
     expect(provider).not.toBeNull();
     const input = provider!.querySelector<HTMLInputElement>(".model-providers__inline-form input")!;
+    const choose = (label: string) => {
+      const select = provider!.querySelector<HTMLSelectElement>(
+        ".model-providers__inline-form select",
+      )!;
+      select.value = [...select.options].find((option) => option.text === label)!.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      flush();
+    };
+    expect(text(provider!.querySelector(".model-providers__inline-form select"))).toContain(
+      "Provider settings and Studio",
+    );
+    choose("Studio");
     input.focus();
     for (const value of ["replacement-1", "replacement-12"]) {
       input.value = value;
@@ -960,8 +984,14 @@ describe("renderModelProviders", () => {
       expect(document.activeElement).toBe(input);
       expect(input.value).toBe(value);
     }
+    mount(
+      { ...viewProps, authStatus: { ts: 2, providers: [{ ...owner, profiles: [] }] } },
+      container,
+    );
+    expect(button(provider!, "Save")?.disabled).toBe(true);
+    choose("API key set in config");
     button(provider!, "Save")?.click();
-    expect(onSaveKey).toHaveBeenCalledWith("openai", "OpenAI");
+    expect(onSaveKey).toHaveBeenCalledWith("openai", "OpenAI", undefined);
   });
 
   it("removes every saved account and the config API key in one confirmed request", () => {

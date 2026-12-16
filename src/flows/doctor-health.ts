@@ -97,7 +97,11 @@ export async function runDoctorHealthFlow(
           await startup.withDoctorProgress(
             formatDoctorProgressPhase("Update schema rehearsal"),
             () =>
-              rehearseDeferredUpdateDoctorSchema(rehearsal, runtime, options.fullIntegrityCheck),
+              rehearseDeferredUpdateDoctorSchema(
+                rehearsal,
+                runtime,
+                options.integrityCheck === "full",
+              ),
             options.json !== true,
           );
           return;
@@ -231,6 +235,7 @@ async function runDoctorHealthFlowWithResult(
     maintenance = await measure("doctor.maintenance.begin", () =>
       beginDoctorMaintenance({
         options: maintenanceOptions,
+        integrityCheck: options.integrityCheck,
         interactiveRepair,
         root,
         runtime: repairRuntime,
@@ -248,7 +253,7 @@ async function runDoctorHealthFlowWithResult(
           json: options.json,
           reportFindings,
           recovery,
-          fullIntegrityCheck: options.fullIntegrityCheck,
+          fullIntegrityCheck: options.integrityCheck === "full",
         }),
       }),
     );
@@ -330,12 +335,11 @@ async function runDoctorHealthFlowWithResult(
       }
 
       if (maintenance && (options.repair === true || options.yes === true)) {
-        const stateIntegrityCheck = options.fullIntegrityCheck ? "full" : "quick";
         await tracePending("state-database-repair", () =>
-          startup.checkDoctorStateDatabaseRepairPending(stateIntegrityCheck),
+          startup.checkDoctorStateDatabaseRepairPending(options.integrityCheck),
         );
         const repairedState = await measure("doctor.state-database-repair", () =>
-          startup.repairDoctorStateDatabase(effectiveRuntime, stateIntegrityCheck),
+          startup.repairDoctorStateDatabase(effectiveRuntime, options.integrityCheck),
         );
         if (repairedState) {
           schemas = await measure("doctor.database-preflight", () =>
@@ -353,7 +357,7 @@ async function runDoctorHealthFlowWithResult(
         await prepareDoctorMigrationBackups({
           schemas,
           env: process.env,
-          check: options.fullIntegrityCheck ? "full" : "quick",
+          check: options.integrityCheck,
           verifiedSnapshots,
           automaticRepair,
           runtime: effectiveRuntime,
@@ -363,11 +367,7 @@ async function runDoctorHealthFlowWithResult(
 
       await tracePending("state-schema", () => startup.checkDoctorStateSchemaPending(schemas));
       const stateSchemaPreparation = await measure("doctor.state-schema", () =>
-        startup.prepareDoctorStateSchema(
-          schemas,
-          prompter.shouldRepair,
-          options.fullIntegrityCheck ? "full" : "quick",
-        ),
+        startup.prepareDoctorStateSchema(schemas, prompter.shouldRepair, options.integrityCheck),
       );
       await tracePending("runtime-checks", () =>
         startup.checkDoctorRuntimeChecksPending(schemas, root, prompter),

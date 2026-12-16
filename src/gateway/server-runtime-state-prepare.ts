@@ -14,7 +14,10 @@ import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeForLogger } from "../logging/subsystem.js";
 import type { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { isGatewayDraining } from "../process/command-queue.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getGatewayRestartDrainSignal,
+} from "../process/gateway-work-admission.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -28,7 +31,10 @@ import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { resolveGatewayAuth } from "./auth.js";
 import { createDesktopSessionRegistry } from "./desktop/session-registry.js";
 import { publishHooksTokenEnvKey } from "./hooks.js";
-import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
+import {
+  isGatewayMethodAvailable,
+  STARTUP_UNAVAILABLE_GATEWAY_METHODS,
+} from "./methods/core-method-policy.js";
 import { isLoopbackHost } from "./net.js";
 import { createNodeReapprovalCoordinator } from "./node-reapproval-coordinator.js";
 import { openclawIdAttentionIntent } from "./notification-intent.js";
@@ -307,17 +313,18 @@ export async function prepareGatewayKernelState(params: {
     }
     return methods;
   };
-  const listActiveGatewayMethods = (nextBaseGatewayMethods: string[]) =>
-    uniqueStrings([...nextBaseGatewayMethods, ...listStartupChannelGatewayMethods()]).filter(
-      (method) =>
-        (workerPlacementControlAvailable || method !== "sessions.dispatch") &&
-        (workerPlacementControlAvailable ||
-          (method !== "sessions.reclaim" && method !== "sessions.move")) &&
-        (workerEnvironmentService ||
-          (method !== "desktop.launch" &&
-            method !== "worker.desktop.observe" &&
-            method !== "worker.desktop.launch")),
-    );
+  const methodServices = {
+    workerEnvironmentService: Boolean(workerEnvironmentService),
+    workerPlacementDispatchService: Boolean(workerPlacementControlAvailable),
+  };
+  const listActiveGatewayMethods = (
+    nextBaseGatewayMethods: string[],
+    registry = pluginRuntime.registry,
+  ) =>
+    uniqueStrings([
+      ...nextBaseGatewayMethods,
+      ...listStartupChannelGatewayMethods(registry),
+    ]).filter((method) => isGatewayMethodAvailable(method, methodServices));
   const runtimeConfig = await startupTrace.measure("runtime.config", async () => {
     const { resolveGatewayRuntimeConfig } = await import("./server-runtime-config.js");
     return resolveGatewayRuntimeConfig({
@@ -464,7 +471,8 @@ export async function prepareGatewayKernelState(params: {
     ...(opts.tryRecoverChannelAutostartSuppression
       ? { tryRecoverAutostartSuppression: opts.tryRecoverChannelAutostartSuppression }
       : {}),
-    isClosing: () => lifecycle.closePreludeStarted,
+    // Active-work drain precedes closePrelude; no channel may recreate its daemon then.
+    isClosing: () => lifecycle.closePreludeStarted || getGatewayRestartDrainSignal().aborted,
   });
   channelManager.setAutostartSuppression(opts.channelAutostartSuppression ?? null);
   const sidecarStartup = opts.sidecarStartup ?? "start";
@@ -622,7 +630,7 @@ export async function prepareGatewayKernelState(params: {
     gatewayComputerService,
     channelLogs,
     channelRuntimeEnvs,
-    listStartupChannelGatewayMethods,
+    methodServices,
     listActiveGatewayMethods,
     bindHost,
     controlUiRootLifecycle,

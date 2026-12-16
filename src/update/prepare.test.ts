@@ -99,6 +99,56 @@ describe("release preparation", () => {
 
   registerGitBuildContextTests();
 
+  it.each([
+    { nodeEngine: ">=24.16.0", compatible: true },
+    { nodeEngine: ">=999.0.0", compatible: false },
+  ])(
+    "selects Node for Git builds under Bun with engines.node $nodeEngine",
+    async ({ nodeEngine, compatible }) => {
+      const target = await repository(false, nodeEngine);
+      const staging = path.join(root, "staging");
+      const bunBin = path.join(root, "bun-bin");
+      await fs.mkdir(bunBin);
+      await fs.writeFile(
+        path.join(bunBin, "node"),
+        `#!${node}\nconsole.error("unsupported build Node"); process.exit(1);\n`,
+        { mode: 0o755 },
+      );
+      const bun = path.join(bunBin, "bun");
+      vi.stubGlobal("process", {
+        ...process,
+        execPath: bun,
+        versions: { ...process.versions, bun: "1.4.5" },
+      });
+      try {
+        const result = await prepareGit({
+          ...target,
+          staging,
+          node: bun,
+          nodeEngine,
+          timeoutMs: 30_000,
+        });
+        if (compatible) {
+          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
+            ok: true,
+            buildId: "fixture-build",
+          });
+        } else {
+          expect(result).toMatchObject({
+            ok: false,
+            reason: "preflight-node-runtime-incompatible",
+            stderrTail: expect.stringContaining(nodeEngine),
+          });
+          await expect(fs.access(path.join(staging, "openclaw"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("keeps newer pins connected and older pins shallow", async () => {
     const { source } = await repository();
     const git = async (cwd: string, ...args: string[]) =>

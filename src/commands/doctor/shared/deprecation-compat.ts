@@ -55,7 +55,7 @@ function compatRecord(
 }
 
 const DIRECT_UPGRADE_REMOVAL_BLOCKER =
-  "Removal blocker: direct upgrades from 2026.6.33–6.35 and 2026.7.33–7.35 are supported (docs/install/updating.md:2230), and those releases accept this input without running this migration. Removable once the update contract routes those releases through a bridge release.";
+  "Removal blocker: releases in the 2026.6.33–6.35 and 2026.7.33–7.35 lines accept this input without running this migration. Under /gateway/doctor/config-migrations#retention-policy, keep the migration while a supported release can write or preserve the input on a direct upgrade.";
 
 function julyDeprecatedCompatRecord(
   code: string,
@@ -277,7 +277,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "gateway.bind host aliases such as 0.0.0.0 and localhost",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.gateway.ts",
-    replacement: "gateway.bind.mode values such as lan, loopback, custom, tailnet, and auto",
+    replacement: "Set gateway.bind to loopback for localhost or lan for 0.0.0.0",
     docsPath: "/gateway/configuration",
   }),
   compatRecord("doctor-audio-transcription-command", "removal-pending", {
@@ -288,13 +288,16 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "capability-tagged tools.media.models",
     docsPath: "/tools/media-overview",
   }),
-  compatRecord("doctor-channel-thread-binding-ttl", "removal-pending", {
+  compatRecord("doctor-channel-thread-binding-ttl", "removed", {
     owner: "channel",
     introduced: "2026-04-26",
-    source: "threadBindings.ttlHours",
-    migration: "src/commands/doctor/shared/legacy-config-migrations.channels.ts",
+    source:
+      "threadBindings.ttlHours in session and Discord, LINE, Matrix and Telegram channel and account settings",
+    migration: "src/commands/doctor/shared/retired-config-formats.ts",
     replacement: "threadBindings.idleHours",
-    docsPath: "/channels/channel-routing",
+    docsPath: "/gateway/doctor/config-migrations#retired-state-and-config-formats",
+    notes:
+      "Current Doctor refuses these inputs. Run OpenClaw 2026.9.5 Doctor with --fix before upgrading. Other plugins own their thread binding settings.",
   }),
   compatRecord("doctor-channel-dm-aliases", "removal-pending", {
     owner: "channel",
@@ -416,9 +419,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",
     introduced: "2026-04-26",
-    source: "tools.web.x_search.apiKey",
+    source: "tools.web.x_search",
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
-    replacement: "plugins.entries.xai.config.webSearch.apiKey",
+    replacement:
+      "plugins.entries.xai.config.xSearch for settings, plugins.entries.xai.config.webSearch.apiKey for the API key",
+    notes:
+      "v2026.6.35 accepted six X Search options. Preserve them on upgrade and keep explicit plugin values.",
     docsPath: "/tools/grok-search",
   }),
   compatRecord("doctor-talk-provider-shape", "removal-pending", {

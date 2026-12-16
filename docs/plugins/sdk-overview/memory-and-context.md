@@ -38,6 +38,10 @@ engine unchanged, and tries that engine again on the next logical turn.
 ## Memory embedding adapters
 
 - `registerMemoryCapability` is the exclusive memory-plugin API.
+- Use `promptBuilder` for recall instructions and `workspacePromptBuilder` for
+  workspace guidance. The embedded prompt builder skips recall preparation
+  for minimal prompts but still includes the selected plugin's workspace
+  guidance. A custom context engine can handle recall separately.
 - A selected memory plugin may omit `capability.runtime`, including when it
   handles memory through its own hooks. The Memory settings page reports absent
   host search support neutrally; this does not assess other memory integrations.

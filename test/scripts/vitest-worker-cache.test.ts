@@ -170,6 +170,7 @@ it("restores identical executable bytes into the same reserved generation path",
   const f = fixture();
   const owner = await f.cache();
   expect(await owner.restore()).toBeUndefined();
+  expect(owner.missReason).toBe("record-unavailable");
   const manifest = f.prepare();
   const expected = { value: "first", generation: pathToFileURL(f.directory).href };
   expect(f.observe()).toEqual(expected);
@@ -186,8 +187,10 @@ it("restores identical executable bytes into the same reserved generation path",
   expect(fs.existsSync(path.join(f.directory, "package.json"))).toBe(true);
   f.nextInvocation();
 
-  const restored = await f.restore();
+  const reader = await f.cache();
+  const restored = await reader.restore();
   expect(restored).toBeDefined();
+  expect(reader.missReason).toBeUndefined();
   expect(restored!.outputs).toEqual(manifest.outputs);
   expect(fs.readFileSync(path.join(f.directory, "dist/nested/deeper.js"), "utf8")).toBe(
     'export const nested = "fixture";\n',
@@ -310,7 +313,9 @@ it("rejects changed input bytes before scanning outputs even when the timestamp 
   fs.utimesSync(path.join(f.root, "src/value.js"), original.atime, original.mtime);
   const readdir = vi.spyOn(fs.promises, "readdir");
   try {
-    expect(await f.restore()).toBeUndefined();
+    const reader = await f.cache();
+    expect(await reader.restore()).toBeUndefined();
+    expect(reader.missReason).toBe("input-validation");
     expect(
       readdir.mock.calls.filter(([directory]) =>
         String(directory).startsWith(path.join(f.cached, "outputs")),
@@ -328,7 +333,9 @@ it("invalidates when a new resolution candidate appears", async () => {
   f.nextInvocation();
   f.write("src/value.ts", 'export const value = "shadow";\n');
 
-  expect(await f.restore()).toBeUndefined();
+  const reader = await f.cache();
+  expect(await reader.restore()).toBeUndefined();
+  expect(reader.missReason).toBe("environment-signature");
   f.expectAbsent("dist/probe.js");
 });
 
@@ -368,6 +375,15 @@ it.each(["corrupt", "incomplete inventory", "foreign inventory", "unrecorded fil
     const cache = await createVitestWorkerCache(root, directory);
     expect(cache).toBeDefined();
     expect(await cache!.restore()).toBeUndefined();
+    expect(cache!.missReason).toBe(
+      damage === "corrupt"
+        ? "output-validation"
+        : damage === "unrecorded file"
+          ? "output-inventory"
+          : damage === "relocated"
+            ? "environment-signature"
+            : "manifest-invalid",
+    );
     const absent =
       damage === "foreign inventory"
         ? ".vitest-resource-owner"
