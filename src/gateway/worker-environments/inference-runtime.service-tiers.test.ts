@@ -97,13 +97,14 @@ function setupDirect(id = MODEL, thinkingLevels?: string[]) {
 it("keeps a pinned Persistent turn on fixed effort when the prepared fallback lacks a deadline", async () => {
   const { runtime, model } = setupDirect(MODEL, ["medium"]);
   const input = request(model.id);
-  input.options = { reasoning: "medium" };
+  input.options = {};
   const execution = params(input, vi.fn());
   await runtime.withPreparedInference(
     () => runtime.executePrepared(execution),
     execution,
     "persistent",
   );
+  expect(input.options.reasoning).toBe("medium");
   expect(transport.requests[0]?.reasoning).toMatchObject({ effort: "medium" });
 });
 
