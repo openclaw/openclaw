@@ -1090,7 +1090,8 @@ openclaw-chat-sidebar-region,
   grid-template-rows: auto minmax(0, 1fr) auto auto minmax(0, 1fr);
 }
 
-.chat-pane-primary-column {
+.chat-pane-primary-column,
+.sidebar-region__failed-panel {
   flex-direction: column;
 }
 
@@ -1102,10 +1103,6 @@ openclaw-chat-sidebar-region,
 .side-panel__panel,
 .side-panel__empty-body {
   background: var(--bg);
-}
-
-.sidebar-region__failed-panel {
-  flex-direction: column;
 }
 
 .side-panel__empty-body {

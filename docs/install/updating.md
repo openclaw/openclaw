@@ -116,6 +116,8 @@ host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
 entries and stages an owned user service's launcher definition with a backup.
 System-owned service definitions keep their forwarding entries.
+`openclaw update --dry-run` before the first conversion lists the managed release
+and the forwarding entry it will add.
 
 Installing a newer package with `npm i -g openclaw@<version>` after conversion
 replaces the npm package, not a running Gateway. Run `openclaw update`, or use

@@ -89,6 +89,29 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
+  it("previews the first package update as the managed release switch it performs", async () => {
+    writeFreshJson(path.join(fixture.root, "package.json"), {
+      name: "openclaw",
+      version: "2026.9.1",
+    });
+
+    await updateCommand({ dryRun: true, json: true, yes: true });
+
+    expectJson({
+      currentVersion: "2026.9.1",
+      targetVersion: "2026.9.2",
+      actions: [
+        expect.stringMatching(/^Prepare package release .* under the state directory$/),
+        "Make the global openclaw command forward to the managed release launcher",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        expect.stringMatching(/^Restart the Gateway to activate the prepared release/),
+      ],
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.existsSync(resolvePrefix())).toBe(false);
+  });
+
   it("previews an older stable without runtime state despite an inherited run", async () => {
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", inheritedRunIds[0]);
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
