@@ -274,6 +274,20 @@ function consumedExports(node: ts.CallExpression): string[] | undefined {
   return undefined;
 }
 
+const PATH_GUARD = { module: "@openclaw/fs-safe/path", symbol: "isPathInside" };
+
+function chunkOrigin(graph: ModuleGraph, file: string, exported: string) {
+  const binding = graph.binding(file, exported);
+  if (
+    binding?.kind === "external" &&
+    binding.external === PATH_GUARD.module &&
+    binding.symbol === PATH_GUARD.symbol
+  ) {
+    return PATH_GUARD;
+  }
+  return binding?.origin;
+}
+
 export function recordUpdateCompatibilityRelease(params: {
   packageDir: string;
   integrity: string;
@@ -340,7 +354,7 @@ export function recordUpdateCompatibilityRelease(params: {
               if (chunk.exports.some((entry) => entry.exported === exported)) {
                 continue;
               }
-              let origin = graph.origin(target, exported);
+              let origin = chunkOrigin(graph, target, exported);
               if (!origin) {
                 throw new Error(
                   `Cannot trace ${relative} export ${exported} to its release source`,
@@ -676,7 +690,7 @@ export function writeUpdateCompatibilityChunks(params: {
           );
         }
         if (HASHED_CHUNK.test(chunk.path)) {
-          const actual = graph.origin(destination, entry.exported);
+          const actual = chunkOrigin(graph, destination, entry.exported);
           const expected = origins.get(`${entry.origin.module}:${entry.origin.symbol}`)!;
           if (actual?.module !== expected.module || actual?.symbol !== expected.symbol) {
             throw new Error(
@@ -718,6 +732,12 @@ export function writeUpdateCompatibilityChunks(params: {
         continue;
       }
       const origin = origins.get(`${entry.origin.module}:${entry.origin.symbol}`)!;
+      if (origin.module === PATH_GUARD.module && origin.symbol === PATH_GUARD.symbol) {
+        lines.push(
+          `export { ${origin.symbol} as ${entry.exported} } from ${JSON.stringify(origin.module)};`,
+        );
+        continue;
+      }
       const matches = [...(candidates.get(`${origin.module}:${origin.symbol}`)?.values() ?? [])];
       const match = matches[0];
       if (matches.length !== 1 || !match) {
