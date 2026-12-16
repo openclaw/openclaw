@@ -187,6 +187,7 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
   }
   const violations: string[] = [];
   const graphs: CoreTsgoGraph[] = [];
+  let interruption: CoreTsgoBoundaryInterruptedError | undefined;
   const memberships = await runTasksWithConcurrency({
     tasks: TSGO_CORE_GRAPHS.map(
       ({ config }) =>
@@ -195,7 +196,16 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
     ),
     limit: 2,
     errorMode: "stop",
+    onTaskError(error) {
+      if (error instanceof CoreTsgoBoundaryInterruptedError) {
+        interruption ??= error;
+      }
+    },
   });
+  // A prior diagnostic must not turn cancellation into fallback type builds.
+  if (interruption) {
+    throw interruption;
+  }
   if (memberships.hasError) {
     throw memberships.firstError;
   }

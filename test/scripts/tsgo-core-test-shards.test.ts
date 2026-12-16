@@ -640,7 +640,27 @@ if (process.argv[2] === "boundary") {
       const receiptClient = write(
         "compiler-receipts.mjs",
         `${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
-export { sendReceipt };
+export { sendReceipt, awaitRelease };
+`,
+      );
+      const failureObserver = write(
+        "observe-compiler-failure.mjs",
+        `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { sendReceipt } from ${JSON.stringify(pathToFileURL(receiptClient).href)};
+if (!process.env.COMPILER_FAILURE_OBSERVER) {
+  process.env.COMPILER_FAILURE_OBSERVER = "1";
+  const spawn = childProcess.spawn;
+  childProcess.spawn = function(...args) {
+    const child = spawn.apply(this, args);
+    child.once("close", (code) => {
+      // Let the boundary record the failed query before the test sends SIGTERM.
+      if (code === 2) setImmediate(() => sendReceipt(${JSON.stringify(root)}, "failed-query"));
+    });
+    return child;
+  };
+  syncBuiltinESMExports();
+}
 `,
       );
       write(
@@ -651,78 +671,108 @@ if(process.argv.includes('--showConfig')) {
   const result=spawnSync(${JSON.stringify(native)},process.argv.slice(2),{stdio:'inherit'});
   process.exit(result.status ?? 1);
 }
+if(!process.argv.includes('--listFilesOnly')) {
+  fs.writeFileSync('unexpected-type-build','started');
+  process.exit(2);
+}
 const index=${JSON.stringify(TSGO_CORE_GRAPHS.map(({ config }) => config))}.indexOf(process.argv[process.argv.indexOf('-p')+1]);
 const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>process.exit(0)); process.send('ready'); setInterval(()=>{},1000);"],{stdio:['ignore','ignore','ignore','ipc']});
-let terminating=false;
-const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler-'+index+'.joined','joined');process.exit(0);}};
+let terminating=false, exitCode=0;
+const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler-'+index+'.joined','joined');process.exit(exitCode);}};
 child.once('exit',finish);
 process.on('SIGTERM',()=>{terminating=true;fs.writeFileSync('compiler-'+index+'.signal','SIGTERM');finish();});
-child.once('message',async()=>{child.disconnect();const {sendReceipt}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});fs.writeFileSync('compiler-'+index+'.pid',String(process.pid));fs.writeFileSync('descendant-'+index+'.pid',String(child.pid));sendReceipt(${JSON.stringify(root)},'ready-'+index);});
+child.once('message',async()=>{
+  child.disconnect();
+  const {sendReceipt,awaitRelease}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});
+  fs.writeFileSync('compiler-'+index+'.pid',String(process.pid));
+  fs.writeFileSync('descendant-'+index+'.pid',String(child.pid));
+  sendReceipt(${JSON.stringify(root)},process.env.COMPILER_CANCEL_CASE+'-ready-'+index);
+  if(process.env.COMPILER_CANCEL_CASE==='failure' && index===0) {
+    await awaitRelease(${JSON.stringify(root)},'fail-query');
+    terminating=true;exitCode=2;child.kill('SIGTERM');finish();
+  }
+});
 setInterval(()=>{},1000);
 `,
       );
-      let ownerPid: number | undefined;
-      const cancel = new AbortController();
-      const running = run(
-        driver,
-        changedArgs([leaf]),
-        {},
-        {
-          signal: AbortSignal.any([signal, cancel.signal]),
-          onReady(child) {
-            ownerPid = child.pid;
-          },
-        },
-      );
-      try {
-        const readPids = (index: number) => {
-          const readPid = (name: string) => {
-            const target = file(name);
-            const pid = fs.existsSync(target) ? Number(read(name)) : Number.NaN;
-            if (!Number.isInteger(pid) || pid <= 0) {
-              throw new Error(`timeout waiting for pid in ${target}`);
-            }
-            return pid;
-          };
-          return {
-            index,
-            compilerPid: readPid(`compiler-${index}.pid`),
-            descendantPid: readPid(`descendant-${index}.pid`),
-          };
-        };
-        const compilers = await withinTest(
-          Promise.race([
-            Promise.all(
-              [0, 1].map(async (index) => {
-                await fixtureReceipts.waitFor(root, `ready-${index}`);
-                return readPids(index);
-              }),
-            ),
-            running.then(() => {
-              throw new Error("Boundary exited before both membership queries started");
-            }),
-          ]),
-          signal,
-        );
-        expect(ownerPid).toBeDefined();
-        process.kill(ownerPid!, "SIGTERM");
-        const canceled = await withinTest(running, signal);
-        expect(canceled).toMatchObject({
-          error: undefined,
-          status: 143,
-          stderr: expect.stringContaining("interrupted by SIGTERM"),
-        });
-        for (const { index, compilerPid, descendantPid } of compilers) {
-          expect([read(`compiler-${index}.signal`), read(`compiler-${index}.joined`)]).toEqual([
-            "SIGTERM",
-            "joined",
-          ]);
-          expect([compilerPid, descendantPid].map(isProcessAlive)).toEqual([false, false]);
-          expect(() => process.kill(-compilerPid, 0)).toThrow();
+      for (const mode of ["cancel", "failure"]) {
+        for (const index of [0, 1]) {
+          for (const suffix of ["signal", "joined"]) {
+            fs.rmSync(file(`compiler-${index}.${suffix}`), { force: true });
+          }
         }
-      } finally {
-        cancel.abort();
-        await running;
+        let ownerPid: number | undefined;
+        const cancel = new AbortController();
+        const running = run(
+          driver,
+          changedArgs([leaf]),
+          {
+            COMPILER_CANCEL_CASE: mode,
+            ...(mode === "failure"
+              ? {
+                  NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(failureObserver).href}`,
+                }
+              : {}),
+          },
+          {
+            signal: AbortSignal.any([signal, cancel.signal]),
+            onReady(child) {
+              ownerPid = child.pid;
+            },
+          },
+        );
+        try {
+          const readPids = (index: number) => {
+            const readPid = (name: string) => {
+              const pid = Number(read(name));
+              expect(Number.isInteger(pid) && pid > 0).toBe(true);
+              return pid;
+            };
+            return {
+              index,
+              compilerPid: readPid(`compiler-${index}.pid`),
+              descendantPid: readPid(`descendant-${index}.pid`),
+            };
+          };
+          const compilers = await withinTest(
+            Promise.race([
+              Promise.all(
+                [0, 1].map(async (index) => {
+                  await fixtureReceipts.waitFor(root, `${mode}-ready-${index}`);
+                  return readPids(index);
+                }),
+              ),
+              running.then(() => {
+                throw new Error("Boundary exited before both membership queries started");
+              }),
+            ]),
+            signal,
+          );
+          if (mode === "failure") {
+            fixtureReceipts.release(root, "fail-query");
+            await withinTest(fixtureReceipts.waitFor(root, "failed-query"), signal);
+          }
+          expect(ownerPid).toBeDefined();
+          process.kill(ownerPid!, "SIGTERM");
+          const canceled = await withinTest(running, signal);
+          expect(canceled).toMatchObject({
+            error: undefined,
+            status: 143,
+            stderr: expect.stringContaining("interrupted by SIGTERM"),
+          });
+          expect(fs.existsSync(file("unexpected-type-build"))).toBe(false);
+          for (const { index, compilerPid, descendantPid } of compilers) {
+            expect(read(`compiler-${index}.joined`)).toBe("joined");
+            if (mode === "cancel" || index === 1) {
+              expect(read(`compiler-${index}.signal`)).toBe("SIGTERM");
+            }
+            expect([compilerPid, descendantPid].map(isProcessAlive)).toEqual([false, false]);
+            expect(() => process.kill(-compilerPid, 0)).toThrow();
+          }
+        } finally {
+          cancel.abort();
+          await running;
+        }
       }
     }),
 );

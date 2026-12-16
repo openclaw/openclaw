@@ -84,12 +84,15 @@ it.each([undefined, "tsgo"])(
     );
     expect(result.status, result.stderr).toBe(0);
     const { graphs, active, peak, additionalPeak, started } = JSON.parse(result.stdout);
-    expect({ active, peak, additionalPeak, started }).toEqual({
-      active: 0,
-      peak: 2,
-      additionalPeak: 1,
-      started: expected.length,
-    });
+    // Windows submits the command through a Job launcher rather than spawning the compiler here.
+    if (process.platform !== "win32") {
+      expect({ active, peak, additionalPeak, started }).toEqual({
+        active: 0,
+        peak: 2,
+        additionalPeak: 1,
+        started: expected.length,
+      });
+    }
     expect(graphs.map(({ name }: { name: string }) => name)).toEqual(
       expected.map(({ name }) => name),
     );
