@@ -770,3 +770,119 @@ it("a reset followed by delete and recreation never delivers the kept work to th
   }
   expect(queuedEvents(late, sessionKey)).toEqual([]);
 });
+
+it("routine same-owner compaction rotation mid-delegate delivers child result once to continuing head and keeps tree intact (ROUND 5 a)", async () => {
+  await writeSession(parentKey, "parent-before-compact", "rev-compact-1");
+  await addChild("compact-branch", true);
+  const queued = await enqueuePendingDelegate(parentKey, {
+    task: "queued sibling across compaction",
+    delayMs: 250,
+  });
+
+  // Same-owner compaction rotation: sessionId advances on the same owner key without /reset or handover.
+  await writeSession(parentKey, "parent-after-compact", "rev-compact-1");
+
+  const result = "compact-branch result to continuing head";
+  expect((await returnFrom("compact-branch", result)).handled).toBe(true);
+  const rows = await returnRows("compact-branch");
+  expect(rows).toHaveLength(1);
+  expect(await replay(rows[0]!)).toBe("queued");
+  expect(await replay(rows[0]!)).toBe("queued");
+  expect(queuedEvents(result)).toHaveLength(1);
+  expect(await readRecord(queued.recordId)).toMatchObject({ status: "queued" });
+});
+
+it("losing one child in a delegate tree leaves surviving siblings and grandchildren completing positively to their continuing owners (ROUND 5 c)", async () => {
+  await writeSession(parentKey, "parent-tree", "rev-tree-1");
+  await addChild("lost-branch", true);
+  await addChild("surviving-branch", true);
+  await addChild("surviving-grandchild", true, childKey("surviving-branch"));
+
+  // Lose one child node in the tree.
+  subagentRuns.delete("lost-branch");
+
+  // Surviving branches must still complete and deliver positively to their continuing owners.
+  const grandResult = "grandchild positive completion";
+  expect(
+    (await returnFrom("surviving-grandchild", grandResult, childKey("surviving-branch"))).handled,
+  ).toBe(true);
+  const siblingResult = "surviving sibling positive completion";
+  expect((await returnFrom("surviving-branch", siblingResult)).handled).toBe(true);
+  const [row] = await returnRows("surviving-branch");
+  expect(row).toBeDefined();
+  expect(await replay(row!)).toBe("queued");
+  expect(queuedEvents(siblingResult)).toHaveLength(1);
+});
+
+it("a requester occurrence swap racing notice settlement rolls back the transaction atomically without clearing terminalNoticePending or enqueueing a row (ROUND 5 atomic settlement)", async () => {
+  const { settleContinuationNotice, updateContinuationRecords } =
+    await import("../../../auto-reply/continuation/custody/custody-store.js");
+  const { buildContinuationSpawnInterruptedNotice } =
+    await import("../../../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+  const { loadPendingSessionDeliveries, prepareSessionDeliveryEnqueue } =
+    await import("../../../infra/session-delivery-queue-storage.js");
+  const { captureContinuationQueueContext } =
+    await import("../../../auto-reply/continuation/queue-context.js");
+
+  await writeSession(parentKey, "parent-race-r1", "rev-race-1");
+  const delegate = await enqueuePendingDelegate(parentKey, { task: "racing-settlement-task" });
+  expect(await consumePendingDelegates(parentKey)).toHaveLength(1);
+  const current = (await readRecord(delegate.recordId))!;
+  const updated = await updateContinuationRecords(
+    [
+      {
+        recordId: current.recordId,
+        ownerSessionKey: parentKey,
+        expectedRevision: current.revision,
+        patch: {
+          status: "failed",
+          phase: "Delegate spawn interrupted before admission could be proven",
+          failureReason: "spawn-interrupted",
+          terminalNoticePending: "delegate-spawn-interrupted",
+        },
+      },
+    ],
+    { now: Date.now() },
+  );
+  expect(updated.outcome).toBe("applied");
+
+  const failedRow = (await readRecord(delegate.recordId))!;
+  const notice = buildContinuationSpawnInterruptedNotice({
+    sessionKey: parentKey,
+    source: { kind: "record", recordId: delegate.recordId, childRunIds: [] },
+    task: "racing-settlement-task",
+    expectedRequesterOccurrence: { sessionId: "parent-race-r1", lifecycleRevision: "rev-race-1" },
+  });
+  const { bound } = prepareSessionDeliveryEnqueue(notice, Date.now());
+
+  // Simulate an occurrence swap racing right before SQLite COMMIT inside settleContinuationNotice.
+  await expect(
+    settleContinuationNotice(
+      {
+        recordId: failedRow.recordId,
+        ownerSessionKey: parentKey,
+        expectedRevision: failedRow.revision,
+        notice: bound,
+        now: Date.now(),
+      },
+      {
+        assertBeforeCommit: () => {
+          throw new Error("simulated occurrence swap before commit");
+        },
+      },
+    ),
+  ).rejects.toThrow("simulated occurrence swap before commit");
+
+  // Both the obligation clear AND the queue insert must have rolled back together.
+  expect(await readRecord(delegate.recordId)).toMatchObject({
+    status: "failed",
+    terminalNoticePending: "delegate-spawn-interrupted",
+  });
+  const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+  expect(
+    pending.filter(
+      (entry) =>
+        entry.idempotencyKey === `continuation-spawn-interrupted:record:${delegate.recordId}`,
+    ),
+  ).toHaveLength(0);
+});
