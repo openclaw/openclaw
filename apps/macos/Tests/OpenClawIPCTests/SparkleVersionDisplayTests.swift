@@ -1,4 +1,5 @@
 #if canImport(Sparkle)
+import AppKit
 import Foundation
 import Sparkle
 import Testing
@@ -31,6 +32,42 @@ struct SparkleVersionDisplayTests {
         #expect(!alert.informativeText.contains(diagnostic))
         #expect(alert.informativeText.contains("OpenClaw"))
         #expect(!alert.informativeText.contains("%@"))
+    }
+
+    @MainActor
+    @Test func `fresh download decorates only the window whose default button targets this driver`() throws {
+        let driver = SparkleUpdateDriver(hostBundle: .main)
+        let otherDriver = SparkleUpdateDriver(hostBundle: .main)
+        func window(for target: SparkleUpdateDriver) -> NSWindow {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 400, height: 107),
+                styleMask: .titled,
+                backing: .buffered,
+                defer: true)
+            let button = NSButton(title: "Install", target: target, action: nil)
+            window.contentView?.addSubview(button)
+            button.keyEquivalent = "\r"
+            return window
+        }
+        let other = window(for: otherDriver)
+        let ready = window(for: driver)
+        let originalButton = try #require(ready.defaultButtonCell)
+        let comparison = "2026.12.7 → 2026.12.11 (+4 days)"
+        driver.showInstallComparison(comparison, in: [other, ready])
+
+        #expect(other.titlebarAccessoryViewControllers.isEmpty)
+        #expect(ready.defaultButtonCell === originalButton)
+        let label = try #require(ready.titlebarAccessoryViewControllers.first?.view as? NSTextField)
+        #expect(label.stringValue == comparison)
+    }
+
+    @Test func `distinguishes rebuilds without adding a zero day gap`() {
+        let text = SparkleVersionDisplay.comparison(
+            installed: "2026.12.7",
+            build: "2026120700",
+            offered: "2026.12.7",
+            offeredBuild: "2026120701")
+        #expect(text == "2026.12.7 (2026120700) → 2026.12.7 (2026120701)")
     }
 
     @Test func `compares release dates`() {
