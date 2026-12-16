@@ -1149,6 +1149,33 @@ describe("exec approval handlers", () => {
     await expectRejectedExecApprovalRequest(testContext, params, message);
   });
 
+  it("rejects the participant session grant scope on exec approval requests", async (testContext) => {
+    const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
+    return await fixture.run(async () => {
+      const { handlers, broadcasts, respond, context } = fixture;
+      await requestExecApproval({
+        handlers,
+        respond,
+        context,
+        params: {
+          host: "gateway",
+          nodeId: undefined,
+          systemRunPlan: undefined,
+          scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+        },
+      });
+      expect(respond.mock.calls[0]?.slice(0, 3)).toEqual([
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("/scope"),
+        }),
+      ]);
+      expect(broadcasts).toEqual([]);
+    });
+  });
+
   it("rejects approval requests when the command display would be truncated", async (testContext) => {
     const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
     return await fixture.run(async () => {

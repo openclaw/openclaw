@@ -1229,6 +1229,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/state/openclaw-agent-session-window-repair.ts",
+    [
+      {
+        tier: "T2",
+        operations: ["hasSessionWindowOrphans", "repairSessionWindowOrphans"],
+        evidence:
+          "Version migration and Doctor repair only: openclaw-agent-db-schema.ts ensureAgentSchema calls both only when a pending migration crosses the session_windows validation version; doctor-migration-backup.ts probes before its pre-migration backup; state-migrations.session-window-repair.ts and state-migrations.media-persistence.ts repair under Doctor maintenance.",
+      },
+    ],
+  ],
+  [
     "src/state/openclaw-state-db-maintenance.ts",
     [
       {

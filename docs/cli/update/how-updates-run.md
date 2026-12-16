@@ -38,6 +38,10 @@ skipped so an older compatible commit can still be selected. Local rebases and
 reference build inputs can change the manifest; their resulting Node requirements
 are checked before installation and building.
 
+When Bun runs a Git update, the updater selects a compatible Node for pnpm and
+build scripts. If the first Node on the updater's `PATH` is incompatible, it
+checks later entries and system installations. This leaves the Gateway on Bun.
+
 Git `--dry-run` reports the selected target's Node requirement when its manifest
 is available locally, or explains why compatibility could not be checked. It does
 not fetch missing objects or predict the result of local rebases and build-tested
@@ -120,7 +124,9 @@ A package install's managed service that still starts the old package is staged
 onto the release launcher without starting or restarting the Gateway. Linux reloads
 systemd's unit metadata without restarting the unit; macOS reloads the staged plist
 on the next OpenClaw restart or login; Windows runs the updated task script on its
-next start. If staging fails, update history records the service-definition refresh
+next start. On Linux, if the main user unit has a description or directives OpenClaw does
+not manage, staging changes only `ExecStart` and keeps every other setting; the update
+warning lists them, including any directive it does not recognize. If staging fails, update history records the service-definition refresh
 as owed. A package service that keeps the old package's `openclaw.mjs` (a system-level
 unit, or one that was not staged) starts the release launcher through the package's
 `.openclaw-launcher` marker. The Gateway, `openclaw gateway status` and Doctor treat it
@@ -961,6 +967,10 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+Plugin convergence also runs each updated plugin's settings migration. A plugin
+whose migration fails keeps its settings and gets a warning; run
+`openclaw doctor --fix` to retry.
+
 When plugin convergence newly installs a plugin that the config activates but
 whose required settings are missing, it records the plugin disabled, as
 `openclaw plugins install` does, so the restarted Gateway still accepts the
@@ -1608,9 +1618,11 @@ the sentinel.
 
   </Step>
   <Step title="Sync plugins">
-    Against the installed target, syncs plugins to the active channel before restarting the managed service. Dev uses bundled plugins; stable and beta use npm or ClawHub while preserving recorded source choices. A changed plugin snapshot, pending plugin data/settings upgrade, or deferred model retirement recorded by this update runs fresh Doctor repairs. Unchanged plugins with no pending repair do not run another full Doctor pass. The updater then revalidates the service owner, starts the Gateway, and verifies the final snapshot.
+    Syncs plugins to the active channel: on a normal update from the new release after the restarted Gateway is ready, reloading changed plugins without a restart when possible; on a schema-compatible downgrade from the prepared release before the restart; and when `already-current` from the serving release, restarting if plugins changed unless `--no-restart` is set.
 
-    If plugin data/settings upgrades remain pending after Doctor, the update records a warning naming each plugin and its recovery command, such as `openclaw doctor --fix`. Doctor-only and after-session repairs keep their existing offline ownership requirements; pending work does not by itself fail the core update. Skipped plugin updates also print the plugin name and skip reason alongside the summary counts.
+    Dev uses bundled plugins; stable and beta use npm or ClawHub and keep recorded source choices. Fresh Doctor repairs run only when this update changed the plugin snapshot, left a plugin data/settings upgrade pending, or deferred a model retirement.
+
+    Plugin data/settings upgrades still pending after Doctor record a warning naming each plugin and its recovery command, such as `openclaw doctor --fix`, without failing the core update. Doctor-only and after-session repairs keep their offline ownership requirements. Skipped plugin updates print the plugin name and skip reason with the summary counts.
 
     The updater performing plugin convergence owns this deferred-repair decision. Package updates that delegate this work to the new version can use its repair immediately. If an older updater leaves model retirement deferred, run the newly installed `openclaw doctor --fix` once to finish it. Later updates use their own run history to complete the follow-up; they do not use another update's pending marker.
 
@@ -1634,7 +1646,9 @@ the new release stays pending and the next Gateway run selects it. A service tha
 source checkout (the first update to releases) gets a definition that starts the launcher, written
 without starting or restarting the Gateway, so its next start selects the release too. Only if that
 write fails does the update record an owed `service-definition` step. The trial ends once the
-Gateway on the new release is ready.
+Gateway on the new release is ready. If an update is killed while it prepares a release, its
+`.staging-*` directory stays under `releases/`. On an install that already runs from a release, the
+first Gateway start after 24 hours removes it.
 
 The launcher knows only its own state directory. A Gateway run for another profile started
 through the same `openclaw` on PATH (`openclaw --profile work gateway`) also counts as a start of
@@ -1719,9 +1733,9 @@ release as the serving one.
 On stable updates, a configured OpenClaw-owned official plugin with no install
 record is repaired from the selected core release cohort. This also applies to
 `doctor --fix` after an earlier upgrade lost a formerly bundled plugin. Post-core
-reconciliation attempts installation before restart; an unavailable target remains
-a named warning while the core update continues. Existing records keep their
-registry and source choices. Verified official packages use the existing
+reconciliation attempts installation during plugin maintenance; an unavailable
+target remains a named warning while the core update continues. Existing records
+keep their registry and source choices. Verified official packages use the existing
 [capability-consent exemption](/plugins/manage-plugins#capability-consent).
 
 Eligible managed release pins for npm and trusted official ClawHub installs of
@@ -1806,21 +1820,21 @@ plugin transaction and records a warning with `openclaw plugins doctor` and
 update or prevent Gateway recovery. The candidate must contain this repair;
 older candidates retain their previous finalization behavior.
 
-After installing the core and before restarting the managed Gateway,
-`openclaw update` runs mandatory **post-core convergence**: it repairs missing
-configured plugin payloads, validates each _active_ tracked install record on disk,
-and statically verifies its `package.json` contains a JSON object and its declared
-`openclaw.extensions` entries are loadable. When a package does not declare
-OpenClaw extensions, the check instead verifies any explicitly declared npm
-`main`. Invalid package manifests and missing or unloadable plugin payloads add
-per-plugin warnings while validation of the remaining plugins and the core update
-continue. An invalid config snapshot still returns
-`postUpdate.plugins.status: "error"`, makes the top-level update `status`
-`"error"`, and exits nonzero. Invalid state, ownership errors, failed required
-Doctor or readiness checks also remain errors. Disabled plugins are skipped unless their records are trusted official
-sync targets. A changed plugin snapshot attempts fresh Doctor and, when restart
-is requested, the Gateway restart and core runtime verification described above
-before the run succeeds.
+During plugin maintenance, `openclaw update` runs mandatory **post-core
+convergence**: it repairs missing configured plugin payloads, validates each
+_active_ tracked install record on disk, and statically verifies its
+`package.json` contains a JSON object and its declared `openclaw.extensions`
+entries are loadable. When a package does not declare OpenClaw extensions, the
+check instead verifies any explicitly declared npm `main`. Invalid package
+manifests and missing or unloadable plugin payloads add per-plugin warnings while
+validation of the remaining plugins and the core update continue. An invalid
+config snapshot returns `postUpdate.plugins.status: "error"`. In-place updates
+then report a top-level `"error"` and exit nonzero; the release updater records
+the failure on the run's `plugins` step and keeps the core result. Invalid
+state, ownership errors, failed required Doctor or readiness checks also remain
+errors. Disabled plugins are skipped unless their records are trusted official
+sync targets. A changed plugin snapshot attempts fresh Doctor, then reloads or
+restarts per **Sync plugins**.
 
 Post-plugin Doctor execution failures retain their exit reason and available
 plugin diagnostics as warnings in the run record and `openclaw update status`.
@@ -1863,6 +1877,15 @@ attempt tries to remove only its own staging prefix; leftover cleanup does not
 reclaim these stages. If an interrupted update leaves one behind, confirm that
 no updater is still using it before removing that exact directory. This separation
 does not make simultaneous package swaps safe.
+
+When the updater builds a separate release, it runs an interrupted npm download
+once more. If npm stops with `ECONNRESET`, `EIDLETIMEOUT` or `read ETIMEDOUT`, the
+updater clears the partial install and runs the same npm command for the same
+version, within the original update deadline. npm reuses the downloads it already
+finished. Other npm failures, such as a missing package or a failed integrity check,
+are not repeated. This covers the OpenClaw package from the npm registry and the
+dependencies npm installs, not a package given by URL or dependencies installed by
+Bun. The current version keeps running throughout.
 
 ### Replacing the package directory
 
@@ -2256,4 +2279,4 @@ installation.
 
 This behavior belongs to the updater already running. Back up local edits before
 the first upgrade from an older updater that does not include it. Git checkouts
-continue to use the existing clean-worktree and Git update rules.
+follow the [Git checkout flow](#git-checkout-flow) instead.

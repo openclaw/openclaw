@@ -627,7 +627,10 @@ applicable policy also requires fresh publication admission.
 
     `ctx.approvals.request(...)` returns the approval ID and decision. The
     result can also include `reviewerId` when an authenticated person decided.
-    A reused grant does not identify a new reviewer.
+    A reused grant does not identify a new reviewer. After display escaping, a
+    `title` over 80 characters or a `description` over 512 is shortened in the
+    middle with a `…[N chars hidden]…` marker, so its start and end stay
+    visible. Escaped text over 16 KiB is first cut to its start.
 
     A policy for `mcp.tools.call.v1` can provide
     `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning

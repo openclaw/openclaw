@@ -15,7 +15,7 @@ import { isGatewayAccessDeniedError, isMissingOperatorReadScopeError } from "../
 import type { CronRunsFailure, CronState } from "./types.ts";
 
 type CronRunsLoadStatus = "ok" | "error" | "skipped";
-export type CronRunsViewState = "idle" | "pending" | "refreshing" | "failed" | "ready";
+type CronRunsViewState = "idle" | "pending" | "refreshing" | "failed" | "ready";
 
 export function clearCronRunsPage(state: CronState) {
   cronRunsViews.delete(state);
