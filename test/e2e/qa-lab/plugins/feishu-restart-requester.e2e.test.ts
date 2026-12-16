@@ -10,10 +10,12 @@ import {
   createQaGatewayChild,
   startQaMockOpenAiServer,
 } from "../../../../extensions/qa-lab/api.js";
+import { buildScenarioToolCallEvents } from "../../../../extensions/qa-lab/src/providers/mock-openai/mock-openai-tool-routing.js";
 import {
   PROXY_FIXTURE_CERTIFICATE,
   PROXY_FIXTURE_KEY,
 } from "../../../../src/test-helpers/proxy-tls-fixture.js";
+import { writeOpenAiResponsesSse } from "../../../helpers/openai-responses-sse.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
@@ -63,13 +65,30 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
   const mock = await startQaMockOpenAiServer();
   cleanups.push(() => mock.stop());
   let providerCalls = 0;
+  let ownerToolOutput: unknown;
   const bridge = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
-      if (req.method === "POST" && req.url === "/v1/responses" && ++providerCalls === 1) {
-        entered.resolve();
-        return;
+      if (req.method === "POST" && req.url === "/v1/responses") {
+        providerCalls += 1;
+        if (providerCalls === 1) {
+          entered.resolve();
+          return;
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          input: Array<{ type?: string; output?: unknown }>;
+        };
+        if (providerCalls === 2) {
+          writeOpenAiResponsesSse(
+            res,
+            buildScenarioToolCallEvents(body, "terminal", { action: "list" }),
+          );
+          return;
+        }
+        ownerToolOutput = body.input.findLast((item) =>
+          ["function_call_output", "custom_tool_call_output"].includes(item.type ?? ""),
+        )?.output;
       }
       const upstream = requestHttp(
         new URL(req.url ?? "/", mock.baseUrl),
@@ -225,6 +244,7 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
       }),
     ]),
   });
+  expect(JSON.stringify(ownerToolOutput)?.replaceAll("\\", "")).toMatch(/"sessions"\s*:\s*\[\]/);
   expect(events.filter((event) => stage(event) === "inbound.admitted")).toHaveLength(1);
   expect(providerCalls).toBeGreaterThanOrEqual(2);
 }, 180_000);
