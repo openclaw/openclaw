@@ -28,6 +28,11 @@ does not export the same configuration directory. For a named profile, the curre
 `openclaw-gateway-<profile>.service` takes precedence over an old
 `openclaw-<profile>.service` file in the shell’s directory.
 
+On macOS, uninstall checks the saved LaunchAgent and loaded job before stopping
+or removing either. Both must run the selected profile’s Gateway with matching
+installation paths. Colliding login items, SSH tunnels, and unverifiable services
+are left unchanged with an error.
+
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.
 

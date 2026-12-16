@@ -76,6 +76,17 @@ describe("uninstallCommand", () => {
     },
   );
 
+  it("preserves a loaded macOS job when uninstall refuses its ownership", async () => {
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    gatewayService.uninstall.mockRejectedValue(new Error("LaunchAgent was left unchanged"));
+
+    await expectFailure({ service: true, state: true });
+
+    expect(gatewayService.stop).not.toHaveBeenCalled();
+    expect(gatewayService.uninstall).toHaveBeenCalledOnce();
+    expectDataPreserved();
+  });
+
   it("blocks data removal while a legacy service is still running", async () => {
     gatewayService.uninstall.mockResolvedValue("legacy-running");
 
