@@ -28,6 +28,7 @@ import { isProvenReadOnlyTool } from "../state/continuation-effect-ledger.js";
 import {
   claimActiveContinuationEffect,
   completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
 } from "../state/continuation-turn-context.js";
 import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
@@ -670,6 +671,9 @@ export function wrapToolWithBeforeToolCallHook(
       ])) as Awaited<ReturnType<AnyAgentTool["execute"]>>;
       completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
       return result;
+    } catch (err) {
+      recordActiveContinuationTimeoutBarrier(continuationClaim);
+      throw err;
     } finally {
       // Timeout observers may consume this while the call is still pending.
       clearTrackedToolExecution(params.toolCallId, inputContext?.runId);

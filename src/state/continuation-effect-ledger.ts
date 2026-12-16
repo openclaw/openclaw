@@ -334,6 +334,70 @@ export function recordContinuationEffectOutcome(
   });
 }
 
+export function buildContinuationActionContributors(params: {
+  contextKind: "shared_turn" | "isolated_subturn";
+  adoptedTurnEntryIds: readonly string[];
+  requestedEntryIds?: readonly string[];
+  isolatedEntryIds?: readonly string[];
+}): string[] {
+  const adopted = [...new Set(params.adoptedTurnEntryIds)];
+  if (adopted.length === 0) {
+    throw new Error("Continuation action requires at least one adopted contributor");
+  }
+  if (params.contextKind === "shared_turn") {
+    if (params.requestedEntryIds) {
+      const requestedSet = new Set(params.requestedEntryIds);
+      for (const id of adopted) {
+        if (!requestedSet.has(id)) {
+          throw new Error(
+            `Shared-turn action cannot omit adopted contributor ${id} at construction`,
+          );
+        }
+      }
+    }
+    return adopted;
+  }
+  const isolated = [...new Set(params.isolatedEntryIds ?? [])];
+  if (isolated.length === 0) {
+    throw new Error("Isolated subturn requires at least one contributor");
+  }
+  const adoptedSet = new Set(adopted);
+  for (const id of isolated) {
+    if (!adoptedSet.has(id)) {
+      throw new Error(`Isolated subturn contributor ${id} is not in the adopted member set`);
+    }
+  }
+  return isolated;
+}
+
+export function recordContinuationEffectTimeoutBarrier(
+  db: DatabaseSync,
+  params: {
+    opId: string;
+    turnRunId: string;
+    now: number;
+  },
+): { barrierSet: boolean } {
+  return runSqliteImmediateTransactionSync(db, () => {
+    const updated = db
+      .prepare(
+        `UPDATE agent_effect_operations
+         SET in_flight_active = 0, updated_at = ?
+         WHERE op_id = ? AND in_flight_active = 1 AND effect_outcome = 'registered_unknown'`,
+      )
+      .run(params.now, params.opId);
+    if (updated.changes !== 1) {
+      return { barrierSet: false };
+    }
+    db.prepare(
+      `UPDATE agent_turn_effect_inventory
+       SET has_ended_unknown = 1, updated_at = ?
+       WHERE turn_run_id = ?`,
+    ).run(params.now, params.turnRunId);
+    return { barrierSet: true };
+  });
+}
+
 export async function executeGuardedContinuationEffect<T>(
   db: DatabaseSync,
   params: {

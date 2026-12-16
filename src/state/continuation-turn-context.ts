@@ -5,6 +5,7 @@ import {
   claimContinuationEffectOperation,
   computeEffectPayloadDigest,
   recordContinuationEffectOutcome,
+  recordContinuationEffectTimeoutBarrier,
   type ClaimContinuationEffectResult,
   type ContinuationEffectKind,
 } from "./continuation-effect-ledger.js";
@@ -212,6 +213,20 @@ export function completeActiveContinuationEffect(
   recordContinuationEffectOutcome(claim.db, {
     opId: claim.opId,
     outcome,
+    now: Date.now(),
+  });
+}
+
+export function recordActiveContinuationTimeoutBarrier(
+  claim: { opId: string; db: DatabaseSync } | undefined,
+): { barrierSet: boolean } {
+  const ctx = continuationTurnContextStorage.getStore();
+  if (!claim || !ctx) {
+    return { barrierSet: false };
+  }
+  return recordContinuationEffectTimeoutBarrier(claim.db, {
+    opId: claim.opId,
+    turnRunId: ctx.turnRunId,
     now: Date.now(),
   });
 }
