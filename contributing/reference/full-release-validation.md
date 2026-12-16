@@ -28,8 +28,8 @@ For a frozen target, declare exact test omissions in the initial request; see
 The Node and extension inputs validate the selected inventory and remain bound
 to the immutable coverage identity.
 
-| Page                                                                                                | Read it when                                                                                       |
-| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Page                                                                                        | Read it when                                                                                       |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | [Dispatch a validation run](full-release-validation/dispatch.md)                            | Starting a run: Code SHA, Tooling SHA, helper inputs, and the immutable execution plan.            |
 | [Continue a failed validation](full-release-validation/continuation.md)                     | Rerunning one job or failed children on an existing parent, and the post-merge continuation proof. |
 | [Extended-stable and changelog-only validation](full-release-validation/extended-stable.md) | Extended-stable dispatch, changelog-only reuse, and coverage policies.                             |
