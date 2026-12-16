@@ -364,7 +364,7 @@ function estimateMessageGroupSize(group: MessageGroup, compact = false): number 
       }
     }
   }
-  return Math.max(compact ? 32 : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
+  return Math.max(compact ? 32 * group.messages.length : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
 }
 
 function messageRevision(message: object): string {
@@ -464,29 +464,12 @@ export function projectTranscriptIndex(
         windowCompletedFrames && item.kind === "agent-run-frame"
           ? completedFrameRows(item, expandedToolCards, prepareIdleFrameFragments ? 1 : 2)
           : [item];
-      const groups = chatItemGroups(item);
-      const toolRun =
-        rendered.length > 1 &&
-        groups.some((group) =>
-          group.messages.some(({ message }) => extractToolCardsCached(message).length > 0),
-        );
       for (const rowItem of rendered) {
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
         const retainDom = fragment;
         const estimatedSize =
-          rowItem.kind === "agent-run-frame" && rowItem.fragment
-            ? rowItem.parts.reduce((size, part) => {
-                if (!toolRun) {
-                  const count =
-                    part.kind === "group" && part.role === "assistant" ? part.messages.length : 1;
-                  return size + count * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
-                }
-                const estimate =
-                  part.kind === "group"
-                    ? estimateMessageGroupSize(part, !rowItem.fragment?.last)
-                    : undefined;
-                return size + (estimate ?? 32);
-              }, 0)
+          rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
+            ? rowItem.parts.reduce((height, part) => height + estimatePart(part, fragment), 0)
             : rowItem.kind === "group"
               ? estimateMessageGroupSize(rowItem)
               : undefined;
@@ -503,6 +486,7 @@ export function projectTranscriptIndex(
         }
       }
       const parts = item.kind === "agent-run-frame" ? item.parts : [item];
+      const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
       const senderLabel = firstGroup
         ? resolveMessageGroupSenderLabel(
@@ -567,6 +551,16 @@ export function projectTranscriptIndex(
       liveItem: chain.live?.item,
     };
   });
+}
+
+function estimatePart(part: AgentRunFrameRenderItem["parts"][number], fragment: boolean): number {
+  if (part.kind !== "group" || part.role === "tool") {
+    return 32;
+  }
+  if (fragment && part.messages.length > 1) {
+    return part.messages.length * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
+  }
+  return estimateMessageGroupSize(part, true) ?? 32;
 }
 
 function completedFrameRows(
