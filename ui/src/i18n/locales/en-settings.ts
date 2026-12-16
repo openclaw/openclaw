@@ -2494,7 +2494,7 @@ const enSettings = {
       retry: "Try again",
       check: "Check your memory import",
       description:
-        "Knowledge links facts across your notes. Your agent can start new chats with a summary of recent decisions and preferences.",
+        "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
       guide: "How Knowledge works",
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
