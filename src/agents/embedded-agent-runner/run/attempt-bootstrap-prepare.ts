@@ -119,7 +119,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     effectiveContextInjectionMode === "never" || isContinuationTurn;
   let hookAdjustedBootstrapFiles: WorkspaceBootstrapFile[] = [];
   let resolvedContextFiles: EmbeddedContextFile[] = [];
-  if (!shouldSkipBootstrapInjection) {
+  if (effectiveContextInjectionMode !== "never") {
     hookAdjustedBootstrapFiles =
       preloadedBootstrapFiles ?? (await resolveWorkspaceBootstrapFiles());
     resolvedContextFiles = buildBootstrapContextForFiles(hookAdjustedBootstrapFiles, {
