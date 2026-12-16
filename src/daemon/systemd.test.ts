@@ -298,6 +298,10 @@ function mockEffectiveUid(uid: number) {
 }
 
 function mockUnit(unitLines: string[], extraFiles: Record<string, string | Error> = {}) {
+  const inspectPath = vi.mocked(fs.access).getMockImplementation() ?? access;
+  vi.spyOn(fs, "access").mockImplementation(async (pathname, mode) =>
+    pathLikeToString(pathname) === gatewayUnitPath ? undefined : inspectPath(pathname, mode),
+  );
   return vi.spyOn(fs, "readFile").mockImplementation(async (pathname) => {
     const pathValue = pathLikeToString(pathname);
     if (pathValue.endsWith(`/${GATEWAY_SERVICE}`)) {
@@ -848,7 +852,7 @@ describe("readSystemdServiceExecStart", () => {
 
   it("strictly distinguishes a missing base unit from an unreadable existing unit", async () => {
     execFileMock.mockResolvedValue(failure(`Call failed: Unit ${GATEWAY_SERVICE} not found.`));
-    vi.spyOn(fs, "readFile").mockRejectedValueOnce(
+    vi.spyOn(fs, "readFile").mockRejectedValue(
       Object.assign(new Error("missing service"), { code: "ENOENT" }),
     );
     await expect(readCommand(strict)).resolves.toBeNull();
@@ -858,7 +862,8 @@ describe("readSystemdServiceExecStart", () => {
       expect.anything(),
     );
 
-    vi.mocked(fs.readFile).mockRejectedValueOnce(
+    mockUnit([]);
+    vi.mocked(fs.readFile).mockRejectedValue(
       Object.assign(new Error("unreadable-service-secret-canary"), { code: "EACCES" }),
     );
     await expect(readCommand(strict)).rejects.toThrow(

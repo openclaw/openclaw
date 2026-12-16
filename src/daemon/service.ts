@@ -2,6 +2,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
+import { resolveLegacyGatewayProfileUnit } from "./constants.js";
 import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
 import { prepareAppLauncherRepair, stageLaunchAgentBunRuntime } from "./launchd-service-files.js";
 import {
@@ -124,9 +125,21 @@ export async function startGatewayService(
     };
   }
 
+  const legacy =
+    process.platform === "linux" && state.systemdInstallation?.kind === "user"
+      ? state.systemdInstallation.user.unitName
+      : undefined;
+  const savedUnit = state.env.OPENCLAW_SYSTEMD_UNIT?.trim().replace(/(?:\.service)?$/, ".service");
+  const installedEnv =
+    legacy &&
+    legacy === resolveLegacyGatewayProfileUnit(args.env?.OPENCLAW_PROFILE) &&
+    legacy === resolveLegacyGatewayProfileUnit(state.env.OPENCLAW_PROFILE) &&
+    legacy === savedUnit
+      ? { ...state.env, OPENCLAW_SYSTEMD_UNIT: undefined }
+      : state.env;
   let nextState: GatewayServiceState;
   try {
-    await service.start({ ...args, installedEnv: state.env });
+    await service.start({ ...args, installedEnv });
     nextState = await readGatewayServiceState(service, { env: args.env });
   } catch (err) {
     assertServiceInspectionFallbackAllowed(err);
@@ -321,12 +334,7 @@ function guardGatewayServiceMutation<
         assertGatewayServiceMutationAllowed(action, args.env);
       }
       if (args.installedEnv) {
-        assertGatewayServiceMutationAllowed(action, {
-          ...args.installedEnv,
-          OPENCLAW_LAUNCHD_LABEL: undefined,
-          OPENCLAW_SYSTEMD_UNIT: undefined,
-          OPENCLAW_WINDOWS_TASK_NAME: undefined,
-        });
+        assertGatewayServiceMutationAllowed(action, args.installedEnv);
       }
     }
     const assertCaller = args.assertCurrent;

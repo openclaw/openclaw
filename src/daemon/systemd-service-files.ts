@@ -570,14 +570,15 @@ async function readSystemdServiceCommand(
     const opts = target ? { ...options, systemdReadTarget: target } : options;
     opts?.checkDeadline?.();
     const unitPath = target?.unitPath ?? resolveSystemdUnitPath(env);
-    const content = locationOnly
-      ? null
-      : await fs.readFile(unitPath, "utf8").catch((error: unknown) => {
-          if (!hasErrnoCode(error, "ENOENT")) {
-            throw new ServiceDefinitionInspectionError(unitPath);
-          }
-          return null;
-        });
+    const content =
+      locationOnly || !target
+        ? null
+        : await fs.readFile(unitPath, "utf8").catch((error: unknown) => {
+            if (!hasErrnoCode(error, "ENOENT")) {
+              throw new ServiceDefinitionInspectionError(unitPath);
+            }
+            return null;
+          });
     if (target?.scope === "system") {
       const command = await readSystemdManagerCommand(
         env,

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -19,9 +19,18 @@ describe("native upgrade survivor", () => {
     const runtime = realpathSync(tempDirs.make("survivor-native-runtime-"));
     const prepared = execNodeEvalSync(
       `import { prepareNativeRuntimePath } from "./scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs";
+       process.umask(0o077);
        console.log(process.version);
        console.log(prepareNativeRuntimePath(${JSON.stringify(runtime)}));`,
     );
+    if (process.platform !== "win32") {
+      for (const directory of ["node_modules", "node_modules/npm", "node_modules/npm/bin"]) {
+        expect(statSync(path.join(runtime, directory)).mode & 0o005).toBe(0o005);
+      }
+      expect(statSync(path.join(runtime, "node_modules/npm/bin/npm-cli.js")).mode & 0o005).toBe(
+        0o005,
+      );
+    }
     const [version, fixturePath] = prepared.trimEnd().split("\n");
     const result = spawnSync(
       "node",

@@ -133,6 +133,20 @@ it("does not infer ownership from expanded specifiers or normalized working dire
   expect(hasGatewayServiceEnvironmentOverride(command, ["UNIT_NAME"])).toBe(false);
 });
 
+it("does not report a stale shell definition after authoritative manager absence", async () => {
+  const unit = path.join(queryEnv.HOME, ".config/systemd/user", unitName);
+  await fs.mkdir(path.dirname(unit), { recursive: true });
+  await fs.writeFile(unit, "[Service]\nExecStart=/usr/bin/node /old/openclaw.mjs gateway\n");
+  const inspect = await import("./inspect.js");
+  vi.spyOn(inspect, "findSystemGatewayServices").mockResolvedValue([]);
+  busctl.mockImplementation(async (_env, args: string[]) =>
+    args.includes("UnitPath")
+      ? success(JSON.stringify({ type: "as", data: [path.join(queryEnv.HOME, "manager")] }))
+      : failure(`Call failed: Unit ${unitName} not found.`),
+  );
+  await expect(readSystemdServiceExecStart(queryEnv)).resolves.toBeNull();
+});
+
 describe("systemd command query legacy compatibility", () => {
   it.each(
     [

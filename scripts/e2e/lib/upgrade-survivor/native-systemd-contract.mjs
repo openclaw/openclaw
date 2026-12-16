@@ -23,6 +23,20 @@ export function prepareNativeRuntimePath(runtime) {
     recursive: true,
     verbatimSymlinks: true,
   });
+  const expose = (file) => {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink()) {
+      return;
+    }
+    chmodSync(file, (stat.mode & 0o777) | (stat.isDirectory() ? 0o555 : 0o444));
+    if (stat.isDirectory()) {
+      for (const entry of readdirSync(file)) {
+        expose(path.join(file, entry));
+      }
+    }
+  };
+  expose(path.join(runtime, "node_modules"));
+  chmodSync(path.join(runtime, "node_modules/npm/bin/npm-cli.js"), 0o755);
   symlinkSync("node_modules/npm/bin/npm-cli.js", path.join(runtime, "npm"));
   return `${runtime}:${path.dirname(process.execPath)}:${process.env.PATH}`;
 }

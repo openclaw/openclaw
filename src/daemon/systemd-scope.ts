@@ -718,7 +718,19 @@ export async function resolveSystemdInstallUnit(
     ? undefined
     : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
   const selected = `${resolveSystemdServiceName(env)}.service`;
-  const target = await findSystemdGatewayScope(env, "user", options).catch((error: unknown) => {
+  const now = getServiceInspectionClock();
+  const deadline = now() + (options?.timeoutMs ?? 5000);
+  const remaining = () => {
+    const left = Math.min(deadline - now(), options?.checkDeadline?.() ?? Infinity);
+    if (left <= 0) {
+      throw new SystemdInspectionTimeout("service install discovery");
+    }
+    return left;
+  };
+  const target = await findSystemdGatewayScope(env, "user", {
+    ...options,
+    checkDeadline: remaining,
+  }).catch((error: unknown) => {
     assertServiceInspectionFallbackAllowed(error);
     if (
       error instanceof ServiceInspectionError ||
@@ -736,9 +748,33 @@ export async function resolveSystemdInstallUnit(
       "The selected service is missing. Try again without specifying a service name.",
     );
   }
-  return target && (target.unitName === selected || target.unitName === legacy)
-    ? target
-    : undefined;
+  if (!target || (target.unitName !== selected && target.unitName !== legacy)) {
+    return undefined;
+  }
+  const selectedEnv = { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
+  if (path.resolve(target.unitPath) !== path.resolve(resolveSystemdUnitPath(selectedEnv))) {
+    const manager = await execSystemctlUser(
+      env,
+      ["show-environment"],
+      remaining(),
+      options?.loadForInspection?.assertReadCurrent ?? options?.loadForInspection?.assertCurrent,
+    );
+    remaining();
+    if (manager.code !== 0 || manager.termination !== "exit") {
+      throw new Error("The user service manager configuration could not be inspected.");
+    }
+    const value = manager.stdout.match(/^XDG_CONFIG_HOME=(.*)$/mu)?.[1];
+    const managedPath = resolveSystemdUnitPath({
+      ...selectedEnv,
+      XDG_CONFIG_HOME: value ? decodeShellText(value, "ansi-c") : undefined,
+    });
+    if (path.resolve(target.unitPath) !== path.resolve(managedPath)) {
+      throw new Error(
+        "The selected service is not a managed user configuration file. Manage it through its owner.",
+      );
+    }
+  }
+  return target;
 }
 
 export async function resolveLegacySystemdInstallEnvironment(

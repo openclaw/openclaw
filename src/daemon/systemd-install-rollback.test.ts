@@ -142,7 +142,7 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-it.each(["legacy", "canonical"])(
+it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
   "keeps the manager-selected %s file through staging and failed reinstall rollback",
   async (kind) => {
     const fixture = await legacyProfile();
@@ -213,6 +213,33 @@ it.each(["legacy", "canonical"])(
       expect(await fs.readFile(legacy)).toEqual(staged);
       expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
     }
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "preserves a package unit outside the manager configuration directory",
+  async () => {
+    const { profile, name, legacy, installArgs, programArguments } = await legacyProfile();
+    const target = path.join(profile.HOME, ".local/share/systemd/user", name);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.rename(legacy, target);
+    native.paths = [path.dirname(target)];
+    native.read.mockResolvedValue({
+      programArguments,
+      environment: profile,
+      sourcePath: target,
+    });
+    native.exec.mockResolvedValue(nativeExit());
+    const before = await fs.readFile(target);
+    await expect(
+      stageSystemdService({
+        ...installArgs,
+        env: { ...profile, XDG_CONFIG_HOME: path.join(profile.HOME, "empty") },
+        programArguments,
+      }),
+    ).rejects.toThrow("not a managed user configuration file");
+    expect(await fs.readFile(target)).toEqual(before);
+    await expect(fs.stat(target + ".bak")).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
 

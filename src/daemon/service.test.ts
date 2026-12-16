@@ -13,6 +13,7 @@ import { captureEnv } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { resolveNodeService } from "./node-service.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
+import * as serviceState from "./service-state.js";
 import type { GatewayService } from "./service.js";
 import { readGatewayServiceState, resolveGatewayService, startGatewayService } from "./service.js";
 import {
@@ -432,6 +433,18 @@ describe("startGatewayService", () => {
     mockProcessPlatform("linux");
     const env = { HOME: os.userInfo().homedir, OPENCLAW_PROFILE: "work" };
     let running = false;
+    const readState = serviceState.readGatewayServiceState;
+    vi.spyOn(serviceState, "readGatewayServiceState").mockImplementation(async (...args) => ({
+      ...(await readState(...args)),
+      systemdInstallation: {
+        kind: "user",
+        user: {
+          scope: "user",
+          unitName: "openclaw-work.service",
+          unitPath: path.join(env.HOME, ".config/systemd/user/openclaw-work.service"),
+        },
+      },
+    }));
     const service = startableService({
       readCommand: vi.fn(async () => ({
         ...gatewayCommand,
@@ -442,6 +455,8 @@ describe("startGatewayService", () => {
       })),
       start: vi.fn(async (args) => {
         assertGatewayServiceMutationAllowed("start the gateway service", args.env);
+        expect(args.installedEnv).toBeDefined();
+        assertGatewayServiceMutationAllowed("start the gateway service", args.installedEnv);
         running = true;
       }),
       readRuntime: vi.fn(async () => ({ status: running ? "running" : "stopped" })),
@@ -456,6 +471,7 @@ describe("startGatewayService", () => {
   it.each([
     ["OPENCLAW_STATE_DIR", "isolated", "non-default state dir or config path"],
     ["OPENCLAW_SUPERVISOR_MODE", "external", "managed by an external supervisor"],
+    ["OPENCLAW_SYSTEMD_UNIT", "openclaw-gateway-work.service", "named profiles cannot override"],
   ])("preserves installed %s admission before start", async (key, value, refusal) => {
     mockProcessPlatform("linux");
     const keys = [
@@ -471,14 +487,20 @@ describe("startGatewayService", () => {
       for (const name of keys) {
         delete process.env[name];
       }
-      const env = { HOME: os.userInfo().homedir };
+      const env = {
+        HOME: os.userInfo().homedir,
+        ...(key === "OPENCLAW_SYSTEMD_UNIT" ? { OPENCLAW_PROFILE: "work" } : {}),
+      };
       const beforeMutation = vi.fn(async () => {
         throw new Error("Unexpected mutation admission");
       });
       const service = startableService({
         readCommand: vi.fn(async () => ({
           ...gatewayCommand,
-          environment: { [key]: value },
+          environment: {
+            [key]: value,
+            ...(key === "OPENCLAW_SYSTEMD_UNIT" ? { OPENCLAW_PROFILE: "other" } : {}),
+          },
         })),
         start: resolveGatewayService().start,
       });
