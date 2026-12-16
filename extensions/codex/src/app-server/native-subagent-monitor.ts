@@ -322,18 +322,35 @@ class Monitor {
             initialAssignment: !readCodexNativeSubagentRunId(assignment.runId)?.turnId,
           },
         ),
-      restore: async (state, assignment, recovery, custody) => {
-        const existing =
-          this.childStates.get(assignment.runId) ??
-          [...this.childStates.values()].find(
-            (child) =>
-              assignment.nativeTurnId !== undefined &&
-              child.childThreadId === assignment.childThreadId &&
-              child.nativeTurnId === assignment.nativeTurnId &&
-              child.nativeParentThreadId === assignment.nativeParentThreadId &&
-              child.historyOwner !== undefined &&
-              matchesNativeAssignmentLifecycle(child.historyOwner, assignment.owner),
+      restore: async (state, assignment, recovery, custody, pending) => {
+        // Recording a turn can replace its generic ID in storage. Keep the live
+        // child's key in that position for admission and detached delivery.
+        const byTurn = new Map<string, ChildState>();
+        for (const child of this.childStates.values()) {
+          if (
+            child.nativeTurnId &&
+            child.historyOwner &&
+            matchesNativeAssignmentLifecycle(child.historyOwner, assignment.owner)
+          ) {
+            byTurn.set(codexNativeSubagentRunId(child.childThreadId, child.nativeTurnId), child);
+          }
+        }
+        const registered = (entry: typeof assignment) => {
+          const exact = this.childStates.get(entry.runId);
+          if (exact || !entry.nativeTurnId) {
+            return exact;
+          }
+          const child = byTurn.get(
+            codexNativeSubagentRunId(entry.childThreadId, entry.nativeTurnId),
           );
+          return child?.nativeParentThreadId === entry.nativeParentThreadId &&
+            child.childThreadId === entry.childThreadId &&
+            child.nativeTurnId === entry.nativeTurnId
+            ? child
+            : undefined;
+        };
+        state.restoredRunIds = pending.map((entry) => registered(entry)?.runId ?? entry.runId);
+        const existing = registered(assignment);
         if (existing) {
           const original = this.parentStates.get(existing.parentThreadId);
           if (
@@ -347,7 +364,11 @@ class Monitor {
           }
           return;
         }
-        const current = this.currentChild(assignment.childThreadId);
+        const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
+        const order = state.restoredRunIds;
+        // A completed or interrupted successor still owns the next follow-up.
+        const historical =
+          current && order && order.indexOf(current.runId) > order.indexOf(assignment.runId);
         const child = this.registerChildThread(
           state,
           {
@@ -356,12 +377,7 @@ class Monitor {
             nativeTurnId: assignment.nativeTurnId,
           },
           {
-            admitAssignment:
-              current?.nativeTurnState === "active" &&
-              !current.terminal &&
-              recovery.threadState !== "active"
-                ? undefined
-                : true,
+            admitAssignment: historical ? undefined : true,
             completionCustody: custody,
             historyOwner: assignment.owner,
             nativeParentThreadId: assignment.nativeParentThreadId,

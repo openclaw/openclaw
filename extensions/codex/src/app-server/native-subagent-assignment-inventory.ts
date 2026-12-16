@@ -76,6 +76,7 @@ export class CodexNativeSubagentAssignmentInventory {
         assignment: CodexNativeSubagentPendingAssignment,
         recovery: ThreadRecovery,
         custody: AgentHarnessCompletionCustody,
+        pending: readonly CodexNativeSubagentPendingAssignment[],
       ) => Promise<void>;
       onSettled: (state: ParentState) => void;
     },
@@ -327,8 +328,6 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!active()) {
           return;
         }
-        state.restoredRunIds =
-          assignments.length > 1 ? assignments.map((entry) => entry.runId) : undefined;
         const queue = retries ? [...retries.values()].flat() : assignments;
         const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
         const blocked = new Set<string>();
@@ -392,7 +391,7 @@ export class CodexNativeSubagentAssignmentInventory {
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
           if (surviving) {
-            await this.dependencies.restore(state, surviving, recovery, custody);
+            await this.dependencies.restore(state, surviving, recovery, custody, pending);
             await this.drain(state);
           } else if (
             (recovery.resumable || !recovery.nativeTurnId) &&

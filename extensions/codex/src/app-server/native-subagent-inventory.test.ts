@@ -86,10 +86,18 @@ async function detachedAssignment(observeTurn = true) {
   return f;
 }
 
-function holdHistory(client: Client, fallback?: History) {
+function holdHistory(
+  client: Client,
+  { fallback, first }: { fallback?: History; first?: History } = {},
+) {
+  let served = false;
   const entered = createDeferred<void>();
   const history = createDeferred<History>();
   client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+    if (first && !served && includeTurns !== false) {
+      served = true;
+      return first;
+    }
     if (fallback && includeTurns !== false) {
       return fallback;
     }
@@ -99,8 +107,9 @@ function holdHistory(client: Client, fallback?: History) {
   return { entered: entered.promise, history };
 }
 
-async function pauseRecovery(f: Inventory, client = createClient()) {
-  const { entered, history } = holdHistory(client);
+async function pauseRecovery(f: Inventory, first?: History) {
+  const client = createClient();
+  const { entered, history } = holdHistory(client, { first });
   const parent = await f.register(client);
   await Promise.race([
     entered,
@@ -233,8 +242,15 @@ describe("native pending assignment inventory through registered monitor admissi
     "later completion",
     "empty history",
     "missing successor",
+    "missing predecessor",
+    "active predecessor",
   ])("recovers a rotated assignment after history becomes available (%s)", async (scenario) => {
-    const followup = scenario === "followup" || scenario === "missing successor";
+    const partialHistory = [
+      "missing successor",
+      "missing predecessor",
+      "active predecessor",
+    ].includes(scenario);
+    const followup = scenario === "followup" || partialHistory;
     const { f, client: firstClient, parent: first } = await startAssignment(followup);
     if (followup) {
       await completeInForeground(firstClient);
@@ -259,6 +275,12 @@ describe("native pending assignment inventory through registered monitor admissi
     let partial = false;
     client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
       if (partial && !complete) {
+        if (scenario === "missing predecessor" || scenario === "active predecessor") {
+          const target = finalHistory(turnId, "Original result");
+          return scenario === "missing predecessor"
+            ? target
+            : prependHistory(target, threadRead({ turnId: "child-turn", status: "inProgress" }));
+        }
         return {
           thread: { ...history.thread, turns: followup ? history.thread.turns?.slice(0, 1) : [] },
         };
@@ -274,7 +296,7 @@ describe("native pending assignment inventory through registered monitor admissi
     const recovered = await f.register(client, owner);
     try {
       await recovered.ready;
-      if (scenario === "empty history" || scenario === "missing successor") {
+      if (scenario === "empty history" || partialHistory) {
         partial = true;
         await vi.advanceTimersByTimeAsync(2_000);
         if (!followup) {
@@ -684,7 +706,7 @@ describe("native pending assignment inventory through registered monitor admissi
       });
       await replacement.ready;
       replacement.bindTurn("rotated-turn");
-      const { entered, history: read } = holdHistory(client, history);
+      const { entered, history: read } = holdHistory(client, { fallback: history });
       const input = prepareInput(client, "rotated-parent", "rotated-turn", "child-thread");
       if (scenario === "session" || scenario === "lifecycle" || scenario === "connection") {
         await expect(input).rejects.toThrow("outside the sender's admitted tree");
@@ -1025,6 +1047,7 @@ describe("native pending assignment inventory through registered monitor admissi
     "another owner",
     "live receipt",
     "live before retry",
+    "live followup",
     "live unbound",
     "live resumed",
   ])(
@@ -1118,7 +1141,8 @@ describe("native pending assignment inventory through registered monitor admissi
           await vi.advanceTimersByTimeAsync(0);
           expect(recovered.listPendingChildren()).toHaveLength(1);
         }
-        if (change === "live before retry") {
+        const finished = change === "live before retry" || change === "live followup";
+        if (finished) {
           await completeChild(client, "Second result", "second-turn");
         }
         await vi.advanceTimersByTimeAsync(2_000);
@@ -1129,8 +1153,20 @@ describe("native pending assignment inventory through registered monitor admissi
           ]);
           client.setThreadRead("child-thread", new Error("notifications only"));
         }
-        if (change !== "live before retry") {
+        if (!finished) {
           await completeChild(client, "Second result", "second-turn");
+        }
+        if (change === "live followup") {
+          recovered.bindTurn("parent-turn");
+          await submitFollowup(client);
+          const next = (await f.submissions())?.find(
+            (entry) => entry.submissionId === "followup-turn",
+          );
+          expect(next).toMatchObject({
+            predecessorRunId: saved("second-turn").runId,
+            predecessorNativeTurnId: "second-turn",
+          });
+          return;
         }
         await peer?.unregister();
         await recovered.unregister();
@@ -1155,6 +1191,54 @@ describe("native pending assignment inventory through registered monitor admissi
         promotion.resolve(latest);
         await peer?.unregister();
         await closeAssignment(recovered, client);
+      }
+    },
+  );
+
+  it.each(["first", "second"])(
+    "keeps a canonicalized assignment in position during the %s read",
+    async (read) => {
+      const f = await fixture();
+      const first = {
+        runId: "codex-thread:child-thread",
+        childThreadId: "child-thread",
+        nativeTurnId: "first-turn",
+        nativeParentThreadId: "parent-thread",
+        owner: f.historyOwner(),
+      };
+      await f.record(first);
+      const second = {
+        ...first,
+        runId: first.runId + ":turn:second-turn",
+        nativeTurnId: "second-turn",
+      };
+      await f.record(second);
+      const result = prependHistory(
+        finalHistory("second-turn", "Second result"),
+        finalHistory("first-turn", "First result"),
+      );
+      const { client, parent, history } = await pauseRecovery(
+        f,
+        read === "second" ? result : undefined,
+      );
+      try {
+        const canonical = { ...first, runId: first.runId + ":turn:first-turn" };
+        await f.record(canonical);
+        history.resolve(result);
+        await parent.ready;
+        await parent.unregister();
+        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
+          read === "second" ? first.runId : canonical.runId,
+          second.runId,
+        ]);
+        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual([
+          "First result",
+          "Second result",
+        ]);
+        expect(await f.assignments()).toEqual([]);
+      } finally {
+        history.resolve(result);
+        await closeAssignment(parent, client);
       }
     },
   );

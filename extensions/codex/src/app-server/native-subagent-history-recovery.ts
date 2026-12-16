@@ -93,7 +93,7 @@ export class CodexNativeSubagentHistoryRecovery {
           turns.find((turn) => readString(turn, "id") === options.predecessorNativeTurnId),
         );
         return {
-          ...(missing
+          ...(missing || prior === undefined
             ? {
                 parentThreadId: readThreadParentThreadId(thread),
                 awaitingTurn:
