@@ -224,7 +224,7 @@ const profileSources = /** @type {const} */ ([
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
-    { provider: "openrouter", task: "speech-synthesis" },
+    { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
   ],
 ]);
 
