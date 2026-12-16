@@ -265,20 +265,68 @@ describe("Ollama Cloud API key setup", () => {
   });
 
   it.each([
-    { route: "a loopback endpoint", provider: { baseUrl: "http://127.0.0.1:19111" } },
-    { route: "a proxy", provider: { baseUrl: "https://ollama-proxy.example/v1" } },
-    { route: "a look-alike host", provider: { baseUrl: "https://ollama.com.proxy.example" } },
-    { route: "the baseURL spelling", provider: { baseURL: "https://ollama-proxy.example" } },
-  ])("keeps the key for $route away from ollama.com", async ({ provider }) => {
+    "http://127.0.0.1:19111",
+    "https://ollama-proxy.example/v1",
+    "https://ollama.com.proxy.example",
+    "http://ollama.com",
+    "https://ollama.com:8443",
+    "https://api.ollama.com",
+  ])("keeps the key for %s away from ollama.com", async (baseUrl) => {
     const result = await cloudAuth.run(
       authContext({
-        config: {
-          models: { providers: { "ollama-cloud": { ...provider, models: [] } as never } },
-        },
+        config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
         opts: { ollamaCloudApiKey: "custom-endpoint-key" },
       }),
     );
     expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m3" });
+    expect(recommendedStarter).not.toHaveBeenCalled();
+  });
+
+  it("keeps the key away from ollama.com when a model row routes elsewhere", async () => {
+    const result = await cloudAuth.run(
+      authContext({
+        config: {
+          models: {
+            providers: {
+              "ollama-cloud": {
+                baseUrl: "https://ollama.com",
+                models: [
+                  {
+                    ...createModel("proxied-model", "Proxied model"),
+                    baseUrl: "https://ollama-proxy.example",
+                  },
+                ],
+              },
+            },
+          },
+        },
+        opts: { ollamaCloudApiKey: "custom-endpoint-key" },
+      }),
+    );
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/proxied-model" });
+    expect(recommendedStarter).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first model a compatible endpoint configures", async () => {
+    const result = await cloudAuth.run(
+      authContext({
+        config: {
+          models: {
+            providers: {
+              "ollama-cloud": {
+                baseUrl: "http://127.0.0.1:19111",
+                models: [
+                  { ...createModel("  ", "Blank id") },
+                  createModel("minimax-m2.7", "MiniMax M2.7"),
+                ],
+              },
+            },
+          },
+        },
+        opts: { ollamaCloudApiKey: "custom-endpoint-key" },
+      }),
+    );
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m2.7" });
     expect(recommendedStarter).not.toHaveBeenCalled();
   });
 
@@ -288,7 +336,13 @@ describe("Ollama Cloud API key setup", () => {
       recommendedStarter.mockResolvedValue("ollama-cloud/kimi-k3");
       const result = await cloudAuth.run(
         authContext({
-          config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
+          config: {
+            models: {
+              providers: {
+                "ollama-cloud": { baseUrl, models: [createModel("minimax-m3", "MiniMax M3")] },
+              },
+            },
+          },
           opts: { ollamaCloudApiKey: "hosted-test-key" },
         }),
       );
@@ -333,7 +387,7 @@ describe("Ollama Cloud API key setup", () => {
         throw new Error("offline");
       },
     ],
-  ])("falls back to a bundled model Ollama still serves when %s", async (_case, lookup) => {
+  ])("falls back to minimax-m3 when %s", async (_case, lookup) => {
     recommendedStarter.mockImplementation(lookup);
     const result = await cloudAuth.run(
       authContext({ opts: { ollamaCloudApiKey: "hosted-test-key" } }),

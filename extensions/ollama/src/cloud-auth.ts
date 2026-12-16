@@ -1,17 +1,23 @@
 import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse";
 import { resolveRecommendedStarterModel } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import {
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_API_KEY,
-  isHostedOllamaCloud,
+  isOllamaCloudOrigin,
 } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 
 const OLLAMA_CLOUD_DEFAULT_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`;
 const OLLAMA_CLOUD_STARTER_MODEL_IDS = OLLAMA_CLOUD_DEFAULT_MODELS.map((model) => model.id);
+
+function routesAwayFromOllamaCloud(baseUrl: string | undefined): boolean {
+  const trimmed = baseUrl?.trim();
+  return trimmed !== undefined && trimmed.length > 0 && !isOllamaCloudOrigin(trimmed);
+}
 
 export function createOllamaCloudAuthMethod() {
   return createProviderApiKeyAuthMethod({
@@ -30,11 +36,21 @@ export function createOllamaCloudAuthMethod() {
         : undefined,
     defaultModel: OLLAMA_CLOUD_DEFAULT_MODEL_REF,
     resolveDefaultModel: async ({ apiKey, config, signal }) => {
-      const baseUrl = readProviderBaseUrl(
-        findNormalizedProviderValue(config.models?.providers, OLLAMA_CLOUD_PROVIDER_ID),
+      const provider = findNormalizedProviderValue(
+        config.models?.providers,
+        OLLAMA_CLOUD_PROVIDER_ID,
       );
-      if (baseUrl !== undefined && !isHostedOllamaCloud(baseUrl)) {
-        return OLLAMA_CLOUD_DEFAULT_MODEL_REF;
+      if (
+        routesAwayFromOllamaCloud(readProviderBaseUrl(provider)) ||
+        provider?.models?.some((model) => routesAwayFromOllamaCloud(model.baseUrl))
+      ) {
+        const configuredModelId = readConfiguredProviderCatalogEntries({
+          config,
+          providerId: OLLAMA_CLOUD_PROVIDER_ID,
+        })[0]?.id;
+        return configuredModelId
+          ? `${OLLAMA_CLOUD_PROVIDER_ID}/${configuredModelId}`
+          : OLLAMA_CLOUD_DEFAULT_MODEL_REF;
       }
       return (
         (await resolveRecommendedStarterModel({
