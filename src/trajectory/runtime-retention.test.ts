@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { promiseHooks } from "node:v8";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
@@ -148,7 +150,21 @@ function createRequest(directory: string) {
 
 it("retains failed cleanup custody and exposes the original failure to lifecycle joiners", async () => {
   const request = createRequest(tempDirs.make("trajectory-retention-cleanup-"));
-  const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
+  const turn = new AsyncLocalStorage<string>();
+  const observers = new WeakMap<object, string | undefined>();
+  const stop = promiseHooks.createHook({
+    init(_promise, parent) {
+      if (parent) {
+        observers.set(parent, turn.getStore());
+      }
+    },
+  });
+  let pending: Promise<void> | undefined;
+  try {
+    pending = turn.run("appending turn", () => scheduleSqliteTrajectoryRuntimeRetention(request));
+  } finally {
+    stop();
+  }
   assert(pending);
   const agent = fixture.agents[0];
   const root = fixture.roots[0];
@@ -162,6 +178,8 @@ it("retains failed cleanup custody and exposes the original failure to lifecycle
     errors: [fixture.readerFailure, fixture.executionFailure],
   });
   expect(joined.reason).toBe(original.reason);
+  expect(observers.has(pending)).toBe(true);
+  expect(observers.get(pending)).toBeUndefined();
   await expect(root.close()).rejects.toBe(original.reason);
   expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
   expect(fixture.releaseReader).toHaveBeenCalledOnce();
