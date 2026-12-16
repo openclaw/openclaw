@@ -30,8 +30,8 @@ export const DELIVERY_PREFIX =
 
 type AdmittedRun = { sessionKey: string };
 type Session = {
-  ownerRunId: string;
-  activeRunId: string;
+  launches: Set<string>;
+  retire: () => void;
   toolCalls: number;
   since: number;
   review?: AbortController;
@@ -218,6 +218,7 @@ export default definePluginEntry({
     function forget(reason: string, sessionKey?: string) {
       for (const [key, session] of sessions) {
         if (sessionKey === undefined || key === sessionKey) {
+          session.retire();
           cancelReview(session, reason);
           sessions.delete(key);
         }
@@ -242,10 +243,13 @@ export default definePluginEntry({
       if (!api.runContext.setRunContext({ runId, namespace: RUN_CONTEXT_NAMESPACE, value: run })) {
         return;
       }
+      previous?.retire();
       cancelReview(previous, "new_user_turn");
+      const launches = continuation?.launches ?? new Set<string>();
+      launches.add(runId);
       const next: Session = {
-        ownerRunId: continuation?.ownerRunId ?? runId,
-        activeRunId: runId,
+        launches,
+        retire: () => api.runContext.clearRunContext({ runId, namespace: RUN_CONTEXT_NAMESPACE }),
         toolCalls: previous?.toolCalls ?? 0,
         since: continuation?.since ?? Date.now(),
         lastCorrection: continuation?.lastCorrection,
@@ -279,12 +283,7 @@ export default definePluginEntry({
         return;
       }
       const previous = sessions.get(sessionKey);
-      if (
-        !previous ||
-        previous.active ||
-        (inputProvenance.runId !== previous.activeRunId &&
-          inputProvenance.runId !== previous.ownerRunId)
-      ) {
+      if (!previous || previous.active || !previous.launches.has(inputProvenance.runId)) {
         return;
       }
       admit(sessionKey, runId, previous);
@@ -303,7 +302,7 @@ export default definePluginEntry({
         }
         const phase = event.data.phase;
         const session = sessions.get(run.sessionKey);
-        if (!session?.active || session.activeRunId !== event.runId) {
+        if (!session?.active) {
           return;
         }
         if (event.stream === "lifecycle" && (phase === "end" || phase === "error")) {

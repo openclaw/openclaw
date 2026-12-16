@@ -74,7 +74,7 @@ Set both triggers to `0` to turn reviews off.
 Behavior and limits:
 
 - Each review attempt, including a failed attempt, resets the interval. An exec
-  completion linked to the original or most recent run in the same session
+  completion linked to any turn of the same task in that session
   carries the deadline forward. Waiting counts, but Advisor never starts a review
   while idle. If the deadline passed, Advisor checks when work resumes and pending
   tool calls have settled. A new user request starts a fresh timer. Aborting or

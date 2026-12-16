@@ -51,6 +51,9 @@ async function startAdvisor(
     }
     return true;
   };
+  api.runContext.clearRunContext = ({ runId, namespace }) => {
+    runContexts.delete(`${runId}:${namespace}`);
+  };
   plugin.register(api);
   const service = registerService.mock.calls.find(([s]) => s.apiVersion === 2)?.[0];
   if (service && service.apiVersion !== 2) {
@@ -360,4 +363,16 @@ it("retires the previous launch when a CLI user turn starts before admission and
   await run.tool(0, "late");
   await run.startRun("next");
   await run.tool(1, "next");
+});
+
+it("continues a delayed sibling completion from an intermediate turn of the same task", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.resume("middle", "run-1");
+  await run.send("lifecycle", "end", {}, 0, "middle");
+  await run.resume("later", "middle");
+  await run.send("lifecycle", "end", {}, 0, "later");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.resume("sibling", "middle");
+  await run.tool(1, "sibling");
 });
