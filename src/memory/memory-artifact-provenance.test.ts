@@ -207,6 +207,15 @@ test("carries a moved resource's quarantine past an unrelated destination cutoff
   await writeFile(path.join(nextRoot, relativePath), content);
   const second = bind(nextRoot);
   try {
+    await createMemoryWriteProvenanceObserver({
+      mutationRoot: oldRoot,
+      workspaceDir: oldRoot,
+      resolveOriginClass: () => "agent",
+    }).remove({
+      absolutePath: path.join(oldRoot, relativePath),
+      contentBefore: content,
+      commit: () => unlink(path.join(oldRoot, relativePath)),
+    });
     expect((await read({ workspaceDir: logical, relativePath }))?.originClass).toBe("untrusted");
     expect((await read(local))?.originClass).toBe("untrusted");
   } finally {
@@ -240,6 +249,13 @@ test("refuses cold-start conflicting mappings before either provider can use the
     await expect(read({ workspaceDir: firstRoot, relativePath: "MEMORY.md" })).rejects.toThrow(
       "Conflicting physical host mappings",
     );
+    await expect(
+      read({
+        workspaceDir: path.join(tempRoot, "unrelated"),
+        resourceId: null,
+        relativePath: "MEMORY.md",
+      }),
+    ).resolves.toBeUndefined();
     expect(
       (await listMemoryArtifactResourceDescriptors()).find((entry) => entry.id === id)?.hostRoot,
     ).toBe(physical);

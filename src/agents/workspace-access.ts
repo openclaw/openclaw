@@ -82,6 +82,9 @@ type WorkspaceMemoryResource = {
   workspaceDir: string;
   hostRoot?: string;
   hostRootDeclared: boolean;
+  pendingHostRoots: Set<string>;
+  unresolvedHostMappingBindings?: Set<WorkspaceBinding>;
+  conflictingStoredHostRoot?: string;
   legacyWorkspaceKeys: Set<string>;
   revision: number;
   preparation?: { revision: number; promise: Promise<void> };
@@ -100,14 +103,9 @@ function restoreMemoryResourceInventory(): Promise<void> {
     for (const stored of await owner.listMemoryArtifactResourceDescriptors()) {
       const current = memoryResources.get(stored.id);
       if (current?.hostRootDeclared && stored.hostRoot && current.hostRoot !== stored.hostRoot) {
-        const active = [...bindings.values()].filter(
-          (binding) => binding.active && binding.memoryResource.id === stored.id,
-        );
-        if (
-          active.length > 1 &&
-          active.some((binding) => binding.memoryResource.hostRoot === undefined)
-        ) {
-          throw new Error("Conflicting physical host mappings for workspace memory resource");
+        current.pendingHostRoots.add(stored.hostRoot);
+        if (current.unresolvedHostMappingBindings?.size) {
+          current.conflictingStoredHostRoot = stored.hostRoot;
         }
       }
       if (current?.hostRootDeclared || !stored.hostRoot) {
@@ -117,6 +115,7 @@ function restoreMemoryResourceInventory(): Promise<void> {
         id: stored.id,
         workspaceDir: stored.hostRoot,
         hostRootDeclared: false,
+        pendingHostRoots: new Set<string>(),
         legacyWorkspaceKeys: new Set<string>(),
         revision: 0,
       };
@@ -224,6 +223,7 @@ function createMemoryBinding(
     id: resource.id,
     workspaceDir: key,
     hostRootDeclared: false,
+    pendingHostRoots: new Set<string>(),
     legacyWorkspaceKeys: new Set<string>(),
     revision: 0,
   };
@@ -232,7 +232,22 @@ function createMemoryBinding(
     retained.legacyWorkspaceKeys.add(source);
   }
   if (resource.hostRoot !== undefined) {
+    if (retainedRoot === undefined) {
+      for (const [workspace, binding] of bindings) {
+        if (
+          workspace !== key &&
+          binding.active &&
+          binding.memoryResource.id === resource.id &&
+          binding.memoryResource.hostRoot === undefined
+        ) {
+          (retained.unresolvedHostMappingBindings ??= new Set()).add(binding);
+        }
+      }
+    }
     retained.hostRootDeclared = true;
+    if (retainedRoot && retainedRoot !== resource.hostRoot) {
+      retained.pendingHostRoots.add(retainedRoot);
+    }
     retained.hostRoot = resource.hostRoot ?? undefined;
     if (retained.hostRoot) {
       memoryHostRoots.add(retained.hostRoot);
@@ -261,6 +276,13 @@ function createMemoryBinding(
 
 async function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void> {
   await restoreMemoryResourceInventory();
+  if (
+    resource.conflictingStoredHostRoot &&
+    resource.conflictingStoredHostRoot !== resource.hostRoot &&
+    [...(resource.unresolvedHostMappingBindings ?? [])].some((binding) => binding.active)
+  ) {
+    throw new Error("Conflicting physical host mappings for workspace memory resource");
+  }
   if (resource.preparation?.revision === resource.revision) {
     return resource.preparation.promise;
   }
@@ -305,6 +327,11 @@ async function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise
           ),
           localRoots: [...memoryHostRoots],
         });
+      }
+      if (resource.revision === revision) {
+        resource.pendingHostRoots.clear();
+        resource.unresolvedHostMappingBindings = undefined;
+        resource.conflictingStoredHostRoot = undefined;
       }
     });
   resource.preparation = { revision, promise: preparation };
@@ -398,6 +425,13 @@ export async function prepareAgentWorkspaceMemoryResourceById(
 export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
   await restoreMemoryResourceInventory();
   const canonicalHostPath = resolveIdentityPathViaExistingAncestorSync(hostPath);
+  for (const resource of memoryResources.values()) {
+    if (
+      [...resource.pendingHostRoots].some((root) => memoryHostRootsOverlap(root, canonicalHostPath))
+    ) {
+      await prepareMemoryResource(resource);
+    }
+  }
   const targets: Array<{
     workspaceDir: string;
     hostRoot: string;
@@ -467,7 +501,11 @@ export async function prepareAgentWorkspaceMemoryHostResources(hostRoot: string)
   const canonicalHostRoot = resolveIdentityPathViaExistingAncestorSync(hostRoot);
   retainMemoryHostRoot(canonicalHostRoot);
   for (const resource of memoryResources.values()) {
-    if (resource.hostRoot && memoryHostRootsOverlap(canonicalHostRoot, resource.hostRoot)) {
+    if (
+      [resource.hostRoot, ...resource.pendingHostRoots].some(
+        (root) => root && memoryHostRootsOverlap(canonicalHostRoot, root),
+      )
+    ) {
       await prepareMemoryResource(resource);
     }
   }
