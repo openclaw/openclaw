@@ -107,11 +107,11 @@ const missing = "java.io.FileNotFoundException: https://private/asset?token=priv
 const httpError = "Server returned HTTP response code: 408 for URL:";
 
 it.each([
-  ["Could not HEAD 'https://private/example.module'", "metadata"],
-  ["Could not GET 'https://private/example.aar?secret=private'", "artifact"],
-  [download, "artifact"],
-  ["Could not resolve private:private:1", undefined],
-  [`${download}\n${metadata}`, undefined],
+  ["Could not HEAD 'https://private/example.module'", "metadata", undefined],
+  ["Could not GET 'https://private/example.aar?secret=private'", "artifact", undefined],
+  [download, "artifact", undefined],
+  ["Could not resolve private:private:1", undefined, undefined],
+  [`${download}\n${metadata}`, undefined, undefined],
   [`${resource}\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
   [`${resource}\n> ${metadata}\n> Read timed out`, undefined, "timeout"],
   [`${download}\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
