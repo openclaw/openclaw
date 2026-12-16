@@ -3384,9 +3384,9 @@ at the effect boundary. Owning-writer receipts invalidate retained row facts;
 schema changes made by OpenClaw's migration or repair owner arrive through its
 fact publication.
 
-The released `getMany`, `retireSessionPlacement`, and restart-clear signatures
-remain available through the next Plugin SDK major. In the built-in Gateway,
-`get` and `getMany` require committed in-process receipts. Cold reads throw.
+Deprecated placement signatures remain until a separately announced stable
+release removes them. In the built-in Gateway, `get` and `getMany` require
+committed in-process receipts. Cold reads throw.
 Synchronous inventories and mutations always throw with the name of the
 [awaited replacement](/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
 Bundled reset and deletion await retirement. Legacy reads and writes share one
