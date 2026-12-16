@@ -1100,6 +1100,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/helpers/gateway-status-acquisition.test.ts",
   "src/agents/harness/acp-native-approval-effect.process.test.ts",
   "src/agents/harness/acp-native-execution.process.test.ts",
+  "src/agents/cli-runner/gemini-profile-context.test.ts",
   "src/agents/tools/message-tool.internal-source-reply.integration.test.ts",
   "src/agents/command/delivery.custody.integration.test.ts",
   "test/discord-queued-batched-reply.integration.test.ts",
