@@ -133,16 +133,36 @@ function dictationOwners(config: OpenClawConfig, agentId: string) {
   };
 }
 
+function captureDictationProfiles(owners: ReturnType<typeof dictationOwners>) {
+  const capture = (dir: string | undefined) => {
+    if (!dir) {
+      return undefined;
+    }
+    const read = prepareRuntimeAuthProfileStoreSnapshotReader(
+      dir,
+      () => owners.inherited,
+      process.env,
+    );
+    return { read, store: read() };
+  };
+  return {
+    now: Date.now(),
+    version: getRuntimeAuthProfileStoreSnapshotsRevision(),
+    streaming: capture(owners.streaming),
+    media: capture(owners.media),
+  };
+}
+
 function watchDictationProfiles(
   snapshot: TalkCatalogSnapshot,
-  owners: ReturnType<typeof dictationOwners>,
+  baseline: ReturnType<typeof captureDictationProfiles>,
   config: OpenClawConfig,
 ) {
   const group = snapshot.transcription;
   const file = group.source === "media-understanding";
   let expiresAt = Infinity;
   const readers = (["streaming", "media"] as const).flatMap((kind) => {
-    const dir = owners[kind];
+    const source = baseline[kind];
     const rows =
       kind === "media"
         ? file
@@ -151,59 +171,56 @@ function watchDictationProfiles(
         : file
           ? group.streamingProviders
           : group.providers;
-    if (!dir || !rows?.length) {
+    if (!source || !rows?.length) {
       return [];
     }
     const relevant = dictationProviders(snapshot, config, kind);
-    const read = prepareRuntimeAuthProfileStoreSnapshotReader(
-      dir,
-      () => owners.inherited,
-      process.env,
-    );
-    return [
-      () => {
-        const store = read();
-        if (!store) {
-          return [[], []];
-        }
-        return [
-          Object.entries(store.order ?? {}).filter(([id]) => relevant(id)),
-          Object.entries(store.profiles)
-            .filter(([, profile]) => relevant(profile.provider, true))
-            .map(([profileId, profile]) => {
-              const deadline =
-                profile.type === "token"
-                  ? profile.expires
-                  : profile.type === "oauth"
-                    ? profile.refreshExpiresAt
-                    : undefined;
-              if (deadline !== undefined && deadline > Date.now()) {
-                expiresAt = Math.min(expiresAt, deadline);
-              }
-              return [
+    const { read } = source;
+    const facts = (store: ReturnType<typeof read>, now: number) => {
+      if (!store) {
+        return [[], []];
+      }
+      return [
+        Object.entries(store.order ?? {}).filter(([id]) => relevant(id)),
+        Object.entries(store.profiles)
+          .filter(([, profile]) => relevant(profile.provider, true))
+          .map(([profileId, profile]) => {
+            const deadline =
+              profile.type === "token"
+                ? profile.expires
+                : profile.type === "oauth"
+                  ? profile.refreshExpiresAt
+                  : undefined;
+            if (deadline !== undefined && deadline > now) {
+              expiresAt = Math.min(expiresAt, deadline);
+            }
+            return [
+              profileId,
+              profile.provider,
+              profile.type,
+              resolveAuthProfileEligibility({
+                cfg: config,
+                now,
+                store,
+                provider: resolveProviderIdForAuth(profile.provider, {
+                  config,
+                  storedCredential: true,
+                }),
                 profileId,
-                profile.provider,
-                profile.type,
-                resolveAuthProfileEligibility({
-                  cfg: config,
-                  store,
-                  provider: resolveProviderIdForAuth(profile.provider, {
-                    config,
-                    storedCredential: true,
-                  }),
-                  profileId,
-                }).eligible,
-              ];
-            }),
-        ];
-      },
+              }).eligible,
+            ];
+          }),
+      ];
+    };
+    return [
+      { original: facts(source.store, baseline.now), current: () => facts(read(), Date.now()) },
     ];
   });
   if (!readers.length) {
     return undefined;
   }
-  let version = getRuntimeAuthProfileStoreSnapshotsRevision();
-  const original = readers.map((read) => read());
+  let version = baseline.version;
+  const original = readers.map((reader) => reader.original);
   return () => {
     const next = getRuntimeAuthProfileStoreSnapshotsRevision();
     if (version === next && Date.now() < expiresAt) {
@@ -213,7 +230,7 @@ function watchDictationProfiles(
     expiresAt = Infinity;
     return !isDeepStrictEqual(
       original,
-      readers.map((read) => read()),
+      readers.map((reader) => reader.current()),
     );
   };
 }
@@ -380,6 +397,7 @@ function readTalkCatalog(
       }, CATALOG_REFRESH_DEADLINE_MS);
       deadline.unref();
       try {
+        const baseline = captureDictationProfiles(owners);
         const build = () =>
           buildTalkCatalog(config, params, measure, retained.snapshot !== undefined);
         const snapshot = await admission.run(() =>
@@ -396,7 +414,13 @@ function readTalkCatalog(
           ),
         );
         if (!lifetime?.aborted && !retained.superseded) {
-          retained.profileChange = watchDictationProfiles(snapshot, owners, config);
+          const changed = watchDictationProfiles(snapshot, baseline, config);
+          if (changed?.()) {
+            retained.superseded = true;
+            retained.snapshot = undefined;
+            return;
+          }
+          retained.profileChange = changed;
           retained.snapshot = snapshot;
           retained.snapshotConfig = config;
         }

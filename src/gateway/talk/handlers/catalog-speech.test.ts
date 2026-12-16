@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as authSnapshots from "../../../agents/auth-profiles/runtime-snapshots.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import type {
   RealtimeTranscriptionProviderPlugin,
@@ -309,6 +310,46 @@ it("serves the last catalog during one slow refresh and publishes its late succe
   await vi.advanceTimersByTimeAsync(0);
   expectCatalog(await read(), "speech", { providers: [{ configured: false }] });
   expect(readiness).toHaveBeenCalledTimes(2);
+});
+
+it("does not publish readiness that expired while speech discovery was blocked", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const expires = Date.now() + 1000;
+  const reader = vi
+    .spyOn(authSnapshots, "prepareRuntimeAuthProfileStoreSnapshotReader")
+    .mockImplementation(() => () => ({
+      version: 1,
+      profiles: { "xai:fixture": { type: "token", provider: "xai", token: "fixture", expires } },
+    }));
+  const pending = createDeferred<boolean>();
+  const speech = vi.fn(async () => true).mockReturnValueOnce(pending.promise);
+  const available = vi.fn(async () => Date.now() < expires);
+  registry.providers = [speechProvider(speech)];
+  registry.transcription = [
+    { ...providerFields(available, "xai"), createSession: unexpectedSession },
+  ];
+  const cfg: OpenClawConfig = { talk: { transcription: { provider: "xai" } } };
+  const context = { getRuntimeConfig: () => cfg };
+  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  try {
+    const initial = read();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(available).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1001);
+    pending.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = await initial;
+    if (first.ok) {
+      expectCatalog(first, "transcription", { ready: false });
+    } else {
+      expectWarming(first);
+    }
+    expectCatalog(await read(), "transcription", { ready: false });
+    expect(speech).toHaveBeenCalledTimes(2);
+  } finally {
+    pending.resolve(true);
+    reader.mockRestore();
+  }
 });
 
 it("keeps a single discovery slot through route changes and publishes only the latest route", async () => {
