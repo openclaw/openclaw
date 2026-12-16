@@ -65,10 +65,14 @@ export function isAgentResponsePreference(key: string): boolean {
   );
 }
 
-export function isDefaultResponsePreference(key: string): boolean {
+export function isCredentialNeutralAgentDefault(key: string): boolean {
   return (
     isAgentResponsePreference(key) ||
     key === "typingIntervalSeconds" ||
+    key === "imageMaxDimensionPx" ||
+    key === "imageQuality" ||
+    key === "pdfMaxMb" ||
+    key === "pdfMaxPages" ||
     key === "blockStreamingDefault" ||
     key === "blockStreamingBreak" ||
     key === "blockStreamingChunk" ||
@@ -104,7 +108,7 @@ export function isDisplayOnlyConfigChange(
         ...rest.agents,
         defaults: Object.fromEntries(
           Object.entries(rest.agents.defaults ?? {}).filter(
-            ([key]) => !isDefaultResponsePreference(key),
+            ([key]) => !isCredentialNeutralAgentDefault(key),
           ),
         ),
       };

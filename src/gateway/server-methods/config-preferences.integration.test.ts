@@ -10,7 +10,7 @@ import {
 } from "./models-integration.test-support.js";
 
 it(
-  "keeps chat, agent display and response preference writes off the credential provider until an explicit reload",
+  "keeps chat, agent display, response and input preference writes off the credential provider until an explicit reload",
   { timeout: 120_000 },
   async () => {
     await using state = await createModelsTestState("chat-prefs-secrets", {
@@ -80,6 +80,10 @@ it(
       fastModeDefault: "auto",
       typingMode: "instant",
       typingIntervalSeconds: 3,
+      imageMaxDimensionPx: 960,
+      imageQuality: "balanced",
+      pdfMaxMb: 8,
+      pdfMaxPages: 30,
       blockStreamingDefault: "on",
       blockStreamingBreak: "message_end",
       blockStreamingChunk: { minChars: 100, maxChars: 800, breakPreference: "sentence" },
@@ -105,6 +109,8 @@ it(
     await patchAgents({
       defaults: {
         typingIntervalSeconds: null,
+        imageQuality: null,
+        pdfMaxPages: null,
         blockStreamingChunk: { minChars: null, maxChars: 900, breakPreference: "newline" },
         blockStreamingCoalesce: { minChars: 150, maxChars: null, idleMs: 0 },
       },
@@ -113,6 +119,8 @@ it(
       },
     });
     expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
+    expect(getRuntimeConfig().agents?.defaults?.imageQuality).toBeUndefined();
+    expect(getRuntimeConfig().agents?.defaults?.pdfMaxPages).toBeUndefined();
     expect(getRuntimeConfig().agents?.defaults?.blockStreamingChunk).toEqual({
       maxChars: 900,
       breakPreference: "newline",

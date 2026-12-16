@@ -23,7 +23,7 @@ import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import { redactConfigObject, restoreRedactedValues } from "../../config/redact-snapshot.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
-import { isDefaultResponsePreference } from "../../config/runtime-config-snapshot-match.js";
+import { isCredentialNeutralAgentDefault } from "../../config/runtime-config-snapshot-match.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayRuntimeConfigSchema,
@@ -715,7 +715,7 @@ export const configHandlers: GatewayRequestHandlers = {
         if (
           isHashlessPatchLwwPath(path) ||
           (path.startsWith("agents.defaults.") &&
-            isDefaultResponsePreference(path.slice("agents.defaults.".length)))
+            isCredentialNeutralAgentDefault(path.slice("agents.defaults.".length)))
         ) {
           return true;
         }
