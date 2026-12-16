@@ -25,8 +25,10 @@ export async function searchOpenAI(
       "OpenAI native search requires the conversation's selected OpenAI model and account",
     );
   }
-  const baseUrl = selected.baseUrl ?? OPENAI_API_BASE_URL;
-  if ((selected.api && selected.api !== "openai-responses") || !isOpenAIApiBaseUrl(baseUrl)) {
+  if (
+    (selected.api && selected.api !== "openai-responses") ||
+    !isOpenAIApiBaseUrl(selected.baseUrl ?? OPENAI_API_BASE_URL)
+  ) {
     throw new Error("OpenAI native search requires its selected Responses API route");
   }
   execution?.signal?.throwIfAborted();
@@ -36,7 +38,7 @@ export async function searchOpenAI(
     provider: selected.provider,
     modelId: selected.model,
     modelApi: "openai-responses",
-    modelBaseUrl: baseUrl,
+    modelBaseUrl: OPENAI_API_BASE_URL,
     cfg: ctx.config,
     agentDir: ctx.agentDir,
     profileId: selected.authProfileId,
@@ -54,7 +56,7 @@ export async function searchOpenAI(
   execution?.assertCurrent?.();
   return postTrustedWebToolsJson(
     {
-      url: `${baseUrl.replace(/\/$/u, "")}/responses`,
+      url: `${OPENAI_API_BASE_URL}/responses`,
       apiKey: auth.apiKey,
       timeoutSeconds: resolveSearchTimeoutSeconds(ctx.searchConfig as SearchConfigRecord),
       signal: execution?.signal,
