@@ -91,28 +91,28 @@ openclaw-chat-comment-pins {
 .chat-comment-preview__item {
   position: relative;
   padding-inline-start: 28px;
-}
 
-.chat-comment-preview__item + .chat-comment-preview__item {
-  margin-top: 12px;
-}
+  & + .chat-comment-preview__item {
+    margin-top: 12px;
+  }
 
-.chat-comment-preview__item::before {
-  content: counter(list-item);
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: 0;
-  display: grid;
-  place-items: center;
-  min-width: 20px;
-  height: 20px;
-  box-sizing: border-box;
-  padding-inline: 3px;
-  border-radius: var(--radius-full);
-  background: var(--accent-subtle);
-  color: var(--accent);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  &::before {
+    content: counter(list-item);
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    display: grid;
+    place-items: center;
+    min-width: 20px;
+    height: 20px;
+    box-sizing: border-box;
+    padding-inline: 3px;
+    border-radius: var(--radius-full);
+    background: var(--accent-subtle);
+    color: var(--accent);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .chat-comment-preview__body {

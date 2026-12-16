@@ -663,6 +663,7 @@ export function createSessionCapability(
     beginArchive: mutations.beginArchive,
     assignOwner: mutations.assignOwner,
     setInvolvement: mutations.setInvolvement,
+    isModelPatchPending: mutations.isModelPatchPending,
     retireModelOverride: mutations.retireModelOverride,
     think: thinkingClaims.get,
     settingsPreview: mutations.settingsPreview,
