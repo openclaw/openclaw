@@ -3,22 +3,17 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-response-body.js";
 import { fetchWithSsrFGuard, withStrictGuardedFetchMode } from "../infra/net/fetch-guard.js";
-
-const githubSubject =
-  /^https:\/\/github\.com\/([a-z0-9-]{1,39})\/([a-z0-9_.-]{1,100})\/(issues|pull)\/([1-9]\d{0,14})\/?(?:[?#]|[.,:;!?*]*$|[。，、；：！？])/i;
+import { matchTitleIssueLink } from "../shared/session-title-input.js";
 
 export function sessionTitleLinks(message: string) {
   const links = new Map<string, string>();
   for (const [token] of message.matchAll(/\bhttps?:\/\/[^\s<>|"')\]`]+/gi)) {
-    if (token.endsWith("...") || token.endsWith("…")) {
-      continue;
-    }
-    const match = githubSubject.exec(token);
+    const match = matchTitleIssueLink(token);
     if (!match) {
       continue;
     }
     const [, owner, repo, kind, number] = match;
-    if (!owner || !repo || !kind || !number || repo === "." || repo === "..") {
+    if (!owner || !repo || !kind || !number) {
       continue;
     }
     const api = `https://api.github.com/repos/${owner}/${repo}/issues/${number}`.toLowerCase();

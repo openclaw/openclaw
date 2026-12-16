@@ -172,7 +172,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     const full = prefix + link;
     expect(buildDashboardSessionTitleSource({ message: full + "45" })).toBe(prefix.trim());
     expect(buildDashboardSessionTitleSource({ message: full })).toBe(full);
-    expect(buildDashboardSessionTitleSource({ message: full + " please" })).toBe(full);
+    for (const suffix of [" please", ". Next", ", please", "?ref=1", "#comment", "。继续"]) {
+      expect(buildDashboardSessionTitleSource({ message: full + suffix })).toBe(full);
+    }
   });
   it("resolves a library-slug /skill command through the pinned session entry", async () => {
     const skillLibrarySelections = [

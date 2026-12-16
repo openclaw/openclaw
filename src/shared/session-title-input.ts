@@ -2,6 +2,17 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
 export const SESSION_TITLE_SOURCE_MAX_CHARS = 1_000;
 
+const githubSubject =
+  /^https:\/\/github\.com\/([a-z0-9-]{1,39})\/([a-z0-9_.-]{1,100})\/(issues|pull)\/([1-9]\d{0,14})(?=\/?(?:[?#]|[.,:;!?*]*(?:$|[\s<>|"')\]`])|[。，、；：！？]))/i;
+
+export function matchTitleIssueLink(token: string) {
+  const match = githubSubject.exec(token);
+  if (!match || match[2] === "." || match[2] === ".." || token.startsWith("...", match[0].length)) {
+    return null;
+  }
+  return match;
+}
+
 export function truncateSessionTitleInput(
   text: string,
   limit = SESSION_TITLE_SOURCE_MAX_CHARS,
@@ -14,12 +25,9 @@ export function truncateSessionTitleInput(
   if (!clipped) {
     return prefix;
   }
-  const suffix = clipped[0].search(/[?#]/u);
-  if (suffix >= 0) {
-    return prefix.slice(0, clipped.index + suffix);
-  }
-  if (/[?#]/u.test(text.charAt(prefix.length))) {
-    return prefix;
+  const match = matchTitleIssueLink(text.slice(clipped.index));
+  if (match && clipped.index + match[0].length <= prefix.length) {
+    return prefix.slice(0, clipped.index + match[0].length);
   }
   return prefix.slice(0, clipped.index).trimEnd();
 }
