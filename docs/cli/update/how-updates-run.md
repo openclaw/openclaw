@@ -128,7 +128,7 @@ Separate `$include` files must be unchanged. Unknown schema state refuses with
 `rollback-state-unverified`; changed config or migrated databases refuse with
 `state-migrated-no-rollback`. A successful rollback finishes `rolled-back` and
 keeps the failing check as its reason. Validation snapshots are not a full
-backup; create a [verified backup](/install/updating#before-updating-create-a-verified-backup)
+backup; create a [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
 before a significant update.
 
 ## Restart handoff
@@ -299,7 +299,7 @@ rename it back, and update again. The next `openclaw update` or
 `package-publication-recovery`, `interrupted-update-recovery`, or
 `interrupted-update-finalization`. When it cannot, it stops with
 `Update <id> has unfinished recovery` and names `openclaw update repair`. See
-[Unfinished publication and rollback](/install/updating#unfinished-publication-and-rollback).
+[Unfinished publication and rollback](/cli/update/repair-and-recovery#unfinished-publication-and-rollback).
 
 A retained backup link the filesystem refuses to remove records
 `package-backup-retention`. Remove the link only: `rm <link>` without a trailing

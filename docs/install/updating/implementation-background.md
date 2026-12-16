@@ -9,7 +9,7 @@ doc-schema-version: 1
 
 This page preserves implementation details and compatibility notes as optional
 background. The required invariants stay in the
-[update implementation contract](/install/updating#update-implementation-contract).
+[update implementation contract](https://github.com/openclaw/openclaw/blob/main/src/update/AGENTS.md#update-implementation-contract).
 
 ## Implementation notes
 
