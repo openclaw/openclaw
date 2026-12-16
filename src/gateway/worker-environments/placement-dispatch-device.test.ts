@@ -17,6 +17,7 @@ import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 const runtimeNodeCommandPolicy = vi.hoisted(() => ({
   commands: { allow: ["codex.exec-server.stdio.v1"] } as {
@@ -77,10 +78,7 @@ function deviceProof(
 
 function prepareCloudNodeDispatch(
   harness: Awaited<ReturnType<typeof createHarness>>,
-  devicePlacement: {
-    requiredNodeCommands: string[];
-    consumesWorkerSlot: boolean;
-  } = CODEX_DEVICE_REQUIREMENT,
+  devicePlacement: WorkerDevicePlacementRequirement = CODEX_DEVICE_REQUIREMENT,
 ) {
   const cloudNodeIdentity = {
     providerId: "generic-cloud-node",

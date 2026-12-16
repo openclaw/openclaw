@@ -324,7 +324,7 @@ export function projectWorkerPlacementAgentRuntime(
     ...(devicePlacement
       ? {
           devicePlacement: {
-            requiredNodeCommands: devicePlacement.requiredNodeCommands,
+            requiredNodeCommands: [...devicePlacement.requiredNodeCommands],
             consumesWorkerSlot: devicePlacement.consumesWorkerSlot,
           },
         }
