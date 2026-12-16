@@ -285,8 +285,19 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),
     });
-    for (const entry of preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current
-      ?.entries ?? []) {
+    const catalogRoute = codeModeControlsEnabledForRun
+      ? CODE_MODE_EXEC_TOOL_NAME
+      : TOOL_CALL_RAW_TOOL_NAME;
+    const catalogCallable =
+      deferredDirectoryToolsCallable ||
+      effectiveTools.some(
+        (tool) =>
+          normalizeToolPolicyName(tool.name) === catalogRoute &&
+          isAgentToolExecutionAvailable(tool),
+      );
+    for (const entry of catalogCallable
+      ? (preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [])
+      : []) {
       if (entry.source === "openclaw" && isAgentToolExecutionAvailable(entry.tool)) {
         capabilityToolNames.add(normalizeToolPolicyName(entry.name));
       }
