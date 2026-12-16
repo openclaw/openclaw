@@ -9,6 +9,23 @@ struct ChatJSONRowTests {
         #expect(rows[1].children?[1].children?.first?.value == #""z""#)
     }
 
+    @Test func `reads formatted JSON with whitespace between tokens`() throws {
+        let source = """
+        {
+          "plan": "Field notes",
+          "ready": true,
+          "chapters": ["Weather", "Light"],
+          "owner": { "name": "Mari", "id": 7 }
+        }
+        """
+        let rows = try #require(ChatJSONRow.rows(for: source))
+        #expect(rows.map(\.key) == ["plan", "ready", "chapters", "owner"])
+        #expect(rows[0].value == #""Field notes""#)
+        #expect(rows[2].children?.map(\.value) == [#""Weather""#, #""Light""#])
+        #expect(rows[3].children?.map(\.key) == ["name", "id"])
+        #expect(ChatJSONRow.rows(for: "[\t1,\r\n2 ]")?.map(\.value) == ["1", "2"])
+    }
+
     @Test func `accepts the deepest nesting the Control UI accepts`() throws {
         let deepest = String(repeating: "[", count: 64) + "1" + String(repeating: "]", count: 64)
         var row = try #require(ChatJSONRow.rows(for: deepest)?.first)
@@ -24,6 +41,7 @@ struct ChatJSONRowTests {
             "[01]",
             "[\"]",
             "true",
+            "[1,\u{00A0}2]",
             String(repeating: "[", count: 65) + String(repeating: "]", count: 65),
             String(repeating: " ", count: 20000) + "[]",
         ] {

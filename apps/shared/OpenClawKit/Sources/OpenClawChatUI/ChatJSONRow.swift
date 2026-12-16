@@ -16,7 +16,7 @@ struct ChatJSONRow: Identifiable {
         let lexeme = #/
             "(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"
             | -?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?
-            | true | false | null | [^ \t\n\r]
+            | true | false | null | [^\x20\t\n\r]
         /#
         let tokens = source.matches(of: lexeme).map(\.output)
         guard tokens.count <= 4000 else { return nil }
