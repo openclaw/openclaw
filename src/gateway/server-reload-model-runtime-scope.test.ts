@@ -55,6 +55,23 @@ it("distinguishes alias creation and removal from other edits under collapsed mo
   expect(retains({}, named, ["<root>"])).toBe(false);
 });
 
+it("reuses plugins only for streaming edits on existing models without retaining native inventory", () => {
+  const model = (streaming: boolean, params?: { temperature: number }): OpenClawConfig => ({
+    agents: { defaults: { models: { "provider/model.with.dots": { streaming, params } } } },
+  });
+  const scope = (before: OpenClawConfig, after: OpenClawConfig) =>
+    createGatewayModelRuntimeReload().prepare(
+      buildGatewayReloadPlan(diffConfigPaths(before, after)),
+      before,
+      after,
+    ).scope;
+  const enabled = model(true);
+  expect(scope(model(false), enabled)).toEqual({ preservePluginGenerations: true });
+  expect(scope({}, enabled).preservePluginGenerations).not.toBe(true);
+  expect(scope(enabled, {}).preservePluginGenerations).not.toBe(true);
+  expect(scope(enabled, model(false, { temperature: 1 })).preservePluginGenerations).not.toBe(true);
+});
+
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([
   ["binding", { bindings: [{ agentId: "other", match: { channel: "slack" } }] }],
   ["hook", { hooks: { allowedAgentIds: ["main", "other"] } }],

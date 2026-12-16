@@ -5,6 +5,7 @@ import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { pruneRemovedProviderPluginModelCatalogs } from "../agents/plugin-model-catalog.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/io.js";
+import { isModelStreamingOnlyChange } from "../config/runtime-config-snapshot-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -23,24 +24,7 @@ function modelAliasInputs(config: OpenClawConfig) {
   return { models, agents: { ...agents, defaults: otherDefaults } };
 }
 
-function isModelAliasOnlyReload(
-  paths: readonly string[],
-  before: OpenClawConfig,
-  after: OpenClawConfig,
-): boolean {
-  if (
-    !paths.every(
-      (path) =>
-        path === "meta" ||
-        path.startsWith("meta.") ||
-        path === "agents" ||
-        path === "agents.defaults" ||
-        path === "agents.defaults.models" ||
-        path.startsWith("agents.defaults.models."),
-    )
-  ) {
-    return false;
-  }
+function isModelAliasOnlyReload(before: OpenClawConfig, after: OpenClawConfig): boolean {
   const previous = modelAliasInputs(before);
   const next = modelAliasInputs(after);
   if (!isDeepStrictEqual(previous.agents, next.agents)) {
@@ -78,11 +62,22 @@ export function createGatewayModelRuntimeReload() {
         nextConfig,
       );
       const changedPaths = resolveModelRuntimeReloadPaths(plan, baseline.config, nextConfig);
-      const retainNativeInventory =
+      const modelOptionsOnly =
         !pluginCapabilitiesChanged &&
-        isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
+        changedPaths.every(
+          (path) =>
+            path === "meta" ||
+            path.startsWith("meta.") ||
+            path === "agents" ||
+            path === "agents.defaults" ||
+            path === "agents.defaults.models" ||
+            path.startsWith("agents.defaults.models."),
+        );
+      const retainNativeInventory =
+        modelOptionsOnly && isModelAliasOnlyReload(baseline.config, nextConfig);
       const preservePluginGenerations =
         retainNativeInventory ||
+        (modelOptionsOnly && isModelStreamingOnlyChange(baseline.config, nextConfig)) ||
         (!pluginCapabilitiesChanged &&
           changedPaths.every(
             (path) =>

@@ -20,6 +20,7 @@ it(
     await chmod(path, 0o600);
     const token = "preference-test-token";
     const cfg = modelsTestConfig(state, token, {
+      agents: { defaults: { models: { "fixture/one": { alias: "first" } } } },
       secrets: { providers: { fixture: { source: "file", path, mode: "json" } } },
       models: {
         providers: {
@@ -70,6 +71,13 @@ it(
     await patchAgents({ entries: { main: { name: null, identity: null } } });
     expect(getRuntimeConfig().agents?.entries?.main?.name).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.identity).toBeUndefined();
+    expect(lookups.mock.calls.length).toBe(0);
+    expect(getRuntimeConfig().models?.providers?.fixture?.apiKey).toBe("before-rotation");
+    await patchAgents({ defaults: { models: { "fixture/one": { streaming: false } } } });
+    expect(getRuntimeConfig().agents?.defaults?.models?.["fixture/one"]).toMatchObject({
+      alias: "first",
+      streaming: false,
+    });
     expect(lookups.mock.calls.length).toBe(0);
     expect(getRuntimeConfig().models?.providers?.fixture?.apiKey).toBe("before-rotation");
     const inherited = getRuntimeConfig().agents?.defaults;

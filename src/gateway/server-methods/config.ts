@@ -23,7 +23,10 @@ import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import { redactConfigObject, restoreRedactedValues } from "../../config/redact-snapshot.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
-import { isDefaultResponsePreference } from "../../config/runtime-config-snapshot-match.js";
+import {
+  isDefaultResponsePreference,
+  isModelStreamingOnlyChange,
+} from "../../config/runtime-config-snapshot-match.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayRuntimeConfigSchema,
@@ -725,7 +728,8 @@ export const configHandlers: GatewayRequestHandlers = {
           Object.hasOwn(sourceConfig.agents?.entries ?? {}, id) &&
           Object.hasOwn(validatedConfig.agents?.entries ?? {}, id)
         );
-      })
+      }) ||
+      isModelStreamingOnlyChange(sourceConfig, writeConfig)
     ) {
       copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
     }

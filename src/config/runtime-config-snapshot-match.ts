@@ -81,6 +81,41 @@ export function isDefaultResponsePreference(key: string): boolean {
   );
 }
 
+export function isModelStreamingOnlyChange(before: OpenClawConfig, after: OpenClawConfig): boolean {
+  const previous = before.agents?.defaults?.models;
+  const next = after.agents?.defaults?.models;
+  if (
+    !previous ||
+    !next ||
+    previous === next ||
+    Object.keys(previous).length !== Object.keys(next).length
+  ) {
+    return false;
+  }
+  let changed = false;
+  for (const [ref, left] of Object.entries(previous)) {
+    const right = next[ref];
+    if (!Object.hasOwn(next, ref) || !right) {
+      return false;
+    }
+    if (isDeepStrictEqual(left, right)) {
+      continue;
+    }
+    const { streaming: previousStreaming, ...previousOptions } = left;
+    const { streaming, ...options } = right;
+    if (!isDeepStrictEqual(previousOptions, options)) {
+      return false;
+    }
+    changed ||= previousStreaming !== streaming;
+  }
+  const otherInputs = ({ agents, meta, ...rest }: OpenClawConfig) => {
+    const { models: _models, ...defaults } = agents?.defaults ?? {};
+    const { lastTouchedVersion: _version, ...runtimeMeta } = meta ?? {};
+    return { ...rest, agents: { ...agents, defaults }, meta: runtimeMeta };
+  };
+  return changed && isDeepStrictEqual(otherInputs(before), otherInputs(after));
+}
+
 export function isDisplayOnlyConfigChange(
   sourceConfig: OpenClawConfig,
   config: OpenClawConfig,
@@ -95,6 +130,9 @@ export function isDisplayOnlyConfigChange(
     )
   ) {
     return false;
+  }
+  if (!sameDefaults && isModelStreamingOnlyChange(sourceConfig, config)) {
+    return true;
   }
   const runtimeInputs = ({ ui: _ui, meta, ...rest }: OpenClawConfig) => {
     const { lastTouchedVersion: _lastTouchedVersion, ...runtimeMeta } = meta ?? {};
