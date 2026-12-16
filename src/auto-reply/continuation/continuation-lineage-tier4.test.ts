@@ -704,4 +704,135 @@ describe("Class A Tier 4: settlement and boot", () => {
       .get(replacementId) as { c: number };
     expect(queued2.c).toBe(1);
   });
+
+  it("C13_item3_persistent_startup_failure_gate_blocks_every_later_pass_phase_a_error_and_second_boot_epoch", async () => {
+    const {
+      beginContinuationBootFenceGate,
+      failContinuationBootFenceGate,
+      waitForContinuationBootFenceReady,
+    } = await import("../../state/continuation-settlement-boot.js");
+    const { runContinuationCustodyBoot } = await import("./custody-boot.js");
+
+    // 1. Failed startup fence MUST keep rejecting on Pass 1, Pass 2, and Pass 3 (never only the first!)
+    beginContinuationBootFenceGate();
+    failContinuationBootFenceGate(new Error("injected boot classification failure"));
+    await expect(waitForContinuationBootFenceReady()).rejects.toThrow(
+      /injected boot classification failure/,
+    );
+    await expect(waitForContinuationBootFenceReady()).rejects.toThrow(
+      /injected boot classification failure/,
+    );
+    await expect(waitForContinuationBootFenceReady()).rejects.toThrow(
+      /injected boot classification failure/,
+    );
+
+    // 2. Real second Gateway start resets the gate cleanly and allocates boot_epoch 1 -> 2
+    const stateDir = makeTempDir("oc-c13-item3-second-boot-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    openOpenClawStateDatabase({ env });
+    const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(agentDb, "e_boot_twice", "r_boot_twice", "T0", now, "not_sent", 0);
+    agentDb
+      .prepare(
+        `INSERT INTO agent_staged_delivery_inputs(
+          entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at
+        ) VALUES ('e_boot_twice', 'T0', 'main', 'agent:main:main', 'lin-1', '{}', ?)`,
+      )
+      .run(now);
+
+    beginContinuationBootFenceGate();
+    const boot1 = runGatewayAgentContinuationCustodyBoot(env);
+    expect(boot1.bootEpoch).toBe(1);
+    await expect(waitForContinuationBootFenceReady()).resolves.toBeUndefined();
+
+    // 3. Phase-A failure inside runContinuationCustodyBoot MUST fail the gate (never strand waiters!)
+    beginContinuationBootFenceGate();
+    await expect(
+      runContinuationCustodyBoot({
+        armedAt: now,
+        whenSubagentRegistryActivated: async () => {},
+        admit: async () => {
+          throw new Error("phase-A hydration failure");
+        },
+      }),
+    ).rejects.toThrow(/phase-A hydration failure/);
+    await expect(waitForContinuationBootFenceReady()).rejects.toThrow(/phase-A hydration failure/);
+
+    // 4. Real next Gateway start advances boot_epoch 1 -> 2 and transfers T0:boot-1 -> T0:boot-1:boot-2
+    beginContinuationBootFenceGate();
+    const boot2 = runGatewayAgentContinuationCustodyBoot(env);
+    expect(boot2.bootEpoch).toBe(2);
+    await expect(waitForContinuationBootFenceReady()).resolves.toBeUndefined();
+    const afterBoot2 = agentDb
+      .prepare(
+        `SELECT execution_boot_epoch, execution_turn_generation FROM agent_delivery_adoptions WHERE entry_id = 'e_boot_twice'`,
+      )
+      .get() as { execution_boot_epoch: number; execution_turn_generation: number };
+    expect(afterBoot2.execution_boot_epoch).toBe(2);
+    expect(afterBoot2.execution_turn_generation).toBe(3);
+  });
+
+  it("C13_item2_large_session_streaming_scan_from_turn_seq_and_cap_fail_closed", async () => {
+    const { readDurableRunTerminalEvidence } =
+      await import("../../state/continuation-settlement-boot.js");
+    const stateDir = makeTempDir("oc-c13-item2-large-session-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    db.prepare(
+      `INSERT OR IGNORE INTO session_nodes(session_key, current_session_id, entry_json, updated_at)
+       VALUES ('agent:main:main', 's-1', '{}', ?)`,
+    ).run(now);
+    db.prepare(
+      `INSERT OR IGNORE INTO session_windows(session_id, session_key, created_at, updated_at)
+       VALUES ('s-1', 'agent:main:main', ?, ?)`,
+    ).run(now, now);
+
+    // Seed 800 prior transcript rows BEFORE this turn starts (seq 1..800)
+    const insertEvent = db.prepare(
+      `INSERT INTO transcript_events(session_id, seq, event_json, created_at) VALUES ('s-1', ?, ?, ?)`,
+    );
+    db.exec("BEGIN");
+    for (let i = 1; i <= 800; i++) {
+      insertEvent.run(
+        i,
+        JSON.stringify({ type: "message", message: { role: "assistant", text: `old-${i}` } }),
+        now + i,
+      );
+    }
+    // Turn starts at seq 801 and emits its terminal marker at seq 803
+    insertEvent.run(
+      803,
+      JSON.stringify({
+        type: "message",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          __openclaw: { runId: "T_LARGE_OK", runTerminal: true },
+        },
+      }),
+      now + 803,
+    );
+    db.exec("COMMIT");
+
+    seedAdoption(db, "e_large_ok", "r_large_ok", "T_LARGE_OK", now, "uncertain", 0);
+    db.prepare(
+      `UPDATE agent_delivery_adoptions SET transcript_event_seq = 801 WHERE entry_id = 'e_large_ok'`,
+    ).run();
+
+    // Streaming scan from seq >= 801 finds the marker in 1 row (never loads the 800 prior rows!)
+    const found = readDurableRunTerminalEvidence(db, "T_LARGE_OK");
+    expect(found.runTerminal).toBe(true);
+    expect(found.capHit).toBe(false);
+    expect(found.scannedRows).toBe(1);
+
+    // Cap-hit control: turn without marker scanning with maxScanRows=5 hits cap -> unproved -> interrupted_open!
+    seedAdoption(db, "e_large_cap", "r_large_cap", "T_LARGE_CAP", now, "uncertain", 0);
+    const capped = readDurableRunTerminalEvidence(db, "T_LARGE_CAP", { maxScanRows: 5 });
+    expect(capped.runTerminal).toBe(false);
+    expect(capped.capHit).toBe(true);
+    expect(capped.scannedRows).toBe(5);
+  });
 });

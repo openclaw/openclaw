@@ -10,11 +10,13 @@ const BOOT_EPOCH_STATE_KEY = "continuation.bootEpoch";
 let activeBootFencePromise: Promise<void> | undefined;
 let resolveActiveBootFence: (() => void) | undefined;
 let rejectActiveBootFence: ((err: unknown) => void) | undefined;
+let activeBootFencePending = false;
 
 export function beginContinuationBootFenceGate(): void {
-  if (activeBootFencePromise) {
+  if (activeBootFencePending && activeBootFencePromise) {
     return;
   }
+  activeBootFencePending = true;
   activeBootFencePromise = new Promise<void>((resolve, reject) => {
     resolveActiveBootFence = resolve;
     rejectActiveBootFence = reject;
@@ -27,6 +29,7 @@ export function completeContinuationBootFenceGate(): void {
   const resolve = resolveActiveBootFence;
   resolveActiveBootFence = undefined;
   rejectActiveBootFence = undefined;
+  activeBootFencePending = false;
   activeBootFencePromise = undefined;
   resolve?.();
 }
@@ -35,10 +38,12 @@ export function failContinuationBootFenceGate(error: unknown): void {
   const reject = rejectActiveBootFence;
   resolveActiveBootFence = undefined;
   rejectActiveBootFence = undefined;
+  activeBootFencePending = false;
+  const err = error instanceof Error ? error : new Error(String(error));
   if (reject) {
-    reject(error);
+    reject(err);
   } else {
-    activeBootFencePromise = Promise.reject(error);
+    activeBootFencePromise = Promise.reject(err);
     void activeBootFencePromise.catch(() => {});
   }
 }
@@ -350,39 +355,54 @@ export type AgentCustodyBootResult = {
   }>;
 };
 
+const MAX_TERMINAL_EVIDENCE_SCAN_ROWS = 512;
+
 export function readDurableRunTerminalEvidence(
   db: DatabaseSync,
   turnRunId: string,
-): { runTerminal: boolean; terminalError: boolean } {
+  options?: { maxScanRows?: number },
+): { runTerminal: boolean; terminalError: boolean; scannedRows: number; capHit: boolean } {
   const sessionRows = db
     .prepare(
-      `SELECT DISTINCT adopted_session_id, dispatch_target_session_id
+      `SELECT DISTINCT adopted_session_id, dispatch_target_session_id, transcript_event_seq
        FROM agent_delivery_adoptions
        WHERE execution_turn_run_id = ?`,
     )
     .all(turnRunId) as Array<{
     adopted_session_id: string;
     dispatch_target_session_id: string;
+    transcript_event_seq: number | null;
   }>;
   const sessionIds = [
     ...new Set(sessionRows.flatMap((r) => [r.adopted_session_id, r.dispatch_target_session_id])),
   ].filter(Boolean);
   if (sessionIds.length === 0) {
-    return { runTerminal: false, terminalError: false };
+    return { runTerminal: false, terminalError: false, scannedRows: 0, capHit: false };
   }
+  const seqs = sessionRows
+    .map((r) => r.transcript_event_seq)
+    .filter((s): s is number => typeof s === "number" && Number.isInteger(s) && s >= 0);
+  const minSeq = seqs.length > 0 ? Math.min(...seqs) : 0;
+  const maxScanRows = options?.maxScanRows ?? MAX_TERMINAL_EVIDENCE_SCAN_ROWS;
   const placeholders = sessionIds.map(() => "?").join(", ");
-  const events = db
-    .prepare(
-      `SELECT event_json, event_zstd
-       FROM transcript_events
-       WHERE session_id IN (${placeholders})
-       ORDER BY seq DESC`,
-    )
-    .all(...sessionIds) as Array<{
-    event_json: string | null;
-    event_zstd: Uint8Array | null;
-  }>;
-  for (const ev of events) {
+  const stmt = db.prepare(
+    `SELECT event_json, event_zstd
+     FROM transcript_events
+     WHERE session_id IN (${placeholders})
+       AND seq >= ?
+     ORDER BY seq DESC
+     LIMIT ?`,
+  );
+  let scannedRows = 0;
+  for (const row of stmt.iterate(...sessionIds, minSeq, maxScanRows + 1)) {
+    scannedRows += 1;
+    if (scannedRows > maxScanRows) {
+      return { runTerminal: false, terminalError: false, scannedRows: maxScanRows, capHit: true };
+    }
+    const ev = row as {
+      event_json: string | null;
+      event_zstd: Uint8Array | null;
+    };
     let raw = ev.event_json;
     if (!raw && ev.event_zstd) {
       try {
@@ -411,13 +431,13 @@ export function readDurableRunTerminalEvidence(
           (typeof parsed.message?.errorMessage === "string" &&
             parsed.message.errorMessage.length > 0),
         );
-        return { runTerminal: true, terminalError };
+        return { runTerminal: true, terminalError, scannedRows, capHit: false };
       }
     } catch {
       continue;
     }
   }
-  return { runTerminal: false, terminalError: false };
+  return { runTerminal: false, terminalError: false, scannedRows, capHit: false };
 }
 
 export function enqueueReelectedReplacementDelivery(

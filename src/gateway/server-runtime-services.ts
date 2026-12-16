@@ -334,8 +334,10 @@ function startPendingOutboundDeliveryRecovery(params: {
         shouldContinue: () => !signal.aborted,
         onPending: schedule,
       };
+      // Persistent startup-failure gate: EVERY recovery pass (initial AND retry drain passes)
+      // MUST await continuation boot readiness before outbound delivery recovery can proceed.
+      await waitForContinuationBootFenceReady();
       if (initialPass) {
-        initialPass = false;
         const { countPendingDeliveryQueueEntries } =
           await import("../infra/delivery-queue-sqlite.js");
         const {
@@ -361,11 +363,12 @@ function startPendingOutboundDeliveryRecovery(params: {
         };
         const settled = await Promise.allSettled([
           diagnoseLegacy(),
-          (async () => {
-            await waitForContinuationBootFenceReady();
-            return await recoverPendingDeliveries(options, deliver, recoveryContext);
-          })(),
+          recoverPendingDeliveries(options, deliver, recoveryContext),
         ]);
+        const recoveryResult = settled[1];
+        if (recoveryResult?.status === "fulfilled") {
+          initialPass = false;
+        }
         for (const result of settled) {
           if (result.status === "rejected") {
             schedule();

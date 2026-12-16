@@ -126,13 +126,18 @@ export async function runContinuationCustodyBoot(params: {
   admit?: <T>(step: () => Promise<T>) => Promise<T>;
 }): Promise<ContinuationCustodyBootSummary> {
   const admit = params.admit ?? (<T>(step: () => Promise<T>) => step());
-  // 1. Phase A: hydrate the projection from one committed read, unless a
-  //    custody mutation already ran it.
-  await admit(() => whenContinuationCustodyReady());
-  // 1b. Allocate ONE durable shared boot epoch for this Gateway start and fence/transfer
-  //     pre-restart custody across EVERY agent store BEFORE releasing recovered outbound handoff.
-  //     Fail CLOSED on any boot error or missing state DB when agent adoptions exist!
-  runGatewayAgentContinuationCustodyBoot(process.env);
+  try {
+    // 1. Phase A: hydrate the projection from one committed read, unless a
+    //    custody mutation already ran it.
+    await admit(() => whenContinuationCustodyReady());
+    // 1b. Allocate ONE durable shared boot epoch for this Gateway start and fence/transfer
+    //     pre-restart custody across EVERY agent store BEFORE releasing recovered outbound handoff.
+    //     Fail CLOSED on any boot error or missing state DB when agent adoptions exist!
+    runGatewayAgentContinuationCustodyBoot(process.env);
+  } catch (err) {
+    failContinuationBootFenceGate(err);
+    throw err;
+  }
   // 2. Registry activation settles delegates an earlier lifecycle left running first.
   await params.whenSubagentRegistryActivated();
   // 3. Phase B: custody recovery. It never re-hydrates: phase A's projection
