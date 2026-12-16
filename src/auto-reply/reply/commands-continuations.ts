@@ -318,20 +318,40 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
       );
     }
     if (action === "re-elect" && recordIds.length === 1) {
-      const [{ reelectInterruptedObligation }, { openOpenClawAgentDatabase }] = await Promise.all([
+      const [
+        { reelectInterruptedObligation },
+        { enqueueReelectedReplacementDelivery },
+        { openOpenClawAgentDatabase },
+        { openOpenClawStateDatabase },
+      ] = await Promise.all([
         import("../../state/continuation-owner-decisions.js"),
+        import("../../state/continuation-settlement-boot.js"),
         import("../../state/openclaw-agent-db.js"),
+        import("../../state/openclaw-state-db.js"),
       ]);
       const db = openOpenClawAgentDatabase({ agentId: params.agentId, env: process.env })
         .db as import("node:sqlite").DatabaseSync;
+      const now = Date.now();
       const result = reelectInterruptedObligation(db, {
         entryId: recordIds[0]!,
         auth: {
           callerPrincipalId: params.command.senderId ?? null,
           isOperatorAdmin: Boolean(params.command.senderIsOwner),
         },
-        now: Date.now(),
+        now,
       });
+      if (
+        (result.status === "re_elected" || result.status === "already_re_elected") &&
+        result.replacementEntryId
+      ) {
+        const stateDb = openOpenClawStateDatabase({ env: process.env })
+          .db as import("node:sqlite").DatabaseSync;
+        enqueueReelectedReplacementDelivery(db, stateDb, {
+          entryId: recordIds[0]!,
+          replacementEntryId: result.replacementEntryId,
+          now,
+        });
+      }
       return commandReply(
         `Continuation re-elect receipt: ${recordIds[0]} → ${result.status}${result.replacementEntryId ? ` (${result.replacementEntryId})` : ""}`,
       );

@@ -90,6 +90,11 @@ export function reelectInterruptedObligation(
     if (updated.changes !== 1) {
       return { status: "terminal_refused" };
     }
+    db.prepare(
+      `UPDATE agent_delivery_adoptions
+       SET dispatch_state = 'resolved_by_owner', updated_at = ?
+       WHERE entry_id = ?`,
+    ).run(params.now, row.entry_id);
     return { status: "re_elected", replacementEntryId };
   });
 }

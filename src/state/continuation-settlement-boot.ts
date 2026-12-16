@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import zlib from "node:zlib";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { computeEffectPayloadDigest } from "./continuation-effect-ledger.js";
 import { recordInterruptedObligationWithDimensions } from "./continuation-lineage-adoption.js";
@@ -349,6 +350,167 @@ export type AgentCustodyBootResult = {
   }>;
 };
 
+export function readDurableRunTerminalEvidence(
+  db: DatabaseSync,
+  turnRunId: string,
+): { runTerminal: boolean; terminalError: boolean } {
+  const sessionRows = db
+    .prepare(
+      `SELECT DISTINCT adopted_session_id, dispatch_target_session_id
+       FROM agent_delivery_adoptions
+       WHERE execution_turn_run_id = ?`,
+    )
+    .all(turnRunId) as Array<{
+    adopted_session_id: string;
+    dispatch_target_session_id: string;
+  }>;
+  const sessionIds = [
+    ...new Set(sessionRows.flatMap((r) => [r.adopted_session_id, r.dispatch_target_session_id])),
+  ].filter(Boolean);
+  if (sessionIds.length === 0) {
+    return { runTerminal: false, terminalError: false };
+  }
+  const placeholders = sessionIds.map(() => "?").join(", ");
+  const events = db
+    .prepare(
+      `SELECT event_json, event_zstd
+       FROM transcript_events
+       WHERE session_id IN (${placeholders})
+       ORDER BY seq DESC`,
+    )
+    .all(...sessionIds) as Array<{
+    event_json: string | null;
+    event_zstd: Uint8Array | null;
+  }>;
+  for (const ev of events) {
+    let raw = ev.event_json;
+    if (!raw && ev.event_zstd) {
+      try {
+        raw = zlib.zstdDecompressSync(ev.event_zstd).toString("utf8");
+      } catch {
+        continue;
+      }
+    }
+    if (!raw || !raw.includes(turnRunId) || !raw.includes("runTerminal")) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(raw) as {
+        __openclaw?: { runId?: unknown; runTerminal?: unknown; terminalError?: unknown };
+        message?: {
+          stopReason?: unknown;
+          errorMessage?: unknown;
+          __openclaw?: { runId?: unknown; runTerminal?: unknown; terminalError?: unknown };
+        };
+      };
+      const meta = parsed.message?.__openclaw ?? parsed.__openclaw;
+      if (meta?.runId === turnRunId && meta?.runTerminal === true) {
+        const terminalError = Boolean(
+          meta.terminalError === true ||
+          parsed.message?.stopReason === "error" ||
+          (typeof parsed.message?.errorMessage === "string" &&
+            parsed.message.errorMessage.length > 0),
+        );
+        return { runTerminal: true, terminalError };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return { runTerminal: false, terminalError: false };
+}
+
+export function enqueueReelectedReplacementDelivery(
+  agentDb: DatabaseSync,
+  stateDb: DatabaseSync,
+  params: { entryId: string; replacementEntryId: string; now?: number },
+): boolean {
+  const now = params.now ?? Date.now();
+  const oblig = agentDb
+    .prepare(
+      `SELECT entry_id, agent_id, session_key, owner_lineage_id, recovery_principal_id,
+              disposition, replacement_entry_id
+       FROM agent_interrupted_obligations
+       WHERE entry_id = ? AND disposition = 're_elected_new_entry'`,
+    )
+    .get(params.entryId) as
+    | {
+        entry_id: string;
+        agent_id: string;
+        session_key: string;
+        owner_lineage_id: string;
+        recovery_principal_id: string | null;
+        disposition: string;
+        replacement_entry_id: string | null;
+      }
+    | undefined;
+  if (!oblig || !oblig.replacement_entry_id) {
+    return false;
+  }
+  const staged = agentDb
+    .prepare(`SELECT payload_json FROM agent_staged_delivery_inputs WHERE entry_id = ?`)
+    .get(params.entryId) as { payload_json: string } | undefined;
+  const entryJson = JSON.stringify({
+    id: params.replacementEntryId,
+    idempotencyKey: params.replacementEntryId,
+    rootEntryId: params.entryId,
+    sessionKey: oblig.session_key,
+    agentId: oblig.agent_id,
+    ownerLineageId: oblig.owner_lineage_id,
+    recoveryPrincipalId: oblig.recovery_principal_id,
+    payloadJson: staged?.payload_json ?? "{}",
+    enqueuedAt: now,
+    retryCount: 0,
+  });
+  return runSqliteImmediateTransactionSync(stateDb, () => {
+    const res = stateDb
+      .prepare(
+        `INSERT INTO delivery_queue_entries(
+          queue_name, id, status, entry_kind, session_key, retry_count,
+          entry_json, enqueued_at, updated_at, owner_lineage_id
+        ) VALUES ('session_delivery', ?, 'pending', 'continuation_reelect', ?, 0, ?, ?, ?, ?)
+        ON CONFLICT(queue_name, id) DO NOTHING`,
+      )
+      .run(
+        params.replacementEntryId,
+        oblig.session_key,
+        entryJson,
+        now,
+        now,
+        oblig.owner_lineage_id,
+      );
+    return Number(res.changes) > 0;
+  });
+}
+
+export function reconcilePendingReelectedReplacements(
+  agentDb: DatabaseSync,
+  stateDb: DatabaseSync,
+  now = Date.now(),
+): number {
+  const rows = agentDb
+    .prepare(
+      `SELECT entry_id, replacement_entry_id
+       FROM agent_interrupted_obligations
+       WHERE disposition = 're_elected_new_entry'
+         AND replacement_entry_id IS NOT NULL`,
+    )
+    .all() as Array<{ entry_id: string; replacement_entry_id: string }>;
+  let enqueued = 0;
+  for (const row of rows) {
+    if (
+      enqueueReelectedReplacementDelivery(agentDb, stateDb, {
+        entryId: row.entry_id,
+        replacementEntryId: row.replacement_entry_id,
+        now,
+      })
+    ) {
+      enqueued += 1;
+    }
+  }
+  return enqueued;
+}
+
 export function runAgentContinuationCustodyBoot(
   db: DatabaseSync,
   params: {
@@ -361,7 +523,12 @@ export function runAgentContinuationCustodyBoot(
   const now = params.now ?? Date.now();
   const makeFreshTurnId =
     params.createFreshTurnRunId ?? ((oldId: string) => `${oldId}:boot-${params.currentBootEpoch}`);
-  const hasTerminal = params.hasRunTerminalMarker ?? (() => false);
+  const readTerminal = params.hasRunTerminalMarker
+    ? (turnRunId: string) => ({
+        runTerminal: params.hasRunTerminalMarker!(turnRunId),
+        terminalError: false,
+      })
+    : (turnRunId: string) => readDurableRunTerminalEvidence(db, turnRunId);
 
   return runSqliteImmediateTransactionSync(db, () => {
     const fencedTurns: string[] = [];
@@ -422,7 +589,7 @@ export function runAgentContinuationCustodyBoot(
         ).run(oldExecTurnId, firstRow.agent_id, firstRow.session_key, now);
         fencedTurns.push(oldExecTurnId);
 
-        const runTerminal = hasTerminal(oldExecTurnId);
+        const terminalEvidence = readTerminal(oldExecTurnId);
         for (const r of rows) {
           // FIRST BRANCH PER ENTRY: terminal or owner-disposed -> strict no-op, NEVER reopened!
           if (TERMINAL_OR_DISPOSED_DISPATCH_STATES.has(r.dispatch_state)) {
@@ -431,7 +598,8 @@ export function runAgentContinuationCustodyBoot(
           const nextState = decideContinuationMemberTerminalState(db, {
             turnRunId: oldExecTurnId,
             entryId: r.entry_id,
-            runTerminal,
+            runTerminal: terminalEvidence.runTerminal,
+            terminalError: terminalEvidence.terminalError,
           });
           if (nextState === "interrupted_open") {
             recordInterruptedObligationWithDimensions(db, {

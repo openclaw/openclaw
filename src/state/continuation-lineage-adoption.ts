@@ -297,6 +297,13 @@ export function recordInterruptedObligationWithDimensions(
     if (params.dimensions.length === 0) {
       throw new Error("Interrupted obligation requires at least one dimension");
     }
+    // Owner-decision precedence: NEVER overwrite a committed owner disposition on boot/recovery!
+    const existing = db
+      .prepare(`SELECT disposition FROM agent_interrupted_obligations WHERE entry_id = ?`)
+      .get(params.entryId) as { disposition: string } | undefined;
+    if (existing && existing.disposition !== "open_interrupted") {
+      return;
+    }
     db.prepare(
       `UPDATE agent_delivery_adoptions
        SET dispatch_state = 'interrupted_open', updated_at = ?

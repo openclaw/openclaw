@@ -570,4 +570,138 @@ describe("Class A Tier 4: settlement and boot", () => {
     expect(afterEnv.execution_boot_epoch).toBe(1);
     expect(afterEnv.execution_turn_generation).toBe(2);
   });
+
+  it("C13_item2_boot_uses_durable_runTerminal_marker_matching_normal_settlement", () => {
+    const stateDir = makeTempDir("oc-c13-item2-terminal-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    // Seed session_nodes + session_windows so transcript_events FK is satisfied
+    db.prepare(
+      `INSERT OR IGNORE INTO session_nodes(session_key, current_session_id, entry_json, updated_at)
+       VALUES ('agent:main:main', 's-1', '{}', ?)`,
+    ).run(now);
+    db.prepare(
+      `INSERT OR IGNORE INTO session_windows(session_id, session_key, created_at, updated_at)
+       VALUES ('s-1', 'agent:main:main', ?, ?)`,
+    ).run(now, now);
+
+    // 1. Sealed silent turn WITH durable __openclaw.runTerminal = true in transcript_events
+    seedAdoption(db, "e_term_ok", "r_term_ok", "T_TERM_OK", now, "uncertain", 0);
+    sealContinuationTurnInventory(db, {
+      turnRunId: "T_TERM_OK",
+      silentMembers: [{ entryId: "e_term_ok", rootEntryId: "r_term_ok" }],
+      now,
+    });
+    db.prepare(
+      `INSERT INTO transcript_events(session_id, seq, event_json, created_at)
+       VALUES ('s-1', 1, ?, ?)`,
+    ).run(
+      JSON.stringify({
+        type: "message",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          __openclaw: { runId: "T_TERM_OK", runTerminal: true },
+        },
+      }),
+      now,
+    );
+
+    // 2. No-marker control turn (sealed silent, NO __openclaw.runTerminal marker)
+    seedAdoption(db, "e_term_none", "r_term_none", "T_TERM_NONE", now, "uncertain", 0);
+    sealContinuationTurnInventory(db, {
+      turnRunId: "T_TERM_NONE",
+      silentMembers: [{ entryId: "e_term_none", rootEntryId: "r_term_none" }],
+      now,
+    });
+
+    // Run real boot WITHOUT any test hasRunTerminalMarker callback!
+    runAgentContinuationCustodyBoot(db, { currentBootEpoch: 1, now: now + 10 });
+
+    const okState = (
+      db
+        .prepare(`SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_term_ok'`)
+        .get() as { dispatch_state: string }
+    ).dispatch_state;
+    const noneState = (
+      db
+        .prepare(`SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_term_none'`)
+        .get() as { dispatch_state: string }
+    ).dispatch_state;
+    expect(okState).toBe("sent_completed");
+    expect(noneState).toBe("interrupted_open");
+  });
+
+  it("C13_item2_boot_preserves_committed_owner_reelection_and_crash_safe_idempotent_enqueue", async () => {
+    const { reelectInterruptedObligation } =
+      await import("../../state/continuation-owner-decisions.js");
+    const stateDir = makeTempDir("oc-c13-item2-reelect-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+    const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    seedAdoption(agentDb, "e_reelect_1", "r_reelect_1", "T_REELECT_1", now, "uncertain", 0);
+    agentDb
+      .prepare(
+        `INSERT INTO agent_staged_delivery_inputs(
+          entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at
+        ) VALUES ('e_reelect_1', 'T_REELECT_1', 'main', 'agent:main:main', 'lin-1', '{"text":"retry me"}', ?)`,
+      )
+      .run(now);
+    // First boot marks it interrupted_open
+    runGatewayAgentContinuationCustodyBoot(env);
+
+    // Owner commits re-election CAS, then process crashes BEFORE enqueuing replacement!
+    const cas = reelectInterruptedObligation(agentDb, {
+      entryId: "e_reelect_1",
+      auth: { callerPrincipalId: "p-1", isOperatorAdmin: false },
+      now: now + 20,
+    });
+    expect(cas.status).toBe("re_elected");
+    const replacementId = cas.replacementEntryId!;
+
+    // Next real boot MUST:
+    // (a) preserve disposition = 're_elected_new_entry' and replacement_entry_id (NEVER overwrite!)
+    // (b) keep old adoption resolved_by_owner (NEVER reopen!)
+    // (c) idempotently enqueue exact 1 replacement row in delivery_queue_entries!
+    runGatewayAgentContinuationCustodyBoot(env);
+
+    const oblig = agentDb
+      .prepare(
+        `SELECT disposition, replacement_entry_id FROM agent_interrupted_obligations WHERE entry_id = 'e_reelect_1'`,
+      )
+      .get() as { disposition: string; replacement_entry_id: string | null };
+    expect(oblig.disposition).toBe("re_elected_new_entry");
+    expect(oblig.replacement_entry_id).toBe(replacementId);
+
+    const oldAdoption = agentDb
+      .prepare(`SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_reelect_1'`)
+      .get() as { dispatch_state: string };
+    expect(oldAdoption.dispatch_state).toBe("resolved_by_owner");
+
+    const queued1 = stateDb
+      .prepare(
+        `SELECT COUNT(*) AS c FROM delivery_queue_entries WHERE queue_name = 'session_delivery' AND id = ?`,
+      )
+      .get(replacementId) as { c: number };
+    expect(queued1.c).toBe(1);
+
+    // Duplicate re-elect + another boot MUST still have exact 1 queued row!
+    const dup = reelectInterruptedObligation(agentDb, {
+      entryId: "e_reelect_1",
+      auth: { callerPrincipalId: "p-1", isOperatorAdmin: false },
+      now: now + 30,
+    });
+    expect(dup.status).toBe("already_re_elected");
+    runGatewayAgentContinuationCustodyBoot(env);
+    const queued2 = stateDb
+      .prepare(
+        `SELECT COUNT(*) AS c FROM delivery_queue_entries WHERE queue_name = 'session_delivery' AND id = ?`,
+      )
+      .get(replacementId) as { c: number };
+    expect(queued2.c).toBe(1);
+  });
 });

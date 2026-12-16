@@ -19,6 +19,7 @@ import {
   allocateGatewayContinuationBootEpoch,
   completeContinuationBootFenceGate,
   failContinuationBootFenceGate,
+  reconcilePendingReelectedReplacements,
   runAgentContinuationCustodyBoot,
 } from "../../state/continuation-settlement-boot.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -232,6 +233,7 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
         env,
       }).db as DatabaseSync;
       runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
+      reconcilePendingReelectedReplacements(agentDb, stateDb);
     }
     completeContinuationBootFenceGate();
     return {
