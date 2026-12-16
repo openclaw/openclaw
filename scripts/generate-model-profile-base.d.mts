@@ -25,6 +25,7 @@ export type ProfileSource = readonly [
     | {
         provider: string;
         task: "speech-synthesis";
+        voice?: false;
         classId?: string;
         speed?: readonly [number, number];
         language?: true;
