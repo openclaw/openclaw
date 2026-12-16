@@ -340,3 +340,71 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps descriptor reads and partial renames from changing either list's child scope", async () => {
+  const active = ["agent:main:active"];
+  const all = [...active, "agent:main:archived"];
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  let page = sessionsResult([{ ...background, childSessions: active }]);
+  const { sessions, emitEvent } = setup(async () => structuredClone(page));
+  await sessions.refresh({ agentId: "main", force: true });
+  const observer = sessions.observeRow({ key: background.key, agentId: "main" }, () => {});
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: all }]);
+    await sessions.refreshList(roster);
+    emitEvent({
+      type: "event",
+      event: "sessions.changed",
+      payload: {
+        reason: "patch",
+        sessionKey: background.key,
+        sessionId: background.sessionId,
+        label: "Partial",
+        snapshotAt: 300,
+      },
+    });
+    expect(observer.row?.label).toBe("Partial");
+    expect
+      .soft(sessions.projectRows(sessions.listSnapshot(roster).result!.sessions)[0]?.childSessions)
+      .toEqual(all);
+    observer.captureReconcile()({
+      ...background,
+      snapshotAt: 400,
+      childSessions: all,
+      label: "Described",
+    });
+    expect(sessions.state.result?.sessions[0]).toMatchObject({
+      label: "Described",
+      childSessions: active,
+    });
+  } finally {
+    stop();
+    observer.dispose();
+  }
+});
+
+it("does not broaden parent links when the selected child is archived", async () => {
+  const key = "agent:main:active";
+  const child = { ...background, key, sessionId: "selected", parentSessionKey: background.key };
+  const { gateway, sessions, emitEvent } = setup(async () =>
+    sessionsResult([{ ...background, childSessions: [key] }, child]),
+  );
+  gateway.snapshot.sessionKey = key;
+  await sessions.refresh({ agentId: "main", force: true });
+  emitEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: {
+      reason: "patch",
+      session: { ...child, archived: true, snapshotAt: 200 },
+      ancestorSessions: [
+        { ...background, snapshotAt: 200, childSessions: [key, "agent:main:archived"] },
+      ],
+    },
+  });
+  expect(
+    sessions.state.result?.sessions.find((row) => row.key === background.key)?.childSessions,
+  ).toEqual([]);
+  expect(sessions.state.result?.sessions.find((row) => row.key === key)?.archived).toBe(true);
+});

@@ -475,14 +475,15 @@ export function createSessionReconciliation(host: Host) {
         ? permissions.observeEventRow(admitted, previousRow, rowInfo, ownerAgentId)
         : admitted;
       roster.observations.inheritRow(corrected, previousRow);
+      const descriptorLinks = descriptor && fields.includes("childSessions");
       const source = roster.observations.inheritRow({ ...corrected }, corrected);
       roster.observations.observeReadRow(
         source,
         eventObservation.revision,
         ownerAgentId,
-        descriptor ? "all" : undefined,
+        descriptorLinks ? "all" : undefined,
       );
-      roster.observations.observeClears(source, fields, descriptor ? undefined : previousRow);
+      roster.observations.observeClears(source, fields, descriptorLinks ? undefined : previousRow);
       const projected = projection.projectFields(source, ownerAgentId);
       if (rowInfo.archived !== null || fields.includes("archived")) {
         mutations.observeArchiveState(projected.key, projected.archived === true, projected);
@@ -503,7 +504,7 @@ export function createSessionReconciliation(host: Host) {
       const result = reconcileSessionChanged(
         current,
         payload,
-        { resultAgentId: ownerAgentId, archivedFilter },
+        { resultAgentId: ownerAgentId, archivedFilter: effectiveFilter(archivedFilter) },
         (row, previousRow, fields, rowInfo) => {
           const uncertain = hasUnconfirmedChildLinks(
             previousRow,
@@ -511,10 +512,20 @@ export function createSessionReconciliation(host: Host) {
             archivedFilter,
             eventInfo,
           );
+          const links = uncertain ? previousRow.childSessions : row.childSessions;
+          const removeChild =
+            archivedFilter !== "all" &&
+            eventInfo?.archived != null &&
+            eventInfo.archived !== (archivedFilter === "archived") &&
+            links !== undefined &&
+            links.includes(eventInfo.key);
+          const childSessions = removeChild ? links.filter((key) => key !== eventInfo.key) : links;
           return projectEventFields(
-            uncertain ? { ...row, childSessions: previousRow.childSessions } : row,
+            childSessions === row.childSessions ? row : { ...row, childSessions },
             previousRow,
-            uncertain ? fields.filter((field) => field !== "childSessions") : fields,
+            uncertain && !removeChild
+              ? fields.filter((field) => field !== "childSessions")
+              : fields,
             rowInfo.agentId ?? ownerAgentId,
             rowInfo,
           );
@@ -529,13 +540,13 @@ export function createSessionReconciliation(host: Host) {
       }
       return result;
     };
-    const primaryFilter = effectiveFilter(primaryArchivedFilter);
+    const primaryFilter = primaryArchivedFilter ?? "active";
     const reconciled = reconcileResult(previous, state.agentId, primaryFilter);
     const staged = roster.observations.stageManagedResults(
       eventObservation.scope,
       (entry) => {
         const { result, agentId } = entry.snapshot;
-        const filter = effectiveFilter(entry.scope.archivedFilter);
+        const filter = entry.scope.archivedFilter ?? "active";
         return result === previous && agentId === state.agentId && filter === primaryFilter
           ? reconciled.result
           : reconcileResult(result, agentId, filter).result;

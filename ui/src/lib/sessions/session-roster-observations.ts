@@ -498,7 +498,12 @@ export function createSessionRosterObservations(
         scope,
         revision,
         observe: (row: GatewaySessionRow, agentId?: string | null) =>
-          observeReadRow(row, revision, agentId),
+          observeReadRow(
+            row,
+            revision,
+            agentId,
+            provenance.hasObservation(row) ? undefined : "all",
+          ),
         isCurrent: () => scope !== null && host.connection.isCurrent(scope),
         stage: (row: GatewaySessionRow, agentId?: string | null) =>
           stageObservedRows([row], scope, agentId, revision),
