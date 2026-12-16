@@ -189,7 +189,6 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
       mailbox.timer = undefined;
       mailbox.wake();
     }, delay);
-    mailbox.timer.unref?.();
     return;
   }
   if (first.source && sources.length === 0) {

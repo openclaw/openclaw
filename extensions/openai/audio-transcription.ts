@@ -28,6 +28,7 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyOpenAIBaseUrl, OPENAI_API_BASE_URL } from "./base-url.js";
 import { OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL } from "./default-models.js";
+import { OPENAI_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-transcription.generated.js";
 
 const RESPONSES_AUDIO_MODEL = "gpt-6.3-astra";
 
@@ -83,7 +84,7 @@ async function transcribeWithResponses(params: AudioTranscriptionRequest, model:
     });
   const language = params.language?.trim();
   const text = [
-    "Transcribe the recording verbatim. Return only the transcript, or an empty string if there is no speech.",
+    OPENAI_BATCH_TRANSCRIPTION_DEFAULTS.prompt.text,
     language && language !== "auto" && `Language: ${language}`,
     params.prompt?.trim() && `Spelling and context: ${params.prompt.trim()}`,
   ]
