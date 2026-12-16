@@ -2,14 +2,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
-import { API } from "typescript/sync";
-import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
+import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { toLine } from "./lib/ts-guard-utils.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 const SCAN_ROOTS = ["src", "extensions", "packages"];
 const SOURCE_FILE_RE = /\.(?:ts|tsx)$/;
+const SOURCE_BATCH_SIZE = 256;
 const SKIP_PATH_RE =
   /(?:^|\/)(?:node_modules|dist|build|protocol-generated)(?:\/|$)|(?:\.test|\.spec|\.e2e|\.generated)\.tsx?$/;
 const DEPRECATED_SURFACE_COMMENT_RE =
@@ -121,20 +121,20 @@ function collectViolations(filePath: string, sourceFile: ts.SourceFile) {
 }
 
 function scanViolations() {
-  using parser: { api?: API; [Symbol.dispose](): void } = {
-    [Symbol.dispose]() {
-      this.api?.close();
-    },
-  };
+  using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const files = SCAN_ROOTS.flatMap((root) => walk(path.join(repoRoot, root)));
   const violations: Violation[] = [];
-  for (const fileName of files) {
-    using source = (parser.api ??= new API({
-      cwd: repoRoot,
-      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
-    })).createSourceFile(fileName, fs.readFileSync(fileName, "utf8"));
-    for (const violation of collectViolations(fileName, source.sourceFile)) {
-      violations.push(violation);
+  for (let offset = 0; offset < files.length; offset += SOURCE_BATCH_SIZE) {
+    const sourceFiles = parser.parseSourceFiles(
+      files.slice(offset, offset + SOURCE_BATCH_SIZE).map((fileName) => ({
+        fileName,
+        text: fs.readFileSync(fileName, "utf8"),
+      })),
+    );
+    for (const sourceFile of sourceFiles) {
+      for (const violation of collectViolations(sourceFile.fileName, sourceFile)) {
+        violations.push(violation);
+      }
     }
   }
   return violations;
