@@ -27,7 +27,9 @@ it("enforces account scope through the CLI for literal and escaped calls", async
     fs.symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), "junction");
     const read = 'readChannelAllowFromStore("telegram", "user");';
     const escaped = String.raw`readChannelAllowFromSt\u006fre("telegram", "user");
-upsertChannelPairingRequ\u0065st({ channel: "telegram" });`;
+upsertChannelPairingRequ\u0065st({ channel: "telegram" });
+\u{72}eadChannelAllowFromStore("telegram", "user");
+upsertChannelPairing\u{52}equest({ channel: "telegram" });`;
     expect(escaped).not.toContain("readChannelAllowFromStore");
     expect(escaped).not.toContain("upsertChannelPairingRequest");
     writeFixtureFiles(root, {
@@ -78,6 +80,8 @@ upsertChannelPairingRequ\u0065st({ channel: "telegram" });`;
         ...[3, 4, 5, 6].map((line) => at("src/bad.ts", line, upsertReason)),
         at("src/escaped.ts", 1, readReason),
         at("src/escaped.ts", 2, upsertReason),
+        at("src/escaped.ts", 3, readReason),
+        at("src/escaped.ts", 4, upsertReason),
         at("extensions/example/edge.test-support.ts", 1, readReason),
       ].toSorted(),
     );

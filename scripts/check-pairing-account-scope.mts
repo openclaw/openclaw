@@ -90,7 +90,7 @@ async function main() {
       return (
         !content.includes(pairingCalls.read) &&
         !content.includes(pairingCalls.upsert) &&
-        !content.includes("\\")
+        !content.includes("\\u")
       );
     },
     findViolations,
