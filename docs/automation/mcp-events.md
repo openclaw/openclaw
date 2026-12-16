@@ -134,9 +134,13 @@ persisted cursor. At renewal, OpenClaw reads the event definition again so a pro
 can add optional payload fields without requiring you to recreate the automation.
 Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
 `false` pauses event-run admission as well as the existing trigger surfaces,
-without discarding already accepted events. Subscription
-state survives Gateway restarts; the originating chat turn or app view does not
-own its lifetime. An unavailable source keeps retrying with backoff capped at
+without discarding already accepted events.
+
+Subscriptions outlive the chat turn or app view that created them. When the
+Gateway restarts, it renews active subscriptions using the saved cursor and
+callback URL so it can unsubscribe if you pause or remove the automation.
+A failed renewal keeps its retry deadline across restarts. An unavailable
+source keeps retrying with backoff capped at
 five minutes while its automation remains enabled; pausing or removing the
 automation cancels that recovery work.
 

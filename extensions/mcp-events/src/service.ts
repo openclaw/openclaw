@@ -122,8 +122,9 @@ export class McpEventsService {
         await this.state.withCurrent({ assertCurrent: this.assertService }).delete(facts.bindingId);
         continue;
       }
+      const renewOnRestore = facts.status === "active" && facts.failures === 0;
       this.bindings.set(facts.bindingId, {
-        facts,
+        facts: renewOnRestore ? { ...facts, nextAttemptAt: this.now } : facts,
         live: facts.status !== "revoked",
         writes: Promise.resolve(),
       });
