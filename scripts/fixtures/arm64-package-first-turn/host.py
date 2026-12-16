@@ -58,11 +58,27 @@ def ids(p):
   except OSError:pass
  vals.update(map(int,(p/'cgroup.procs').read_text().split()))
  return sorted(vals)
+def classify_command(cmd):
+ # A full NUL-terminated read is needed before interpreting argument boundaries.
+ if not cmd or len(cmd)>=16384 or not cmd.endswith(b'\0'):return None,None
+ args=cmd[:-1].split(b'\0')
+ command=21 if args[1:4]==[b'/opt/consumer/lib/node_modules/openclaw/openclaw.mjs',b'update',b'plugins'] else 0
+ sqlite=int(any(args[i:i+2]==[b'--openclaw-sqlite-readonly-child',b'session'] for i in range(len(args)-1)))
+ return command,sqlite
+def remember_command(observed,identity,cmd,mono_ms):
+ command,sqlite=classify_command(cmd)
+ if command==21 or sqlite==1:
+  # This is the first positive argv classification, not proof of an operation.
+  observed.setdefault((identity[0],identity[2]),[*identity,mono_ms,command,sqlite])
+firstCommandObservations={}
 identityMap={}
 def leader(p):
  try:
   q=pathlib.Path('/proc',str(p));fields=q.joinpath('stat').read_text().rsplit(')',1)[1].split();s=dict(x.split(':',1) for x in q.joinpath('status').read_text().splitlines());cmd=q.joinpath('cmdline').open('rb').read(16384)
   identityMap[p]=[p,int(s.get('NSpid','0').split()[-1]),int(fields[19])]
+  # Keep argv and birth together if a process disappears or its PID is reused mid-read.
+  if int(q.joinpath('stat').read_text().rsplit(')',1)[1].split()[19])==identityMap[p][2]:
+   remember_command(firstCommandObservations,identityMap[p],cmd,round(time.monotonic()*1000,3))
   role=1 if b'/opt/consumer/lib/node_modules/openclaw/openclaw.mjs' in cmd else 2 if b'sqlite' in cmd and b'session' in cmd else 3 if b'revision' in cmd else 4 if b'directory' in cmd and b'watch' in cmd else 5 if b'broker' in cmd else 6 if b'generation' in cmd else 7 if cmd.split(b'\0')[1:2]==[b'--version'] else 0
   return [int(s.get('NSpid','0').split()[-1]),int(fields[19]),int(pathlib.Path('/proc',fields[1],'status').read_text().split('NSpid:',1)[1].splitlines()[0].split()[-1]),role,int(s.get('VmRSS','0').split()[0]),int(s.get('RssAnon','0').split()[0]),int(s.get('RssFile','0').split()[0]),int(s.get('RssShmem','0').split()[0]),int(s.get('Threads','0')),int(b'--max-old-space-size=256' in cmd),int(b'--max-semi-space-size=4' in cmd)]
  except (OSError,ValueError,IndexError):return None
@@ -95,7 +111,7 @@ def resourceBroker(p):
  except (OSError,ValueError,IndexError):pass
  return None
 smapsLast=-1;smapsRows=[];brokerResourceRows=[]
-started=time.monotonic();frames=[];stage='setup';released=False;listenerPid=None;admission=None;runFailure=None;harnessStop=None
+startEpoch=time.time();started=time.monotonic();frames=[];stage='setup';released=False;listenerPid=None;admission=None;runFailure=None;harnessStop=None
 (OUT/'cgroups-ready').write_text('1')
 try:
  while time.monotonic()-started<300:
@@ -140,6 +156,7 @@ except Exception as e:runFailure=type(e).__name__
 final=None
 try:final={'outer':grp(CG),'service':grp(SVC),'controller':grp(CTL)}
 except OSError:pass
+endEpoch=time.time()
 try:result=json.loads((OUT/'result.json').read_text())
 except (OSError,ValueError):result=None
 (OUT/'host-collected').write_text('1')
@@ -183,7 +200,21 @@ if f.exists():
  raw=f.read_bytes();assert len(raw)<1024
  mockIngress=json.loads(raw);assert isinstance(mockIngress,list) and len(mockIngress)==4 and all(type(x)is int and 0<=x<2**53 for x in mockIngress) and mockIngress[0]==1
 manifest=json.loads((P/'manifest.json').read_text())
-receipt={'arm':ARM,'source':O['source'],'image':B['image'],'scope':'Installed npm package; synthetic Responses model with static custom-URL catalog; default UI, normal plugin discovery and original configured-picker ordering; no product hooks or overlays','boundaryRows':boundaryRows,'boundaryInvalid':boundaryInvalid,'boundaryBytes':boundaryBytes,'boundaryFiles':len(boundaryFiles),'boundaryManifest':json.loads((P/'phase-manifest.json').read_text()),'overlay':overlay,'mockIngress':mockIngress,'samplingMs':250,'manifest':manifest,'pluginStartupRows':pluginRows,'pluginStartupInvalid':pluginInvalid,'startupPhaseRows':phaseRows,'startupPhaseInvalid':phaseInvalid,'hostOriginMonoUs':round(started*1000000),'admission':admission,'controllerResult':result,'frames':frames,'final':final,'dockerExit':dockerExit,'dockerOOMKilled':c2['State']['OOMKilled'],'hostFailure':runFailure,'harnessStop':harnessStop,'listenerPid':listenerPid,'elapsedSeconds':time.monotonic()-started}
+receipt={'arm':ARM,'source':O['source'],'image':B['image'],'scope':'Installed npm package; synthetic Responses model with static custom-URL catalog; default UI, normal plugin discovery and original configured-picker ordering; no product hooks or overlays','boundaryRows':boundaryRows,'boundaryInvalid':boundaryInvalid,'boundaryBytes':boundaryBytes,'boundaryFiles':len(boundaryFiles),'boundaryManifest':json.loads((P/'phase-manifest.json').read_text()),'overlay':overlay,'mockIngress':mockIngress,'samplingMs':250,'firstCommandObservations':list(firstCommandObservations.values()),'commandObservationColumns':['hostPid','namespacePid','startTick','monoMs','commandEnum','sqliteSessionFlag'],'commandObservationScope':'first positive sampled argv classification per host PID and birth; absent classification is unknown; no operation attribution','manifest':manifest,'pluginStartupRows':pluginRows,'pluginStartupInvalid':pluginInvalid,'startupPhaseRows':phaseRows,'startupPhaseInvalid':phaseInvalid,'hostOriginMonoUs':round(started*1000000),'admission':admission,'controllerResult':result,'frames':frames,'final':final,'dockerExit':dockerExit,'dockerOOMKilled':c2['State']['OOMKilled'],'hostFailure':runFailure,'harnessStop':harnessStop,'listenerPid':listenerPid,'elapsedSeconds':time.monotonic()-started}
+receipt['kernelEvidence']={'status':'not-requested'}
+if any(snapshot[g][e].get(k,0)>0 for snapshot in [*frames,*([final] if final else [])] for g in ('outer','service') for e in ('events','eventsLocal') for k in ('oom','oom_kill','oom_group_kill')):
+ try:
+  scope={'bootId':pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip(),'containerId':cid,'cgroup':str(CG),'startEpoch':startEpoch,'endEpoch':endEpoch}
+  payload=json.dumps({'scope':scope,'receipt':{'frames':frames,'firstCommandObservations':receipt['firstCommandObservations']}}).encode()
+  assert len(payload)<=16*2**20
+  child=subprocess.Popen(['python3','-B',str(pathlib.Path(__file__).with_name('kernel-evidence.py'))],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+  try:stdout,_=child.communicate(payload,timeout=15)
+  except subprocess.TimeoutExpired:
+   os.killpg(child.pid,signal.SIGKILL);child.communicate(timeout=5);raise
+  assert child.returncode==0 and len(stdout)<1048576
+  receipt['kernelEvidence']=json.loads(stdout)
+ except Exception as error:
+  receipt['kernelEvidence']={'status':'unavailable','errorClass':type(error).__name__,'rawLogsRetained':False}
 data=(json.dumps(receipt,separators=(',',':'))+'\n').encode();assert len(data)<12000000
 with open(R/('arm-picker-'+ARM+'-result.json'),'xb')as f:os.chmod(f.fileno(),0o600);f.write(data)
 subprocess.run(['docker','rm',cid],check=True,stdout=subprocess.DEVNULL)

@@ -63,3 +63,24 @@ increment, and the selected catalog model ID. Its transformed SHA-256 is
 `74c7fadbd22c65b719e54cd6924ee178d428b2c165b0f90bf0413bc52c45871e`.
 Only the external fixtures are bundled using installed esbuild 0.28.2 and
 ws 8.23.0. No bundled dependency source is committed.
+
+This follow-up qualifies the package built at `ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d`
+for [#224877](https://github.com/openclaw/openclaw/pull/224877). The final signed
+`30bb95d49e5e50f35a2c673027d6f6e3cd00dc01` differs only in two tests. The package
+also contains intervening changes beyond the earlier `b58f0f72` package, so this
+single run cannot isolate the fix's performance effect.
+
+The existing external sampler additionally retains the first positive command
+classification for each observed host PID and process birth: command enum `21`
+means the exact installed `update plugins` invocation; the SQLite flag means
+the adjacent readonly-child and `session` arguments were sampled. Missing or
+truncated arguments remain unknown. No raw arguments are retained. These samples
+identify processes, not the operation they were performing when memory peaked.
+
+After an observed OOM, the original scoped kernel collector is adapted to query
+only the same boot and workload interval. It separates triggering and victim
+cgroups and exports only allowlisted victim fields. A PID association with a
+recent process sample remains a sampled association: the kernel record supplies
+no process birth. Missing journal access or rows remain unknown. The optional
+query runs after measurement, has a 15-second process-group deadline, and does
+not change acceptance or the product lifecycle.

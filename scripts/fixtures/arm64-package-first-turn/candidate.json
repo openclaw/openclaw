@@ -1,26 +1,26 @@
 {
   "schema": 1,
   "repository": "openclaw/openclaw",
-  "commit": "b58f0f72d0c6044a357b19d15d00193b62857ff9",
+  "commit": "ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d",
   "version": "2026.12.12",
-  "buildId": "2026.12.12-b58f0f72d0c6-2026-12-16T13-28-40.008Z",
+  "buildId": "2026.12.12-ffcdbb337bef-2026-12-16T13-36-55.513Z",
   "buildInfo": {
     "version": "2026.12.12",
-    "commit": "b58f0f72d0c6044a357b19d15d00193b62857ff9",
-    "builtAt": "2026-12-16T13:28:40.008Z",
-    "modelCatalogUpdatedAt": "2026-12-16T13:24:33.000Z",
-    "buildId": "2026.12.12-b58f0f72d0c6-2026-12-16T13-28-40.008Z"
+    "commit": "ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d",
+    "builtAt": "2026-12-16T13:36:55.513Z",
+    "modelCatalogUpdatedAt": "2026-12-16T09:56:59.000Z",
+    "buildId": "2026.12.12-ffcdbb337bef-2026-12-16T13-36-55.513Z"
   },
-  "tgzSha256": "86e418cbffc096b38fb703109d8b04c0284961d5b8036da827e42fcc2fe38cf5",
-  "tgzBytes": 155322376,
+  "tgzSha256": "1bc4c5f349bd49c6a2ef1209f1cadefcc33812ef06dd57671ebed7b7f3fc8fac",
+  "tgzBytes": 155336382,
   "producer": {
-    "runId": 49807331661,
+    "runId": 49808851900,
     "runAttempt": 1,
-    "artifactId": 17006841394,
-    "artifactName": "published-driver-candidate-b58f0f72d0c6044a357b19d15d00193b62857ff9-1",
-    "artifactDigest": "sha256:6bd6c645f048c5295b8a11ac0a299da80413729345cd3eb4eddeb66e673c94e9",
-    "artifactBytes": 155322534,
-    "url": "https://github.com/openclaw/openclaw/actions/runs/49807331661"
+    "artifactId": 17007196929,
+    "artifactName": "package-under-test-49808851900-1",
+    "artifactDigest": "sha256:de57a767f9a4abdebb6cbb375a75d4d639470c0833e3622cd320173739bebfed",
+    "artifactBytes": 155337168,
+    "url": "https://github.com/openclaw/openclaw/actions/runs/49808851900"
   },
   "requiredAncestors": [
     "a702c827f433a6be030ded86f8a1e0028b4b6eb4",
@@ -36,21 +36,25 @@
     "dist/infra/sqlite-readonly-location.worker.js"
   ],
   "packagedFiles": {
-    "dist/extensions/openai/provider-discovery.js": {
-      "bytes": 367,
-      "sha256": "19c41ac5c8aeb7c3ff878d22a0feb8cb392d57b1df1179cb2fcbc5a135845bfd"
+    "dist/entry.js": {
+      "bytes": 13641,
+      "sha256": "28e7d937d2c3a04c090e334012b07cff09e55e9b5d055c79fe2e2b094c40f33f"
+    },
+    "dist/control-ui/index.html": {
+      "bytes": 59087,
+      "sha256": "a868edeaac2502a79e2e9a25f9d43bf13b1edf01d7c2f33e10d271dd7f96470c"
     },
     "dist/extensions/openai/index.js": {
       "bytes": 3385,
-      "sha256": "95cac530c906d7f5bd76a518c48369e4fb8655a2475e4a1208f6b74f64798b51"
+      "sha256": "62bc250c0b0d0ba74903bc782cf18b33f7dcf0bcd1586f16904e72d432f032c4"
     },
     "dist/extensions/openai/model-catalog-config.js": {
       "bytes": 374,
       "sha256": "8ae1bfd6d41733b155c16bfe28928b2fbd47227fb32634db310a7f53a1a27c63"
     },
-    "dist/entry.js": {
-      "bytes": 13641,
-      "sha256": "1f511ee8db3c9e39d9b6f79f079cbf10f9ba93e3b0f19dcedd1543896d00c5be"
+    "dist/extensions/openai/provider-discovery.js": {
+      "bytes": 367,
+      "sha256": "19c41ac5c8aeb7c3ff878d22a0feb8cb392d57b1df1179cb2fcbc5a135845bfd"
     },
     "dist/infra/sqlite-store.worker.js": {
       "bytes": 21751,
@@ -59,10 +63,13 @@
     "dist/infra/sqlite-readonly-location.worker.js": {
       "bytes": 24944,
       "sha256": "c8be167868bc2a209d4b441f3ac7e3804c13af5d52128ccaf1f8954d06136b7c"
-    },
-    "dist/control-ui/index.html": {
-      "bytes": 59046,
-      "sha256": "a04b5c792faa6494e339d650849c30e6e5bd416e4006b99ab78006492001dbe9"
     }
+  },
+  "comparison": {
+    "productPr": "https://github.com/openclaw/openclaw/pull/224877",
+    "finalCommit": "30bb95d49e5e50f35a2c673027d6f6e3cd00dc01",
+    "finalDelta": "Only src/cli/update-cli.option-collisions.test.ts and src/cli/update-dry-run-state.process.test.ts differ from the packaged commit.",
+    "priorPackageCommit": "b58f0f72d0c6044a357b19d15d00193b62857ff9",
+    "limitation": "Intervening unrelated source changes prevent an isolated performance comparison."
   }
 }
