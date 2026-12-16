@@ -78,6 +78,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_GPT_LIVE_SUBSCRIPTION",
+    "extensions/openai/model-profiles/gpt-live-subscription.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-subscription",
+      mode: "delegation",
+    },
+  ],
+  [
     "OPENAI_REALTIME_CONVERSATION",
     "extensions/openai/model-profiles/realtime-conversation.yml",
     {
@@ -253,6 +263,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/deepseek/model-profiles/flash.yml",
     { provider: "deepseek", model: "deepseek-flash", scope: "catalog" },
   ],
+  [
+    "PARTICLE_1",
+    "extensions/particle/model-profiles/particle-1.yml",
+    { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },
+  ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -417,6 +432,13 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or out-of-range speech speed for ${association.provider}`);
     }
     return { section: "synthesis", defaults: { ...defaults, speed } };
+  }
+  if (association.task === "realtime" && association.mode === "delegation") {
+    const voice = behavior?.realtime?.voice;
+    if (!voice || voice.trim() !== voice) {
+      throw new Error(`Missing or invalid delegation voice for ${association.provider}`);
+    }
+    return { section: "realtime", mode: association.mode, defaults: { voice } };
   }
   if (association.task === "realtime" && association.mode === "conversation") {
     if (association.audio !== undefined) {
