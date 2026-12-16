@@ -202,3 +202,251 @@ it.each(["disconnects", "replaces the client"] as const)(
     replacementRead.resolve(sessionsResult([], 300));
   },
 );
+
+it.each([
+  [200, 300],
+  [300, 200],
+])(
+  "keeps child membership scoped with roster and Active snapshots %i and %i",
+  async (rosterAt, activeAt) => {
+    const roster = {
+      source: "agent-roster" as const,
+      archivedFilter: "all" as const,
+      limit: 300,
+      backgroundOnly: true,
+    };
+    const active = ["agent:main:active"];
+    const all = [...active, "agent:main:archived"];
+    let page = sessionsResult([{ ...background, childSessions: active }]);
+    const { sessions } = setup(async () => structuredClone(page));
+    const stop = sessions.subscribeList(roster, () => {});
+    try {
+      await sessions.refresh({ agentId: "main", force: true });
+      page = sessionsResult([
+        { ...background, snapshotAt: rosterAt, label: "Renamed", childSessions: all },
+      ]);
+      await sessions.refreshList(roster);
+      expect(sessions.state.result?.sessions[0]).toMatchObject({
+        label: "Renamed",
+        childSessions: active,
+      });
+      expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
+      page = sessionsResult([{ ...background, snapshotAt: activeAt }]);
+      await sessions.refresh({ agentId: "main", force: true });
+      expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+      if (activeAt < rosterAt) {
+        expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
+      }
+      expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
+    } finally {
+      stop();
+    }
+  },
+);
+
+it("accepts live child additions and clears after a broader roster refresh", async () => {
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  const active = ["agent:main:active"];
+  let page = sessionsResult([{ ...background, childSessions: active }]);
+  const harness = setup(async () => structuredClone(page));
+  const { sessions } = harness;
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    await sessions.refresh({ agentId: "main", force: true });
+    page = sessionsResult([
+      { ...background, snapshotAt: 300, childSessions: [...active, "agent:main:archived"] },
+    ]);
+    await sessions.refreshList(roster);
+    emitRuntime(harness, { ...page.sessions[0]!, snapshotAt: 350, label: "Live rename" });
+    expect(sessions.state.result?.sessions[0]).toMatchObject({
+      label: "Live rename",
+      childSessions: active,
+    });
+    const added = [...active, "agent:main:second"];
+    harness.emitEvent({
+      type: "event",
+      event: "sessions.changed",
+      payload: {
+        agentId: "main",
+        reason: "patch",
+        session: {
+          ...background,
+          key: "agent:main:second",
+          sessionId: "second",
+          snapshotAt: 400,
+          parentSessionKey: background.key,
+          archived: false,
+        },
+        ancestorSessions: [{ ...background, snapshotAt: 400, childSessions: added }],
+        ts: 400,
+      },
+    });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(added);
+    emitRuntime(harness, { ...background, snapshotAt: 500 });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+  } finally {
+    stop();
+  }
+});
+
+it("does not resurrect a child after an empty parent snapshot confirms no links", async () => {
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  let page = sessionsResult([background]);
+  const harness = setup(async () => structuredClone(page));
+  const { sessions } = harness;
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    await sessions.refresh({ agentId: "main", force: true });
+    page = sessionsResult([
+      { ...background, snapshotAt: 300, childSessions: ["agent:main:archived"] },
+    ]);
+    await sessions.refreshList(roster);
+    emitRuntime(harness, { ...background, snapshotAt: 400 });
+    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: ["agent:main:old"] }]);
+    await sessions.refresh({ agentId: "main", force: true });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+  } finally {
+    stop();
+  }
+});
+
+it.each([false, true])(
+  "retains the original Active sample through an uncertain rename (observed %s)",
+  async (observed) => {
+    const active = ["agent:main:active"];
+    let page = sessionsResult([{ ...background, childSessions: active }]);
+    const harness = setup(async () => structuredClone(page));
+    const { sessions } = harness;
+    await sessions.refresh({ agentId: "main", force: true });
+    const observer = observed
+      ? sessions.observeRow({ key: background.key, agentId: "main" }, () => {})
+      : undefined;
+    try {
+      emitRuntime(harness, {
+        ...background,
+        snapshotAt: 300,
+        label: "Renamed",
+        childSessions: [...active, "agent:main:archived"],
+      });
+      expect(sessions.projectRows(sessions.state.result!.sessions)[0]?.childSessions).toEqual(
+        active,
+      );
+      page = sessionsResult([{ ...background, snapshotAt: 200 }]);
+      await sessions.refresh({ agentId: "main", force: true });
+      expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+      expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
+    } finally {
+      observer?.dispose();
+    }
+  },
+);
+
+it("keeps descriptor reads and partial renames from changing either list's child scope", async () => {
+  const active = ["agent:main:active"];
+  const all = [...active, "agent:main:archived"];
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  let page = sessionsResult([{ ...background, childSessions: active }]);
+  const { sessions, emitEvent } = setup(async () => structuredClone(page));
+  await sessions.refresh({ agentId: "main", force: true });
+  const observer = sessions.observeRow({ key: background.key, agentId: "main" }, () => {});
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: all }]);
+    await sessions.refreshList(roster);
+    emitEvent({
+      type: "event",
+      event: "sessions.changed",
+      payload: {
+        reason: "patch",
+        sessionKey: background.key,
+        sessionId: background.sessionId,
+        label: "Partial",
+        snapshotAt: 300,
+      },
+    });
+    expect(observer.row?.label).toBe("Partial");
+    expect
+      .soft(sessions.projectRows(sessions.listSnapshot(roster).result!.sessions)[0]?.childSessions)
+      .toEqual(all);
+    observer.captureReconcile()({
+      ...background,
+      snapshotAt: 400,
+      childSessions: all,
+      label: "Described",
+    });
+    expect(sessions.state.result?.sessions[0]).toMatchObject({
+      label: "Described",
+      childSessions: active,
+    });
+  } finally {
+    stop();
+    observer.dispose();
+  }
+});
+
+it("does not broaden parent links when the selected child is archived", async () => {
+  const key = "agent:main:active";
+  const child = { ...background, key, sessionId: "selected", parentSessionKey: background.key };
+  const { gateway, sessions, emitEvent } = setup(async () =>
+    sessionsResult([{ ...background, childSessions: [key] }, child]),
+  );
+  gateway.snapshot.sessionKey = key;
+  await sessions.refresh({ agentId: "main", force: true });
+  emitEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: {
+      reason: "patch",
+      session: { ...child, archived: true, snapshotAt: 200 },
+      ancestorSessions: [
+        { ...background, snapshotAt: 200, childSessions: [key, "agent:main:archived"] },
+      ],
+    },
+  });
+  expect(
+    sessions.state.result?.sessions.find((row) => row.key === background.key)?.childSessions,
+  ).toEqual([]);
+  expect(sessions.state.result?.sessions.find((row) => row.key === key)?.archived).toBe(true);
+});
+
+it("preserves Active membership when older and newer chat history arrive", async () => {
+  const active = ["agent:main:active"];
+  const { sessions } = setup(async () =>
+    sessionsResult([{ ...background, snapshotAt: 300, label: "Active", childSessions: active }]),
+  );
+  await sessions.refresh({ agentId: "main", force: true });
+  for (const snapshotAt of [200, 400]) {
+    sessions.captureReconcile()({
+      ...background,
+      snapshotAt,
+      label: "History",
+      childSessions: [...active, "agent:main:archived"],
+    });
+    expect(sessions.state.result?.sessions[0]).toMatchObject({
+      label: snapshotAt === 200 ? "Active" : "History",
+      childSessions: active,
+    });
+  }
+});
+
+it("shares new history links with a loaded All list without changing Active", async () => {
+  const active = ["agent:main:active"];
+  const all = [...active, "agent:main:archived-a"];
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  let page = sessionsResult([{ ...background, childSessions: active }]);
+  const { sessions } = setup(async () => structuredClone(page));
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    await sessions.refresh({ agentId: "main", force: true });
+    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: all }]);
+    await sessions.refreshList(roster);
+    const added = [...all, "agent:main:archived-b"];
+    sessions.captureReconcile()({ ...background, snapshotAt: 300, childSessions: added });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(active);
+    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(added);
+    sessions.captureReconcile()({ ...background, snapshotAt: 250, childSessions: all });
+    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(added);
+  } finally {
+    stop();
+  }
+});

@@ -382,6 +382,8 @@ a message from the chat composer on Windows, macOS, or Linux:
 | **Enter**          | Enter                                           | Shift+Enter          |
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
+These shortcuts also apply when editing a queued message.
+
 These shortcuts apply to an ordinary draft when no suggestion menu is handling
 the key. If the agent is already working, submission follows the conversation's
 follow-up mode. With **Enter** selected, Cmd/Ctrl+Enter can switch between queuing

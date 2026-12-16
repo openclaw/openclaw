@@ -6,6 +6,10 @@ metadata:
   sources:
     - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/openai/realtime-voice-session-policy.ts
       revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/openai/realtime-voice-protocol.ts
+      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/openai/realtime-voice-provider-factory.ts
+      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
 extends: openclaw/base
 appliesTo:
   providers: [openai]
@@ -17,6 +21,7 @@ spec:
     behavior:
       realtime:
         mode: conversation
+        voice: alloy
         turnDetection:
           mode: server-vad
           threshold: 0.5

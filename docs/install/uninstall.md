@@ -182,7 +182,7 @@ Inspect the old service manually if it uses a linked or shared directory, select
 
 If uninstall leaves the old service in place, run `systemctl --user status clawdbot-gateway.service` to check whether it is still running. With `openclaw gateway uninstall --json`, look for the notice in `warnings`.
 
-If the old service is still running, `openclaw uninstall --all` keeps your state, config, and workspaces and exits with an error. The same applies when you combine `--service` with `--state` or `--workspace`. Check which installation the old service belongs to, stop it, and retry.
+If the old service is still running or waiting to restart, `openclaw uninstall --all` keeps your state, config, and workspaces and exits with an error. A restart delay still blocks cleanup even when the service has no process yet. The same applies when you combine `--service` with `--state` or `--workspace`. Check which installation the old service belongs to, stop it, and retry.
 
 ```bash
 systemctl --user disable --now openclaw-gateway.service
