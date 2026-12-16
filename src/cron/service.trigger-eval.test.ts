@@ -761,6 +761,7 @@ describe("cron trigger evaluation", () => {
     await h.cron.update(jobId, { payload: { kind: "agentTurn", message: "different task" } });
     await h.cron.update(jobId, { payload: { kind: "agentTurn", model: "fixture/new" } });
     await h.cron.update(jobId, { payload: { kind: "agentTurn", message: "base message" } });
+    await h.cron.update(jobId, { schedule: { kind: "every", everyMs: 120_000 } });
     await finishWatcherRun({ ...pending, recover: false });
     const saved = await readStoredJob(h.storePath, jobId);
     expect(saved).toMatchObject({ enabled: true, state: { lastRunStatus: "ok" } });
@@ -770,7 +771,7 @@ describe("cron trigger evaluation", () => {
   it.each([
     ["before", "model", false],
     ["after", "model", false],
-    ["replacement", "model", true],
+    ["repeated", "model", false],
     ["before", "primary", true],
     ["after", "primary", true],
     ["before", "failure", false],
@@ -876,29 +877,45 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  async function expectOneCommandAfterCronEdit(options: CronAddOptions) {
+  async function expectOneCommandAfterScheduleEdit(
+    options: CronAddOptions,
+    schedule: CronJobCreate["schedule"] = {
+      kind: "cron",
+      expr: "*/2 * * * * *",
+      staggerMs: 0,
+    },
+  ) {
     const pending = await pendingWatcher(
-      { payload: { kind: "command", argv: ["check"] } },
+      {
+        schedule: { kind: "cron", expr: "* * * * *" },
+        payload: { kind: "command", argv: ["check"] },
+      },
       options,
     );
-    const saved = await finishAfterEdit(pending, {
-      schedule: { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 },
-    });
+    const saved = await finishAfterEdit(pending, { schedule });
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
     vi.setSystemTime(Date.now() + 30_000);
     expect(await pending.h.cron.run(saved.id, "due")).toMatchObject({ ran: false });
   }
 
-  it("does not repeat a successful once command after a cron expression edit", async () => {
-    await expectOneCommandAfterCronEdit({
-      operatorSource: writeSource,
-      directGatewayCapture: true,
-    });
+  it.each<[string, CronJobCreate["schedule"]]>([
+    ["expression", { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 }],
+    ["exact timing", { kind: "cron", expr: "* * * * *", staggerMs: 0 }],
+    [
+      "time zone and stagger",
+      { kind: "cron", expr: "* * * * *", tz: "Europe/Paris", staggerMs: 15_000 },
+    ],
+    ["anchored interval", { kind: "every", everyMs: 120_000, anchorMs: 0 }],
+  ])("does not repeat a successful once command after a %s edit", async (_name, schedule) => {
+    await expectOneCommandAfterScheduleEdit(
+      { operatorSource: writeSource, directGatewayCapture: true },
+      schedule,
+    );
   });
 
   it("disarms a pre-upgrade watcher after the same client edits its cron expression", async () => {
-    await expectOneCommandAfterCronEdit({ operatorSource: writeSource });
+    await expectOneCommandAfterScheduleEdit({ operatorSource: writeSource });
   });
 
   const delivery = { mode: "announce", channel: "matrix", to: "old-room" } as const;

@@ -248,30 +248,8 @@ export async function persistUpdatedJob(params: {
       return { completion: "blocked", retryReplacement: true };
     }
     const previous = previousJob.schedule;
-    const requested = edit.schedule;
-    const schedule = saved.schedule;
-    const intervalEdit =
-      previous.kind === "every" &&
-      requested?.kind === "every" &&
-      requested.everyMs !== previous.everyMs &&
-      requested.anchorMs === undefined;
     const timingEdit =
-      scheduleChanged &&
-      edit.state === undefined &&
-      previousJob.state.runningScheduleChangeId === undefined;
-    const cadenceEdit =
-      timingEdit &&
-      (intervalEdit ||
-        (previous.kind === "cron" &&
-          requested?.kind === "cron" &&
-          schedule.kind === "cron" &&
-          schedule.expr !== previous.expr &&
-          schedule.tz === previous.tz &&
-          (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
-    const pacingEdit =
-      timingEdit &&
-      !isDeepStrictEqual(saved.pacing, previousJob.pacing) &&
-      cronSchedulingInputsEqual({ ...saved, pacing: previousJob.pacing }, previousJob);
+      scheduleChanged && edit.state === undefined && isRecurringTimeSchedule(saved.schedule);
     const revisedTurn =
       !scheduleChanged &&
       previousJob.payload.kind === "agentTurn" &&
@@ -286,7 +264,6 @@ export async function persistUpdatedJob(params: {
       schedule: previous,
     };
     const retryReplacement =
-      (scheduleChanged && !cadenceEdit) ||
       resolveCronJobRunRevision({
         ...comparison,
         name: saved.payload.kind === "command" || revisedTurn ? previousJob.name : saved.name,
@@ -294,7 +271,7 @@ export async function persistUpdatedJob(params: {
       }) !== resolveCronJobRunRevision(previousJob);
     const deliveryOnly = !scheduleChanged && deliveryChanged;
     const sameSource = matchesWatcherSource(previousJob, saved, {
-      cadenceEdit: cadenceEdit || pacingEdit,
+      cadenceEdit: timingEdit,
       deliveryOnly,
       metadataOnly:
         !otherEditor &&
@@ -306,7 +283,7 @@ export async function persistUpdatedJob(params: {
     });
     const canDisarm =
       sameSource &&
-      (!scheduleChanged || cadenceEdit || pacingEdit) &&
+      (!scheduleChanged || timingEdit) &&
       !(
         otherEditor &&
         edit.enabled === true &&

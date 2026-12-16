@@ -381,14 +381,14 @@ Changing a running watcher's condition or saved state protects that edit from th
 old evaluation's state updates and `once` completion, including after a Gateway
 restart. The completed payload still retains its run history. An unchanged
 watcher keeps its usual `once` behavior; renaming it does not reset its condition.
-Changing only its polling interval while its payload is running does not rearm
-it: the first successful run still disables the watcher, whether you save the
-change in Control UI or use `--every`. You can change its display name in the same edit.
+Changing only when it checks while its payload is running does not rearm it:
+the first successful run still disables the watcher. This includes cron expressions,
+time zones, stagger windows, exact timing, polling intervals and anchors, and pacing
+bounds, including repeated edits or switching between cron and interval schedules.
+The updated settings stay saved, whether you use Control UI or the CLI.
 Changing its name or execution settings likewise does not rearm it. This includes
 model and fallback preferences, thinking and context settings, timeouts and output
 limits, active hours, idle gating, wake mode, retention, and failure notifications.
-A single pacing-bounds edit follows the same completion rule as a polling-interval
-edit. The updated settings stay saved.
 Changing the task or its permissions protects that replacement from the old
 completion. When timing and successful delivery requirements both change, the
 replacement stays protected regardless of the order of those edits.
