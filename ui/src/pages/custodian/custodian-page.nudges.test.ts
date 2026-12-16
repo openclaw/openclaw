@@ -156,9 +156,7 @@ describe("custodian page nudges", () => {
         },
       },
     });
-    expect(nudge(page)?.textContent).toContain(
-      "Telegram disconnected. Ask Custodian what happened.",
-    );
+    expect(nudge(page)?.textContent).toContain("Telegram disconnected. Ask what happened.");
   });
 
   it.each([
@@ -193,9 +191,7 @@ describe("custodian page nudges", () => {
     });
     const card = nudge(page);
     if (degraded) {
-      expect(card?.textContent).toContain(
-        "There’s a problem with Telegram. Ask Custodian what happened.",
-      );
+      expect(card?.textContent).toContain("There’s a problem with Telegram. Ask what happened.");
     } else {
       expect(card).toBeNull();
     }
@@ -205,9 +201,7 @@ describe("custodian page nudges", () => {
     const { request, page, emitHealth } = await mountCaretaker();
 
     await emitHealth({ configReload: { hotReloadStatus: "disabled" }, channels: {} });
-    expect(page.textContent).toContain(
-      "Automatic configuration reload is off. Ask Custodian what happened.",
-    );
+    expect(page.textContent).toContain("Automatic configuration reload is off. Ask what happened.");
     page.querySelector<HTMLButtonElement>(".custodian__nudge-dismiss")!.click();
     await page.updateComplete;
 
@@ -347,7 +341,7 @@ describe("custodian page nudges", () => {
     await waitForFast(() => expect(page.querySelector('[role="alert"]')).not.toBeNull());
     await page.updateComplete;
     expect(page.querySelector(".custodian__nudge")?.textContent).toContain(
-      "Telegram has an unavailable credential. Ask Custodian what happened.",
+      "Telegram has an unavailable credential. Ask what happened.",
     );
   });
 
@@ -394,7 +388,7 @@ describe("custodian page nudges", () => {
     await waitForFast(() => expect(page.textContent).toContain("Telegram checked."));
     await page.updateComplete;
     expect(nudge(page)?.textContent).toContain(
-      "There’s a problem with Discord. Ask Custodian what happened.",
+      "There’s a problem with Discord. Ask what happened.",
     );
   });
 

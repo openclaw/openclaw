@@ -380,7 +380,7 @@ describe("custodian page", () => {
     });
     await page.updateComplete;
     expect(page.querySelector(".custodian__nudge")?.textContent).toContain(
-      "Automatic configuration reload is off. Ask Custodian what happened.",
+      "Automatic configuration reload is off. Ask what happened.",
     );
   });
 
