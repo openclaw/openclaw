@@ -1,42 +1,50 @@
 {
   "schema": 1,
   "refs": {
-    "refs/heads/bench/cron-committed-reply-stages-20261217": "34f2442957b27e76654538d01313cab066c05236"
+    "refs/heads/fix/cron-empty-scheduler-lease-20261217": "c4b33611e600caa5c3ebca98a7cf6c0c1fa56dd7"
   },
   "blobs": {
     "93ed02aec34afe6f8208ebc2d4157b8ce17c6207": {
+      "src/cron/service.trigger-eval.test.ts": "8419dc913c25d08e56b7a4d1b76c2215ce42b854",
+      "src/cron/service/scheduler-actor.ts": "10bf23f8e31cfd989d3f70483a9a3a1f3e62b43e",
       "src/cron/service/scheduler-recovery-settlement.test.ts": "03435f83f7d263aa5cec8438b16692d612d8a5b8",
       "src/cron/service/run-queue.ts": "0e9c59f5a18e2c6b8b05684069c05e98dcf5a2a5",
-      "src/cron/service/scheduler-actor.ts": "10bf23f8e31cfd989d3f70483a9a3a1f3e62b43e",
       "test/helpers/promise.ts": "4162546af6713f5c66aae94c16de0933a2536056"
     },
-    "34f2442957b27e76654538d01313cab066c05236": {
-      "src/cron/service/scheduler-recovery-settlement.test.ts": "5004cd84c36ebbd4182765c7e9b81535cfc3b18c",
+    "c4b33611e600caa5c3ebca98a7cf6c0c1fa56dd7": {
+      "src/cron/service.trigger-eval.test.ts": "ac85fd0886acbf20f557551ab99b0b8ca49d617a",
+      "src/cron/service/scheduler-actor.ts": "81654327f7d76872aa0de843a061ce1fe5e1bd91",
+      "src/cron/service/scheduler-recovery-settlement.test.ts": "85b9b6b01477fc2c4689b4690494b327f81e751b",
       "src/cron/service/run-queue.ts": "0e9c59f5a18e2c6b8b05684069c05e98dcf5a2a5",
-      "src/cron/service/scheduler-actor.ts": "10bf23f8e31cfd989d3f70483a9a3a1f3e62b43e",
       "test/helpers/promise.ts": "4162546af6713f5c66aae94c16de0933a2536056"
     }
   },
   "changes": [
     {
       "before": "93ed02aec34afe6f8208ebc2d4157b8ce17c6207",
-      "after": "34f2442957b27e76654538d01313cab066c05236",
+      "after": "c4b33611e600caa5c3ebca98a7cf6c0c1fa56dd7",
       "paths": [
+        "src/cron/service.trigger-eval.test.ts",
+        "src/cron/service/scheduler-actor.ts",
         "src/cron/service/scheduler-recovery-settlement.test.ts"
       ]
     }
   ],
+  "formatPaths": [
+    "src/cron/service.trigger-eval.test.ts",
+    "src/cron/service/scheduler-actor.ts",
+    "src/cron/service/scheduler-recovery-settlement.test.ts"
+  ],
   "cases": {
-    "cron-stages": {
-      "revision": "34f2442957b27e76654538d01313cab066c05236",
+    "cron-green": {
+      "revision": "c4b33611e600caa5c3ebca98a7cf6c0c1fa56dd7",
       "files": [
         "src/cron/service/scheduler-recovery-settlement.test.ts"
       ],
-      "args": [
-        "-t",
-        "stop-before-adoption"
-      ],
       "titles": [
+        "keeps accepted replacement work under custody: replacement-loss",
+        "keeps accepted replacement work under custody: stop-during-launch",
+        "keeps accepted replacement work under custody: stop-before-launch",
         "keeps accepted replacement work under custody: stop-before-adoption"
       ]
     }

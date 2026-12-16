@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 from pathlib import Path
 import subprocess
 import sys
@@ -36,12 +35,12 @@ def verify():
             assert git("rev-parse", f"{revision}:{path}") == blob
     for pair in MANIFEST["changes"]:
         assert git("diff", "--name-only", pair["before"], pair["after"]).splitlines() == pair["paths"]
-    # Only test tracing differs from the failed candidate. Product, dependency
-    # and toolchain inputs remain identical.
+    # The changed paths are fixed. Dependency and toolchain inputs remain
+    # identical to the previous candidate.
     OUT.mkdir(mode=0o700)
     (OUT / "source.json").write_text(json.dumps(MANIFEST, sort_keys=True) + "\n")
     (OUT / "results.json").write_text("{}\n")
-    select(MANIFEST["cases"]["cron-stages"]["revision"])
+    select(MANIFEST["cases"]["cron-green"]["revision"])
     print("SOURCE_BOUND: exact revisions, changed paths and one shared dependency input tree")
 
 
@@ -50,41 +49,16 @@ def qualifies(report, titles):
     if report.get("success") is not True or len(files) != 1 or files[0].get("message"):
         return False
     if any(report.get(key) != value for key, value in {
-        "numTotalTests": 4, "numPassedTests": 1,
-        "numFailedTests": 0, "numPendingTests": 3,
+        "numTotalTests": len(titles), "numPassedTests": len(titles),
+        "numFailedTests": 0, "numPendingTests": 0,
     }.items()):
         return False
     tests = files[0].get("assertionResults", [])
-    selected = [test for test in tests if test.get("status") != "pending"]
     return (
-        len(tests) == 4 and len(selected) == 1
-        and selected[0].get("title") == titles[0]
-        and selected[0].get("status") == "passed"
-        and not selected[0].get("failureMessages")
+        len(tests) == len(titles)
+        and {test.get("title") for test in tests} == set(titles)
+        and all(test.get("status") == "passed" and not test.get("failureMessages") for test in tests)
     )
-
-
-STAGES = {
-    "test.aborted", "runSessionEvent", "native.send", "native.reply",
-    "real.reply.at.stop", "cancellation.held", "native.commit.confirmed",
-    "waiting.write", "forward.cancel", "stop.drained", "pending.row",
-    "restart.before", "restart.after", "executing.observed", "launch.settled",
-}
-
-
-def stage_rows(text):
-    rows = []
-    for line in text.splitlines():
-        if "[cron-committed-reply]" not in line:
-            continue
-        match = re.search(r"\[cron-committed-reply\] ([a-zA-Z.]+) (\{.*\})$", line)
-        if not match or match[1] not in STAGES or len(line) > 4096 or len(rows) >= 200:
-            raise ValueError("unqualified diagnostic row")
-        data = json.loads(match[2])
-        if not isinstance(data, dict):
-            raise ValueError("unqualified diagnostic data")
-        rows.append({"stage": match[1], "data": data})
-    return rows
 
 
 def run_case(name):
@@ -94,7 +68,7 @@ def run_case(name):
     assert subprocess.check_output(["pnpm", "--version"], text=True).strip() == "12.15.0"
     command = ["node", "scripts/run-vitest.mjs", *case["files"], *case.get("args", []), "--maxWorkers=1"]
     recorded_command = command.copy()
-    command += ["--reporter=json", f"--outputFile={OUT / (name + '.json')}"]
+    command += ["--reporter=default", "--reporter=json", f"--outputFile={OUT / (name + '.json')}"]
     log = OUT / (name + ".log")
     with log.open("w") as stream:
         result = subprocess.run(["timeout", "--signal=TERM", "--kill-after=10s", "12m", *command], stdout=stream, stderr=subprocess.STDOUT)
@@ -106,7 +80,8 @@ def run_case(name):
         record.update({key: report[key] for key in ("numTotalTests", "numPassedTests", "numFailedTests", "numPendingTests")})
         record["qualifiedCases"] = qualifies(report, case["titles"])
         record["cases"] = [
-            {"title": test["title"], "status": test["status"], "durationMs": test.get("duration")}
+            {"title": test["title"], "status": test["status"], "durationMs": test.get("duration"),
+             "failure": [message.splitlines()[0][:1000] for message in test.get("failureMessages", []) if message.splitlines()]}
             for file in report.get("testResults", []) for test in file.get("assertionResults", [])
         ]
         for file in report.get("testResults", []):
@@ -116,17 +91,18 @@ def run_case(name):
                     print("\n".join(test.get("failureMessages", []))[:10000])
     except (OSError, ValueError, KeyError, TypeError):
         record["qualifiedCases"] = False
-    try:
-        record["stages"] = stage_rows(text)
-        record["stageCaptureQualified"] = bool(record["stages"])
-        for row in record["stages"]:
-            print(json.dumps(row))
-    except (ValueError, TypeError):
-        record["stageCaptureQualified"] = False
-    passed = result.returncode == 0 and record["qualifiedCases"] and record["stageCaptureQualified"]
+    passed = result.returncode == 0 and record["qualifiedCases"]
     record["passed"] = passed
     record_result(name, record)
     return 0 if passed else 1
+
+
+def run_format():
+    select(MANIFEST["cases"]["cron-green"]["revision"])
+    command = ["pnpm", "exec", "oxfmt", "--check", *MANIFEST["formatPaths"]]
+    result = subprocess.run(["timeout", "--signal=TERM", "--kill-after=10s", "3m", *command])
+    record_result("cron-format", {"command": command, "exitCode": result.returncode, "passed": result.returncode == 0})
+    return result.returncode
 
 
 def record_result(name, record):
@@ -142,6 +118,8 @@ if __name__ == "__main__":
         if sys.argv[1] == "verify":
             verify()
             status = 0
+        elif sys.argv[1] == "format":
+            status = run_format()
         else:
             status = run_case(sys.argv[1])
     finally:
