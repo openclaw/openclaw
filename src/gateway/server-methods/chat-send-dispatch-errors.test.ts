@@ -187,6 +187,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { unstarted: true },
     { unstarted: true, rolloverTimeout: true },
     { unstarted: true, providerTimeout: true },
+    { unstarted: true, rolloverTimeout: true, flattenedStartup: true },
     { unstarted: true, stateContention: true, flattenedStartup: true },
     { stateContention: true },
     { restartFailure: true },
@@ -195,7 +196,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { missingProfile: false, policyFailure: false, sessionChanged: true },
     { injectionAuthorityFailure: true },
   ])(
-    "records the rejected input and bounded error (missing profile: $missingProfile, policy refusal: $policyFailure, session changed: $sessionChanged, unstarted: $unstarted, reset timeout: $rolloverTimeout, flattened: $flattenedStartup, provider timeout: $providerTimeout)",
+    "records the rejected input and bounded error in case %#",
     async ({
       injectionAuthorityFailure,
       missingProfile,
@@ -317,6 +318,23 @@ describe("createChatSendDispatchErrorLifecycle", () => {
                       );
         const resetSummary =
           "This conversation couldn't reset because earlier work didn't finish in time. Check for completed work before trying again.";
+        if (rolloverTimeout && flattenedStartup) {
+          expect(() => lifecycle.captureUnstartedFailure(failure)).toThrow(failure);
+          const diagnostic = "Wrapped startup failure";
+          await lifecycle.recordUnstartedFailure({ error: diagnostic, notice: diagnostic });
+          await lifecycle.finalize();
+          const notices = (await loadTranscriptEvents(target)).filter(
+            (entry) => isRecord(entry) && entry.type === "custom_message",
+          );
+          expect(notices).toMatchObject([
+            {
+              content: resetSummary,
+              details: { error: diagnostic, summaryAsTitle: true },
+            },
+          ]);
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          return;
+        }
         if (restartFailure) {
           markGatewayRestartDraining();
         }
@@ -408,7 +426,16 @@ describe("createChatSendDispatchErrorLifecycle", () => {
               error: String(failure),
               desktopNotice:
                 "This conversation couldn't reset because earlier work didn't finish in time.",
+              summaryAsTitle: true,
             },
+          });
+          if (!isRecord(notice)) {
+            throw new Error("Missing reset failure notice");
+          }
+          const [restored] = projectChatDisplayMessages([{ role: "custom", ...notice }]);
+          expect(restored).toMatchObject({
+            content: resetSummary,
+            openclawRunError: { summary: resetSummary, presentation: { title: resetSummary } },
           });
         }
         if (providerTimeout) {

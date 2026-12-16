@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isEmbeddedRunHandleCompacting } from "../agents/embedded-agent-runner/runs.probes.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
-import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
+import { diagnosticLogger as diag, logSessionStateChange } from "../logging/diagnostic-runtime.js";
 import {
   isDiagnosticSessionStateCurrent,
   peekDiagnosticSessionState,
