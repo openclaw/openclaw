@@ -41,11 +41,11 @@ export class NewSessionDraft {
         this.submission.attachmentDraft.attachments.length ||
         this.submission.attachmentDraft.reads.pendingReads,
       );
-    const showBlocked = (changed = false) =>
+    const showChanged = () =>
       showToast({
         severity: "error",
         actionPrimary: true,
-        message: t(changed ? "chat.privateDraftReload.changed" : "chat.privateDraftReload.blocked"),
+        message: t("chat.privateDraftReload.changed"),
         actionLabel: t("chat.privateDraftReload.review"),
         onAction: () => void review(),
       });
@@ -90,7 +90,7 @@ export class NewSessionDraft {
         });
         if (!current()) {
           if (currentOwner() && hasDraft()) {
-            showBlocked(true);
+            showChanged();
           }
           return;
         }
@@ -116,7 +116,7 @@ export class NewSessionDraft {
           context.gateway.snapshot.client === client &&
           hasDraft()
         ) {
-          showBlocked(true);
+          showChanged();
         }
       }
     };
