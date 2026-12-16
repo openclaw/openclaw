@@ -282,3 +282,63 @@ it("announces a stream's prose once it follows a media-only first snapshot", asy
   renderItems([earlier, ask, stream("MEDIA:/tmp/report.png\nYour report is ready."), reading]);
   expect(region()).toBe("Your report is ready.");
 });
+
+it("baselines saved history when chat opens during a media-only stream", async () => {
+  const builder = vi.spyOn(chatThread, "buildCachedChatItems");
+  onTestFinished(() => builder.mockRestore());
+  const earlier = createMessageGroup(
+    { role: "assistant", content: "Earlier answer.", runId: "run-earlier" },
+    "assistant",
+    { key: "group:assistant:opened-earlier", timestamp: 1, runId: "run-earlier" },
+  );
+  const ask = createMessageGroup(
+    {
+      role: "user",
+      content: "Send the report",
+      __openclaw: { id: "user:opened-stream", idempotencyKey: "run-opened-stream:user" },
+    },
+    "user",
+    { key: "group:user:opened-stream", timestamp: 2 },
+  );
+  const stream = (text: string) => ({
+    kind: "stream" as const,
+    key: "stream:opened",
+    text,
+    startedAt: 3,
+    isStreaming: true,
+    runId: "run-opened-stream",
+    boundaryId: "send:run-opened-stream",
+  });
+  const reading = {
+    kind: "reading-indicator" as const,
+    key: "reading:opened",
+    startedAt: 3,
+    runId: "run-opened-stream",
+    boundaryId: "send:run-opened-stream",
+  };
+  const open = async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const renderItems = (items: ReturnType<typeof chatThread.buildCachedChatItems>) => {
+      vi.mocked(chatThread.buildCachedChatItems).mockReturnValue(items);
+      renderChatInto(container, { transcript, messages: items });
+    };
+    renderItems([earlier, ask, stream("MEDIA:/tmp/report.png"), reading]);
+    await waitForElement(container, ".chat-virtual-row");
+    const region = () => container.querySelector(".chat-transcript-announcement")?.textContent;
+    return { renderItems, region };
+  };
+
+  const ended = await open();
+  ended.renderItems([earlier, ask]);
+  expect(ended.region()).toBe("");
+
+  const continued = await open();
+  continued.renderItems([
+    earlier,
+    ask,
+    stream("MEDIA:/tmp/report.png\nYour report is ready."),
+    reading,
+  ]);
+  expect(continued.region()).toBe("Your report is ready.");
+});

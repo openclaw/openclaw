@@ -682,6 +682,13 @@ describe("chat transcript rendering", () => {
       ).toEqual(["Attached file: report.pdf", "Here is the report.", "Here is the report."]);
     });
 
+    it("keeps the caption audible when file names would fill the budget", async () => {
+      const [spoken] = await announce([{ type: "text", text: "Here they are." }, ...longFiles(12)]);
+      expect(spoken).toMatch(/^Attached file: quarterly-ledger-00-final\.pdf /u);
+      expect(spoken).toMatch(/ Here they are\.$/u);
+      expect(spoken?.length).toBeLessThanOrEqual(500);
+    });
+
     it("announces a second distinct file that has the same name", async () => {
       const first = [{ type: "text", text: "Two reports." }, file("/media/a/report.pdf")];
       expect(await announce(first, [...first, file("/media/b/report.pdf")])).toEqual([

@@ -6,6 +6,16 @@ const reply = (key: string, text: string, attachments: string[] = []) => ({
   messages: [],
 });
 const named = (attachments: string[]) => reply("reply", "", attachments);
+// A media-only stream holds: the scan returns the reply behind it, flagged as held.
+const heldBehindStream = {
+  reply: { key: "earlier", text: "Earlier answer.", holding: true },
+  messages: [],
+};
+const longNames = (count: number) =>
+  Array.from(
+    { length: count },
+    (_, index) => `Attached file: ${String(index).padStart(80, "x")}.pdf`,
+  );
 
 // Starts with an earlier reply already on screen, as when chat opens on a session.
 function opened() {
@@ -24,7 +34,7 @@ describe("TranscriptAnnouncementState", () => {
 
   it("speaks a stream's first prose after a media-only snapshot", () => {
     const state = opened();
-    state.sync(reply("stream", ""), true);
+    state.sync(heldBehindStream, true);
     expect(state.current).toBeNull();
     state.sync(reply("stream", "Your report is ready."), true);
     expect(state.current?.text).toBe("Your report is ready.");
@@ -32,14 +42,14 @@ describe("TranscriptAnnouncementState", () => {
 
   it("does not reread an earlier reply while a media-only stream holds", () => {
     const state = opened();
-    state.sync(reply("stream", ""), true);
+    state.sync(heldBehindStream, true);
     state.sync(reply("earlier", "Earlier answer."), true);
     expect(state.current).toBeNull();
   });
 
   it("does not let a quiet refresh consume a media-only stream", () => {
     const state = opened();
-    state.sync(reply("stream", ""), false);
+    state.sync(heldBehindStream, false);
     state.sync(reply("stream", "Your report is ready."), true);
     expect(state.current?.text).toBe("Your report is ready.");
   });
@@ -99,17 +109,51 @@ describe("TranscriptAnnouncementState", () => {
     expect(state.current?.text).toBe("Here is the report.");
   });
 
-  it("retries prose the budget left out at the reply's next change", () => {
+  it("baselines the saved reply when chat opens during a media-only stream", () => {
+    const reopened = new TranscriptAnnouncementState();
+    reopened.sync(heldBehindStream, true);
+    reopened.sync(reply("earlier", "Earlier answer."), true);
+    expect(reopened.current).toBeNull();
+    const streaming = new TranscriptAnnouncementState();
+    streaming.sync(heldBehindStream, true);
+    streaming.sync(reply("stream", "Your report is ready."), true);
+    expect(streaming.current?.text).toBe("Your report is ready.");
+  });
+
+  it("orders the budget as failures, then a caption reserve, then names", () => {
     const state = opened();
-    // Five 99-unit cues and their separators use 499 units, leaving no room for prose.
-    const names = Array.from(
-      { length: 6 },
-      (_, index) => `Attached file: ${String(index).padStart(80, "x")}.pdf`,
+    const failure = "missing.pdf: Not sent. File not found. Check the path and try again.";
+    const names = longNames(6);
+    state.sync(
+      {
+        reply: {
+          ...reply("reply", "Here they are.").reply,
+          attachments: names,
+          failures: [failure],
+        },
+        messages: [],
+      },
+      true,
     );
-    state.sync(reply("reply", "Here they are.", names), true);
-    expect(state.current?.text.length).toBe(499);
+    const text = state.current?.text ?? "";
+    expect(text.startsWith(failure)).toBe(true);
+    expect(text.endsWith(" Here they are.")).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(500);
+    const unspoken = names.filter((name) => !text.includes(name));
+    expect(unspoken.length).toBeGreaterThan(0);
+    state.sync(reply("reply", "Here they are.", unspoken), true);
+    expect(state.current?.text).toBe(unspoken.join(" "));
+  });
+
+  it("retries prose that failures left no room for at the reply's next change", () => {
+    const state = opened();
+    const failure = `${"x".repeat(484)}.pdf: Not sent.`;
+    state.sync(
+      { reply: { key: "reply", text: "Here they are.", failures: [failure] }, messages: [] },
+      true,
+    );
     expect(state.current?.text).not.toContain("Here they are.");
-    state.sync(reply("reply", "Here they are.", names.slice(-1)), true);
-    expect(state.current?.text).toBe(`${names.at(-1)} Here they are.`);
+    state.sync(reply("reply", "Here they are."), true);
+    expect(state.current?.text).toBe("Here they are.");
   });
 });
