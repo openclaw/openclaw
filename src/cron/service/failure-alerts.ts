@@ -24,6 +24,7 @@ import { normalizeTargetForProvider } from "../../infra/outbound/target-normaliz
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import {
+  cronDeliveryUsesDefaultDestination,
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
@@ -299,7 +300,7 @@ type CronAccountRetargetState = {
 type CronAccountOrigin = { agentId: string; sessionKey: string; channel?: CronMessageChannel };
 
 function accountComparisonJob(job: CronStoredJob): CronStoredJob {
-  return job.delivery?.mode === "none"
+  return job.delivery?.mode === "none" && !cronDeliveryUsesDefaultDestination(job, "announce")
     ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
     : job;
 }

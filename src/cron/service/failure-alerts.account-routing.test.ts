@@ -280,10 +280,14 @@ it.each(["announce", "none"] as const)(
 
 it("uses the remembered alert channel without guessing unknown routes", async () => {
   await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = {
+      delivery: { channel: "slack", to: "channel:C-default" },
+    };
     const scenarios: {
       channel?: string;
       destinationChannel?: string;
       dormantChannel?: string;
+      noStoredDestination?: boolean;
       accountId: string;
     }[] = [
       { channel: "slack", accountId: "tg-reports" },
@@ -293,6 +297,7 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
       { channel: "slack", destinationChannel: "telegram", accountId: "tg-reports" },
       { channel: "telegram", dormantChannel: "slack", accountId: "alert-bot" },
       { channel: "slack", dormantChannel: "telegram", accountId: "tg-reports" },
+      { noStoredDestination: true, accountId: "alert-bot" },
     ];
     for (const scenario of scenarios) {
       const sessionKey = "agent:main:remembered-report";
@@ -319,10 +324,13 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
             id: crypto.randomUUID(),
             sessionKey,
             delivery: {
-              mode: scenario.dormantChannel ? "none" : "announce",
-              channel: scenario.dormantChannel ?? "last",
-              to:
-                (scenario.dormantChannel ?? scenario.channel) === "slack"
+              mode: scenario.noStoredDestination || scenario.dormantChannel ? "none" : "announce",
+              channel: scenario.noStoredDestination
+                ? undefined
+                : (scenario.dormantChannel ?? "last"),
+              to: scenario.noStoredDestination
+                ? undefined
+                : (scenario.dormantChannel ?? scenario.channel) === "slack"
                   ? "channel:C123"
                   : "42",
               ...(field === "failureDestination" ? { failureDestination: alert } : {}),
