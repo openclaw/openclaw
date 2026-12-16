@@ -620,21 +620,22 @@ export function createTelegramTransport(
     }
 
     let shouldPromoteNextAttempt = true;
-    for (
-      let attemptIndex = startIndex;
-      attemptIndex < transportAttempts.length;
-      attemptIndex += 1
-    ) {
+    let usedReadOnlyResetFallback = false;
+    for (let step = 0; step < transportAttempts.length; step += 1) {
+      const attemptIndex = (startIndex + step) % transportAttempts.length;
       const attempt = expectDefined(
         transportAttempts[attemptIndex],
         "transport attempt loop index",
       );
-      if (attemptIndex > startIndex && shouldPromoteNextAttempt) {
+      if (step > 0 && shouldPromoteNextAttempt) {
         promoteStickyAttempt(attemptIndex, err);
       }
       const cooldownError = getAttemptCooldownError(attemptIndex);
       if (cooldownError) {
         err = cooldownError;
+        if (!usedReadOnlyResetFallback && attemptIndex === transportAttempts.length - 1) {
+          break;
+        }
         continue;
       }
       let requestStarted = false;
@@ -662,7 +663,9 @@ export function createTelegramTransport(
         const response = await requestFetch(input, init, requestDispatcher);
         signal?.throwIfAborted();
         captureResponse(response, attemptIndex === startIndex ? undefined : attemptIndex);
-        recordSuccessfulAttempt(attemptIndex);
+        if (!usedReadOnlyResetFallback) {
+          recordSuccessfulAttempt(attemptIndex);
+        }
         return response;
       } catch (caught) {
         signal?.throwIfAborted();
@@ -689,6 +692,12 @@ export function createTelegramTransport(
         const promoteFallback = shouldRetryRequest(err);
         const readOnlyResetFallback = !promoteFallback && shouldRetryReadOnlyResetFallback(err);
         if (!promoteFallback && !readOnlyResetFallback) {
+          throw err;
+        }
+        if (readOnlyResetFallback) {
+          usedReadOnlyResetFallback = true;
+        }
+        if (attemptIndex === transportAttempts.length - 1 && !readOnlyResetFallback) {
           throw err;
         }
         shouldPromoteNextAttempt = promoteFallback;

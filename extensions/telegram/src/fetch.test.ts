@@ -660,6 +660,38 @@ describe("resolveTelegramFetch", () => {
     },
   );
 
+  it("wraps getFile reset fallback from the last sticky route without changing sticky selection", async () => {
+    undiciFetch
+      .mockRejectedValueOnce(buildFetchFallbackError("EHOSTUNREACH"))
+      .mockRejectedValueOnce(buildFetchFallbackError("EHOSTUNREACH"))
+      .mockResolvedValueOnce({ ok: true } as Response)
+      .mockRejectedValueOnce(buildFetchFallbackError("ECONNRESET"))
+      .mockResolvedValueOnce({ ok: true } as Response)
+      .mockResolvedValueOnce({ ok: true } as Response);
+
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      await expect(transport.fetch("https://api.telegram.org/botx/getMe")).resolves.toEqual({
+        ok: true,
+      });
+      await expect(transport.fetch("https://api.telegram.org/botx/getFile")).resolves.toEqual({
+        ok: true,
+      });
+      await expect(transport.fetch("https://api.telegram.org/botx/getMe")).resolves.toEqual({
+        ok: true,
+      });
+
+      expect(undiciFetch).toHaveBeenCalledTimes(6);
+      const primaryDispatcher = getDispatcherFromUndiciCall(1);
+      const pinnedIpDispatcher = getDispatcherFromUndiciCall(3);
+      expect(getDispatcherFromUndiciCall(4)).toBe(pinnedIpDispatcher);
+      expect(getDispatcherFromUndiciCall(5)).toBe(primaryDispatcher);
+      expect(getDispatcherFromUndiciCall(6)).toBe(pinnedIpDispatcher);
+    } finally {
+      await transport.close();
+    }
+  });
+
   it.each(["sendMessage", "sendPhoto", "sendDocument", "sendPoll"] as const)(
     "does not fall back on %s when the socket resets",
     async (method) => {

@@ -103,17 +103,20 @@ function resolveMediaMetadata(msg: TelegramMediaContext["message"]) {
 async function resolveTelegramFileWithRetry(
   ctx: Pick<TelegramContext, "getFile">,
   signal: AbortSignal,
+  lookupBudget: { remaining: number },
 ): Promise<{ file_path?: string }> {
   const getFileSignal = signal as Parameters<TelegramContext["getFile"]>[0];
+  const maxAttempts = Math.max(1, lookupBudget.remaining);
   try {
     for (let attempt = 1; ; attempt += 1) {
+      lookupBudget.remaining = Math.max(0, lookupBudget.remaining - 1);
       try {
         return await ctx.getFile(getFileSignal);
       } catch (err) {
-        if (attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS || !isRetryableGetFileError(err)) {
+        if (attempt >= maxAttempts || !isRetryableGetFileError(err)) {
           throw err;
         }
-        logVerbose(`telegram: getFile retry ${attempt}/${TELEGRAM_GET_FILE_RETRY_ATTEMPTS}`);
+        logVerbose(`telegram: getFile retry ${attempt}/${maxAttempts}`);
         try {
           await sleepWithAbort(readTelegramRetryAfterMs(err) ?? 1000 * 2 ** (attempt - 1), signal);
         } catch {
@@ -265,16 +268,21 @@ export async function resolveMedia(params: {
   const mimeType = metadata.mimeType;
   let resetOnly = true;
   let downloadFailed = false;
-  let downloadAttempt = 0;
+  let routeOffset = 0;
+  const lookupBudget = { remaining: TELEGRAM_GET_FILE_RETRY_ATTEMPTS };
+  let lastResolvedFile: { file_path?: string } | null = null;
   const saved = await retryAsync(
     async (): Promise<Awaited<ReturnType<typeof saveRemoteMedia>>> => {
+      signal.throwIfAborted();
       downloadFailed = false;
-      const attemptIndex = downloadAttempt;
-      downloadAttempt += 1;
-      const file = await resolveTelegramFileWithRetry(ctx, signal);
+      const file =
+        lastResolvedFile && lookupBudget.remaining <= 0
+          ? lastResolvedFile
+          : await resolveTelegramFileWithRetry(ctx, signal, lookupBudget);
       if (!file.file_path) {
         throw new Error(`Telegram getFile returned no file_path${sticker ? " for sticker" : ""}`);
       }
+      lastResolvedFile = file;
       const filePath = file.file_path;
       const trustedLocalFile = resolveTrustedLocalTelegramRoot(
         filePath,
@@ -324,11 +332,13 @@ export async function resolveMedia(params: {
       }
       const apiBase = resolveTelegramApiBase(downloadOptions.apiRoot);
       const url = `${apiBase}/file/bot${downloadOptions.token}/${filePath}`;
+      const rotatedAttempts = rotateDispatcherAttempts(transport?.dispatcherAttempts, routeOffset);
+      let headerFallbacks = 0;
       try {
         return await saveRemoteMedia({
           url,
           fetchImpl,
-          dispatcherAttempts: rotateDispatcherAttempts(transport?.dispatcherAttempts, attemptIndex),
+          dispatcherAttempts: rotatedAttempts,
           trustExplicitProxyDns:
             transport?.dispatcherAttempts?.some(
               (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
@@ -336,7 +346,11 @@ export async function resolveMedia(params: {
           shouldRetryFetchError: (err) => {
             const isReset = isTelegramDownloadConnectionReset(err);
             resetOnly &&= isReset;
-            return shouldRetryTelegramTransportFallback(err) || isReset;
+            const shouldRetry = shouldRetryTelegramTransportFallback(err) || isReset;
+            if (shouldRetry) {
+              headerFallbacks += 1;
+            }
+            return shouldRetry;
           },
           requestInit: { signal },
           filePathHint: filePath,
@@ -352,6 +366,10 @@ export async function resolveMedia(params: {
         });
       } catch (err) {
         downloadFailed = true;
+        if (rotatedAttempts && rotatedAttempts.length > 1) {
+          const failedRouteIndex = Math.min(headerFallbacks, rotatedAttempts.length - 1);
+          routeOffset = (routeOffset + failedRouteIndex + 1) % rotatedAttempts.length;
+        }
         throw err;
       }
     },
