@@ -3,7 +3,6 @@ import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { mockSiblingSystemdGateway } from "../../daemon/managed-gateway-sibling.test-support.js";
-import * as gatewayService from "../../daemon/service.js";
 import * as serviceFiles from "../../daemon/systemd-service-files.js";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { checkUpdateStatus } from "../../infra/update-check.js";
@@ -15,7 +14,7 @@ import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
-import { resolveGlobalManager, resolveTargetVersion } from "./shared.js";
+import { resolveGlobalManager } from "./shared.js";
 import {
   expectFreshStatePreserved,
   installFreshUpdateFixture,
@@ -90,79 +89,27 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
-  it("previews the first package update without attaching the launcher", async () => {
+  it("previews the first package update as the managed release switch it performs", async () => {
     writeFreshJson(path.join(fixture.root, "package.json"), {
       name: "openclaw",
       version: "2026.9.1",
     });
-    const program = new Command();
-    registerUpdateCli(program);
-    await program.parseAsync(["update", "--dry-run", "--yes", "--json"], { from: "user" });
+
+    await updateCommand({ dryRun: true, json: true, yes: true });
 
     expectJson({
       currentVersion: "2026.9.1",
       targetVersion: "2026.9.2",
       actions: [
-        expect.stringMatching(/prepare package release .*private/i),
-        expect.stringMatching(/check the candidate/i),
-        expect.stringMatching(/global .*forward.*launcher/i),
-        expect.stringMatching(/reachable running gateway.*restart.*next start/i),
-        expect.stringMatching(/plugin maintenance at gateway activation/i),
+        expect.stringMatching(/^Prepare package release .* under the state directory$/),
+        "Make the global openclaw command forward to the managed release launcher",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        expect.stringMatching(/^Restart the Gateway to activate the prepared release/),
       ],
     });
     expectFreshStatePreserved(fixture);
     expect(fs.existsSync(resolvePrefix())).toBe(false);
-  });
-
-  it("shows plugin maintenance at activation in text even when restart is deferred", async () => {
-    writeFreshJson(path.join(fixture.root, "package.json"), {
-      name: "openclaw",
-      version: "2026.9.1",
-    });
-    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-    await updateCommand({ dryRun: true, restart: false });
-    const text = log.mock.calls.flat().join("\n");
-    expect(text).toMatch(/plugin maintenance at gateway activation/i);
-    expect(text).toContain("--no-restart");
-    expect(text).not.toMatch(/doctor checks|shell completion cache/i);
-    expectFreshStatePreserved(fixture);
-  });
-
-  it("allows for early plugin maintenance when a local archive has not been inspected", async () => {
-    vi.mocked(resolveTargetVersion).mockRestore();
-    const opts = { tag: "file:/tmp/candidate.tgz", dryRun: true, restart: false };
-    const timing = /plugin maintenance before or at gateway activation/i;
-
-    await updateCommand({ ...opts, json: true });
-    expectJson({
-      targetVersion: null,
-      downgradeRisk: false,
-      actions: expect.arrayContaining([expect.stringMatching(timing)]),
-    });
-
-    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-    await updateCommand(opts);
-    const text = log.mock.calls.flat().join("\n");
-    expect(text).toMatch(timing);
-    expect(text).toContain("--no-restart");
-    expectFreshStatePreserved(fixture);
-  });
-
-  it("keeps the package installer in the preview for a node-only host", async () => {
-    const service = gatewayService.resolveGatewayService();
-    vi.spyOn(gatewayService, "resolveGatewayService").mockImplementation((kind) => ({
-      ...service,
-      hasInstalledDefinition: async () => kind === "node",
-    }));
-
-    await updateCommand({ dryRun: true, json: true, yes: true });
-
-    expectJson({
-      actions: expect.arrayContaining([
-        expect.stringContaining("Run global package manager update"),
-      ]),
-    });
-    expectFreshStatePreserved(fixture);
   });
 
   it("previews an older stable without runtime state despite an inherited run", async () => {
@@ -222,12 +169,6 @@ describe("update command admission with fresh state", () => {
       mode: "npm",
       currentVersion: "2026.9.3",
       targetVersion: "2026.9.2",
-      actions: [
-        expect.stringMatching(/prepare package release .*beside the serving release/i),
-        expect.stringMatching(/check the candidate/i),
-        expect.stringContaining("--no-restart"),
-        expect.stringMatching(/plugin maintenance before or at gateway activation/i),
-      ],
     });
     expectFreshStatePreserved(fixture);
     expect(fs.readlinkSync(slot)).toBe(selected);
@@ -324,12 +265,6 @@ describe("update command admission with fresh state", () => {
         notes: expect.arrayContaining([expect.stringMatching(/Would refuse update: .*drop-in/u)]),
         actions: [],
       });
-
-      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-      await updateCommand({ dryRun: true, restart });
-      const text = log.mock.calls.flat().join("\n");
-      expect(text).toContain("Would refuse update:");
-      expect(text).not.toContain("Planned actions:");
 
       await preview(launcher);
       expectJson({

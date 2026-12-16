@@ -17,6 +17,7 @@ import { repoRoot, scriptFiles, waitAtGate } from "./run-vitest.test-support.js"
 import { createScriptTestHarness } from "./test-helpers.js";
 
 describe("scripts/run-vitest-profile", () => {
+  const controlUiSettingsTestName = "resolves items and other anchors";
   const { trackTempDir } = createScriptTestHarness();
   const lifetime = createFixtureLifetime();
   const { createTempDir } = lifetime;
@@ -113,7 +114,7 @@ process.on('exit',()=>{
           "--expect.requireAssertions",
           "src/shared/control-ui-settings/index.test.ts",
           "-ut",
-          "resolves items, former IDs and other anchors",
+          controlUiSettingsTestName,
           "--maxWorkers",
           "1",
           "--reporter",
@@ -236,7 +237,7 @@ registerHooks({load(url,context,next){
           root,
           "runner",
           "src/shared/control-ui-settings/index.test.ts",
-          "--testNamePattern=resolves items, former IDs and other anchors",
+          `--testNamePattern=${controlUiSettingsTestName}`,
         ),
         repoRoot,
         signal,
@@ -312,7 +313,7 @@ registerHooks({load(url,context,next){
           root,
           "runner",
           "src\\shared\\control-ui-settings\\index.test.ts",
-          "--testNamePattern=resolves items, former IDs and other anchors",
+          `--testNamePattern=${controlUiSettingsTestName}`,
         ),
         repoRoot,
         signal,

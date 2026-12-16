@@ -22,8 +22,14 @@ import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
+import {
+  scheduledNoticePreparations,
+  scheduledNoticeStarts,
+  scheduledNoticeWrites,
+} from "../../infra/scheduled-notice.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -139,6 +145,9 @@ export function enqueueSessionEventForHost(
   options: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
+  const beforeNoticeExposure = options.scheduledAutomation
+    ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
+    : undefined;
   const input = prepareSessionEventOccurrence(text, options);
   const {
     cfg,
@@ -341,21 +350,39 @@ export function enqueueSessionEventForHost(
       log.warn("Restart progress unavailable; continuing the resumed turn");
     }
   };
-  const prepareStart = async (runId?: string) => {
+  const prepareStart = async (runId?: string, source?: "transport") => {
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
+    const handoff = runId ? beforeNoticeExposure : undefined;
+    const bootstrapStart =
+      runId && hasInternalHookListeners("agent", "bootstrap") ? () => start(runId) : undefined;
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      onReady: runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined,
+      onReady: handoff ? undefined : bootstrapStart,
     });
+    if (handoff) {
+      assertCurrent();
+      await handoff(assertCurrent, source);
+      if (source !== "transport") {
+        start(runId);
+      }
+    }
   };
+  const onStarted = (runId: string) => {
+    if (!beforeNoticeExposure) {
+      start(runId);
+    }
+  };
+  if (beforeNoticeExposure) {
+    scheduledNoticeStarts.set(onStarted, prepareStart);
+  }
   const finish = () => {
     if (settlement) {
       return;
@@ -636,6 +663,13 @@ export function enqueueSessionEventForHost(
           ? (selection) => {
               input.configPolicy.selectModel(selection);
               assertEffectCurrent();
+              if (
+                selection.cliExecution &&
+                beforeNoticeExposure &&
+                hasInternalHookListeners("agent", "bootstrap")
+              ) {
+                input.configPolicy.start();
+              }
             }
           : undefined,
         sessionPrincipalTurn:
@@ -693,6 +727,13 @@ export function enqueueSessionEventForHost(
               assertCurrent();
             };
             try {
+              if (beforeNoticeExposure) {
+                scheduledNoticeWrites.set(assertInputCurrent, () =>
+                  hasGlobalHooks("before_message_write")
+                    ? beforeNoticeExposure(assertInputCurrent)
+                    : undefined,
+                );
+              }
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,
@@ -710,6 +751,9 @@ export function enqueueSessionEventForHost(
               );
               throw error;
             } finally {
+              if (beforeNoticeExposure) {
+                scheduledNoticeWrites.delete(assertInputCurrent);
+              }
               stagingSignal = undefined;
             }
           },
@@ -751,7 +795,7 @@ export function enqueueSessionEventForHost(
           ...(options.scheduledAutomation
             ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
             : {}),
-          onStarted: start,
+          onStarted,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
             errorReason =

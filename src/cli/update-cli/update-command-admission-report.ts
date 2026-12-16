@@ -22,7 +22,10 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import { resolvePackageUpdateRoute } from "../../update/installation-identity.js";
+import {
+  isNodeOnlyUpdateInstallation,
+  readNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
 import { hasReleaseUpdateOwner, type Trial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
@@ -146,14 +149,11 @@ export async function tryRunReleaseUpdateCommand(
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
     if (!resume && prepared.installKind === "package") {
-      const route = await resolvePackageUpdateRoute({
-        root: prepared.discoveredRoot,
-        env,
-        owned,
-        switchToGit: switching,
-      });
-      if (route.kind === "installer") {
-        prepared.nodeOnlyTrial = route.trial;
+      prepared.nodeOnlyTrial =
+        owned && !switching
+          ? await readNodeOnlyPendingTrial(prepared.discoveredRoot, env)
+          : undefined;
+      if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
         return false;
       }
     }

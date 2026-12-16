@@ -653,7 +653,7 @@ function renderCliPreservedTurns(
   let imageNumber = 0;
   const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
   const messages = included.map(({ entry, message, images }, index) => {
-    const reference = freshOpening ? `[Image message ${index + 1}]` : undefined;
+    const reference = copiedOpening && images?.length ? `[Image message ${index + 1}]` : undefined;
     handoffEntries.set(entry, reference);
     return {
       ...message,
@@ -820,7 +820,7 @@ export async function loadCliSessionPromptContext(
       : undefined
     : handoff?.context;
   const resume = {
-    freshForkImageContext: loaded?.images.length ? handoff?.freshForkImageContext : undefined,
+    freshForkImageContext: handoff?.freshForkImageContext,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
         ? [imageContext, "[Some requester images could not be included.]"]

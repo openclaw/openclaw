@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -12,14 +11,10 @@ import {
   parseUpdateChannel,
   parseUpdateTimeoutMs,
   requestUpdateDowngradeConfirmation,
-  resolveTargetVersion,
   runUpdateStep,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
-import { reportUnreportedUpdateAdmissionOutcome } from "../cli/update-cli/update-command-admission-report.js";
 import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
-import { printUpdatePreviewText } from "../cli/update-cli/update-command-preview-output.js";
-import { UnreportedUpdateAdmissionOutcome } from "../cli/update-cli/update-command-result.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
@@ -31,28 +26,23 @@ import {
   serviceAccountArgv,
 } from "../daemon/systemd-service-account-command.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { compareSemverStrings, isExactRegistryVersion } from "../infra/npm-registry-spec.js";
-import { checkGlobalPackageUpdateAdmission } from "../infra/package-update-manager-preflight.js";
+import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { isSupportedBunVersion } from "../infra/runtime-guard.js";
-import { channelToNpmTag, resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
+import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
-import { resolveNpmChannelTag } from "../infra/update-check.js";
 import {
   createGlobalInstallEnv,
   detectGlobalInstallManagerForRoot,
-  isMainPackageTarget,
   resolveGlobalInstallTarget,
-  resolveNpmLifecyclePolicyGate,
 } from "../infra/update-global.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
-import { UPDATE_GLOBAL_PERMISSION_REASON } from "../shared/update-outcome.js";
 import { VERSION } from "../version.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
-import { resolvePackageTargetSelector, resolveTarget } from "./target.js";
+import { resolveTarget } from "./target.js";
 
 async function answersStarted(host: string, port: number): Promise<boolean> {
   for (const request of [httpRequest, httpsRequest]) {
@@ -196,14 +186,8 @@ export async function updateSystemServicePackage(
       "The system service's package manager could not be identified. Nothing changed.",
     );
   }
-  const effectiveChannel = resolveEffectiveUpdateChannel({
-    configChannel: channel,
-    currentVersion: VERSION,
-    installKind: "package",
-  }).channel;
-  const tag = normalizeTag(opts.tag) ?? undefined;
   if ((await gatewayServiceCommandMatchesRoot(root, unit)) !== true) {
-    const requested = tag ?? "";
+    const requested = normalizeTag(opts.tag) ?? "";
     const refusal = formatSystemServiceAccountRefusal(
       {
         root,
@@ -211,7 +195,11 @@ export async function updateSystemServicePackage(
         target: {
           spec: requested,
           source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel: effectiveChannel,
+          channel: resolveEffectiveUpdateChannel({
+            configChannel: channel,
+            currentVersion: VERSION,
+            installKind: "package",
+          }).channel,
         },
       },
       unit,
@@ -224,24 +212,6 @@ export async function updateSystemServicePackage(
       machineOutput: refusal.message,
     });
   }
-  const refuse = (failure: { reason: string; message: string }) =>
-    reportUnreportedUpdateAdmissionOutcome(
-      new UnreportedUpdateAdmissionOutcome({
-        ...failure,
-        root,
-        opts,
-        installKind: "package",
-        controlPlaneUpdateSentinelMeta: null,
-      }),
-      { detached: true },
-    );
-  if (isMainPackageTarget(tag ?? null)) {
-    return await refuse({
-      reason: "unsupported-package-target",
-      message:
-        "`--tag main` cannot update this system service. Use a published package version or tag, for example `openclaw update --tag latest`.",
-    });
-  }
   const installTarget = await resolveGlobalInstallTarget({
     manager,
     pkgRoot: root,
@@ -250,93 +220,14 @@ export async function updateSystemServicePackage(
     timeoutMs: remaining(),
   });
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
-  const executable = unit.programArguments[0] ?? "";
-  const bun = isBunRuntime(executable);
-  const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart and ensure it can run as ${unit.serviceUser}, then retry. The package was not changed.`;
-  if (!path.isAbsolute(executable) || (!bun && !isNodeRuntime(executable))) {
-    throw new Error(
-      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
-    );
-  }
-  if (opts.dryRun) {
-    const lifecycle = resolveNpmLifecyclePolicyGate(installTarget);
-    if (lifecycle.error) {
-      return await refuse({ reason: "npm-lifecycle-policy-preflight", message: lifecycle.error });
-    }
-    const { spec, registry } = resolvePackageTargetSelector(tag);
-    const resolved = !registry
-      ? null
-      : tag
-        ? await resolveTargetVersion(tag, remaining(), { spec })
-        : await resolveNpmChannelTag({ channel: effectiveChannel, timeoutMs: remaining() });
-    const targetVersion = resolved?.version ?? null;
-    if (targetVersion && !isExactRegistryVersion(targetVersion)) {
-      throw new Error(`The package registry returned an invalid version: ${targetVersion}.`);
-    }
-    const selected = registry
-      ? `openclaw@${targetVersion ?? tag ?? channelToNpmTag(effectiveChannel)}`
-      : spec;
-    const admission = await checkGlobalPackageUpdateAdmission(installTarget, "openclaw");
-    const restart = opts.restart !== false;
-    const actions = [
-      targetVersion === VERSION
-        ? `Check the already-current global package ${selected}`
-        : `Replace only the global package with ${selected}`,
-      restart
-        ? `Restart ${unit.unitName} if the package changes or the service needs it, and check Gateway startup`
-        : "Skip restart (because --no-restart is set)",
-    ];
-    const notes = admission?.stderrTail ? [`Would refuse update: ${admission.stderrTail}`] : [];
-    const preview = {
-      runId: randomUUID(),
-      dryRun: true,
-      root,
-      installKind: "package",
-      mode: manager,
-      updateInstallKind: "package",
-      switchToGit: false,
-      switchToPackage: false,
-      restart,
-      requestedChannel: channel,
-      storedChannel: null,
-      effectiveChannel,
-      tag: selected,
-      currentVersion: VERSION,
-      targetVersion,
-      targetVersionReason: targetVersion
-        ? undefined
-        : registry
-          ? "The package target version could not be resolved."
-          : "The package artifact is not staged during a dry-run.",
-      downgradeRisk: targetVersion ? (compareSemverStrings(VERSION, targetVersion) ?? 0) > 0 : null,
-      actions,
-      notes,
-      ...(admission?.stderrTail
-        ? {
-            failures: [
-              {
-                reason:
-                  admission.name === "package-permissions"
-                    ? UPDATE_GLOBAL_PERMISSION_REASON
-                    : admission.name,
-                message: admission.stderrTail,
-                failureFacts: admission.failureFacts,
-              },
-            ],
-          }
-        : {}),
-    };
-    if (opts.json) {
-      defaultRuntime.writeJson(preview);
-    } else {
-      printUpdatePreviewText(preview);
-    }
-    return;
-  }
   const target = await resolveTarget({
     kind: "package",
-    channel: effectiveChannel,
-    tag,
+    channel: resolveEffectiveUpdateChannel({
+      configChannel: channel,
+      currentVersion: VERSION,
+      installKind: "package",
+    }).channel,
+    tag: normalizeTag(opts.tag) ?? undefined,
     timeoutMs: remaining(),
   });
   if (target.kind !== "package") {
@@ -360,10 +251,18 @@ export async function updateSystemServicePackage(
       throw new Error("Downgrade not confirmed. Nothing changed.");
     }
   }
+  const executable = unit.programArguments[0] ?? "";
+  const bun = isBunRuntime(executable);
+  const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart and ensure it can run as ${unit.serviceUser}, then retry. The package was not changed.`;
   const runuser = await findRootOwnedRunuser();
   if (!runuser) {
     throw new Error(
       "No root-owned runuser was found. Install util-linux's runuser and retry. The package was not changed.",
+    );
+  }
+  if (!path.isAbsolute(executable) || (!bun && !isNodeRuntime(executable))) {
+    throw new Error(
+      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
     );
   }
   const account = await resolveServiceAccountName(unit.serviceUser).catch((cause: unknown) => {

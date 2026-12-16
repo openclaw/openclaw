@@ -3,12 +3,13 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
-import { hasOperatorReadAccess } from "../app/operator-access.ts";
+import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
 import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
 import { t } from "../i18n/index.ts";
+import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
@@ -18,7 +19,11 @@ import { readCompactCronInventory } from "../lib/cron/inventory.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
-import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
+import {
+  loadModelAuthStatus,
+  needsAccountReconnect,
+  nextModelAuthStatusRefreshAt,
+} from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
   automationResultSignature,
@@ -39,12 +44,14 @@ import {
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
 import type { SidebarHealthAttention } from "./sidebar-attention-health.ts";
-import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
+import type { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import {
   resolveSidebarHistoricalUpdateAttention,
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
+
+registerSidebarAttentionEnglish();
 
 type SidebarAttentionOwner = {
   connectionRevision: number;
@@ -101,6 +108,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #scriptOffers = new Map<string, { name: string; tokensPerRun?: number }>();
+  #buildAccountEntries?: typeof buildSidebarAttentionEntries;
   #modelAuthStatus: ModelAuthStatusResult | null = null;
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
@@ -303,11 +311,13 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const overlay = this.sources.overlays.snapshot;
     const update = resolveSidebarUpdateAttention(this.sources);
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
-    const attention = buildSidebarAttentionEntries({
-      modelAuthStatus: this.#modelAuthStatus,
-      modelAuthAgentId: this.#modelAuthAgentId,
-      now,
-    });
+    const attention =
+      this.#buildAccountEntries?.({
+        modelAuthStatus: this.#modelAuthStatus,
+        canManageProviders: hasOperatorAdminAccess(gateway.hello?.auth ?? null),
+        modelAuthAgentId: this.#modelAuthAgentId,
+        now,
+      }) ?? [];
     const scriptOffers = [...this.#scriptOffers].map(([id, offer]): SidebarAttentionItem => ({
       type: "attention",
       category: "system",
@@ -348,7 +358,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#dismissed = reconcileSidebarAttentionDismissals({
       active: this.#buildEntries().flatMap(retainedDismissals),
       key: this.#dismissalKey,
-      scope: { modelAuthAgentId },
+      scope: { modelAuthAgentId, modelAuthStatus: this.#modelAuthStatus },
     });
   }
 
@@ -491,6 +501,27 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               refresh.requested = false;
               const status = await loadModelAuthStatus(client, { agentId }).catch(() => null);
               if (currentAuth() && status && !status.unavailable) {
+                if (
+                  !this.#buildAccountEntries &&
+                  (status.personalAccounts?.some((account) => account.reconnect) ||
+                    status.providers.some(
+                      (provider) =>
+                        provider.status === "missing" ||
+                        provider.status === "expired" ||
+                        provider.profiles.some(needsAccountReconnect),
+                    ))
+                ) {
+                  try {
+                    const { buildSidebarAttentionEntries } =
+                      await import("./sidebar-attention-items.ts");
+                    this.#buildAccountEntries = buildSidebarAttentionEntries;
+                  } catch {
+                    continue;
+                  }
+                  if (!currentAuth()) {
+                    return;
+                  }
+                }
                 this.#modelAuthStatus = status;
                 this.#modelAuthAgentId = agentId;
                 this.#modelAuthRefreshAt = nextModelAuthStatusRefreshAt(status);

@@ -251,23 +251,11 @@ it.each([
   },
 );
 
-it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
-  { nodeOnly: false, readOnly: "bin" },
-  { nodeOnly: false, readOnly: "package" },
-  { nodeOnly: true, readOnly: "bin" },
-  { nodeOnly: true, readOnly: "globalRoot" },
-])(
-  "checks the update destination with read-only $readOnly (nodeOnly=$nodeOnly)",
-  async ({ nodeOnly, readOnly }) => {
-    const service = daemonService.resolveGatewayService();
-    vi.spyOn(daemonService, "resolveGatewayService").mockImplementation((kind) => ({
-      ...service,
-      hasInstalledDefinition: async () => nodeOnly && kind === "node",
-    }));
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "previews the global directory permission reason without staging or creating state",
+  async () => {
     const globalRoot = path.join(path.dirname(fixture.root), "prefix", "lib", "node_modules");
-    const bin = path.join(path.dirname(fixture.root), "prefix", "bin");
     fs.mkdirSync(globalRoot, { recursive: true });
-    fs.mkdirSync(bin, { recursive: true });
     vi.mocked(updateGlobal.resolveGlobalInstallTarget).mockResolvedValue({
       manager: "npm",
       command: "npm",
@@ -275,36 +263,23 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
       packageRoot: fixture.root,
       npmOwner: { version: "12.0.0", lifecyclePolicy: "allow-scripts" },
     });
-    const locked = readOnly === "globalRoot" ? globalRoot : readOnly === "bin" ? bin : fixture.root;
-    fs.chmodSync(locked, 0o555);
+    fs.chmodSync(globalRoot, 0o555);
     try {
       await updateCommand({ dryRun: true, json: true, yes: true });
-      const preview = lastJson();
-      expect(preview).toMatchObject({ dryRun: true });
-      if (nodeOnly) {
-        expect(preview).toMatchObject({
-          failures: [
-            {
-              reason: "global-install-permission-denied",
-              message: expect.stringContaining(locked),
-              failureFacts: [{ code: "global-install-permission-denied" }],
-            },
-          ],
-        });
-      } else if (readOnly === "package") {
-        expect(preview).toMatchObject({
-          failures: [
-            { reason: "package-not-writable", message: expect.stringContaining(fixture.root) },
-          ],
-        });
-      } else {
-        expect(preview).not.toHaveProperty("failures");
-      }
+      expect(lastJson()).toMatchObject({
+        dryRun: true,
+        failures: [
+          {
+            reason: "global-install-permission-denied",
+            message: expect.stringContaining(globalRoot),
+            failureFacts: [{ code: "global-install-permission-denied" }],
+          },
+        ],
+      });
       expectUnstaged();
-      expect(fs.readdirSync(bin)).toEqual([]);
       expect(fs.readdirSync(globalRoot)).toEqual([]);
     } finally {
-      fs.chmodSync(locked, 0o755);
+      fs.chmodSync(globalRoot, 0o755);
     }
   },
 );

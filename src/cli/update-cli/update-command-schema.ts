@@ -1,4 +1,5 @@
 import path from "node:path";
+import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
 import { resolveStateDir } from "../../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
@@ -9,7 +10,6 @@ import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/co
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
-import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
@@ -24,7 +24,10 @@ import type { UpdateChannel } from "../../infra/update-channels.js";
 import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
-import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
+import {
+  canResolveRegistryVersionForPackageTarget,
+  isMainPackageTarget,
+} from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -38,10 +41,9 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   gitPinDowngradeRisk,
+  isNodeOnlyUpdateInstallation,
   readGitPinInstallation,
-  resolvePackageUpdateRoute,
 } from "../../update/installation-identity.js";
-import { checkUpdatePackageWriteAccess } from "../../update/package-write-access.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
@@ -58,12 +60,13 @@ import {
 } from "./schema-preflight.js";
 import {
   DEFAULT_PACKAGE_NAME,
+  normalizeTag,
   resolveGitInstallDir,
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
+import { findSystemServicePackageUnit } from "./update-command-admit-service-account.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
-import { printUpdatePreviewText } from "./update-command-preview-output.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -86,7 +89,6 @@ export async function previewUpdateCommand(params: {
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
     | "shouldRestart"
     | "installKind"
-    | "discoveredRoot"
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
@@ -121,34 +123,13 @@ export async function previewUpdateCommand(params: {
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
-    const env = opts.run?.env ?? process.env;
-    const owned = await hasReleaseUpdateOwner(env);
-    const packageRoute =
-      prepared.installKind === "package" && target.updateInstallKind === "package"
-        ? await resolvePackageUpdateRoute({
-            root: prepared.discoveredRoot,
-            env,
-            owned,
-            switchToGit: target.switchToGit,
-          })
-        : undefined;
-    const packageRelease = packageRoute?.kind === "release";
     const reportRefusal = (failure: UpdateDryRunFailure) => {
       preflight.preflightFailures.push(failure);
       preflight.preflightNotes.push(`Would refuse update: ${failure.message}`);
     };
     if (
-      packageRelease &&
-      !target.packageAlreadyCurrent &&
-      preflight.preflightFailures.length === 0
-    ) {
-      const refusal = await checkUpdatePackageWriteAccess(target.root, prepared.installKind, env);
-      if (refusal) {
-        reportRefusal(refusal);
-      }
-    } else if (
-      !packageRelease &&
       target.packageInstallTarget &&
+      !target.previewFrontend &&
       !target.packageAlreadyCurrent &&
       preflight.preflightFailures.length === 0
     ) {
@@ -168,6 +149,8 @@ export async function previewUpdateCommand(params: {
         });
       }
     }
+    const env = opts.run?.env ?? process.env;
+    const owned = await hasReleaseUpdateOwner(env);
     const pin =
       target.previewFrontend && !target.packageAlreadyCurrent
         ? await checkGatewayReleasePin(resolvePrefix(env), env)
@@ -187,7 +170,17 @@ export async function previewUpdateCommand(params: {
     }
     const mode = target.mode;
 
-    const currentRelease = packageRelease && target.packageAlreadyCurrent;
+    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
+    // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
+    // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
+    const firstRelease =
+      !owned &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package" &&
+      !target.packageAlreadyCurrent &&
+      !isMainPackageTarget(normalizeTag(opts.tag)) &&
+      !(await findSystemServicePackageUnit(env, target.root)) &&
+      !(await isNodeOnlyUpdateInstallation(env));
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -208,13 +201,11 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
       );
-    } else if (packageRelease) {
-      const location = owned ? "beside the serving release" : "in a private staging directory";
+    } else if (target.previewFrontend || firstRelease) {
       actions.push(
-        `Prepare package release ${target.packageInstallSpec ?? target.tag} ${location}`,
-        "Check the candidate release before activation",
+        `Prepare package release ${target.packageInstallSpec ?? target.tag} ${firstRelease ? "under the state directory" : "beside the serving release"}`,
       );
-      if (!owned) {
+      if (firstRelease) {
         actions.push("Make the global openclaw command forward to the managed release launcher");
       }
     } else if (target.packageAlreadyCurrent) {
@@ -226,7 +217,7 @@ export async function previewUpdateCommand(params: {
         `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
       );
     }
-    if (!packageRelease) {
+    if (!currentRelease) {
       actions.push(
         "Run plugin update sync after core update",
         "Refresh shell completion cache (if needed)",
@@ -234,23 +225,12 @@ export async function previewUpdateCommand(params: {
     }
     const restartAction = currentRelease
       ? "Restart the running Gateway only if plugins change"
-      : packageRelease
-        ? "Ask a reachable running Gateway to restart and activate the prepared release. Otherwise, activation waits for the next start."
+      : target.previewFrontend || firstRelease
+        ? "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)"
         : "Restart gateway service and run doctor checks";
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
-    if (packageRelease && !currentRelease) {
-      const knownUpgrade =
-        target.currentVersion &&
-        target.targetVersion &&
-        target.packageInstallSpec === `${DEFAULT_PACKAGE_NAME}@${target.targetVersion}` &&
-        (compareSemverStrings(target.currentVersion, target.targetVersion) ?? 0) < 0;
-      const timing = knownUpgrade ? "at" : "before or at";
-      actions.push(
-        `Run plugin maintenance ${timing} Gateway activation. Installed plugins may change.`,
-      );
-    }
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
     if (opts.tag && target.updateInstallKind === "git" && !preflight.gitPin) {
@@ -327,7 +307,46 @@ export async function previewUpdateCommand(params: {
     if (opts.json) {
       defaultRuntime.writeJson(preview);
     } else {
-      printUpdatePreviewText(preview, { showUnknownCurrentVersion: Boolean(preflight.gitPin) });
+      defaultRuntime.log(theme.heading("Update dry-run"));
+      defaultRuntime.log(theme.muted("No changes were applied."));
+      defaultRuntime.log("");
+      defaultRuntime.log(`  Root: ${theme.muted(preview.root)}`);
+      defaultRuntime.log(`  Install kind: ${theme.muted(preview.installKind)}`);
+      defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
+      defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
+      defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
+      if (preflight.gitPin && !preview.currentVersion) {
+        defaultRuntime.log("  Current version: unknown");
+      } else if (preview.currentVersion) {
+        defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
+      }
+      if (preview.targetVersion) {
+        defaultRuntime.log(`  Target version: ${theme.muted(preview.targetVersion)}`);
+      } else if (preview.targetVersionReason) {
+        defaultRuntime.log(`  Target version: unresolved (${preview.targetVersionReason})`);
+      }
+      if (preview.downgradeRisk === null) {
+        defaultRuntime.log(
+          theme.warn(
+            "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
+          ),
+        );
+      } else if (preview.downgradeRisk) {
+        defaultRuntime.log(theme.warn("  Downgrade confirmation would be required in a real run."));
+      }
+
+      const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
+        if (lines.length === 0) {
+          return;
+        }
+        defaultRuntime.log("");
+        defaultRuntime.log(theme.heading(heading));
+        for (const line of lines) {
+          defaultRuntime.log(`  - ${format(line)}`);
+        }
+      };
+      printSection("Planned actions:", preview.actions);
+      printSection("Notes:", preview.notes, theme.muted);
       await printResult(
         {
           runId: params.runId,

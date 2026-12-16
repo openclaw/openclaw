@@ -48,7 +48,6 @@ import {
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
@@ -60,7 +59,7 @@ import {
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
-import { checkUpdatePackageWriteAccess } from "./package-write-access.js";
+import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -121,7 +120,6 @@ export async function prepareUpdate(params: {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
-  forecastStateCheck?: boolean;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -419,9 +417,11 @@ export async function prepareUpdate(params: {
       ) {
         return await current(target.version);
       }
-      const refusal = await checkUpdatePackageWriteAccess(runningRoot, install.kind, env);
-      if (refusal) {
-        return await fail(refusal.reason, refusal.message);
+      if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
+        return await fail(
+          "package-not-writable",
+          `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
+        );
       }
       const checked = await preflight({
         target,
@@ -470,6 +470,8 @@ export async function prepareUpdate(params: {
               replayedRoot: target.replayedRoot,
               staging: staging.path,
               node,
+              nodeEngine: target.engines?.node,
+              env,
               timeoutMs: remainingMs(),
               onStep,
             })
@@ -544,17 +546,7 @@ export async function prepareUpdate(params: {
       const checkStartedAtMs = Date.now();
       const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
-        const warnings = [...(verdict.candidate.warnings ?? [])];
-        const stateCheck =
-          verdict.ok &&
-          params.forecastStateCheck &&
-          verdict.candidate.stateDatabase &&
-          runningRoot === (await fs.realpath(params.runningRoot))
-            ? forecastStateDatabaseCheck(verdict.candidate.stateDatabase)
-            : undefined;
-        if (stateCheck) {
-          warnings.unshift(stateCheck);
-        }
+        const warnings = verdict.candidate.warnings ?? [];
         await recordPhase("validating", {
           origin: {
             releaseAdmission: {

@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: mistral-large-4
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/c70c6fa3f85232e7ae13fd5721a46e8bb1e85487/extensions/mistral/openclaw.plugin.json#L96-L150
+      revision: c70c6fa3f85232e7ae13fd5721a46e8bb1e85487
+extends: openclaw/base
+appliesTo:
+  providers: [mistral]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

@@ -167,12 +167,6 @@ export async function gitTargetSupportsReleaseUpdates(
   throw new Error(probe.stderr || `Git lookup ended: ${probe.termination}`);
 }
 
-export function resolvePackageTargetSelector(tag = "latest") {
-  const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag });
-  const registry = canResolveRegistryVersionForPackageTarget(spec) && spec === `openclaw@${tag}`;
-  return { spec, registry };
-}
-
 export async function resolveTarget(params: {
   kind: UpdateTarget["kind"];
   channel: UpdateChannel;
@@ -188,9 +182,9 @@ export async function resolveTarget(params: {
     if (params.sha) {
       throw new Error("A Git SHA requires a Git install.");
     }
-    const selector = resolvePackageTargetSelector(params.tag);
-    if (!selector.registry) {
-      let spec = selector.spec;
+    const requestedTag = params.tag ?? "latest";
+    let spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requestedTag });
+    if (!canResolveRegistryVersionForPackageTarget(spec) || spec !== `openclaw@${requestedTag}`) {
       if (spec.startsWith("file:")) {
         spec = `file:${path.resolve(spec.slice(5))}`;
       } else if (spec.startsWith(".") || path.isAbsolute(spec)) {

@@ -561,8 +561,8 @@ final class StatusMenuRenderer: NSObject {
         case .sent:
             alert.informativeText = String(localized: "The notification request was queued.")
             alert.alertStyle = .informational
-        case let .error(message):
-            alert.informativeText = message
+        case let .error(failure):
+            alert.informativeText = failure.message
             alert.alertStyle = .warning
         }
         AppActivation.shared.presentAlert(alert)

@@ -126,8 +126,7 @@ describe("update-cli", () => {
       targetVersion: "1.0.0",
       tag: packageSpec,
       actions: expect.arrayContaining([
-        expect.stringContaining(`Prepare package release ${packageSpec}`),
-        expect.stringMatching(/plugin maintenance before or at gateway activation/i),
+        `Prepare package release ${packageSpec} under the state directory`,
       ]),
     });
     expect(check.lastWriteJsonCall()).not.toHaveProperty("targetVersionReason");

@@ -21,6 +21,7 @@ import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { logWarn } from "../../logger.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -728,6 +729,11 @@ export async function executeWorkerTurn(
       }
       if (!isAuthorized()) {
         throw new Error("Worker turn ended while preparing its launch. Start a new turn.");
+      }
+      const beforePrompt = scheduledNoticePrompt(turn.runId);
+      if (beforePrompt) {
+        await beforePrompt();
+        assertActive();
       }
       if (!workerAdmission) {
         recorder?.markSentToProvider?.();

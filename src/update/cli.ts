@@ -11,7 +11,7 @@ import {
   requestUpdateDowngradeConfirmation,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
-import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
+import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -275,8 +275,7 @@ export async function tryRunSystemServicePackageUpdate(
   opts: UpdateCommandOptions,
 ): Promise<boolean> {
   if (
-    process.platform !== "linux" ||
-    process.geteuid?.() !== 0 ||
+    opts.dryRun ||
     opts.run ||
     opts.recovery ||
     opts.sourceUpdate ||
@@ -288,8 +287,8 @@ export async function tryRunSystemServicePackageUpdate(
   if (!root) {
     return false;
   }
-  const unit = await findSystemServiceAccountMismatch({ env: process.env, root });
-  if (!unit || !unit.serviceUser || ["root", "0"].includes(unit.serviceUser)) {
+  const unit = await findSystemServicePackageUnit(process.env, root);
+  if (!unit) {
     return false;
   }
   await updateSystemServicePackage(opts, root, unit);
@@ -455,11 +454,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
-    for (const warning of record.origin.releaseAdmission?.warnings ?? []) {
-      if (warning.code === "startup-state-database-check") {
-        defaultRuntime.log(warning.message);
-      }
-    }
     const overrideWarning = record.steps.find(
       (step) => step.step === "local-overrides" && step.status === "failed",
     )?.detail;
@@ -748,7 +742,6 @@ async function updateWithoutGateway(
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
-    forecastStateCheck: !opts.restart,
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;

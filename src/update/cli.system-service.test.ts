@@ -15,7 +15,6 @@ import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-
 import * as installSource from "../infra/install-source-utils.js";
 import type { PackagePostInstallVerifier } from "../infra/package-update-verification-step.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
-import type { ResolvedGlobalInstallTarget } from "../infra/update-global.js";
 import { enableConsoleCapture } from "../logging/console.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -23,11 +22,10 @@ import {
   captureConsoleSnapshot,
   restoreConsoleSnapshot,
 } from "../logging/test-helpers/console-snapshot.js";
-import { defaultRuntime, ExitError } from "../runtime.js";
+import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
-import { VERSION } from "../version.js";
 import type * as targetModule from "./target.js";
 
 const native = vi.hoisted(() => ({
@@ -43,7 +41,6 @@ const native = vi.hoisted(() => ({
   lookup: vi.fn(),
   target: vi.fn<typeof targetModule.resolveTarget>(),
   metadata: vi.fn(),
-  npmOwner: undefined as ResolvedGlobalInstallTarget["npmOwner"],
   root: "",
   engine: ">=24.0.0",
 }));
@@ -108,7 +105,6 @@ vi.mock("../infra/update-global.js", async (original) => ({
   resolveGlobalInstallTarget: async () => ({
     manager: "npm",
     command: "npm",
-    npmOwner: native.npmOwner,
     packageRoot: native.root,
   }),
 }));
@@ -173,7 +169,6 @@ beforeEach(async () => {
   native.scope.mockResolvedValue(unit);
   native.command.mockRejectedValue(serviceAccountMismatch());
   native.engine = ">=24.0.0";
-  native.npmOwner = { version: "11.21.3", lifecyclePolicy: "allow-scripts-advisory" };
   native.target.mockImplementation(async () => ({
     kind: "package",
     spec: "openclaw@2026.11.29",
@@ -261,151 +256,6 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   process.exitCode = undefined;
   await home.restore();
-});
-
-it("previews the system unit's package replacement without opening either account's state", async () => {
-  native.target.mockRejectedValue(new Error("registry offline"));
-  const program = new Command();
-  registerUpdateCli(program);
-  await program.parseAsync(["update", "--dry-run", "--json", "--tag", "2026.11.29"], {
-    from: "user",
-  });
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      dryRun: true,
-      targetVersion: "2026.11.29",
-      actions: [
-        expect.stringMatching(/replace.*global.*openclaw@2026\.11\.29/i),
-        expect.stringContaining("Restart openclaw-gateway.service"),
-      ],
-    }),
-  );
-  expect(native.probe).not.toHaveBeenCalled();
-  expect(native.metadata).not.toHaveBeenCalled();
-  expect(native.install).not.toHaveBeenCalled();
-  expect(native.restart).not.toHaveBeenCalled();
-  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
-  expect(await fs.readdir(serviceState)).toEqual(["openclaw.json"]);
-});
-
-it.each([{ tag: "beta" }, { channel: "beta" }])(
-  "keeps the selected system service target %j when the registry is offline",
-  async (selector) => {
-    native.target.mockRejectedValue(new Error("registry offline"));
-    native.metadata.mockResolvedValue({ version: null, error: "registry offline" });
-    await updateCommand({ dryRun: true, json: true, ...selector });
-    expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        dryRun: true,
-        tag: "openclaw@beta",
-        targetVersion: null,
-        targetVersionReason: "The package target version could not be resolved.",
-        downgradeRisk: null,
-      }),
-    );
-    expect(native.install).not.toHaveBeenCalled();
-    await expect(updateCommand({ yes: true, ...selector })).rejects.toThrow("registry offline");
-    expect(native.install).not.toHaveBeenCalled();
-  },
-);
-
-it("previews the same beta channel as apply when the override is openclaw@latest", async () => {
-  vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", "openclaw@latest");
-  native.metadata.mockImplementation(async ({ target }: { target: string }) => ({
-    version: target === "beta" ? "2026.12.12-beta.3" : "2026.12.11",
-    nodeEngine: native.engine,
-  }));
-  const actual = await vi.importActual<typeof targetModule>("./target.js");
-  const applied = await actual.resolveTarget({ kind: "package", channel: "beta" });
-  expect(applied).toMatchObject({ spec: "openclaw@2026.12.12-beta.3" });
-  await updateCommand({ dryRun: true, json: true, channel: "beta" });
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({ tag: "openclaw@2026.12.12-beta.3", targetVersion: applied.version }),
-  );
-  expect(native.install).not.toHaveBeenCalled();
-});
-
-it("rejects a system service invoking the global CLI link even when it belongs to the package", async () => {
-  const link = path.join(home.home, "prefix", "bin", "openclaw");
-  const entry = path.join(native.root, "openclaw.mjs");
-  await fs.mkdir(path.dirname(link), { recursive: true });
-  await fs.writeFile(entry, "");
-  await fs.symlink(entry, link);
-  const mismatch = serviceAccountMismatch();
-  mismatch.mismatch.programArguments = [link, "gateway", "run"];
-  native.command.mockRejectedValue(mismatch);
-  for (const dryRun of [true, false]) {
-    await expect(updateCommand({ dryRun, yes: true, tag: "2026.11.29" })).rejects.toThrow(
-      "not an absolute Node/Bun runtime",
-    );
-  }
-  expect(native.probe).not.toHaveBeenCalled();
-  expect(native.install).not.toHaveBeenCalled();
-  expect(native.restart).not.toHaveBeenCalled();
-  expect(defaultRuntime.log).not.toHaveBeenCalledWith(expect.stringContaining("Replace only"));
-});
-
-it("refuses the main shorthand before a system service preview can query npm", async () => {
-  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-  await expect(updateCommand({ dryRun: true, json: true, tag: "openclaw@MAIN" })).rejects.toEqual(
-    new ExitError(1),
-  );
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({ status: "error", reason: "unsupported-package-target" }),
-  );
-  expect(error).toHaveBeenCalledWith(expect.stringContaining("published package version or tag"));
-  expect(error).toHaveBeenCalledWith(expect.stringContaining("openclaw update --tag latest"));
-  expect(error).not.toHaveBeenCalledWith(expect.stringContaining("--channel dev"));
-  expect(native.target).not.toHaveBeenCalled();
-  expect(native.metadata).not.toHaveBeenCalled();
-  expect(native.install).not.toHaveBeenCalled();
-  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
-});
-
-it.each([null, "unparseable"])(
-  "refuses a system package preview when the owning npm version is %s",
-  async (version) => {
-    native.npmOwner = { version, lifecyclePolicy: null };
-    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-    await expect(updateCommand({ dryRun: true, json: true, tag: "beta" })).rejects.toEqual(
-      new ExitError(1),
-    );
-    expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "error", reason: "npm-lifecycle-policy-preflight" }),
-    );
-    expect(error).toHaveBeenCalledWith(
-      expect.stringContaining("Unable to determine the owning npm version"),
-    );
-    expect(native.metadata).not.toHaveBeenCalled();
-    expect(native.install).not.toHaveBeenCalled();
-    expect(native.restart).not.toHaveBeenCalled();
-    expect(await fs.stat(callerState).catch(() => null)).toBeNull();
-  },
-);
-
-it("shows the installed version and downgrade confirmation in a system service preview", async () => {
-  const program = new Command();
-  registerUpdateCli(program);
-  await program.parseAsync(["update", "--dry-run", "--tag", "2026.11.29"], { from: "user" });
-
-  const output = vi.mocked(defaultRuntime.log).mock.calls.flat().join("\n");
-  expect(output).toContain("Current version:");
-  expect(output).toContain(VERSION);
-  expect(output).toContain("Target version:");
-  expect(output).toContain("2026.11.29");
-  expect(output).toContain("Downgrade confirmation would be required in a real run.");
-  expect(native.install).not.toHaveBeenCalled();
-  expect(native.restart).not.toHaveBeenCalled();
-});
-
-it("previews a system service artifact without packing it or promising a restart", async () => {
-  await updateCommand({ dryRun: true, tag: "file:/opt/candidate.tgz", restart: false });
-  expect(defaultRuntime.log).toHaveBeenCalledWith(
-    expect.stringContaining("file:/opt/candidate.tgz"),
-  );
-  expect(defaultRuntime.log).toHaveBeenCalledWith(expect.stringContaining("Skip restart"));
-  expect(native.target).not.toHaveBeenCalled();
-  expect(native.install).not.toHaveBeenCalled();
 });
 
 it.each([
