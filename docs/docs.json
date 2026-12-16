@@ -52,7 +52,7 @@
     },
     {
       "source": "/providers/qwen-oauth",
-      "destination": "/providers/qwen#retired-qwen-portal-authentication"
+      "destination": "/providers/qwen#getting-started"
     },
     {
       "source": "/refactor/canvas",
