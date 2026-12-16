@@ -20,6 +20,7 @@ import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js"
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
+import { recordOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
@@ -281,6 +282,19 @@ test("preserves and removes an orphan session window its automatic migration val
     expect(backup.prepare("SELECT session_id FROM session_windows").all()).toEqual([
       { session_id: "orphan" },
     ]);
+  });
+});
+
+test("leaves a quarantined older store unmigrated for checked Doctor recovery", async () => {
+  await fixture(async (pathname) => {
+    recordOpenClawDatabaseQuarantine(pathname, "corrupt index", {
+      env: process.env,
+      assertCurrent() {},
+    });
+    // Activation refuses or exits; either way the store must not be rewritten.
+    await bootstrap().catch(() => undefined);
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
   });
 });
 
