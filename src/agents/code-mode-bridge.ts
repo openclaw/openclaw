@@ -468,9 +468,6 @@ export async function runBridgeRequest(params: {
         ) {
           throw new ToolInputError("skills_search is not available in this run.");
         }
-        if (!isAgentToolExecutionAvailable(skillsSearch.tool)) {
-          throw new ToolInputError("skills.list needs skills_search, which this run can't call.");
-        }
         if (
           params.ctx.toolExecutionAllow &&
           !isToolExecutionAllowed(params.ctx.toolExecutionAllow, "skills_search")
@@ -478,6 +475,9 @@ export async function runBridgeRequest(params: {
           throw new ToolInputError(
             formatToolExecutionGatedMessage("skills_search", params.ctx.toolExecutionAllow),
           );
+        }
+        if (!isAgentToolExecutionAvailable(skillsSearch.tool)) {
+          throw new ToolInputError("skills.list needs skills_search, which this run can't call.");
         }
         const offset = values[0] ?? 0;
         if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {
