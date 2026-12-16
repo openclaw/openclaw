@@ -10,7 +10,10 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { applyAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
 import * as directoryWatch from "../../infra/directory-watch-host.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
-import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseByPathAsync,
+} from "../../state/openclaw-state-db-cache.js";
 import {
   authProfileSourceExists,
   captureAuthProfileFileIdentityAsync,
@@ -434,6 +437,22 @@ it("keeps sibling file authority when another database is replaced or retired", 
   const retired = await captureAuthProfileFileIdentityAsync(second);
   await closeFiles([first, second], [first]);
   expect(() => retained.assertCurrent()).not.toThrow();
+  expect(() => retired.assertCurrent()).toThrow("database file identity changed");
+});
+
+it("retires only the closed state root's auth observations", async () => {
+  const closing = fixture();
+  const other = fixture();
+  const alias = path.join(other.directory, "closing");
+  fs.symlinkSync(closing.directory, alias, process.platform === "win32" ? "junction" : "dir");
+  const retired = await captureAuthProfileFileIdentityAsync(
+    path.join(alias, "openclaw-agent.sqlite"),
+  );
+  const sibling = await captureAuthProfileFileIdentityAsync(other.databasePath);
+  await closeOpenClawStateDatabaseByPathAsync(
+    path.join(closing.directory, "state", "openclaw.sqlite"),
+  );
+  expect(() => sibling.assertCurrent()).not.toThrow();
   expect(() => retired.assertCurrent()).toThrow("database file identity changed");
 });
 

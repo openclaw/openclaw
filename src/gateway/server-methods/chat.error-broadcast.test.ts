@@ -1,6 +1,3 @@
-// Chat error broadcast tests ensure chat.send failures still respond and emit
-// error-state broadcasts for connected UI clients.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -131,6 +128,7 @@ describe("chat.send error broadcast", () => {
           false,
           undefined,
           expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+          { sessionKey: "agent:main:main" },
         );
         expect(ctx.recordClientActivity).not.toHaveBeenCalled();
         if (closedDuringAdmission) {
@@ -201,9 +199,6 @@ describe("chat.send error broadcast", () => {
         expect.any(Object),
       );
 
-      // The global agent alias canonicalizes to the agent's main session before
-      // load, so errors broadcast on the same key the visible thread subscribes
-      // to — the alias fan-out keys no longer carry sends.
       expect(ctx.broadcast).toHaveBeenCalledWith(
         "chat",
         expect.objectContaining({

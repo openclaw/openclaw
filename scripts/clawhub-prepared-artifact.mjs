@@ -449,8 +449,6 @@ async function originalPackedSource(options) {
   return source;
 }
 
-// The FRV projection authenticates names/versions, not directories. Read the
-// immutable admitted source rather than guessing a directory from a package name.
 function originalSourcePackage(file) {
   if (
     file.encoding !== "base64" ||
@@ -475,8 +473,6 @@ function originalPackageDirectories(source, runGhJson) {
     throw new Error("Original ClawHub source directory inventory is incomplete.");
   }
   const result = new Map();
-  // Never expand nested source/test trees: the full extensions inventory exceeds
-  // the GitHub transport bound. Non-package directories remain valid siblings.
   for (const directory of tree.tree.filter(
     (entry) => entry.type === "tree" && /^[a-z0-9][a-z0-9._-]*$/u.test(entry.path),
   )) {
@@ -537,6 +533,7 @@ async function checkOriginalAbsent(source, fetchImpl) {
       true,
     );
   }
+  await source.revalidateAuthority();
 }
 export async function checkOriginalPackedClawHubAbsent(options) {
   const source = await originalPackedSource(options);
@@ -668,7 +665,6 @@ export async function restorePreparedClawHubPackage(options) {
         fetchImpl,
         archivePath: options.archivePath,
         maxArchiveBytes: MAX_PACKAGE_ZIP_BYTES,
-        retryAttempts: 1,
       })
     : await downloadBoundArtifact({
         descriptor: source,
@@ -691,8 +687,9 @@ export async function restorePreparedClawHubPackage(options) {
     maxEntryBytes: () => MAX_PACKAGE_BYTES,
   });
   const tarballName = original ? files.keys().next().value : entry.tarballName;
-  // Publish only after a complete, checked transfer. A failed download never
-  // leaves a tarball in the directory consumed by the upload/publication step.
+  if (original) {
+    await checkOriginalAbsent(originalSource, fetchImpl ?? fetch);
+  }
   const existing = lstatSync(outputDir, { throwIfNoEntry: false });
   if (existing) {
     if (!existing.isDirectory() || existing.isSymbolicLink()) {
@@ -742,8 +739,6 @@ export function createPreparedClawHubManifest({
       throw new Error(`Prepared ClawHub artifact is missing or ambiguous: ${entry.artifactName}.`);
     }
     const artifact = artifactMatches[0];
-    // Failed-job reruns retain the run ID/SHA and may reuse older matrix outputs.
-    // Both the artifact name and its successful pack job must bind this attempt.
     const expected = {
       ...producer,
       artifactId: artifact.id,

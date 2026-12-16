@@ -165,7 +165,6 @@
   font-weight: 400;
 }
 
-/* Keep live announcements accessible; the button carries the visible feedback. */
 .session-progress-card__refresh-status:is([data-state="pending"], [data-state="updated"]) {
   position: absolute;
   width: 1px;
@@ -209,20 +208,37 @@
 .session-progress-card__markdown progress {
   display: block;
   width: 100%;
-  margin-top: var(--space-2);
+  margin-block: 0 var(--space-2);
   accent-color: var(--accent);
-}
 
-.session-progress-card__markdown progress::-webkit-progress-bar {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-}
+  & + br {
+    display: none;
+  }
 
-.session-progress-card__markdown progress::-webkit-progress-value,
-.session-progress-card__markdown progress::-moz-progress-bar {
-  background: var(--accent);
-  border-radius: var(--radius-lg);
+  @media (forced-colors: none) {
+    &[value] {
+      appearance: none;
+      height: var(--space-1);
+      overflow: hidden;
+      border: 0;
+      border-radius: var(--radius-full);
+      background: var(--border-strong);
+
+      &::-webkit-progress-bar {
+        background: transparent;
+      }
+
+      &::-webkit-progress-value {
+        border-radius: var(--radius-full);
+        background: var(--accent);
+      }
+
+      &::-moz-progress-bar {
+        border-radius: var(--radius-full);
+        background: var(--accent);
+      }
+    }
+  }
 }
 
 .session-progress-card__steps {
@@ -264,7 +280,6 @@
 .session-progress-card__step-marker[data-status="pending"] {
   opacity: 0.9;
 
-  /* The 20-unit circle plus its 1.5-unit stroke fills 21.5 of the 24-unit viewBox. */
   svg {
     scale: calc(24 / 21.5);
   }

@@ -13,7 +13,6 @@ const GOOGLECHAT_EMAIL_KIND = "plugin:googlechat-email" as const;
 
 export const googleChatIngressIdentity = defineStableChannelIngressIdentity({
   key: "sender-id",
-  // Google signs the webhook for the configured audience before sender.name is consumed.
   authentication: "verified",
   normalizeEntry(entry: string): string | null {
     const withoutProvider = normalizeLowercaseStringOrEmpty(entry).replace(

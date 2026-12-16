@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.types.js";
+import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { resolveProjectedRequestPressure } from "../../embedded-agent-runner/run/preemptive-compaction.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import type { SessionEntry, SessionMessageEntry } from "../session-manager-types.js";
 import { prepareAgentCompactionWork } from "./preparation.js";
 import type { AgentCompactionPreparationOptions } from "./preparation.types.js";
-import { estimateCompactedRequestTokens } from "./request-budget.js";
+import { createCompactionRequestBudget, estimateCompactedRequestTokens } from "./request-budget.js";
 
 function userEntry(
   id: string,
@@ -30,7 +32,6 @@ function options() {
   return {
     itemId: "planned-compaction",
     mode: "manual",
-    summaryOutputPolicy: "none",
     settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 },
     requestBudget: {
       contextWindow: 10_000,
@@ -43,6 +44,49 @@ function options() {
 }
 
 describe("prepareAgentCompactionWork", () => {
+  it("keeps the next foreground request within the window when its fixed prefix consumes the reserve", () => {
+    const contextWindow = 32_768;
+    const reserveTokens = 8_192;
+    const systemPrompt = "Follow the project instructions. ".repeat(3_000);
+    const archive = Array.from({ length: 32 }, (_, index) =>
+      userEntry(
+        `archive-${index}`,
+        "Archived project details. ".repeat(180),
+        index ? `archive-${index - 1}` : null,
+      ),
+    );
+    const question = "Return the archive code.";
+    const latest = archive.at(-1)!;
+    const pending = userEntry("pending", question, latest.id);
+    const requestBudget = createCompactionRequestBudget({
+      contextWindow,
+      reserveTokens,
+      systemPrompt,
+      pendingPrompt: question,
+      pendingUserIdempotencyKey: pending.id,
+    });
+    expect(requestBudget.fixedTokens + reserveTokens).toBeGreaterThan(contextWindow);
+    const work = prepareAgentCompactionWork([...archive, pending], {
+      ...options(),
+      mode: "auto",
+      settings: { enabled: true, keepRecentTokens: 20_000, reserveTokens },
+      requestBudget,
+      pendingUserEntryId: pending.id,
+      requestState: "unresolved",
+    });
+    if (work.status !== "prepared") {
+      throw new Error("Expected the archive to be compacted");
+    }
+    const retained = work.projectReplacement(work.preparation, "The archive code is copper.");
+    expect(retained).toContainEqual(pending.message);
+    const next = resolveProjectedRequestPressure({
+      context: { systemPrompt, messages: convertToLlm(retained) },
+      contextTokenBudget: contextWindow,
+      reserveTokens: 0,
+    });
+    expect(next.route).toBe("fits");
+  });
+
   it("preserves admitted pending input and composes its retention and summary budgets", () => {
     const pending = userEntry("pending", "Keep this unprocessed request.", "history");
     const answer: SessionMessageEntry = {
@@ -102,7 +146,7 @@ describe("prepareAgentCompactionWork", () => {
     expect(() =>
       prepareAgentCompactionWork(entries, {
         ...input,
-        requestBudget: { ...input.requestBudget, fixedTokens: 10_001 },
+        requestBudget: { ...input.requestBudget, fixedTokens: 12_001 },
       }),
     ).toThrow("No further history compaction can make this request fit");
 
@@ -120,35 +164,94 @@ describe("prepareAgentCompactionWork", () => {
     expect(entries).toEqual(before);
   });
 
-  it("keeps the SDK manual minimum-tail fallback for budgeted none-policy work", () => {
-    const entries = [
-      userEntry("history", "Earlier work."),
-      userEntry("recent", "Recent work.", "history"),
-    ];
-    const input = options();
-    const requestBudget = { ...input.requestBudget, pendingTokens: 0 };
-    const configured = {
-      ...input,
-      requestBudget,
-      settings: { ...input.settings, keepRecentTokens: 10_000 },
+  it("shares fallback pressure, reset selection, manual errors and scalar standalone costs", () => {
+    const history = userEntry("history", "Older work. ".repeat(100));
+    const recent = userEntry("recent", "Recent work.", history.id);
+    const base = options();
+    const entries: SessionEntry[] = [history, recent];
+    const fallback = {
+      ...base,
+      mode: "auto" as const,
+      requestBudget: {
+        ...base.requestBudget,
+        pendingTokens: 0,
+        reserveTokens: 20_000,
+      },
     };
-    const planned = prepareAgentCompactionWork(entries, configured);
-    expect(planned.status).toBe("prepared");
-    if (planned.status !== "prepared") {
-      throw new Error("Expected manual minimum-tail preparation");
-    }
-    expect(planned.preparation.firstKeptEntryId).toBe("recent");
-    expect(planned.preparation.settings.keepRecentTokens).toBe(0);
-    expect(configured.settings.keepRecentTokens).toBe(10_000);
-    expect(prepareAgentCompactionWork(entries, { ...configured, mode: "auto" })).toEqual({
-      status: "skipped",
-      reason: "Nothing to compact (session too small)",
-    });
+    expect(prepareAgentCompactionWork(entries, fallback).status).toBe("prepared");
     expect(
       prepareAgentCompactionWork(entries, {
-        ...configured,
-        summaryOutputPolicy: "retry-invalid-once",
+        ...base,
+        requestBudget: undefined,
+      }).status,
+    ).toBe("prepared");
+    const reset: SessionEntry = {
+      type: "reset",
+      reason: "new",
+      id: "reset",
+      parentId: recent.id,
+      timestamp: recent.timestamp,
+      firstKeptEntryId: recent.id,
+    };
+    const after = userEntry("after", "Post-reset history.", reset.id);
+    expect(
+      prepareAgentCompactionWork(
+        [...entries, reset, after, userEntry("latest", "Newest request.", after.id)],
+        fallback,
+      ).status,
+    ).toBe("prepared");
+    expect(() => prepareAgentCompactionWork([], { ...base, requestBudget: undefined })).toThrow(
+      "Nothing to compact (session too small)",
+    );
+    expect(() =>
+      prepareAgentCompactionWork(
+        [
+          {
+            type: "compaction",
+            id: "done",
+            parentId: null,
+            timestamp: recent.timestamp,
+            firstKeptEntryId: "absent",
+            summary: "Done",
+            tokensBefore: 10,
+            fromHook: true,
+          },
+        ],
+        { ...base, requestBudget: undefined },
+      ),
+    ).toThrow("Already compacted");
+    expect(() =>
+      prepareAgentCompactionWork([recent], {
+        ...fallback,
+        requestBudget: { ...fallback.requestBudget, contextWindow: 20 },
       }),
-    ).toEqual({ status: "skipped", reason: "Nothing to compact (session too small)" });
+    ).toThrow("No further history compaction can make this request fit");
+    expect(() =>
+      prepareAgentCompactionWork(entries, {
+        ...fallback,
+        requestFromEntryId: "missing-request",
+        requestState: "unresolved",
+      }),
+    ).toThrow("Compaction cannot find the admitted request");
+  });
+
+  it("summarizes the configured recent tail when recovery asks for the minimum tail", () => {
+    const entries = ["first", "second", "third"].map((id, index, ids) =>
+      userEntry(id, `Turn ${id}.`, index ? ids[index - 1] : null),
+    );
+    const settings = { enabled: true, reserveTokens: 1_000, keepRecentTokens: 20_000 };
+    const work = (minimumTail?: true) =>
+      prepareAgentCompactionWork(entries, {
+        itemId: "recovery",
+        mode: "auto",
+        settings,
+        ...(minimumTail ? { minimumTail } : {}),
+      });
+
+    expect(work()).toMatchObject({ status: "skipped" });
+    expect(work(true)).toMatchObject({
+      status: "prepared",
+      preparation: { firstKeptEntryId: "third" },
+    });
   });
 });

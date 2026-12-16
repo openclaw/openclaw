@@ -1,11 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-file-workspace-measure.ts
- * [--source /absolute/path/to/adjacent-owner-copy.ts] [--iterations 2000] [--samples 5]
- * Run base/candidate in alternating order. Each operation prepares one workspace
- * and revalidates it twelve times, as file/diff readers do across awaited work.
- * Synthetic inputs rotate through 10k sessions and 40 agents. No storage or Git
- * I/O is involved: this measures workspace-policy CPU/allocation, not RPC latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

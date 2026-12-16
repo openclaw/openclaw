@@ -38,8 +38,6 @@ export async function runToolProgressMediaCaptionScenario(context: MatrixQaScena
     context.observedEvents.length,
   );
   const driverEventId = await client.sendTextMessage({
-    // The command's sleep outlasts the progress draft's start delay, so the draft exists
-    // before the final reply arrives.
     body: buildMatrixToolProgressCommandPrompt(
       context.sutUserId,
       `${caption}\nMEDIA:./${MATRIX_QA_PROGRESS_MEDIA_FILENAME}`,
@@ -60,7 +58,6 @@ export async function runToolProgressMediaCaptionScenario(context: MatrixQaScena
     since: startSince,
     timeoutMs: context.timeoutMs,
   });
-  // The observer can record one event more than once; keep the first sighting.
   const seenEventIds = new Set<string>();
   const sutEvents = context.observedEvents.filter((event) => {
     if (!isSutEvent(event) || seenEventIds.has(event.eventId)) {

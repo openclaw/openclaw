@@ -55,7 +55,8 @@ export type PluginCacheMetadata = {
         {
           version: number | undefined;
           selection: PluginCacheMetadata["metadata"]["bundledPluginsDir"];
-          read: () => BundledProviderPolicySurface | null;
+          byOwner: WeakMap<object, BundledProviderPolicySurface | null>;
+          managed: boolean;
         }
       >
     >;
@@ -87,6 +88,7 @@ export type PluginCacheMetadata = {
       {
         candidates: ReadonlyArray<{ candidate: PluginCandidate; usesWorkspace: boolean }>;
         diagnostics: PluginDiscoveryResult["diagnostics"];
+        resourceDeclarations?: PluginDiscoveryResult["resourceDeclarations"];
       }
     >;
     discoveryMountPoints?: ReadonlySet<string>;

@@ -7,7 +7,17 @@ import {
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
 import type { CanvasToolPreview } from "../../lib/chat/tool-cards.ts";
-import { canvasPreviewBaseIdentity, hasRenderableNormalizedMessage } from "./chat-thread-items.ts";
+import {
+  appendCanvasBlockToAssistantMessage,
+  canvasPreviewBaseIdentity,
+  createCanvasAssistantMessage,
+  findCanvasInsertionIndex,
+  findNearestAssistantMessage,
+  hasRenderableNormalizedMessage,
+  insertionIndexesForBounds,
+  rawMessageTimestamp,
+  type TurnInsertionBounds,
+} from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity, readLiveTerminalRunId } from "./terminal-message-identity.ts";
@@ -21,20 +31,55 @@ export function canvasAssistantItemKey(
   return identity ? `canvas:${identity}` : `${fallback}:canvas`;
 }
 
+export function attachCanvasToTurn(
+  items: ChatItem[],
+  source: Extract<ChatItem, { kind: "message" }>,
+  preview: Parameters<typeof canvasPreviewBaseIdentity>[1],
+  bounds: TurnInsertionBounds | undefined,
+  searchFiltering: boolean,
+): void {
+  const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
+  const assistant = findNearestAssistantMessage(items, preview.timestamp, minimum, maximum);
+  if (assistant) {
+    items[assistant.index] = {
+      ...assistant.item,
+      message: appendCanvasBlockToAssistantMessage(
+        assistant.item.message,
+        preview.preview,
+        preview.text,
+      ),
+    };
+    return;
+  }
+  if (searchFiltering) {
+    return;
+  }
+  const index = findCanvasInsertionIndex(items, preview.timestamp, minimum, maximum);
+  const next = items[index];
+  const nextTimestamp = next?.kind === "message" ? rawMessageTimestamp(next.message) : null;
+  const timestamp =
+    preview.timestamp != null && nextTimestamp != null
+      ? Math.min(preview.timestamp, nextTimestamp)
+      : preview.timestamp;
+  items.splice(index, 0, {
+    kind: "message",
+    key: canvasAssistantItemKey(source.message, preview, source.key),
+    message: createCanvasAssistantMessage(preview, timestamp),
+  });
+}
+
 export function collectCanvasTurns(
   historyItems: Array<Extract<ChatItem, { kind: "message" }>>,
   normalizedHistory: Array<NormalizedMessage | null>,
   matchesSearch: (message: unknown) => boolean,
 ) {
   let canvasTurn: {
-    previews: { preview: CanvasToolPreview; item: (typeof historyItems)[number] }[];
+    previews: { preview: CanvasToolPreview; item: (typeof historyItems)[number]; index: number }[];
     lastMatchingAssistantIndex: number;
   } = {
     previews: [],
     lastMatchingAssistantIndex: -1,
   };
-  // Rows in one turn share these facts so a tool result can see the assistant
-  // projection that follows it, without consuming a view from another turn.
   return historyItems.map((item, index) => {
     const message = normalizedHistory[index];
     const role = message && normalizeRoleForGrouping(message.role);
@@ -43,9 +88,12 @@ export function collectCanvasTurns(
     }
     if (role === "assistant" && message && matchesSearch(item.message)) {
       canvasTurn.lastMatchingAssistantIndex = index;
+      if (readLiveTerminalRunId(item.message)) {
+        return canvasTurn;
+      }
       canvasTurn.previews.push(
         ...message.content.flatMap((block) =>
-          block.type === "canvas" ? [{ preview: block.preview, item }] : [],
+          block.type === "canvas" ? [{ preview: block.preview, item, index }] : [],
         ),
       );
     }
@@ -60,8 +108,6 @@ function collectMessageCanvasPreviews(messages: readonly unknown[]) {
     }
     const runId = transcriptRunId(source);
     const message = runId ? safeNormalizeMessage(source) : null;
-    // Assistant rows can carry tools; normalization classifies those as tool results.
-    // Canvas rendering still follows their source role.
     const sourceRole = asRecord(source)?.role;
     if (
       !message ||
@@ -108,7 +154,20 @@ function projectTerminalCanvasMessage(
   ownedCanvas: ReturnType<typeof collectOwnedCanvasPreviews>,
 ): unknown {
   const runId = readLiveTerminalRunId(source);
-  const terminal = runId ? asRecord(source) : null;
+  return runId && ownedCanvas.length > 0
+    ? omitOwnedCanvasPreviews(source, (preview) =>
+        ownedCanvas.some(
+          (entry) => entry.runId === runId && canvasPreviewsMatch(entry.preview, preview),
+        ),
+      )
+    : source;
+}
+
+export function omitOwnedCanvasPreviews(
+  source: unknown,
+  isOwned: (preview: Pick<CanvasToolPreview, "viewId" | "url">) => boolean,
+): unknown {
+  const terminal = asRecord(source);
   if (!terminal) {
     return source;
   }
@@ -119,10 +178,6 @@ function projectTerminalCanvasMessage(
   if (!Array.isArray(sourceContent)) {
     return source;
   }
-  const isOwned = (preview: Pick<CanvasToolPreview, "viewId" | "url">) =>
-    ownedCanvas.some(
-      (entry) => entry.runId === runId && canvasPreviewsMatch(entry.preview, preview),
-    );
   let changed = false;
   const content = sourceContent.flatMap((value) => {
     const preview = readCanvasContentPreview(value);
@@ -142,7 +197,7 @@ function projectTerminalCanvasMessage(
   });
   const text =
     typeof terminal.text === "string"
-      ? stripOwnedCanvasShortcodes(terminal.text, runId, ownedCanvas)
+      ? extractCanvasShortcodes(terminal.text, isOwned).text
       : undefined;
   if (!changed && (text === undefined || text === terminal.text)) {
     return source;
@@ -152,7 +207,6 @@ function projectTerminalCanvasMessage(
   return projection;
 }
 
-/** Apply the same display projection before a snapshot loses the live run identity. */
 export function reconcileTerminalCanvasMessages(messages: unknown[]): unknown[] {
   const ownedCanvas = collectMessageCanvasPreviews(messages);
   let changed = false;
@@ -167,15 +221,11 @@ export function reconcileTerminalCanvasMessages(messages: unknown[]): unknown[] 
   return changed ? projected : messages;
 }
 
-/** Reconcile live copies after the owned previews and stream rows have been placed. */
 export function reconcileLiveCanvasPreviews(
   items: ChatItem[],
-  hiddenHistoryKeys: ReadonlySet<string>,
-  hiddenInputKeys: ReadonlySet<string>,
+  hiddenKeys: ReadonlySet<string>,
 ): ChatItem[] {
-  const ownedCanvas = collectOwnedCanvasPreviews(
-    items.filter((item) => !hiddenHistoryKeys.has(item.key) && !hiddenInputKeys.has(item.key)),
-  );
+  const ownedCanvas = collectOwnedCanvasPreviews(items.filter((item) => !hiddenKeys.has(item.key)));
   for (const item of items) {
     if (item.kind === "stream") {
       item.text = stripOwnedCanvasShortcodes(item.text, item.runId, ownedCanvas);

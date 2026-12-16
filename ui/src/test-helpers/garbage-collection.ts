@@ -2,7 +2,6 @@ import { setImmediate as scheduleImmediate } from "node:timers";
 import { setImmediate } from "node:timers/promises";
 
 export async function collectGarbageForTest(): Promise<void> {
-  // WeakRef targets stay alive for the current job, even without a strong owner.
   await setImmediate();
   const { Session } = await import("node:inspector/promises");
   const session = new Session();
@@ -25,7 +24,6 @@ export async function collectGarbageForTest(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       scheduleImmediate(() => {
         try {
-          // A promise continuation can leave stale JavaScriptCore stack roots.
           bun.gc(true);
           resolve();
         } catch (gcError) {
@@ -34,7 +32,6 @@ export async function collectGarbageForTest(): Promise<void> {
       });
     });
   } finally {
-    // Disconnect after the GC callback releases V8's internal callback lock.
     await setImmediate();
     session.disconnect();
   }

@@ -65,7 +65,6 @@ function fixture(content = "") {
   writeFileSync(join(root, "tracked.txt"), "target bytes\n");
   git(["commit", "-qam", "target"]);
   const target = git(["rev-parse", "HEAD"]);
-  // The production owner creates the binding; no handcrafted receipt or lock.
   const admitted = spawnSync(
     process.execPath,
     ["--input-type=module", "-", "git", "workflow-admit", root, "42", source, ""],

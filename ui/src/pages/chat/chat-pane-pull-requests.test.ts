@@ -10,17 +10,15 @@ import {
   type ControlUiSessionPullRequests,
 } from "../../../../src/gateway/control-ui-contract.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ApplicationContext } from "../../app/context.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
-import { createSessionCapability, type SessionCapability } from "../../lib/sessions/index.ts";
+import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
-import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createGatewayBrowserClientFixture,
-  createInitializationContext,
+  createSessionContext,
 } from "./chat-application-context.test-support.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import {
@@ -112,7 +110,7 @@ function createPublicationPane(
     return response;
   });
   const client = createGatewayBrowserClientFixture({ request });
-  const initial = createInitializationContext();
+  const context = createSessionContext(client);
   const hello = gatewayHelloForMethods(
     [
       "sessions.github.publish",
@@ -131,27 +129,14 @@ function createPublicationPane(
       },
     };
   }
-  const events = createApplicationGateway({
-    ...initial.gateway.snapshot,
-    client,
-    phase: "connected",
+  context.agentSelection.set(agentId);
+  context.publishGatewaySnapshot({
+    ...context.gateway.snapshot,
     hello,
     assistantAgentId: agentId,
     sessionKey,
     selfUser: { id: "publication-person", identity: { type: "profile", id: "publication-person" } },
   });
-  const gateway = { ...initial.gateway, ...events.gateway, connection: initial.gateway.connection };
-  const selection = {
-    ...initial.agentSelection,
-    state: { selectedId: agentId, scopeId: agentId },
-    subscribe: () => () => {},
-  };
-  const context: ApplicationContext = {
-    ...initial,
-    gateway,
-    agentSelection: selection,
-    sessions: createSessionCapability(gateway, selection),
-  };
   const pane = createRenderTestChatPane();
   Object.defineProperties(pane, {
     isConnected: { configurable: true, value: true },
@@ -160,7 +145,6 @@ function createPublicationPane(
   const state = pane.initialize(context);
   onTestFinished(() => {
     pane.presented = false;
-    context.sessions.dispose();
   });
   state.client = client;
   state.connected = true;
@@ -168,7 +152,6 @@ function createPublicationPane(
   state.assistantAgentId = agentId;
   state.sessionsResultAgentId = agentId;
   state.sessionsResult = {
-    // Scoped lists may carry the owner only at the result/route level.
     ...sessionsResult([
       {
         key: sessionKey,
@@ -191,9 +174,6 @@ function createPublicationPane(
     });
     return pane.chatProps!.githubPublication!;
   };
-  const emitGatewayEvent = (event: string, payload: unknown) => {
-    events.publishEvent({ type: "event", event, payload });
-  };
   const publications = () =>
     request.mock.calls.filter(([method]) => method === "sessions.github.publish");
   return {
@@ -205,7 +185,6 @@ function createPublicationPane(
     responses,
     publications,
     settled,
-    emitGatewayEvent,
   };
 }
 
@@ -345,7 +324,6 @@ it("retires hidden publication feedback while retaining the admitted write and i
   expect(publications()).toHaveLength(1);
 
   pane.presented = false;
-  // Hiding must retire the receipt before any render of the parked frame or RPC settlement.
   await Promise.resolve();
   expect(retired).toBe(true);
   expect(completed).toBe(false);
@@ -600,7 +578,6 @@ it.each(["incarnation", "sharing", "archive-projection"] as const)(
     }
     state.sessionsResult = { ...state.sessionsResult!, sessions: [row] };
     context.sessions.reconcile(row);
-    // Invoke the captured action before rendering its replacement.
     void idle.onPublish?.();
     expect(publications()).toHaveLength(0);
     pane.render();
@@ -707,7 +684,6 @@ it.each([
     if (index === 0 && mode === "loseWatchBeforeSync") {
       pane.presented = false;
     }
-    // Preserve separate WebSocket deliveries within the debounce window.
     await nextFrame();
     if (mode === "spaced") {
       await vi.advanceTimersByTimeAsync(5_000);

@@ -1,5 +1,3 @@
-// Embedded runner utility tests cover small mapping helpers shared by run setup
-// and provider option normalization.
 import { describe, expect, it } from "vitest";
 import type { Model } from "../../llm/types.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";

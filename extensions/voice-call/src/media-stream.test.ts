@@ -22,7 +22,7 @@ import {
   waitForAbort,
   withConnection,
 } from "./media-stream.test-support.js";
-import { connectWs, waitForClose, withTimeout } from "./websocket-test-support.js";
+import { connectWs, waitForClose } from "./websocket-test-support.js";
 
 function seedStreamSession(
   handler: MediaStreamHandler,
@@ -95,20 +95,23 @@ function observeTalk(callSid: string, streamSid: string) {
 }
 
 describe("MediaStreamHandler security hardening", () => {
-  it("wraps malformed Twilio media stream JSON with an owned parser error", async () => {
+  it("closes a pre-start connection after logging its first malformed message", async () => {
     const errorSpy = captureConsole("error");
-    const handler = createHandler();
+    const handler = createHandler({ shouldAcceptStream: () => false });
     await withConnection(handler, async (ws) => {
-      ws.send("{not json");
+      const closed = waitForClose(ws);
+      for (let i = 0; i < 20; i += 1) {
+        ws.send("{not json");
+      }
+      sendStart(ws, "MZ-rejected", "CA-rejected");
+      const outcome = await closed;
 
-      await vi.waitFor(() => {
-        expect(errorSpy).toHaveBeenCalledWith(
-          "[MediaStream] Error processing message:",
-          expect.objectContaining({
-            message: "Twilio media stream message was malformed JSON",
-          }),
-        );
-      });
+      expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+        "[MediaStream] Error processing message:",
+        expect.objectContaining({
+          message: "Twilio media stream message was malformed JSON",
+        }),
+      );
       const error = errorSpy.mock.calls.find(
         ([message]) => message === "[MediaStream] Error processing message:",
       )?.[1];
@@ -116,7 +119,32 @@ describe("MediaStreamHandler security hardening", () => {
       expect(error).not.toBeInstanceOf(SyntaxError);
       expect((error as Error).cause).toBeInstanceOf(SyntaxError);
 
-      await closeWs(ws);
+      expect(outcome).toEqual({ code: 1008, reason: "Invalid message" });
+    });
+  });
+
+  it("logs connected once and ignores messages after rejecting a start", async () => {
+    const logSpy = captureConsole("log");
+    const errorSpy = captureConsole("error");
+    const shouldAcceptStream = vi.fn(() => false);
+    const handler = createHandler({ shouldAcceptStream });
+    await withConnection(handler, async (ws) => {
+      const closed = waitForClose(ws);
+      for (let i = 0; i < 20; i += 1) {
+        ws.send(JSON.stringify({ event: "connected" }));
+      }
+      sendStart(ws, "MZ-rejected", "CA-rejected");
+      for (let i = 0; i < 20; i += 1) {
+        sendStart(ws, "MZ-rejected", "CA-rejected");
+        ws.send("x");
+      }
+
+      expect(await closed).toEqual({ code: 1008, reason: "Unknown call" });
+      expect(
+        logSpy.mock.calls.filter(([message]) => message === "[MediaStream] Twilio connected"),
+      ).toHaveLength(1);
+      expect(shouldAcceptStream).toHaveBeenCalledTimes(1);
+      expect(errorSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -198,7 +226,7 @@ describe("MediaStreamHandler security hardening", () => {
       await handler.queueTts("MZ-talk", async () => {
         handler.sendAudio("MZ-talk", Buffer.alloc(160, 0xff));
       });
-      await withTimeout(outboundAudio);
+      await outboundAudio;
 
       const outboundMark = nextWsMessage(ws);
       const activePlayback = handler.queueTts("MZ-talk", async (signal) => {
@@ -207,7 +235,7 @@ describe("MediaStreamHandler security hardening", () => {
           waitForAbort(signal),
         ]);
       });
-      expect(await withTimeout(outboundMark)).toMatchObject({
+      expect(await outboundMark).toMatchObject({
         event: "mark",
         mark: { name: "tts-cleared" },
       });
@@ -379,11 +407,9 @@ describe("MediaStreamHandler security hardening", () => {
     await withServer(handler, async (url) => {
       const connectFrom = async (ip: string) => {
         const ws = new WebSocket(url, { headers: { "x-forwarded-for": ip } });
-        await withTimeout(
-          new Promise((resolve) => {
-            ws.once("open", resolve);
-          }),
-        );
+        await new Promise((resolve) => {
+          ws.once("open", resolve);
+        });
         return ws;
       };
       const first = await connectFrom("198.51.100.10");
@@ -469,31 +495,29 @@ describe("MediaStreamHandler security hardening", () => {
     });
     await withServer(handler, async (url) => {
       const serverUrl = new URL(url);
-      await withTimeout(
-        new Promise<void>((resolve, reject) => {
-          const socket = net.createConnection(
-            { host: serverUrl.hostname, port: Number(serverUrl.port) },
-            () => {
-              socket.write(
-                [
-                  "GET /voice/stream HTTP/1.1",
-                  `Host: ${serverUrl.host}`,
-                  "Upgrade: websocket",
-                  "Connection: Upgrade",
-                  "Sec-WebSocket-Version: 13",
-                  "",
-                  "",
-                ].join("\r\n"),
-              );
-            },
-          );
-          socket.once("error", reject);
-          socket.once("data", () => {
-            socket.end();
-          });
-          socket.once("close", () => resolve());
-        }),
-      );
+      await new Promise<void>((resolve, reject) => {
+        const socket = net.createConnection(
+          { host: serverUrl.hostname, port: Number(serverUrl.port) },
+          () => {
+            socket.write(
+              [
+                "GET /voice/stream HTTP/1.1",
+                `Host: ${serverUrl.host}`,
+                "Upgrade: websocket",
+                "Connection: Upgrade",
+                "Sec-WebSocket-Version: 13",
+                "",
+                "",
+              ].join("\r\n"),
+            );
+          },
+        );
+        socket.once("error", reject);
+        socket.once("data", () => {
+          socket.end();
+        });
+        socket.once("close", () => resolve());
+      });
 
       const ws = await connectWs(url);
       expect(ws.readyState).toBe(WebSocket.OPEN);
@@ -562,16 +586,16 @@ describe("MediaStreamHandler security hardening", () => {
       try {
         sendStart(ws, "MZ-early-media", "CA-early-media");
 
-        await withTimeout(sttConnectStarted.promise);
+        await sttConnectStarted.promise;
         sendMedia(ws, Buffer.from("early").toString("base64"), "MZ-early-media");
-        await withTimeout(audioReceived.promise);
+        await audioReceived.promise;
 
         expect(Buffer.concat(receivedAudio).toString()).toBe("early");
         expect(onConnect).toHaveBeenCalledOnce();
         expect(onTranscriptionReady).not.toHaveBeenCalled();
 
         sttReady.resolve();
-        await withTimeout(transcriptionReady.promise);
+        await transcriptionReady.promise;
         expect(onConnect).toHaveBeenCalledOnce();
         expect(onTranscriptionReady).toHaveBeenCalledOnce();
       } finally {
@@ -611,9 +635,9 @@ describe("MediaStreamHandler security hardening", () => {
     await withConnection(handler, async (ws) => {
       sendStart(ws, "MZ-stt-fail", "CA-stt-fail");
 
-      await withTimeout(sttConnectStarted.promise);
+      await sttConnectStarted.promise;
       const closed = await waitForClose(ws);
-      await withTimeout(onDisconnectReady.promise);
+      await onDisconnectReady.promise;
 
       expect(closed).toEqual({ code: 1011, reason: "STT connection failed" });
       expect(onConnect).toHaveBeenCalledExactlyOnceWith("CA-stt-fail", "MZ-stt-fail");
@@ -649,6 +673,7 @@ describe("MediaStreamHandler security hardening", () => {
     await withConnection(handler, async (ws) => {
       try {
         sendStart(ws, "MZ-base64", "CA-base64");
+        ws.send("{not json");
         for (const payload of [42, true, {}, [], null]) {
           ws.send(JSON.stringify({ event: "media", media: { payload } }));
         }
@@ -663,7 +688,10 @@ describe("MediaStreamHandler security hardening", () => {
           expect(sentAudio).toEqual([Buffer.from([0xfb, 0xff]), Buffer.from("valid")]),
         );
         expect(ws.readyState).toBe(WebSocket.OPEN);
-        expect(errors).not.toHaveBeenCalled();
+        expect(errors).toHaveBeenCalledExactlyOnceWith(
+          "[MediaStream] Error processing message:",
+          expect.objectContaining({ message: "Twilio media stream message was malformed JSON" }),
+        );
       } finally {
         ws.terminate();
       }
@@ -779,7 +807,7 @@ describe("MediaStreamHandler TTS queue", () => {
         .then(() => {
           completed = true;
         });
-      expect(await withTimeout(outboundMark)).toMatchObject({
+      expect(await outboundMark).toMatchObject({
         event: "mark",
         mark: { name: "tts-complete" },
       });
@@ -789,11 +817,11 @@ describe("MediaStreamHandler TTS queue", () => {
       echoMark(ws, "MZ-mark", "different-mark");
       const pong = once(ws, "pong");
       ws.ping();
-      await withTimeout(pong);
+      await pong;
       expect(completed).toBe(false);
 
       echoMark(ws, "MZ-mark", "tts-complete");
-      await withTimeout(playback);
+      await playback;
       expect(completed).toBe(true);
       await closeWs(ws);
     });
@@ -814,7 +842,7 @@ describe("MediaStreamHandler TTS queue", () => {
     expect(started).toEqual(["active"]);
     handler.clearTtsQueue("stream-1");
     await active;
-    await withTimeout(queued);
+    await queued;
     expect(queuedRan).toBe(false);
   });
 

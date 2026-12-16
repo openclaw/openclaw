@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
-import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
+import {
+  findDeclaredTool,
+  resolveToolCallName,
+  type ToolCallGuard,
+} from "./attempt-tool-call-name-resolution.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
 
 const BLANK_TOOL_CALL_NAME_DESCRIPTION = "blank tool name";
@@ -30,19 +33,17 @@ function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void
       text: `I can't use the tool "${toolName}" here because it isn't available. I need to stop retrying it and answer without that tool.`,
     },
   ];
-  stripCompactionReplayCheckpointInPlace(message);
 }
 
 export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  guardOptions?: { unknownToolThreshold?: number },
+  guardOptions?: ToolCallGuard & { unknownToolThreshold?: number },
 ): StreamFn {
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
     countedMessages: new WeakSet<object>(),
   };
-  // Kimi via opencode resets ids each response; retain seen ids across compaction.
   const seenToolCallIds = new Set<string>();
   return (model, context, streamOptions) => {
     for (const message of context.messages ?? []) {
@@ -59,8 +60,6 @@ export function wrapStreamFnTrimToolCallNames(
     return mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) => {
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
-      // Missing or colliding ids reuse one fallback per content position across
-      // this response's partial/final projections; later responses get fresh ids.
       const fallbackIdByContentIndex: string[] = [];
       let streamAttemptAlreadyCounted = false;
       const normalize = (message: unknown): ToolCallMessageState => {
@@ -72,13 +71,11 @@ export function wrapStreamFnTrimToolCallNames(
           return undefined;
         }
 
-        // Collect every provider id before assigning fallbacks, including ids in later blocks.
         let usedIds: Set<string> | undefined;
         let unknownToolName: string | undefined;
         let sawAllowedToolCall = false;
         let sawIncompleteToolCall = false;
         let sawBlankStringToolCall = false;
-        // An empty set declares no tools available; undefined leaves availability unknown.
         const hasAllowedToolNames = allowedToolNames !== undefined;
         for (const block of content) {
           if (!isRunnerToolCallBlock(block)) {
@@ -86,11 +83,19 @@ export function wrapStreamFnTrimToolCallNames(
           }
           usedIds ??= new Set<string>();
           const rawId = typeof block.id === "string" ? block.id : undefined;
-          const normalized = resolveToolCallName(
-            typeof block.name === "string" ? block.name : "",
-            allowedToolNames,
-            rawId,
-          );
+          const requested = typeof block.name === "string" ? block.name.trim() : "";
+          const declared = findDeclaredTool(requested, context.tools, guardOptions);
+          const normalized = declared
+            ? declared.callable
+              ? declared.name
+              : requested
+            : resolveToolCallName(
+                requested,
+                allowedToolNames,
+                rawId,
+                false,
+                guardOptions?.reservedToolNames,
+              );
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }
@@ -99,11 +104,8 @@ export function wrapStreamFnTrimToolCallNames(
             usedIds.add(trimmedId);
           }
 
-          const rawBlockName = block.name;
-          const hasStringName = typeof rawBlockName === "string";
-          const rawName = hasStringName ? rawBlockName.trim() : "";
-          if (!rawName) {
-            if (hasStringName) {
+          if (!normalized) {
+            if (typeof block.name === "string") {
               sawBlankStringToolCall = true;
             } else {
               sawIncompleteToolCall = true;
@@ -113,12 +115,11 @@ export function wrapStreamFnTrimToolCallNames(
           if (!hasAllowedToolNames) {
             continue;
           }
-          // Resolution above returns the exact allowed spelling, including aliases.
-          if (hasStringName && allowedToolNames?.has(rawBlockName)) {
+          if (declared?.callable ?? allowedToolNames.has(normalized)) {
             sawAllowedToolCall = true;
             continue;
           }
-          const normalizedUnknownToolName = normalizeToolPolicyName(rawName);
+          const normalizedUnknownToolName = normalizeToolPolicyName(normalized);
           if (!unknownToolName) {
             unknownToolName = normalizedUnknownToolName;
           } else if (unknownToolName !== normalizedUnknownToolName) {
@@ -212,8 +213,6 @@ export function wrapStreamFnTrimToolCallNames(
         const unknownToolName = toolCallState.toolName;
 
         const countableMessage = message && typeof message === "object" ? message : undefined;
-        // Partial events and already-counted final projections may rewrite, but
-        // only a new final message advances the loop counter.
         if (countAttempt && !(countableMessage && state.countedMessages.has(countableMessage))) {
           if (countableMessage) {
             state.countedMessages.add(countableMessage);
@@ -241,7 +240,6 @@ export function wrapStreamFnTrimToolCallNames(
           const countedStreamAttempt = guard(event.message, messageState, "message");
           streamAttemptAlreadyCounted ||= countedStreamAttempt;
         }
-        // The message guard already handles aliased partials and may replace their content.
         if (event.partial !== event.message) {
           guard(event.partial, partialState, "partial");
         }

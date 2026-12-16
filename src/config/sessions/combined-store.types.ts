@@ -20,9 +20,7 @@ export type GatewaySessionStoreOptions = {
   configuredAgentsOnly?: boolean;
   includeIncognito?: boolean;
   projection?: SessionEntryListScope["projection"];
-  /** Keep per-agent sentinel rows distinct internally; public reads restore their raw key. */
   preserveSentinelOwners?: boolean | "physical";
-  /** Durable stores may use resident entries; incognito retains its existing lifetime. */
   loadEntries?: (
     target: SessionStoreTarget,
     projection: GatewaySessionEntryProjection,

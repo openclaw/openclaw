@@ -12,6 +12,18 @@ The agent, session, transcript, and sandbox surfaces of `api.runtime`, plus the 
 
 ## Plugin command runtime helpers
 
+Authenticated commands bound to an admitted conversation may use
+`ctx.runtimeContext.setPermissionModeV1({ permissionMode })`.
+The host binds the requester, exact session ID, and captured lifecycle revision;
+the callback accepts no replacement target or revision. It uses the ordinary Gateway `sessions.patch` authority and
+permission-change owner, including administrator requirements for Full access and
+retirement of a captured native run. The callback expires with the invocation.
+Declare `activeRunSafe: true` on a control command whose handler can run beside
+an active session turn, or use an argument predicate to select only its safe
+subcommands. This lets authorized text invocations reach the same
+control owner as native commands; a result that continues agent work still
+acquires an ordinary turn.
+
 Plugin command handlers receive request-bound capabilities through
 `ctx.runtimeContext`. When the command is bound to a current session,
 `ctx.runtimeContext.compactCurrent()` runs the same manual compaction
@@ -42,6 +54,17 @@ snapshots; OpenClaw owns all persistence and lifecycle coordination.
 
 Opted-in authorized commands may also use [command-scoped native children](/plugins/sdk-runtime/background-work#command-scoped-native-children) through `ctx.runtimeContext?.subagents`.
 
+Commands that declare `requiredScopes: ["operator.pairing"]` can use
+`ctx.runtimeContext?.devicePairingV1` for manual device pairing. Its `list()`,
+`approve(requestId)`, and `reject(requestId)` methods use the Gateway's
+manual-pairing authorization and lifecycle. The host captures the admitted
+scopes and authenticated device identity; callers cannot supply replacements.
+The list is filtered for a non-admin device-token caller, and approval cannot
+grant operator scopes above the caller's ceiling. A verified channel command
+owner retains the existing node-pairing flow with an `operator.pairing` ceiling.
+The capability expires when the command finishes. If it is absent, report that
+manual device pairing is unavailable; do not fall back to raw pairing storage.
+
 ## Auth-profile resolution
 
 The experimental `openclaw/plugin-sdk/agent-runtime` entrypoint exports
@@ -59,6 +82,34 @@ fence that credential generation and require reauthentication. Omitting the
 callback preserves existing behavior. Set `allowProfileFallback: false` when
 the selected profile represents an account boundary that must not rotate to a
 different configured profile.
+
+## Session visibility
+
+`openclaw/plugin-sdk/session-visibility` is a private-local subpath for official
+plugins. Its declarations are not included in the published SDK. Third-party
+plugins should use supported public SDK entrypoints instead of importing this
+subpath.
+
+Official plugins that show session previews to an agent can use
+`createSessionHistoryVisibilityGuard`. Pass the runtime config, admitted
+requester agent and session, and sandbox state. It reuses the core history
+authorization decision without recording filtered rows as direct history
+attempts. Exact stored child lineage and authenticated creator reads remain
+available for eligible sessions. Host-admitted invocation read caps apply before
+scoped shares or ordinary visibility, including the agent-only scope of
+conversation-scribe runs.
+
+For a row selected by a trusted session reader, await `guard.checkRow(row)` and
+inspect `allowed`. Include its physical `agentId`, transcript `sessionId`, and
+canonical `archived` boolean. A scoped share requires `archived: false` and
+authorizes only the shared transcript. Selected row keys are literal. The helper
+does not preload a session roster. Filter denied rows before creating previews
+or caching projections shared with other callers.
+
+The existing `createSessionVisibilityGuard(...).check(sessionKey)` and
+`createSessionVisibilityRowChecker(...).check(row)` contracts remain unchanged.
+Visibility filtering does not replace the session-store operation's existing
+lifetime or mutation checks.
 
 ## Session transcript hydration
 
@@ -316,8 +367,10 @@ the group. Other messages, background-result placements, compaction, reset, and
 branch-summary boundaries do. Prompt-update carriers retired by a later system-prefix
 restart, compaction, or reset are omitted; retained runtime-context facts remain available.
 Results follow requested ID order, with duplicates returned once. Missing,
-inactive-branch, non-user, and admission-fenced IDs are omitted. Carriers never
-come from another branch or turn. This is an identity-based read, not a text
+inactive-branch, non-user, and admission-fenced IDs are omitted. The admitted
+current turn itself stays readable by its entry ID, so an engine that imported it
+while compacting mid-turn can restore its metadata; entries after it stay fenced.
+Carriers never come from another branch or turn. This is an identity-based read, not a text
 search or permission to restore compacted messages.
 
 The read uses the existing transcript owner, including memory-only sessions,
@@ -426,7 +479,7 @@ Each `SessionTranscriptMessageEntry` contains:
     const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId);
 
     // Get agent identity
-    const identity = api.runtime.agent.resolveAgentIdentity(cfg);
+    const identity = api.runtime.agent.resolveAgentIdentity(cfg, agentId);
 
     // Get default thinking level
     const thinking = api.runtime.agent.resolveThinkingDefault({
@@ -444,7 +497,7 @@ Each `SessionTranscriptMessageEntry` contains:
 
     // Resolve a synchronous create target for a session catalog
     const target = api.runtime.agent.resolveSessionCatalogCreateTarget({
-      config: api.runtime.config.current(),
+      config: cfg,
       requestedAgentId: agentId,
       provider: "example",
       modelIds: ["example-model"],
@@ -452,18 +505,20 @@ Each `SessionTranscriptMessageEntry` contains:
     });
 
     // Get agent timeout
-    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs(cfg);
+    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs({ cfg });
 
     // Create the workspace if needed
-    await api.runtime.agent.ensureAgentWorkspace(cfg);
+    await api.runtime.agent.ensureAgentWorkspace({ dir: workspaceDir });
 
     // Run an embedded agent turn
     const result = await api.runtime.agent.runEmbeddedAgent({
+      agentId,
+      config: cfg,
       sessionId: "my-plugin:task-1",
       runId: crypto.randomUUID(),
-      workspaceDir: api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId),
+      workspaceDir,
       prompt: "Summarize the latest changes",
-      timeoutMs: api.runtime.agent.resolveAgentTimeoutMs(cfg),
+      timeoutMs,
     });
     ```
 
@@ -587,7 +642,7 @@ Each `SessionTranscriptMessageEntry` contains:
 
     Maintenance and repair plugins may use `deleteSessionEntry(...)` for one scoped session entry, `cleanupSessionLifecycleArtifacts(...)` for lifecycle-owned scratch sessions, and `deleteSessionEntry({ ..., backupDir })` to complete a recovery snapshot before deletion. When repairing several entries in one store, pass `backupDir` on the first deletion only. The backup uses the verified SQLite snapshot owner, embeds retained cold transcripts, and publishes a standalone database without WAL or SHM sidecars alongside any legacy session index. Use a fresh backup directory; existing target files are never overwritten. `resolveSessionStoreBackupPaths(...)` remains an artifact inventory, not a safe file-copy protocol. Pass `expectedSessionId` and `expectedUpdatedAt` when deletion must not race a concurrent session update; use `expectedSessionId: null` when the earlier snapshot had no session id. These helpers are narrow repair/lifecycle surfaces, not a general store deletion API.
 
-    For person-filtered disclosure, use `api.runtime.agent.session.withSessionEntriesAsync({ stores: [{ agentId, storePath, sessionKeys }], involvingProfileId, env }, consume)`. The optional `involvingProfileId` selects an exact source-local profile ID or merge alias, matching canonical effective human owners or direct profile participants; a trusted creator is the effective owner only when no owner is assigned. Mentions alone do not match. This filter is distinct from Activity filters. Personal hide/show state does not change this selection. Missing profiles, names, logins, and shortened display references match nothing. Identity resolution respects the optional `env` scope. Omit `involvingProfileId` for an unfiltered selection; an empty value matches nothing.
+    For person-filtered disclosure, use `api.runtime.agent.session.withSessionEntriesAsync({ stores: [{ agentId, storePath, sessionKeys }], involvingProfileId, profileRelation, env }, consume)`. The optional `involvingProfileId` selects an exact source-local profile ID or merge alias, matching canonical effective human owners or direct profile participants; a trusted creator is the effective owner only when no owner is assigned. Mentions alone do not match `involvingProfileId`. The optional `profileRelation` takes a numeric GitHub account target and an `owned` or `involving` relationship; the latter also matches recorded mentions. Both selectors intersect when supplied together. These filters are distinct from Activity filters. Personal hide/show state does not change this selection. Missing profiles, names, logins, and shortened display references match nothing. Identity resolution respects the optional `env` scope. Omit `involvingProfileId` for an unfiltered selection; an empty value matches nothing.
 
     The host prepares selected stores off-thread and retains their physical sources through the synchronous `consume(entries)` callback. After the selected stores are prepared, the shared-state worker reads a fresh canonical profile snapshot without reusing resident catalogs or inherited inspection snapshots. Local identity changes invalidate that prepared selection. Final native reads select current session metadata after the last await. Profile and session reads are separate snapshots; an external profile commit after the profile snapshot is not covered by the local identity guard. After awaited preparation, revalidate current configuration, selected groups, exact session IDs, source/currentness checks, and other caller-owned policy inside that callback, then serialize without awaiting. Returning a Promise is rejected; returned metadata carries no authority after the callback. Person selection does not grant viewer access or replace the publishing plugin's explicit filters and safety exclusions. Neither the deprecated `listSessionEntries` nor the metadata-only `listSessionEntriesAsync` provides this person-filtered disclosure contract. See [session store entrypoints](/plugins/sdk-entrypoints#session-persistence).
 
@@ -717,3 +772,16 @@ Catalog list publishers await `prepareSessionCatalogSourceActorProjector({ plugi
 
   </Accordion>
 </AccordionGroup>
+
+Session Share keeps the legacy list/read contracts unchanged. Optional node
+catalog commands are `openclaw.sessions.catalog.list.v1` and
+`openclaw.sessions.catalog.read.v1`, explicitly allowed on the receiver and
+advertised/approved on the source. Node list accepts `profileRelation` and
+`includeOriginalPath`; read accepts `profileRelation`. The only source target is
+`{ type: "github-account", id: "123" }`, with relationship `owned` or `involving`.
+The outbound Gateway pair is `session-share.catalog.list/read`, advertised in
+`features.methods`. Its list accepts `profileRelation`, but never `includeOriginalPath`;
+Gateway sources cannot supply original links. Receivers use the advertised catalog
+pair for every list/read, and the legacy pair only when the catalog pair is absent.
+These selectors narrow publication, not reader authority.
+See [Session Share](/plugins/session-share) for numbered setup and disclosure.

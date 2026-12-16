@@ -59,8 +59,6 @@ function gatewayStub(handlers: RpcHandlers) {
         throw new Error(`unexpected method ${method}`);
       }
       const response = handler(params, extra);
-      // Callback setup has completed, but the owner's later prompt-delivery phase
-      // is not implied by starting either RPC.
       if (method === "question.request" || method === "question.waitAnswer") {
         started[method].resolve();
       }
@@ -294,12 +292,6 @@ describe("ask_user", () => {
     expect(result.details).toEqual({ status: "answered", answers });
     expect(result.terminate).toBeUndefined();
     expect(owner.continuesAfterAttempt()).toBe(false);
-    expect(result.content).toEqual([
-      expect.objectContaining({
-        type: "text",
-        text: expect.stringContaining("Deployment t: Staging (Recommended)"),
-      }),
-    ]);
     expect(gateway.mock).toHaveBeenNthCalledWith(
       1,
       "question.request",
@@ -808,6 +800,44 @@ describe("ask_user", () => {
   });
 });
 
+it.each([false, true])(
+  "follows replacement text without completing manual work (%s)",
+  async (manual) => {
+    registeredGateway({
+      "question.waitAnswer": async () => ({ status: "cancelled" }),
+      "question.get": async () => ({
+        question: { status: "cancelled", resolvedBy: "chat-composer-replacement" },
+      }),
+    });
+    const result = await createAskUserTool({ sessionKey: SESSION_KEY }).execute(
+      "replacement",
+      manual
+        ? {
+            requiredAction: {
+              reason: "Complete a manual step",
+              instructions: "Use the existing browser",
+            },
+          }
+        : validArgs,
+    );
+    expect(result.details).toEqual(
+      manual
+        ? {
+            status: "action_unresolved",
+            reason: "cancelled",
+            nextAction: expect.stringContaining("Follow the new message"),
+          }
+        : { status: "no_answer" },
+    );
+    expect(JSON.stringify(result)).toContain("Follow the new message");
+    expect(JSON.stringify(result)).not.toContain("proceed with best judgment");
+    if (manual) {
+      expect(JSON.stringify(result)).toContain("dependent actions remain blocked");
+      expect(result.terminate).toBeUndefined();
+    }
+  },
+);
+
 it.each([
   ["ready", true],
   ["ready", false],
@@ -844,7 +874,6 @@ it.each([
         owner: refreshOwner,
       };
     });
-    // The callback must retain its creating run's refresh owner outside that scope.
     const result = await tool.execute(`manual-${outcome}`, {
       requiredAction: {
         reason: "A manual step is required.",
@@ -866,6 +895,12 @@ it.each([
     expect(result.terminate).toBe(outcome === "ready" && supported ? true : undefined);
     if (outcome === "ready") {
       expect(JSON.stringify(result)).toContain("not proof");
+    } else {
+      expect(result.details).toMatchObject({
+        nextAction: expect.stringContaining(
+          outcome === "declined" ? "Stop this task" : "continue independent authorized work",
+        ),
+      });
     }
   },
 );

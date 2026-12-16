@@ -27,13 +27,7 @@ export function createTelemetry(): AgentHarnessToolResultTelemetry {
 
 type TelemetryParams = Parameters<typeof recordAgentHarnessToolResultTelemetry>[0];
 export function recordTelemetry(
-  params: Pick<TelemetryParams, "toolName" | "result"> &
-    Partial<
-      Pick<
-        TelemetryParams,
-        "telemetry" | "args" | "isError" | "messagingDelivered" | "mediaDeliveryConfirmed"
-      >
-    >,
+  params: Pick<TelemetryParams, "toolName" | "result"> & Partial<TelemetryParams>,
 ) {
   const telemetry = params.telemetry ?? createTelemetry();
   recordAgentHarnessToolResultTelemetry({

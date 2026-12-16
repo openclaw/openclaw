@@ -39,7 +39,6 @@ function isAnimatedPng(buffer: Uint8Array): boolean {
       return false;
     }
 
-    // PNG chunk length is untrusted input; bail if advancing would wrap or exceed the sniffed bytes.
     const nextOffset = offset + 8 + chunkLength + 4;
     if (nextOffset <= offset || nextOffset > buffer.length) {
       return false;

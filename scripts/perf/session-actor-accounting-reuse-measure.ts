@@ -1,17 +1,3 @@
-/**
- * Actor hydration after entry-only invalidation, on synthetic SQLite history.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-accounting-reuse-measure.ts \
- *   --output .local/actor-accounting-base --iterations 1000 [--baseline-dir <overlay>]
- * Repeat alternating base/candidate, then separately with --mode allocation.
- * Overlay the changed accounting/hydration owner modules at their source paths.
- * Measures the real hydration owner with an unchanged transcript and previously owned
- * totals. Use --readmission for actor eviction/reacquisition on the same admitted
- * connection; --events controls history length (default 1024). The actor boundary
- * regression separately proves invalidation and append behavior.
- * Acceptance: identical hydrated facts, no repeated unchanged transcript-window load,
- * lower CPU/allocation, no material GC increase. Fresh/changed histories still load.
- * Setup and cleanup are excluded. Each run deletes its synthetic state; keeps result.json.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -21,7 +7,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -128,12 +114,7 @@ try {
   }
   globalThis.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const gc = new GCProfiler();
   gc.start();

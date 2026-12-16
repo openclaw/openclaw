@@ -1,4 +1,3 @@
-// Computes deterministic phase anchors for Doctor-migrated heartbeat jobs.
 import { createHash } from "node:crypto";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -24,10 +23,7 @@ export async function resolveHeartbeatSchedulerSeed(
     if (identity) {
       return identity.deviceId;
     }
-  } catch {
-    // Read-only Doctor previews never create identity state; absent state
-    // still receives a deterministic monitor anchor.
-  }
+  } catch {}
   return fallbackSchedulerSeed(env);
 }
 

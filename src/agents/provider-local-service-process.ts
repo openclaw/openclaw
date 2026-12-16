@@ -14,13 +14,19 @@ const PROCESS_TREE_EXIT_POLL_MS = 25;
 
 export type ManagedLocalServiceProcess = {
   child: ChildProcess;
+  issuedLeases: number;
   closed: boolean;
   windowsRootGone?: boolean;
   pendingSignals: Map<"SIGTERM" | "SIGKILL", Promise<void>>;
 };
 
 export function trackLocalServiceProcess(child: ChildProcess): ManagedLocalServiceProcess {
-  const owned: ManagedLocalServiceProcess = { child, closed: false, pendingSignals: new Map() };
+  const owned: ManagedLocalServiceProcess = {
+    child,
+    issuedLeases: 0,
+    closed: false,
+    pendingSignals: new Map(),
+  };
   child.once("close", () => {
     owned.closed = true;
   });
@@ -50,7 +56,6 @@ function isLocalServiceProcessTreeAlive(owned: ManagedLocalServiceProcess): bool
   }
   const alive = isChildProcessTreeAlive(owned.child);
   if (windows && !alive) {
-    // A later live numeric PID cannot restore authority over the original child.
     owned.windowsRootGone = true;
   }
   return alive;
@@ -112,9 +117,6 @@ export async function stopLocalServiceProcess(owned: ManagedLocalServiceProcess)
     return;
   }
   drainLocalServiceOutput(owned.child);
-  // Grace and final-exit budgets are consumed by sleepWithAbort polls on the
-  // monotonic clock; the deadlines must live there too, or a wall-clock step
-  // (NTP correction, VM resume) stretches the stop window past its bound.
   const gracefulDeadline = monotonicNow() + DEFAULT_PROBE_TIMEOUT_MS;
   if (owned.pendingSignals.size === 0 && (await isLocalServiceProcessTreeAliveAsync(owned))) {
     signalLocalServiceProcess(owned, "SIGTERM");
@@ -124,8 +126,6 @@ export async function stopLocalServiceProcess(owned: ManagedLocalServiceProcess)
     if (await isLocalServiceProcessTreeAliveAsync(owned)) {
       signalLocalServiceProcess(owned, "SIGKILL");
     }
-    // Windows taskkill owns its bounded completion deadline. Join every helper
-    // before timing final exit observation, even if the service already closed.
     await Promise.all(owned.pendingSignals.values());
     await waitForChildProcessTreeExit(owned, monotonicNow() + DEFAULT_PROBE_TIMEOUT_MS);
   }
@@ -147,7 +147,6 @@ async function waitForChildProcessTreeExit(
   }
 }
 
-/** Return whether a child process has already reported an exit code or signal. */
 export function hasLocalServiceProcessExited(
   child: Pick<ChildProcess, "exitCode" | "signalCode">,
 ): boolean {

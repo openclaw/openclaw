@@ -21,13 +21,17 @@ it.each([
     trigger: "cron",
   });
   try {
-    const minted = occurrence.mint({
+    const minted = await occurrence.mint({
       cfg: {},
       agentId: "main",
       runId: "invalid-run",
       runSessionKey: "agent:main:cron:job-1:run:invalid",
     });
-    expect(minted.result).toEqual({ status: "fail", error: "stored operator source is invalid" });
+    expect(minted.result).toEqual({
+      status: "fail",
+      error:
+        "stored operator source is invalid. Recreate the automation from a chat that still has access.",
+    });
     expect(minted.current()).toBeUndefined();
     minted.release();
   } finally {

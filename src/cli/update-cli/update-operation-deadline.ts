@@ -8,7 +8,6 @@ import {
   scheduleAbsoluteDeadline,
 } from "../../utils/absolute-deadline.js";
 
-/** Cancellation revokes this operation before bounded settlement and caller recovery. */
 export function createUpdateOperationDeadline<E extends Error = Error>(
   onExpired?: (error: E) => void,
 ) {
@@ -71,6 +70,25 @@ export function createUpdateOperationDeadline<E extends Error = Error>(
         );
       }
     },
+    async exclude<T>(operation: () => Promise<T>): Promise<T> {
+      assertCurrent();
+      const started = admission;
+      if (!started) {
+        return await operation();
+      }
+      cancelDeadline?.();
+      const pausedAtMs = performance.now();
+      try {
+        return await operation();
+      } finally {
+        started.deadlineAtMs += performance.now() - pausedAtMs;
+        if (!closed && !failure) {
+          cancelDeadline = scheduleAbsoluteDeadline(started.deadlineAtMs, inspectDeadline, () =>
+            performance.now(),
+          );
+        }
+      }
+    },
     async run<T>(
       operation: () => Promise<T>,
       acceptSettledTimeout?: (result: T) => boolean,
@@ -81,8 +99,6 @@ export function createUpdateOperationDeadline<E extends Error = Error>(
           .then(() =>
             withSqliteDatabaseAdmissionWait(
               {
-                // The relay compares this value against Date.now(), so translate
-                // the monotonic deadline's remaining budget into an epoch timestamp.
                 get deadlineAtMs() {
                   return admission
                     ? Date.now() + Math.max(0, admission.deadlineAtMs - performance.now())

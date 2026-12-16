@@ -1,4 +1,3 @@
-// Browser tests cover chrome mcp.snapshot plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   buildAiSnapshotFromChromeMcpSnapshot,
@@ -28,24 +27,52 @@ const snapshot = {
 };
 
 describe("chrome MCP snapshot conversion", () => {
-  it.each(["value", "description"])("does not retain truncated refs from %s text", (field) => {
-    const built = buildAiSnapshotFromChromeMcpSnapshot({
-      root: {
-        id: "generic-root",
-        role: "generic",
-        [field]: "text [ref=actual]",
-        children: [{ id: "actual", role: "button", name: `Hidden ${"x".repeat(100)}` }],
-      },
-    });
-    const result = finalizeRoleSnapshot({
-      ...built,
-      maxChars: built.snapshot.split("\n")[0]!.length + 39,
-      delta: { mode: "aria", previousKeys: new Set() },
-    });
-    expect(result.truncated).toBe(true);
-    expect(result.refs).toEqual({});
-    expect(result.newElements).toBe(0);
-  });
+  it.each(
+    ["value", "description"].flatMap((field) =>
+      ["text [ref=actual]", 'text "[ref=actual]"', "text [[ref=actual]]"].flatMap((text) =>
+        [false, true].flatMap((clipped) =>
+          [false, true].map((known) => ({ field, text, clipped, known })),
+        ),
+      ),
+    ),
+  )(
+    "keeps page refs inert: $field=$text, clipped=$clipped, known=$known",
+    ({ field, text, clipped, known }) => {
+      const name = `Hidden ${"x".repeat(100)}`;
+      const firstLine = `- generic ${field}=${JSON.stringify(text)}`;
+      const childLine = `  - button ${JSON.stringify(name)} [ref=actual]`;
+      const marker = "[...TRUNCATED - page too large]";
+      const built = buildAiSnapshotFromChromeMcpSnapshot({
+        root: {
+          id: "generic-root",
+          role: "generic",
+          [field]: text,
+          children: [{ id: "actual", role: "button", name }],
+        },
+      });
+      expect(built.snapshot).toBe(`${firstLine}\n${childLine}`);
+      const result = finalizeRoleSnapshot({
+        ...built,
+        maxChars: clipped ? firstLine.length + 8 + 2 + marker.length : undefined,
+        delta: { mode: "aria", previousKeys: new Set(known ? ["actual"] : []) },
+      });
+      const expected = clipped
+        ? `${firstLine}\n\n${marker}`
+        : known
+          ? `${firstLine}\n${childLine}`
+          : `${firstLine}\n${childLine} [new]\n1 new element(s) since last snapshot`;
+      expect(result.snapshot).toBe(expected);
+      expect(result.truncated).toBe(clipped || undefined);
+      expect(result.refs).toEqual(clipped ? {} : { actual: { role: "button", name } });
+      expect(result.newElements).toBe(clipped || known ? 0 : 1);
+      expect(result.stats).toEqual({
+        lines: expected.split("\n").length,
+        chars: expected.length,
+        refs: clipped ? 0 : 1,
+        interactive: clipped ? 0 : 1,
+      });
+    },
+  );
 
   it("flattens structured snapshots into aria-style nodes", () => {
     const result = flattenChromeMcpSnapshotToAriaResult(snapshot, 10);
@@ -134,8 +161,6 @@ describe("chrome MCP snapshot conversion", () => {
   });
 
   it("bounds traversal of pathologically deep snapshot trees", () => {
-    // A page can nest DOM tens of thousands of levels deep; traversal must hit
-    // the depth bound instead of overflowing the stack or exploding indents.
     let root: ChromeMcpSnapshotNode = { id: "leaf", role: "text", name: "leaf" };
     for (let index = 0; index < 50_000; index += 1) {
       root = { id: `n${index}`, role: "generic", name: `n${index}`, children: [root] };

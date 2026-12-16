@@ -1,5 +1,4 @@
 import { vi } from "vitest";
-// Test fixtures for ACP runtime sessions, bindings, and reply delivery.
 import type { ChannelId } from "../../../channels/plugins/types.public.js";
 import type { SessionAcpMeta } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";

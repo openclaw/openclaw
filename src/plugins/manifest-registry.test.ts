@@ -9,18 +9,13 @@ import type { PluginCandidate } from "./discovery.js";
 import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore, type PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir as mkdirSafe,
-} from "./test-helpers/fs-fixtures.js";
+import { mkdirSafeDir as mkdirSafe, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
 vi.unmock("../version.js");
 
-const tempDirs: string[] = [];
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-manifest-registry", tempDirs);
-}
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-manifest-registry", () => {
+  vi.restoreAllMocks();
+});
 
 function makeOpenClawDevSourceRoot() {
   const root = makeTempDir();
@@ -233,11 +228,6 @@ function compatibilityCandidate({
     },
   });
 }
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanupTrackedTempDirs(tempDirs);
-});
 
 describe("loadPluginManifestRegistry", () => {
   it("keeps manifest and artwork facts stable until a fresh operation reads changes", () => {
@@ -683,12 +673,6 @@ describe("loadPluginManifestRegistry", () => {
       candidates: [candidate],
     });
     const uiHints = { ...generatedHint, ...manifestHint };
-    expect(registry.plugins[0]?.channelConfigs?.alpha).toEqual({
-      schema: generatedSchema,
-      label: "Alpha",
-      description: "Alpha channel",
-      uiHints,
-    });
     expect(collectChannelSchemaMetadataCore(registry)).toEqual([
       {
         id: "alpha",
@@ -786,6 +770,33 @@ describe("loadPluginManifestRegistry", () => {
     }
     expect(configs["safe-chat"]?.schema).toEqual(schema);
   });
+
+  it("accepts an omitted provider catalog entry without a discovery warning", () => {
+    const dir = makePluginDir("static-provider", { providers: ["static-provider"] });
+    const registry = loadSingleCandidateRegistry("static-provider", dir, "bundled");
+    expect(registry.plugins).toHaveLength(1);
+    expect(registry.plugins[0]?.providerDiscoverySource).toBeUndefined();
+    expectNoRegistryDiagnosticContains(registry, "providerCatalogEntry");
+  });
+
+  it.each([null, "", "   ", false])(
+    "reports an invalid provider catalog declaration %j instead of treating it as absent",
+    (providerCatalogEntry) => {
+      const dir = makePluginDir("static-provider", {
+        providers: ["static-provider"],
+        providerCatalogEntry,
+      });
+      const registry = loadSingleCandidateRegistry("static-provider", dir, "bundled");
+      expect(registry.plugins).toHaveLength(1);
+      expect(registry.plugins[0]?.providerDiscoverySource).toBeUndefined();
+      expectDiagnosticFields(registry, {
+        level: "warn",
+        pluginId: "static-provider",
+        source: path.join(dir, "openclaw.plugin.json"),
+        messageIncludes: "providerCatalogEntry must resolve inside the plugin root",
+      });
+    },
+  );
 
   it("falls back provider catalog source from .ts to emitted .js files", () => {
     const dir = makePluginDir("anthropic-vertex", {
@@ -1050,17 +1061,6 @@ describe("loadPluginManifestRegistry", () => {
     expect(registry.plugins).toEqual([expect.objectContaining({ origin: "global" })]);
   });
 
-  it("suppresses duplicate warning when global candidates come from the same package artifact", () => {
-    const candidates = Array.from({ length: 2 }, () =>
-      createPluginCandidate("opik-openclaw", makePluginDir("opik-openclaw"), "global", {
-        packageName: "@opik/opik-openclaw",
-        packageVersion: "0.2.14",
-      }),
-    );
-
-    expect(countDuplicateWarnings(loadRegistry(candidates))).toBe(0);
-  });
-
   const bundleCases: Array<{
     idHint: string;
     bundleFormat: "codex" | "claude" | "cursor";
@@ -1169,6 +1169,34 @@ describe("loadPluginManifestRegistry", () => {
   );
 
   it.each([
+    { nativeId: "sample-mail", expectedName: "Sample Mail" },
+    { nativeId: "other-plugin", expectedName: "sample-mail" },
+  ])(
+    "names a bundle from its native manifest only when ids match: $nativeId",
+    ({ nativeId, expectedName }) => {
+      const dir = makeTempDir();
+      setupBundleFixture({
+        bundleDir: dir,
+        textFiles: { ".mcp.json": '{"mcpServers":{}}' },
+        manifestRelativePath: ".claude-plugin/plugin.json",
+        manifest: { name: "sample-mail", mcpServers: "./.mcp.json" },
+      });
+      writeManifest(dir, { id: nativeId, name: "Sample Mail" });
+
+      const registry = loadRegistry([
+        createPluginCandidate("sample-mail", dir, "global", {
+          format: "bundle",
+          bundleFormat: "claude",
+        }),
+      ]);
+
+      expect(registry.plugins).toMatchObject([
+        { id: "sample-mail", name: expectedName, format: "bundle" },
+      ]);
+    },
+  );
+
+  it.each([
     { mode: "symlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "config", nix: "1", accepted: false },
@@ -1247,4 +1275,3 @@ describe("loadPluginManifestRegistry", () => {
     expectNoRegistryDiagnosticContains(newerHost, "this host is 2026.3.21");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

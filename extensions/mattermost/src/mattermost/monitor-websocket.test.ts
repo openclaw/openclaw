@@ -73,7 +73,6 @@ function createConnection(
   });
 }
 
-// Mirrors the server's acknowledgement of a valid authentication_challenge.
 const authOkFrame = (seq: number): Buffer => encodeFrame({ status: "OK", seq_reply: seq });
 
 async function startStalledWebSocketHandshakeServer(): Promise<{

@@ -1,4 +1,5 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { readCanvasDocumentHtmlSource } from "../../canvas/documents.js";
 import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
@@ -20,7 +21,6 @@ async function hasArchivedWidgetReceipt(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const options = { offset: 0, maxMessages: 0, allowResetArchiveFallback: true, readOnly: true };
-  // The history owner selects legacy archives only when native displayed history is empty.
   const archive = await readSessionMessagesPageWithStatsAsync(scope, options, signal);
   assertCurrent();
   if (archive.transcriptSource !== "reset-archive") {
@@ -75,6 +75,7 @@ export async function retainCanvasWidgetRead(
     throw denied();
   }
   try {
+    const document = await readCanvasDocumentHtmlSource(docId);
     const source = read.prepared;
     const scope: SessionTranscriptReadScope = {
       agentId: source.readSource?.agentId ?? source.agentId,
@@ -94,10 +95,8 @@ export async function retainCanvasWidgetRead(
       found ||
       (await hasArchivedWidgetReceipt(scope, docId, read.assertCurrent, invocation.signal))
     ) {
-      return { read, pending: false };
+      return { read, document, pending: false };
     }
-    // Tool output can precede its ordered transcript commit while parallel peers run.
-    // Live presentation only permits waiting; the saved receipt alone grants the read.
     const pending = listAgentRunsForSession({
       sessionKey: source.canonicalKey,
       sessionId: source.entry!.sessionId,
@@ -120,7 +119,7 @@ export async function retainCanvasWidgetRead(
     if (!pending) {
       throw denied();
     }
-    return { read, pending: true };
+    return { read, document, pending: true };
   } catch (error) {
     read.release();
     throw error;

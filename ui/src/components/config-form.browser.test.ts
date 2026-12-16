@@ -45,11 +45,11 @@ function query<T extends Element>(
   }
   return element;
 }
-function all<T extends Element = HTMLElement>(selector: string, root: Element = container): T[] {
-  return Array.from(root.querySelectorAll<T>(selector));
+function all<T extends Element = HTMLElement>(selector: string): T[] {
+  return Array.from(container.querySelectorAll<T>(selector));
 }
-function texts(selector: string, root: Element = container) {
-  return all(selector, root).map((node) => node.textContent?.trim());
+function texts(selector: string) {
+  return all(selector).map((node) => node.textContent?.trim());
 }
 function inputWithValue(value: string, selector = "input.settings-input") {
   return expectElement(
@@ -303,7 +303,6 @@ describe("config form renderer", () => {
       const input = query('input[type="number"]', HTMLInputElement);
       expect(input.value).toBe("443");
 
-      // Once opened, native disclosure toggles keep the actual editor and its draft.
       const disclosure = expectElement(findDisclosure(), label);
       input.value = "9443";
       input.dispatchEvent(new Event("input", { bubbles: true }));

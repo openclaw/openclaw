@@ -48,8 +48,8 @@ function resolveMessageToolAvailability(params: {
   ].map((byProvider) =>
     resolveProviderToolPolicy({
       byProvider,
-      modelProvider: modelRef.provider,
-      modelId: modelRef.model,
+      modelProvider: modelRef?.provider,
+      modelId: modelRef?.model,
     }),
   );
   const profilePolicy = (global?: ToolPolicyConfig, agent?: ToolPolicyConfig) => {
@@ -381,7 +381,6 @@ export async function collectDoctorPreviewNotes(params: {
   }
   const infoNotes: string[] = [];
   const warnings: string[] = [];
-  // Each non-empty scan contributes one note; keep its formatter's line order intact.
   const appendScanWarnings = <THit>(
     hits: THit[],
     collect: (params: { hits: THit[]; doctorFixCommand: string }) => string[],
@@ -438,8 +437,8 @@ export async function collectDoctorPreviewNotes(params: {
         configuredEntries: agentConfiguredEntries,
       }),
     );
-    const modelProvider = modelRef.provider;
-    const modelId = modelRef.model;
+    const modelProvider = modelRef?.provider;
+    const modelId = modelRef?.model;
     const inheritedByProvider = asOptionalRecord(globalTools?.byProvider);
     if (inheritedByProvider && ownAgentConfiguredEntries.length > 0) {
       const overridingByProvider = asOptionalRecord(agentTools?.byProvider);
@@ -647,11 +646,11 @@ export async function collectDoctorPreviewNotes(params: {
 
   const { collectStaleConfiguredAuthOrderWarnings } = await import("./stale-auth-order.js");
   warnings.push(
-    ...collectStaleConfiguredAuthOrderWarnings({
+    ...(await collectStaleConfiguredAuthOrderWarnings({
       cfg: params.cfg,
       doctorFixCommand: params.doctorFixCommand,
       env,
-    }),
+    })),
   );
 
   const { repairMergedGatewayOwnerProfile } =

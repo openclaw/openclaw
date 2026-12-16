@@ -1,4 +1,3 @@
-/** Returns true when a lifecycle start omits its producer-owned finite timestamp. */
 export function hasInvalidLifecycleStartTimestamp(stream: string, data: unknown): boolean {
   if (stream !== "lifecycle" || !data || typeof data !== "object" || Array.isArray(data)) {
     return false;

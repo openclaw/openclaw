@@ -86,6 +86,7 @@ export class DiscordRealtimeSpeakerSession {
   private closeCompletion: Promise<void> | undefined;
   private activeOperations = 0;
   private outputEnabled = true;
+  private interruptResponseOnInputAudio = false;
   private selection: RealtimeVoiceSelectionInfo | undefined;
   private readonly inputIdleListeners = new Set<() => void>();
   private lastActivityAt = Date.now();
@@ -213,6 +214,7 @@ export class DiscordRealtimeSpeakerSession {
     this.selection = selection;
     const capabilities = resolved.capabilities;
     this.policy = sessionPolicy;
+    this.interruptResponseOnInputAudio = interruptResponseOnInputAudio;
     const { toolPolicy, consultPolicy, autoRespondToAudio } = sessionPolicy;
     const usesRealtimeAgentHandoff = this.params.mode === "bidi" || toolPolicy !== "none";
     const onReady = () => {
@@ -255,8 +257,6 @@ export class DiscordRealtimeSpeakerSession {
           if (acknowledge) {
             this.playback.sendOutputMark(acknowledge);
           } else {
-            // Installed providers with unscoped marks retain immediate acknowledgments;
-            // delaying them could acknowledge a replacement provider connection.
             this.bridge?.acknowledgeMark(markName);
           }
         },
@@ -290,8 +290,6 @@ export class DiscordRealtimeSpeakerSession {
         if (text.trim()) {
           this.recording.transcript(text.trim());
         }
-        // Provider-owned delegation consumes its own transcript; a final snapshot is not
-        // another agent request or a host-controlled speech turn.
         if (this.policy.handlesAgentConsult) {
           return;
         }
@@ -312,7 +310,6 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         this.handleBridgeEvent(event);
-        // Some providers report recovered readiness without repeating onReady.
         if (event.direction === "client" && event.type === "session.reconnect.ready") {
           onReady();
         }
@@ -333,7 +330,6 @@ export class DiscordRealtimeSpeakerSession {
       },
       onError: (error) => this.logRealtimeError(formatErrorMessage(error)),
       onClose: (reason) => {
-        // Reconnects stay provider-owned. A close is terminal unless local teardown started it.
         if (!this.isStopped()) {
           this.lifecycle.status = "stopped";
           this.params.onTerminalError(
@@ -342,7 +338,6 @@ export class DiscordRealtimeSpeakerSession {
         }
       },
     });
-    // createBridge may close synchronously, before its returned bridge can be disposed.
     if (this.isStopped()) {
       await this.close();
       return;
@@ -368,7 +363,6 @@ export class DiscordRealtimeSpeakerSession {
     if (this.lifecycle.status === "closing" || (!this.bridge && !this.inputOpen)) {
       return this.closeCompletion;
     }
-    // Closing admits only final transcripts; provider completion owns their recording frontier.
     this.lifecycle.status = "closing";
     this.drain();
     this.flushSuppressedRealtimeErrors();
@@ -446,7 +440,6 @@ export class DiscordRealtimeSpeakerSession {
         try {
           if (reason === "incomplete-input") {
             recordingInput?.exclude();
-            // Retire this provider connection before a late transcript can dispatch partial speech.
             this.params.onTerminalError(new Error("Discord realtime received incomplete speech."));
           } else {
             turn.close();
@@ -481,8 +474,6 @@ export class DiscordRealtimeSpeakerSession {
     if (!idle) {
       return undefined;
     }
-    // Providers need not emit a transcript for noise. Expire idle input explicitly;
-    // retiring the connection fences any delayed final instead of reassigning its owner.
     return this.turns.hasPendingSpeakerAudioContext() ? "input-timeout" : "idle";
   }
 
@@ -533,8 +524,6 @@ export class DiscordRealtimeSpeakerSession {
 
   private attachOutputAudioPort(): void {
     const provider = this.bridge?.bridge;
-    // Wake-name/response admission still owns those sinks on main. Standby
-    // voice replacements cannot acquire physical output until activated.
     if (
       this.policy.wakeNamePolicy === "never" &&
       provider?.outputAudioMode === "continuous" &&
@@ -579,7 +568,11 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   canReceiveDuringPlayback(): boolean {
-    return this.bridge?.bridge.outputAudioMode === "continuous" || this.playback.isBargeInEnabled();
+    return (
+      this.bridge?.bridge.outputAudioMode === "continuous" ||
+      this.interruptResponseOnInputAudio ||
+      this.playback.isBargeInEnabled()
+    );
   }
 
   private get realtimeConfig(): DiscordRealtimeVoiceConfig {
@@ -647,8 +640,6 @@ export class DiscordRealtimeSpeakerSession {
       this.lifecycle.status = "starting";
     }
     this.providerContinuityEpoch += 1;
-    // Provider queues may replay earlier input without new Discord send callbacks.
-    // Only a fresh speaker connection can establish recording receipts again.
     this.recording.close();
     this.consults.resetProviderContinuity();
     this.turns.resetProviderContinuity();

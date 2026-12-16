@@ -1,4 +1,3 @@
-// Atomic publication installs all capacities before dispatch.
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
@@ -32,7 +31,7 @@ function clearGroups() {
   }
 }
 
-function park(lane: string, onStart?: () => void, onFinish?: () => void, priority?: "background") {
+function park(lane: string, onStart?: () => void, priority?: "background") {
   const gate = createDeferred();
   const cancellation = new AbortController();
   const run = enqueueCommandInLane(
@@ -40,7 +39,6 @@ function park(lane: string, onStart?: () => void, onFinish?: () => void, priorit
     async () => {
       onStart?.();
       await gate.promise;
-      onFinish?.();
     },
     { priority, abortSignal: cancellation.signal },
   );
@@ -69,7 +67,6 @@ afterEach(() => {
 
 describe("publishLaneConfiguration", () => {
   test("no member dispatches above budget DURING publication", async ({ signal: testSignal }) => {
-    // A per-lane drain before group installation would admit 8 + 4 tasks.
     setCommandLaneConcurrency(CRON, 0);
     setCommandLaneConcurrency(HOOK, 0);
     let active = 0;
@@ -77,22 +74,16 @@ describe("publishLaneConfiguration", () => {
     const publishedStarts = createDeferred();
     const tasks = [CRON, HOOK].flatMap((lane, index) =>
       Array.from({ length: index === 0 ? 12 : 6 }, () =>
-        park(
-          lane,
-          () => {
-            active += 1;
-            peak = Math.max(peak, active);
-            if (active >= 8) {
-              publishedStarts.resolve();
-            }
-          },
-          () => {
-            active -= 1;
-          },
-        ),
+        park(lane, () => {
+          active += 1;
+          peak = Math.max(peak, active);
+          if (active >= 8) {
+            publishedStarts.resolve();
+          }
+        }),
       ),
     );
-    expect(active).toBe(0); // nothing may run before publication
+    expect(active).toBe(0);
     expect(getCommandLaneSnapshot(CRON).activeCount).toBe(0);
     expect(getCommandLaneSnapshot(HOOK).activeCount).toBe(0);
     try {
@@ -119,13 +110,11 @@ describe("publishLaneConfiguration", () => {
           starts.push(lane);
           signal.resolve();
         },
-        undefined,
         "background",
       );
     const cron = start(CRON, cronStarted);
     const hook = start(HOOK, hookStarted);
     try {
-      // HOOK is published first; the older CRON head must still win.
       publish(1, { [HOOK]: 1, [CRON]: 1 }, undefined, [HOOK, CRON]);
       await withinTest(cronStarted.promise, testSignal);
       expect(starts).toEqual([CRON]);
@@ -143,7 +132,6 @@ describe("publishLaneConfiguration", () => {
     const cronGate = park(CRON);
     const hookGate = park(HOOK);
     expect(getCommandLaneSnapshot(HOOK)).toMatchObject({ activeCount: 0, queuedCount: 1 });
-    // Moving active CRON work must immediately free its old group for HOOK.
     publishLaneConfiguration({
       groups: { [MOVED_GROUP]: { budget: 1, members: [CRON, DELIVERY] } },
     });
@@ -159,7 +147,6 @@ describe("publishLaneConfiguration", () => {
   });
 
   test("a rejected configuration does not leave lane maxima mutated", async () => {
-    // Reject before mutating: a later enqueue must not dispatch the preserved queue.
     setCommandLaneConcurrency(CRON, 0);
     const tasks = Array.from({ length: 4 }, () => park(CRON));
     expect(getCommandLaneSnapshot(CRON).maxConcurrent).toBe(0);
@@ -174,7 +161,6 @@ describe("publishLaneConfiguration", () => {
   });
 
   test("a rejected replacement does not tear down the existing group first", async () => {
-    // Validate before clearing the old group or changing its members' widths.
     publishLaneConfiguration({
       lanes: { [CRON]: 8, [HOOK]: 1 },
       groups: {
@@ -204,9 +190,7 @@ describe("publishLaneConfiguration", () => {
   });
 
   test("publication wakes members when a replacement frees capacity", async () => {
-    // Budget expansion must wake queued work without another enqueue.
     setCommandLaneConcurrency(CRON, 8);
-    setCommandLaneConcurrency(HOOK, 1);
     publish(2);
     const tasks = Array.from({ length: 5 }, () => park(CRON));
     expect(getCommandLaneSnapshot(CRON)).toMatchObject({ activeCount: 2, queuedCount: 3 });
@@ -219,7 +203,6 @@ describe("publishLaneConfiguration", () => {
     publish(8, { [CRON]: 8, [HOOK]: 1 }, { [HOOK]: 1 });
     const tasks = Array.from({ length: 3 }, () => park(CRON));
     expect(getCommandLaneSnapshot(CRON).activeCount).toBe(3);
-    // Narrowing cannot evict running work or admit more while over budget.
     publish(2, { [CRON]: 8, [HOOK]: 1 }, { [HOOK]: 1 });
     const extra = park(CRON);
     expect(getCommandLaneSnapshot(CRON).activeCount).toBe(3);

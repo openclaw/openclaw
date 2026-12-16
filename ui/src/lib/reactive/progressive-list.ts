@@ -1,6 +1,5 @@
 import { createMemo, createSignal, onSettled } from "solid-js";
 
-/** Append the first render in browser tasks; later owner updates remain fully visible. */
 export function createProgressiveList<T>(
   source: () => readonly T[],
   options: { initial: number; batch: number; enabled?: () => boolean },

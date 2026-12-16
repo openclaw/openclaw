@@ -23,7 +23,6 @@ export async function resolveWhatsAppReactionEligibility(params: {
 
   const admission = params.msg.admission;
   const accountId = admission.accountId;
-  // ackReaction owns emoji/scope, while reactionLevel can suppress every automatic reaction.
   if (resolveWhatsAppReactionLevel({ cfg: params.cfg, accountId }).level === "off") {
     return DISABLED_REACTION;
   }

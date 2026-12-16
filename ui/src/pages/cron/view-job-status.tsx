@@ -1,10 +1,30 @@
 import type { CronJob } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { isCronJobRunning } from "../../lib/cron-status.ts";
+import { hasUnchangedCronSchedule } from "../../lib/cron/form-schedule.ts";
+import type { CronFormState } from "../../lib/cron/types.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { formatCronSchedule } from "../../lib/presenter.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import type { CronProps } from "./view-types.ts";
+export function describeScriptCopy(
+  job: CronJob | null | undefined,
+  owners: CronProps["ownerOptions"],
+): string | undefined {
+  const source = job?.payloadSource;
+  if (source?.kind !== "scriptCopy") {
+    return undefined;
+  }
+  if (!source.runAsProfileId) {
+    return t("cron.form.scriptCopyNeedsPermissions");
+  }
+  const name = owners?.find((owner) => owner.value === source.runAsProfileId)?.label;
+  return name && name !== source.runAsProfileId
+    ? t("cron.form.scriptCopyRunsAs", { name })
+    : t("cron.form.scriptCopyRunsAsCreator");
+}
+
 export function describeJobSchedule(job: CronJob): string {
   if (job.schedule.kind !== "event") {
     return formatCronSchedule(job);
@@ -18,7 +38,6 @@ export function describeJobSchedule(job: CronJob): string {
     : `${t("cron.events.label")}: ${source}`;
 }
 
-/** Runtime facts, not the authored occurrence, decide what happens next. */
 export function describeJobNextRun(job: CronJob, absolute = false): string {
   if (isCronJobRunning(job)) {
     return t("cron.runs.runStatusRunning");
@@ -27,7 +46,7 @@ export function describeJobNextRun(job: CronJob, absolute = false): string {
     return t("cron.attention.noNextRun");
   }
   if (!job.enabled) {
-    return t("cron.list.paused");
+    return job.state.oneShotEnded === true ? t("cron.form.noNextRun") : t("cron.list.paused");
   }
   const waiting = job.state?.admissionDeferred;
   if (waiting) {
@@ -42,6 +61,16 @@ export function describeJobNextRun(job: CronJob, absolute = false): string {
     : absolute
       ? t("cron.form.nextRunAt", { at: formatMs(next) })
       : t("cron.jobState.nextRelative", { at: formatRelativeTimestamp(next) });
+}
+
+export function describeEditedOneShotStatus(job: CronJob | undefined, form: CronFormState) {
+  if (job?.schedule.kind !== "at" || !hasUnchangedCronSchedule(form, job)) {
+    return undefined;
+  }
+  const status = describeJobNextRun(job, true);
+  return status === t("cron.form.nextRunAt", { at: formatMs(Date.parse(job.schedule.at)) })
+    ? undefined
+    : status;
 }
 
 export function TriggerIndicator() {

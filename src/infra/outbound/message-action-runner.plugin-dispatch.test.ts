@@ -481,7 +481,11 @@ describe("runMessageAction plugin dispatch", () => {
     );
   });
 
-  it.each([true, false])("validates presentation JSON (valid=%s)", async (valid) => {
+  it.each([
+    { valid: true, authored: "a" },
+    { valid: false, authored: "a" },
+    { valid: true, authored: "::a" },
+  ])("validates and marks presentation JSON once (%j)", async ({ valid, authored }) => {
     const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
       jsonResult({ ok: true, presentation: params.presentation ?? null }),
     );
@@ -497,7 +501,10 @@ describe("runMessageAction plugin dispatch", () => {
       },
     };
     setTestPlugin(componentsPlugin, "componentchat");
-    const presentation = { blocks: [{ type: "buttons", buttons: [{ label: "A", value: "a" }] }] };
+    const buttons = (value: string) => ({
+      blocks: [{ type: "buttons", buttons: [{ label: "A", value }] }],
+    });
+    const presentation = buttons(authored);
     const pending = runMessageAction({
       cfg: {},
       action: "send",
@@ -511,7 +518,9 @@ describe("runMessageAction plugin dispatch", () => {
     });
     if (valid) {
       const result = await pending;
-      expect(result.payload).toEqual(expect.objectContaining({ ok: true, presentation }));
+      expect(result.payload).toEqual(
+        expect.objectContaining({ ok: true, presentation: buttons(`::${authored}`) }),
+      );
     } else {
       await expect(pending).rejects.toThrow(/--presentation must be valid JSON/);
       expect(handleAction).not.toHaveBeenCalled();

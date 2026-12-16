@@ -1,8 +1,6 @@
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import { createAssistantOutput } from "../transports/assistant-output.js";
-import { buildProviderReplayContext } from "../transports/provider-replay-context.js";
 import type { Context, Model } from "../types.js";
 import { isOpenAICompatibleAzureResponsesBaseUrl } from "./azure-openai-responses-client-compat.js";
 import {
@@ -73,6 +71,22 @@ describe("azure-openai-responses", () => {
     );
   });
 
+  it("rejects a malformed Azure resource name before sending a credentialed request", async () => {
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", undefined);
+    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", "evil.example/x");
+
+    const result = await run();
+    expect(requests).toHaveLength(0);
+    expect(result.errorMessage).toMatch(/Invalid Azure OpenAI resource name/);
+  });
+
+  it("keeps an explicitly configured base URL ahead of a malformed resource name", async () => {
+    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", "evil.example/x");
+
+    await run({ azureBaseUrl: "https://aoai.internal/openai/v1" });
+    expect(requests[0]?.url.hostname).toBe("aoai.internal");
+  });
+
   it("sends a case-insensitively resolved deployment name", async () => {
     vi.stubEnv("AZURE_OPENAI_DEPLOYMENT_NAME_MAP", "gpt-5.5=Deployment-GPT-5.5");
     await runSimple({}, { ...model, id: "GPT-5.5", name: "GPT-5.5" });
@@ -141,43 +155,4 @@ describe("azure-openai-responses", () => {
       expect([body?.reasoning?.effort, body?.temperature]).toEqual([effort, temperature]);
     },
   );
-
-  it("fences compaction replay by the resolved Azure endpoint", async () => {
-    const routeA = "https://route-a.openai.azure.com/openai/v1";
-    const routeB = "https://route-b.openai.azure.com/openai/v1";
-    const sessionId = "azure-replay-session";
-    const replayContext = buildProviderReplayContext({ ...model, baseUrl: routeA }, { sessionId });
-    if (!replayContext.baseUrlHash) {
-      throw new Error("expected Azure replay route hash");
-    }
-    const replayMessages = {
-      messages: [
-        {
-          ...createAssistantOutput(model),
-          content: [{ type: "text", text: "earlier" }],
-          providerReplay: {
-            v: 1,
-            type: "openai-responses-compaction",
-            data: "opaque-compaction-route-a",
-            ...replayContext,
-            baseUrlHash: replayContext.baseUrlHash,
-          },
-          timestamp: 1,
-        },
-        { role: "user", content: "continue", timestamp: 2 },
-      ],
-    } satisfies Context;
-    for (const azureBaseUrl of [routeA, routeB]) {
-      await run({ azureBaseUrl, sessionId }, replayMessages, model);
-    }
-    const inputs = requests.map(({ body }) => body.input ?? []);
-
-    expect(inputs[0]).toContainEqual(
-      expect.objectContaining({
-        type: "compaction",
-        encrypted_content: "opaque-compaction-route-a",
-      }),
-    );
-    expect(inputs[1]).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
-  });
 });

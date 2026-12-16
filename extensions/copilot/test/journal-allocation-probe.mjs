@@ -1,5 +1,4 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- Node BroadcastChannel has no targetOrigin argument. */
-// Benchmark-only preload: inherited through NODE_OPTIONS by real SQLite workers.
 import { Session } from "node:inspector/promises";
 import { BroadcastChannel, threadId } from "node:worker_threads";
 

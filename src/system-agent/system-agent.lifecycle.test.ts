@@ -147,7 +147,6 @@ it.each([false, true])(
           await Promise.race([started.promise, work]);
           expect(events).toEqual(["register", "validate", "supports"]);
           expect(process.listenerCount(nativeEvent)).toBe(before + 1);
-          // Acquire outside the conversation context: chat must not retain the install lease.
           await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async (lease) =>
             lease.assertOwned(),
           );

@@ -7,15 +7,32 @@ describe("Requesty provider config", () => {
   it("sets up the Requesty default for a new config", () => {
     const result = applyRequestyConfig({});
     expect(resolveAgentModelPrimaryValue(result.agents?.defaults?.model)).toBe(
-      "requesty/claude-sonnet-5-5",
+      "requesty/requesty-free",
     );
     expect(result.agents?.defaults?.models?.[REQUESTY_DEFAULT_MODEL_REF]).toEqual({
-      alias: "Requesty",
+      alias: "Requesty Free",
     });
     expect(result.models?.providers?.requesty).toMatchObject({
       baseUrl: "https://router.requesty.ai/v1/",
       api: "openai-completions",
     });
+  });
+
+  it("keeps the Requesty alias on the model an earlier setup gave it", () => {
+    const earlier = {
+      agents: {
+        defaults: {
+          model: { primary: "requesty/claude-sonnet-5-5" },
+          models: { "requesty/claude-sonnet-5-5": { alias: "Requesty" } },
+        },
+      },
+    };
+    const models = applyRequestyConfig(earlier).agents?.defaults?.models ?? {};
+    expect(
+      Object.entries(models)
+        .filter(([, entry]) => entry.alias === "Requesty")
+        .map(([modelRef]) => modelRef),
+    ).toEqual(["requesty/claude-sonnet-5-5"]);
   });
 
   it("seeds the static catalog in replace mode", () => {

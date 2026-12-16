@@ -1,4 +1,3 @@
-// Control UI E2E tests cover autonomous tool-turn outcome rendering.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContextOptions, Page } from "playwright";
@@ -8,6 +7,7 @@ import {
   takeControlUiElementScreenshot,
   takeControlUiViewportScreenshot,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { openAiAuthor } from "./chat-flow.test-support.ts";
 
 let artifactDir: string | undefined;
 beforeEach(() => {
@@ -248,7 +248,7 @@ suite.define(() => {
           timestamp: 2,
         },
         failedTool(3),
-        narration("Recovered on the next autonomous turn.", 4),
+        { ...narration("Recovered on the next autonomous turn.", 4), ...openAiAuthor },
       ],
       {},
       sessionKey,
@@ -256,7 +256,6 @@ suite.define(() => {
     await page.getByText("Recovered on the next autonomous turn.", { exact: true }).waitFor();
     const workSummaries = page.locator(".chat-work-group > .chat-activity-group__summary");
     await workSummaries.first().waitFor();
-    // The recovery reply owns the outcome; the failed call keeps its status on its own row.
     expect(await workSummaries.first().textContent()).not.toContain("failed");
     expect(await page.getByText("Command could not finish", { exact: false }).count()).toBe(0);
     for (let index = 0; index < (await workSummaries.count()); index += 1) {
@@ -270,7 +269,6 @@ suite.define(() => {
       "Tool output",
       "Tool output",
     ]);
-    // Collapsed rows retain only the status; diagnostics need explicit expansion.
     expect(await page.locator(".chat-tool-msg-summary").count()).toBe(2);
     expect(await page.locator(".chat-tool-msg-summary--error").count()).toBe(0);
     expect(await page.getByText("Command could not finish", { exact: false }).count()).toBe(0);
@@ -296,7 +294,7 @@ suite.define(() => {
     });
     const activity = page.locator(".chat-group--activity .chat-activity-group__summary");
     await activity.waitFor();
-    expect((await activity.textContent())?.trim()).toBe("Read files, edited files");
+    expect((await activity.textContent())?.trim()).toBe("Read and changed files");
     const activityGeometry = await activity.evaluate((node) => {
       const container = node.closest<HTMLElement>(".chat-activity-group");
       const label = node.querySelector<HTMLElement>(".chat-activity-group__label");
@@ -325,8 +323,6 @@ suite.define(() => {
     expect(await page.locator(".chat-tool-msg-summary__label", { hasText: "Tool" }).count()).toBe(
       0,
     );
-    // File rows put the workspace link inside the row, so toggle from the icon
-    // edge instead of the row centre to avoid opening the linked file.
     await rows.first().click({ position: { x: 4, y: 4 } });
     await expect.poll(() => page.getByText("offset:", { exact: true }).count()).toBe(1);
     await expect.poll(() => page.getByText("limit:", { exact: true }).count()).toBe(1);
@@ -410,7 +406,7 @@ suite.define(() => {
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
       .toBe("dark");
-    expect((await summary.textContent())?.trim()).toBe("Ran commands, edited files");
+    expect((await summary.textContent())?.trim()).toBe("Changed files, ran commands");
     expect(await patchRow.locator(".chat-tool-row__verb").textContent()).toBe("Changed");
     await context.close();
   });
@@ -428,7 +424,6 @@ suite.define(() => {
     await card.waitFor();
     expect(await card.getByText("query:", { exact: true }).count()).toBe(1);
     expect(await card.getByText("example", { exact: true }).count()).toBe(1);
-    // Plain output needs no "Tool output" header; the payload is the content.
     expect(await card.getByText("Tool output", { exact: true }).count()).toBe(0);
     await card.getByText("Native result payload", { exact: true }).waitFor();
     await captureToolActivityProof(page, "native-result-before-call-expanded");
@@ -471,7 +466,6 @@ suite.define(() => {
     const runId = await sendRun(page, gateway, "find the notes");
     const emit = agentEvents(gateway, runId);
     let seq = 0;
-    // Same order as the runner: the item opens a call, and the tool result closes it first.
     const progress = async (id: string, title: string, status: "running" | "completed") => {
       const running = status === "running";
       const item = {
@@ -544,8 +538,6 @@ suite.define(() => {
       phase: "start",
       args: { command: "pnpm check:changed" },
     });
-    // Start-phase sync is throttled and repaints on the next event, so follow
-    // with a delta (as real runs do) to surface the live card.
     await emit(2, "item", {
       itemId: "tool:call-wave",
       toolCallId: "call-wave",
@@ -572,8 +564,6 @@ suite.define(() => {
     await page.locator('.chat-activity-group__summary[aria-expanded="false"]').click();
     const runningRow = page.locator(".chat-tool-row--running");
     await runningRow.waitFor();
-    // Visual-regression guard for the active-task text wave: the running
-    // command text must carry the glyph-clipped gradient animation.
     const wave = await runningRow.locator(".chat-tool-row__cmd").evaluate((node) => {
       const style = getComputedStyle(node);
       return {
@@ -596,8 +586,6 @@ suite.define(() => {
       isError: true,
       result: { text: "Command could not finish in /workspace/example" },
     });
-    // The wave is a live-run marker only: the result event must end it and
-    // restore plain text color even though the run has not finished yet.
     await emit(4, "item", {
       itemId: "tool:call-wave",
       toolCallId: "call-wave",

@@ -27,11 +27,6 @@ import {
 const PARALLEL_BASE_URL = "https://api.parallel.ai";
 const PARALLEL_SEARCH_PATHNAME = "/v1/search";
 const PARALLEL_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
-// Parallel's /v1/search returns a bounded result set, but the body is external
-// (web-search upstream) and untrusted. Cap the successful JSON read so a
-// hostile or malfunctioning endpoint streaming an unbounded body cannot force
-// the runtime to buffer the whole payload before parsing. 16 MiB matches the
-// shared provider JSON cap (readProviderJsonResponse default).
 const PARALLEL_SEARCH_RESPONSE_LIMIT_BYTES = 16 * 1024 * 1024;
 
 const require = createRequire(import.meta.url);
@@ -138,14 +133,6 @@ export async function executeParallelWebSearchProviderTool(
               res,
               PARALLEL_ERROR_BODY_LIMIT_BYTES,
             ).catch(() => "");
-            // Provider/proxy error pages can reflect request headers (including the
-            // x-api-key), and the empty-body statusText fallback is server-controlled
-            // too. Redact in two passes before the detail lands in user-facing error
-            // text: the tools-mode pass masks header-shaped reflections while the
-            // header name is intact (a configured pattern like api[_-]?key would
-            // otherwise rewrite the name first and hide the shape from the
-            // structured matcher), then the canonical tool-payload redactor applies
-            // the operator's logging.redactPatterns on top of the built-in defaults.
             signal?.throwIfAborted();
             throw new ProviderHttpError(
               `Parallel API error (${res.status}): ${redactToolPayloadText(redactSensitiveText(detail || res.statusText, { mode: "tools" }))}`,

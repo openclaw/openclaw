@@ -13,6 +13,7 @@ import {
 } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createChatErrorState, type ChatErrorState } from "./chat-error-state.ts";
+import { retireChatHistoryRead } from "./chat-history-state.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { patchChatSessionSettings } from "./chat-settings-patches.ts";
 import type { ChatComposerMemoryFallback } from "./chat-state-host.ts";
@@ -21,16 +22,28 @@ import type { ChatMessageCache } from "./session-message-cache.ts";
 
 type RequestHandlers = Record<string, unknown>;
 
-export const historyBudget = {
-  limit: 80,
+export function registerChatHostCleanup(host: ChatHost, disposeEffects?: () => void): void {
+  onTestFinished(async () => {
+    host.connected = false;
+    host.connectionEpoch += 1;
+    try {
+      disposeEffects?.();
+    } finally {
+      retireChatHistoryRead(host);
+      await vi.dynamicImportSettled();
+    }
+  });
+}
+
+export const historyBudget = (limit: 8 | 80) => ({
+  limit,
   maxBytes: 256 * 1024,
-  toolResultMaxChars: 2_000,
-};
+  toolResultMaxChars: limit === 8 ? 512 : 2_000,
+});
 
 export function makeRequestMock(handlers: RequestHandlers = {}): GatewayRequestMock {
   return createGatewayRequestMock((method: string, params?: unknown) => {
     if (!Object.hasOwn(handlers, method)) {
-      // Keep unrelated Gateway traffic inert so each test declares only the responses it observes.
       return Promise.resolve(method === "models.list" ? { models: [] } : {});
     }
     try {
@@ -134,10 +147,6 @@ function composerDefaults(chatMessage = "", chatAttachments: ChatAttachment[] = 
     chatMessages: [],
     chatMessagesBySession,
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     chatAttachments,
     chatQueue: [],
     chatRunId: null,
@@ -305,12 +314,10 @@ export function makeChatHost(
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,
     applySettings: vi.fn((patch: Partial<UiSettings>) => {
-      // Chat pages own display/layout settings; active-session persistence belongs to pane bindings.
       const next = { ...settings, ...patch };
       Object.assign(settings, {
         chatShowThinking: next.chatShowThinking,
@@ -346,7 +353,6 @@ export function makeChatHost(
   const resolvedSessions = pendingSettingsPatches
     ? createPendingSettingsSessionCapability(sessions, pendingSettingsPatches)
     : sessions;
-  // Fixture copies must retain a real page's error owner rather than overwrite it.
   const resolvedHost = Object.assign(
     Object.create(createChatErrorState()) as ChatErrorState,
     host,
@@ -358,7 +364,7 @@ export function makeChatHost(
   for (const sessionKey of Object.keys(pendingSettingsPatches ?? {})) {
     void patchChatSessionSettings(resolvedHost, sessionKey, {}).catch(() => undefined);
   }
-  onTestFinished(() => {
+  registerChatHostCleanup(resolvedHost, () => {
     disposed = true;
     for (const cancel of pendingEffects) {
       cancel();

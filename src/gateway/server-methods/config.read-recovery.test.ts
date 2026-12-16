@@ -134,7 +134,7 @@ it("reports only the committed config with a projected hash and redacted secrets
       hash: "committed-hash",
       application: application.promise,
       queueFollowUp,
-      reply: replyWithBillingRouteWarnings(respond, [], undefined),
+      reply: replyWithBillingRouteWarnings(respond, []),
     };
   });
   const harness = patchHarness("public:base-hash");

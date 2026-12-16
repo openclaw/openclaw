@@ -1,12 +1,3 @@
-/**
- * Admitted patch descriptor reads over a prepared 256 KiB workspace file:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/patch-file-read-measure.ts \
- *   --owner src/agents/apply-patch-file-ops.ts --iterations 2000
- * Add --allocations for a separate collected-object allocation sampling pass.
- * --delay-ms 2000 runs one measured read with injected descriptor-read latency;
- * its timer starts at the read seam, after admission, and reports loop lateness.
- * Run prepared base/candidate owners alternately; this is owner-only evidence.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -17,6 +8,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -130,12 +122,7 @@ try {
   observer.observe({ entryTypes: ["gc"] });
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const totalBefore = process.cpuUsage();
   const threadBefore = process.threadCpuUsage();

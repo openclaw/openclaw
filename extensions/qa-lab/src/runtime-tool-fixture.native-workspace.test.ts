@@ -16,8 +16,7 @@ const configFor = (id: string) => readQaScenarioById(`runtime-tool-${id}`).execu
 
 async function nativeFixture() {
   const sessionCreator = createSession;
-  const env = await fixture.makeEnv();
-  env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME = "codex";
+  const env = await fixture.makeEnv({ runtimeId: "codex", runtimeSelection: "configured" });
   const sessions: { label: string; created: string }[] = [];
   env.gateway.call = vi.fn(async (method, params) => {
     expect(method).toBe("sessions.create");

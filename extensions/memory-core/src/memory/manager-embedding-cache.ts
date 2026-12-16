@@ -10,6 +10,7 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { isValidMemoryEmbedding } from "./manager-embedding-vectors.js";
 import type { MemoryIndexProviderIdentity } from "./manager-reindex-state.js";
 
 export type MemoryEmbeddingCacheSize = { size: number; exact: boolean };
@@ -29,27 +30,9 @@ type EmbeddingCacheDatabase = {
   memory_index_chunks: { hash: string; updated_at: number };
 };
 
-/**
- * Capacity eviction takes rows of these identities first when no published chunk
- * carries their hash and they were last written before the oldest published
- * chunk. A full reindex rewrites every chunk, so such a row predates the index
- * that dropped it; newer unreferenced rows, such as a retry's or another sync's
- * unpublished vectors, keep plain oldest-first order. The eviction count is
- * unchanged.
- */
 export type MemoryEmbeddingCacheEvictionPreference = {
   identities: MemoryIndexProviderIdentity[];
 };
-
-/** Require a finite, nonempty vector compatible with the active embedding dimensions. */
-export function isValidMemoryEmbedding(embedding: number[], dimensions?: number): boolean {
-  return (
-    Array.isArray(embedding) &&
-    embedding.length > 0 &&
-    (dimensions === undefined || embedding.length === dimensions) &&
-    embedding.every((coordinate) => typeof coordinate === "number" && Number.isFinite(coordinate))
-  );
-}
 
 export function loadMemoryEmbeddingCache(params: {
   db: EngineConnection;
@@ -77,7 +60,6 @@ export function loadMemoryEmbeddingCache(params: {
       const query = db
         .selectFrom("memory_embedding_cache")
         .select(["hash", "embedding"])
-        // Legacy dimensions can exceed JavaScript's safe integer range.
         .select((eb) =>
           eb
             .or([
@@ -91,7 +73,6 @@ export function loadMemoryEmbeddingCache(params: {
         .where("provider_key", "=", identity.providerKey)
         .where("hash", "in", batch);
       for (const row of iterateSqliteQuerySync(params.db, query)) {
-        // The first stored row wins even when its vector needs to be regenerated.
         const embedding = decodeMemoryEmbedding(row.embedding);
         out.set(
           row.hash,
@@ -104,7 +85,6 @@ export function loadMemoryEmbeddingCache(params: {
   return out;
 }
 
-/** Preserve canonical entries and move the remaining legacy rows without copying vectors. */
 export function rekeyMemoryEmbeddingCache(
   database: EngineConnection,
   identity: MemoryIndexProviderIdentity,
@@ -149,7 +129,6 @@ export function countMemoryEmbeddingCache(database: EngineConnection): number {
   return result.rows[0]!.count;
 }
 
-/** The publication owner supplies its retained count and holds the write transaction. */
 export function pruneMemoryEmbeddingCache(
   database: EngineConnection,
   cacheSize: MemoryEmbeddingCacheSize,
@@ -179,11 +158,8 @@ function deleteOldestMemoryEmbeddingCacheRows(
   const deleteOldest = (count: number, identities: MemoryIndexProviderIdentity[] = []) => {
     let rows = db.selectFrom("memory_embedding_cache");
     if (identities.length > 0) {
-      // Both uncorrelated chunk subqueries run once per statement; an empty index prefers nothing.
       rows = rows
         .where((eb) => {
-          // SQLite only: the no-op TEXT cast keeps the planner off the primary key, so it walks
-          // the updated_at index and stops at the limit instead of sorting every match.
           const key = (column: "provider" | "model" | "provider_key") =>
             postgres ? eb.ref(column) : eb.cast(column, "text");
           return eb.or(
@@ -226,7 +202,6 @@ function deleteOldestMemoryEmbeddingCacheRows(
       );
       return Number(result.numAffectedRows);
     }
-    // SQLite performs eviction without materializing the full cache in JavaScript.
     const result = executeSqliteQuerySync(
       database,
       db
@@ -239,12 +214,10 @@ function deleteOldestMemoryEmbeddingCacheRows(
     );
     return Number(result.numAffectedRows);
   };
-  // Preferred rows fill the unchanged count first; the remainder stays oldest-first.
   const preferred = unreferencedFirst ? deleteOldest(limit, unreferencedFirst.identities) : 0;
   return preferred < limit ? preferred + deleteOldest(limit - preferred) : preferred;
 }
 
-/** Discard ambiguous vector spaces without removing unrelated provider caches or index rows. */
 export function clearMemoryEmbeddingCacheIdentities(
   database: EngineConnection,
   identities: MemoryIndexProviderIdentity[],
@@ -270,7 +243,6 @@ export function upsertMemoryEmbeddingCache(params: {
   cacheSize: MemoryEmbeddingCacheSize;
   provider: { id: string; model: string };
   providerKey: string;
-  /** Stable replayable rows let staged writes retain hashes without a second vector batch. */
   entries: () => Iterable<{ hash: string; embedding: number[] }>;
   maxEntries?: number;
   unreferencedFirst?: MemoryEmbeddingCacheEvictionPreference;
@@ -345,22 +317,14 @@ export function upsertMemoryEmbeddingCache(params: {
       dims: entry.embedding.length,
       updated_at: now,
     });
-    // Bound encoded vectors and stay below SQLite's portable binding limit.
     if (batch.length === 128) {
       flush();
     }
   }
   flush();
-  // Reservation removes replacement keys, so every retained row then increments the count.
   return { size: cacheSize.size + retainedRows.length, exact: exactAfterInsert };
 }
 
-/*
- * Evicts before inserting so even an uncommitted write stays within its capacity budget;
- * full rebuilds raise that budget until live completion or a later ordinary write. The
- * retained count needs a reread only when inexact. Below capacity a direct UPSERT cannot
- * overflow; at capacity, removing replaced rows makes every UPSERT row a true insert.
- */
 function reserveMemoryEmbeddingCacheCapacity(params: {
   db: EngineConnection;
   cacheSize: MemoryEmbeddingCacheSize;
@@ -376,7 +340,6 @@ function reserveMemoryEmbeddingCacheCapacity(params: {
     return { size, exactAfterInsert: size === 0 };
   }
   const db = getNodeSqliteKysely<EmbeddingCacheDatabase>(params.db);
-  // Chunks stay below SQLite's portable binding limit.
   for (let start = 0; start < hashes.length; start += 400) {
     const result = executeSqliteQuerySync(
       params.db,
@@ -394,20 +357,4 @@ function reserveMemoryEmbeddingCacheCapacity(params: {
     size -= deleteOldestMemoryEmbeddingCacheRows(params.db, excess, params.unreferencedFirst);
   }
   return { size, exactAfterInsert: true };
-}
-
-export function collectMemoryCachedEmbeddings(params: {
-  hashes: string[];
-  cached: Map<string, number[]>;
-}): { embeddings: number[][]; missing: number[] } {
-  const missing: number[] = [];
-  const embeddings = params.hashes.map((hash, index) => {
-    const hit = hash ? params.cached.get(hash) : undefined;
-    if (hit && hit.length > 0) {
-      return hit;
-    }
-    missing.push(index);
-    return [];
-  });
-  return { embeddings, missing };
 }

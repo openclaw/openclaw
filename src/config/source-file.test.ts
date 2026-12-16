@@ -78,7 +78,6 @@ async function fixture({
   const ready = createDeferred();
   const watch = observation.watch;
   vi.spyOn(observation, "watch").mockImplementation((root, options) => {
-    // Most policy cases use deterministic polling; backend selection keeps the actual options.
     const subscription = watch(
       root,
       realMode ? options : { ...options, mode: "poll", pollIntervalMs: 30_000 },
@@ -305,7 +304,6 @@ describe("config file observation", () => {
     await fs.mkdir(h.p("linked"));
     await h.write("linked/include.json", "{}");
     await h.reconcile();
-    // The link-to-directory transition replans the literal include scope.
     await h.adapter.observePaths([h.p("linked/include.json")]);
     expect(h.onChange).toHaveBeenCalled();
     h.onChange.mockClear();

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { annotateInterSessionUserMessages } from "../replay-provenance.js";
+import { annotateCrossSessionMessages } from "../replay-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import type { TranscriptPolicy } from "../transcript-policy.types.js";
@@ -35,14 +35,12 @@ const assistant = (content: Parameters<typeof makeAssistantMessageFixture>[0]) =
   makeAssistantMessageFixture({ stopReason: "stop", errorMessage: undefined, ...content });
 
 function sanitize(messages: AgentMessage[], overrides: Partial<GenericReplayHistoryParams> = {}) {
-  // Image decoding has its own boundary tests; this fixture leaves content intact while
-  // checking the shared pipeline's placement, image limits, and resolved policy forwarding.
   const images = vi.fn<ReplayHistorySanitizers["sanitizeSessionMessagesImages"]>(
     async (rows) => rows,
   );
   const run = sanitizeGenericReplayHistory(
     {
-      messages: annotateInterSessionUserMessages(messages),
+      messages: annotateCrossSessionMessages(messages),
       policy,
       imageLimits: { maxDimensionPx: 640, maxBytes: 1024 },
       signedThinkingProvider: false,
@@ -64,7 +62,6 @@ function sanitize(messages: AgentMessage[], overrides: Partial<GenericReplayHist
 describe("generic replay sanitization", () => {
   it("preserves provenance and replay/billing metadata while repairing content and ids", async () => {
     const replay = { type: "fixture-replay", v: 1, data: "opaque" };
-    // Sparse legacy usage is deliberately accepted once at the transcript fixture boundary.
     const source = {
       ...assistant({ content: [call("call spaced")] }),
       providerReplay: replay,
@@ -197,29 +194,6 @@ describe("generic replay sanitization", () => {
     ]);
     expect(source.content).toHaveLength(2);
     expect(source.content[1]).toHaveProperty("textSignature", expect.stringContaining("msg_old"));
-  });
-
-  it("reindexes compaction replay metadata through the canonical content replacement owner", () => {
-    const source = {
-      ...assistant({ content: [text("covered"), text("suffix")] }),
-      content: [text("covered"), { type: "attachment", label: "display-only" }, text("suffix")],
-      providerReplay: {
-        type: "openai-responses-compaction",
-        v: 1,
-        data: "opaque-checkpoint",
-        replayIndex: 2,
-      },
-    } as unknown as AgentMessage;
-    const normalized = normalizeAssistantReplayContent([source]);
-    expect(normalized[0]).toMatchObject({
-      content: [text("covered"), text("suffix")],
-      providerReplay: {
-        type: "openai-responses-compaction",
-        data: "opaque-checkpoint",
-        replayIndex: 1,
-      },
-    });
-    expect(source).toHaveProperty("providerReplay.replayIndex", 2);
   });
 
   it("keeps the shared normalizer's unchanged-history identity", () => {

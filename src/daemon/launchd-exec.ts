@@ -37,7 +37,6 @@ export function launchctlInspectionReason(
   if (result.termination === "error" && ["EACCES", "EPERM"].includes(result.errorCode ?? "")) {
     return "service-manager-access-denied";
   }
-  // Native EPERM/EACCES and launchd's unsupported-domain exit are not absent jobs.
   if (result.termination === "exit" && [1, 13, 125].includes(result.code)) {
     return target.startsWith("system/")
       ? "launchd-system-domain-unavailable"

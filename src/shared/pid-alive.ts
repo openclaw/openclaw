@@ -21,16 +21,13 @@ function readDarwinNativeIdentity(
   }
   try {
     const identity = readProcessIdentity(pid);
-    // A retained zombie is not a live owner. Do not recover it through ps.
     return identity && !identity.exited
       ? {
-          // Published Darwin leases use epoch seconds, not microseconds.
           startedAt: Math.floor(identity.startTimeMicros / 1_000_000),
           startTimeMicros: identity.startTimeMicros,
         }
       : null;
   } catch {
-    // Sealed or unavailable native runtimes retain the bounded diagnostic path.
     return undefined;
   }
 }
@@ -168,7 +165,6 @@ function getDarwinProcessStartTime(
   if (native !== undefined) {
     return native?.startedAt ?? null;
   }
-  // The default bounds ps itself; explicit deadlines also pay for native loading.
   const remainingMs =
     timeoutMs === undefined
       ? PROCESS_START_TIMEOUT_MS
@@ -186,8 +182,6 @@ function getDarwinProcessStartTime(
         killSignal: "SIGKILL",
       })
       .trim();
-    // Darwin's lstart output has no timezone. Force UTC for both ps and parsing so
-    // a system timezone change cannot make a live lock owner look like PID reuse.
     const startedAtMs = Date.parse(`${startedAt} UTC`);
     return Number.isFinite(startedAtMs) ? Math.floor(startedAtMs / 1000) : null;
   } catch {
@@ -195,7 +189,6 @@ function getDarwinProcessStartTime(
   }
 }
 
-/** Parse the parent and birth identity from one Linux procfs stat snapshot. */
 export function parseLinuxProcessStat(
   pid: number,
   stat: string,
@@ -204,13 +197,11 @@ export function parseLinuxProcessStat(
   if (commEndIndex < 0 || !stat.startsWith(`${pid} (`)) {
     return null;
   }
-  // The comm field (field 2) is wrapped in parens and can contain spaces,
-  // so split after the last ")" to get fields 3..N reliably.
   const afterComm = stat.slice(commEndIndex + 1).trimStart();
   const fields = afterComm.split(/\s+/);
-  // field 22 (starttime) = index 19 after the comm-split (field 3 is index 0).
-  const starttime = Number(fields[19]);
-  const parentPid = Number(fields[1]);
+  const firstFieldAfterComm = 3;
+  const starttime = Number(fields[22 - firstFieldAfterComm]);
+  const parentPid = Number(fields[4 - firstFieldAfterComm]);
   return Number.isSafeInteger(starttime) &&
     starttime >= 0 &&
     Number.isSafeInteger(parentPid) &&
@@ -219,7 +210,6 @@ export function parseLinuxProcessStat(
     : null;
 }
 
-/** Kernel parent and birth ticks share one procfs snapshot, independent of native addons. */
 export function readLinuxProcessStat(pid: number): { parentPid: number; startedAt: number } | null {
   if (!isValidPid(pid) || !hasLinuxProcfs()) {
     return null;
@@ -231,12 +221,10 @@ export function readLinuxProcessStat(pid: number): { parentPid: number; startedA
   }
 }
 
-/** Read the Linux procfs start identity used by Linux-owned runtime state. */
 export function getProcessStartTime(pid: number): number | null {
   return readLinuxProcessStat(pid)?.startedAt ?? null;
 }
 
-/** Custody recovery needs native birth precision rather than the shipped lease timestamp format. */
 export function getProcessInstanceStartTime(pid: number): number | null {
   if (!isValidPid(pid)) {
     return null;
@@ -253,7 +241,6 @@ export function getProcessInstanceStartTime(pid: number): number | null {
   return Number.isSafeInteger(startedAt) ? startedAt : null;
 }
 
-/** Read a cross-platform process identity for filesystem lock ownership. */
 export function getFileLockProcessStartTime(
   pid: number,
   env: NodeJS.ProcessEnv = process.env,

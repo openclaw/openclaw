@@ -1,13 +1,3 @@
-/**
- * Real worker-backed baseline replacement with a one-file edit, alternating two documents.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-transport.ts
- *   [--files 10000|100000|repo] [--iterations 5] [--allocation]
- * Run unchanged on each revision; use separate allocation passes. Synthetic file contents,
- * repository path names only, isolated state, no Gateway listener or model. The main-thread
- * timers include the real broker's serialization; tree construction/compression runs in workers.
- * Acceptance: identical final root and rows, fewer preparation bytes/requests, lower main CPU
- * and sampled allocation, without a consistent end-to-end CPU or latency regression.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -23,6 +13,7 @@ import v8 from "node:v8";
 import zlib from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { LocalWorkspacePreparation } from "../../src/gateway/worker-environments/local-workspace-cas.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -144,7 +135,6 @@ const { withLocalWorkspaceStore } =
   await import("../../src/gateway/worker-environments/local-workspace-store.js");
 const { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } =
   await import("../../src/state/openclaw-state-db.js");
-// Only the state directory needs the safe default temp root; no corpus is materialized.
 const root = fs.mkdtempSync(path.join(tmpdir(), "workspace-transport-"));
 const env = { ...process.env, OPENCLAW_STATE_DIR: root };
 const inspector = new Session();
@@ -186,12 +176,7 @@ try {
     global.gc!();
     const hostLoad = loadavg();
     if (values.allocation) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     }
     const samples = [];
     for (let i = 0; i < iterations; i++) {
@@ -220,7 +205,6 @@ try {
       inspector.disconnect();
     }
     await immediate();
-    // Inspect a separate, untimed refresh so decoding instrumentation cannot affect the samples.
     preparationDiagnostic = { packs: 0, rawBytes: 0, compressedBytes: 0 };
     await store.update(store.get()!, {}, undefined, documents[(iterations + 1) % 2]!);
     const db = openOpenClawStateDatabase({ env }).db;

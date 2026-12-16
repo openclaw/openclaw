@@ -147,8 +147,6 @@ export async function writeGatewayTaskSupervisorProbe(params: {
     params.probe.probePath,
     [
       'import fs from "node:fs";',
-      // Bound Scheduler's inherited logon environment before importing product
-      // owners. Actions service tokens must not reach the supervisor or Gateway.
       "const allowedEnv = new Set([",
       '  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP",',
       '  "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",',
@@ -168,11 +166,11 @@ export async function writeGatewayTaskSupervisorProbe(params: {
       "appendEvent('bounded-environment', { keys: Object.keys(process.env).map((key) => key.toUpperCase()).sort() });",
       "if (process.argv.includes('--task-supervisor')) {",
       "  fs.writeFileSync(supervisorPidPath, String(process.pid));",
-      `  const { runWindowsGatewayTaskSupervisor } = await import(${JSON.stringify(params.moduleUrls.taskSupervisor.href)});`,
-      "  await runWindowsGatewayTaskSupervisor();",
+      `  const { tryRunWindowsGatewayTaskSupervisor } = await import(${JSON.stringify(params.moduleUrls.taskSupervisor.href)});`,
+      "  const gatewayArgs = [...process.argv.slice(0, 5), '--task-supervisor'];",
+      "  if (!(await tryRunWindowsGatewayTaskSupervisor(gatewayArgs))) throw new Error('Gateway task supervisor did not start');",
       "  appendEvent('supervisor-joined', { code: process.exitCode ?? 0 });",
       "} else if (!fs.existsSync(failedAttemptPidPath)) {",
-      // Preserve this run's supervisor before a recovery launch overwrites its live PID file.
       "  fs.copyFileSync(supervisorPidPath, failedSupervisorPidPath);",
       "  fs.writeFileSync(failedAttemptPidPath, String(process.pid));",
       "  process.exit(23);",

@@ -138,7 +138,6 @@ function ChatAudioPlayerContent(
       if (!host.contains(focused)) {
         return;
       }
-      // Media errors and failed preparation both replace the focused player.
       onSettled(() => {
         if (
           host.isConnected &&
@@ -179,7 +178,6 @@ function ChatAudioPlayerContent(
     if (!media || !active || !host.isConnected || releaseWaveformBlob) {
       return;
     }
-    // The bridge holds current synchronous inputs for ref, event, and async callbacks.
     const pending = sourceController.sync(
       media,
       host.src,
@@ -310,8 +308,6 @@ function ChatAudioPlayerContent(
     if (shouldFetchChatAudioWaveform({ sizeBytes: bytes.byteLength, durationSeconds })) {
       let context: AudioContext | null = null;
       try {
-        // Duration is trusted only from the server-side ffprobe metadata.
-        // A 16 kHz decode bounds PCM; >20% duration mismatches are discarded.
         context = new AudioContextConstructor({ sampleRate: CHAT_AUDIO_WAVEFORM_SAMPLE_RATE });
         const decoded = await context.decodeAudioData(bytes.slice(0));
         const decodedDuration = Number.isFinite(decoded.duration) ? decoded.duration : undefined;
@@ -323,7 +319,6 @@ function ChatAudioPlayerContent(
           acceptedDecodedDuration = decodedDuration;
         }
       } catch {
-        // A playable browser source can still use the fetched Blob when Web Audio cannot decode it.
       } finally {
         await context?.close().catch(() => undefined);
       }
@@ -354,7 +349,6 @@ function ChatAudioPlayerContent(
       adoptPreparedAudioForPlayback();
       claimChatAudioPlayback(media, cancelPendingResume);
       const requestedSource = resolveWaveformCacheKey();
-      // Invoke play in the click task so strict browser media policies retain user activation.
       const playback = media.play();
       const failed = () => {
         releaseChatAudioPlayback(media);
@@ -496,7 +490,6 @@ function ChatAudioPlayerContent(
           >
             <For each={displayedPeaks()} keyed={false}>
               {(peak, index) => {
-                // Voice notes retain measured relative peaks in a calmer visual range.
                 const height = () => (props.voiceNote ? 6 + peak() * 8 : Math.max(2, peak() * 20));
                 return (
                   <rect
@@ -536,7 +529,6 @@ function ChatAudioPlayerContent(
       mediaElement = null;
       if (media) {
         releaseChatAudioPlayback(media);
-        // Clear the departed node while retaining unavailable readiness until the source changes.
         sourceController.reset(media);
       }
     });
@@ -556,7 +548,10 @@ function ChatAudioPlayerContent(
           <AttachmentCardHeader {...card()} visualMode="preview-with-favicon" />
         </Show>
         <Show
-          when={sourceState.read().readiness !== "preparing"}
+          when={
+            sourceState.read().readiness !== "preparing" &&
+            sourceState.read().readiness !== "checking"
+          }
           fallback={
             <div class="chat-assistant-attachment-card__reason chat-media-preparing">
               {t("chat.mediaPlayer.preparing")}

@@ -23,6 +23,7 @@ import {
   levelIds,
   makeModel,
 } from "./model-contract-cases.test-support.js";
+import { resolveModelProfileClasses } from "./model-profile-policy.js";
 
 const modernLimits = { contextWindow: 1_000_000, contextTokens: 1_000_000, maxTokens: 128_000 };
 const modelContracts: Array<(typeof claude5ContractCases)[number] & { directOnly?: boolean }> = [
@@ -118,6 +119,10 @@ function providerConfig(
 }
 
 describe("anthropic provider replay hooks", () => {
+  it("registers the pure model profile classifier", () => {
+    expect(provider.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+  });
+
   it("lets native session discovery be disabled without disabling Anthropic", () => {
     const registerCliBackend = vi.fn();
     const registerNodeHostCommand = vi.fn();
@@ -168,6 +173,22 @@ describe("anthropic provider replay hooks", () => {
     expect(classify({ code: "RATE_LIMIT_ERROR" })).toBe("rate_limit");
     expect(classify({ code: "API_ERROR" })).toBe("server_error");
     expect(classify({ errorType: "UNKNOWN_ERROR", code: "INSUFFICIENT_QUOTA" })).toBeUndefined();
+    expect(
+      classify({
+        status: 429,
+        errorType: "rate_limit_error",
+        errorMessage:
+          '429 {"error":{"type":"rate_limit_error","details":{"disabled_reason":"org_level_disabled","error_code":"credits_required","exhausted_included_allowance":false}}}',
+      }),
+    ).toBe("billing");
+    for (const errorMessage of [
+      "The response did not include credits_required",
+      '{"error":{"details":{"error_code":"credits_required_extra"}}}',
+    ]) {
+      expect(classify({ status: 429, errorType: "rate_limit_error", errorMessage })).toBe(
+        "rate_limit",
+      );
+    }
   });
 
   it("backfills current Sonnet models into API-key agent model allowlists", async () => {

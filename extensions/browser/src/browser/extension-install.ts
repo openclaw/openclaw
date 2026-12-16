@@ -79,7 +79,6 @@ export function normalizeExtensionInstallWaitMs(value: unknown): number {
   return parsed;
 }
 
-/** Copy, pre-register Store plus deterministic IDs, then verify Chrome's recorded identity. */
 export async function installChromeExtensionBootstrap(params: {
   bundledDir: string;
   pluginRoot: string;
@@ -124,7 +123,6 @@ export async function installChromeExtensionBootstrap(params: {
       executable: params.nativeHostExecutable,
       extensionIds: predictedIds,
     });
-    // Keep the accepted post-mutation receipt: no automatic follow-up or retry can hide a partial result.
     return await browserExtensionStatus({ ...params, windowsObservation: windows });
   }
   const preRegistrationIssues: string[] = [];
@@ -136,7 +134,6 @@ export async function installChromeExtensionBootstrap(params: {
         if (platform !== "darwin" || root.product !== "chrome") {
           continue;
         }
-        // First-launch preparation creates only documented host/request directories, not a profile.
         await ensurePrivateDirectory(root.userDataDir);
       }
       await assertOwnedPath(root.userDataDir, "directory");
@@ -221,7 +218,6 @@ export async function installChromeExtensionBootstrap(params: {
   };
 }
 
-/** Read-only extension copy, profile discovery, and native registration report. */
 export async function browserExtensionStatus(params: {
   bundledDir: string;
   pluginRoot?: string;
@@ -319,7 +315,6 @@ export async function browserExtensionStatus(params: {
   };
 }
 
-/** Resolve the installed stable copy when present, bundled source otherwise. */
 export async function resolveChromeExtensionLoadPath(bundledDir: string): Promise<string> {
   const installedPath = stableChromeExtensionDir();
   const installed = await inspectInstalledCopy(installedPath);

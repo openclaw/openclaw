@@ -36,8 +36,6 @@ export async function prepareHarnessReplyMedia(params: {
     accountId: context.accountId,
   });
   if (request.kind === "artifact") {
-    // Provider artifacts already have byte custody. Preserve their exact bytes;
-    // workspace-file MIME policy and image transformations do not apply here.
     const saved = await resolveOutboundAttachmentFromBuffer(request.buffer, maxBytes, {
       filename: request.fileName,
     });
@@ -89,8 +87,6 @@ export async function prepareHarnessReplyMedia(params: {
   const assistant = result.yieldDetected
     ? result.lastAssistant
     : result.currentAttemptCompletedAssistant;
-  // Use the same answer selector as terminal delivery. Only the attachment facts
-  // are retained; terminal text, routing, suppression and transcripts remain owned there.
   const payloads = buildEmbeddedRunPayloads({
     ...context,
     config: context.cfg,

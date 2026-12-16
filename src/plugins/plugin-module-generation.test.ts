@@ -144,7 +144,6 @@ describe("plugin module generations", () => {
       const first = load(root, entry).value as StartupPlugin;
       expect(first).toMatchObject(expected);
       expect(first.resolveThenRequire()).toBe(value);
-      // Bun's lookup-path support follows its Jiti require, including native API improvements.
       const lookupPaths = process.versions.bun ? legacy.requireProperties()[3] : true;
       expect(first.requireProperties()).toEqual([true, true, true, lookupPaths, true]);
       expect(first.resolve()).toMatch(importOnly ? /import\.mjs$/ : /require\.cjs$/);
@@ -526,7 +525,6 @@ describe("plugin module generations", () => {
       const entry = `index.${extension}`;
       const source = path.join(root, entry);
       const tsconfig = path.join(mode === "ancestor" ? fixtureRoot : root, "tsconfig.json");
-      fs.mkdirSync(path.join(root, "lib"));
       fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
       const unused = path.join(root, "unused", "unrelated.ts");
       fs.mkdirSync(path.dirname(unused));

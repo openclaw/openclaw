@@ -1,7 +1,3 @@
-/**
- * The shared module owns classification and message contracts; this adapter
- * binds those contracts to embedded-run abort, status, and steering primitives.
- */
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../agents/harness/tool-authority-preparation.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -17,6 +13,7 @@ import type { SessionControllerSteerResult } from "../sessions/session-controlle
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { captureRealtimeVoiceRunOwner } from "./agent-run-control-owner.js";
 import {
+  AGENT_INPUT_UNCONFIRMED_MESSAGE,
   buildRealtimeVoiceAgentCancelProviderResult,
   buildRealtimeVoiceAgentFollowupSteeringText,
   formatRealtimeVoiceAgentQueueRejection,
@@ -43,7 +40,6 @@ export {
 
 const controlResultPresentation = { speak: true, show: true, suppress: false };
 
-/** Host error projection needs server-side redaction, outside browser-shared contracts. */
 export function buildRealtimeVoiceAgentErrorProviderResult(
   error: unknown,
 ): RealtimeVoiceAgentControlProviderResult | { error: string } {
@@ -52,8 +48,6 @@ export function buildRealtimeVoiceAgentErrorProviderResult(
     : { error: formatErrorMessage(error) };
 }
 
-// These callback shapes shipped in the realtime-voice SDK in v2026.8.1.
-// Keep the external adapter contract; built-in execution belongs to the controller.
 type RealtimeVoiceAgentQueueOutcome =
   | {
       queued: true;
@@ -126,11 +120,9 @@ type RealtimeVoiceAgentControlDeps = {
   ) => Pick<RealtimeVoiceAgentRunOwner, "sessionId" | "sessionKey" | "abort"> | undefined;
 };
 
-/** Apply a spoken status, cancel, steer, or follow-up request to an active run. */
 export async function controlRealtimeVoiceAgentRun(
   params: {
     sessionKey: string;
-    /** Exact admitted owner; null forbids lookup, omission retains legacy session-key control. */
     runTarget?: {
       runId: string;
       signal: AbortSignal;
@@ -138,15 +130,22 @@ export async function controlRealtimeVoiceAgentRun(
     } | null;
     text: string;
     getToolAuthorityOverlay?: () => ReplyToolAuthorityOverlay;
+    getToolAuthorityOverlayAsync?: () => Promise<ReplyToolAuthorityOverlay>;
+    assertCurrent?: () => void;
     prepareToolAuthorityOverlay?: (overlay: ReplyToolAuthorityOverlay) => Promise<void>;
-    /** Host context prepared by the validated authority callback, never provider text. */
     getSteeringContext?: () => string | undefined;
     createUserTurnTranscriptRecorder?: (text: string) => UserTurnTranscriptRecorder;
     mode?: unknown;
     recentEvents?: readonly TalkEvent[];
-    /** Optional Gateway Stop override; otherwise cancel the captured exact run owner. */
     cancelRun?: (runId: string) => Promise<boolean>;
   },
+  providedDeps?: RealtimeVoiceAgentControlDeps,
+): Promise<RealtimeVoiceAgentControlResult> {
+  return await controlTalkAgentRun(params, providedDeps);
+}
+
+export async function controlTalkAgentRun(
+  params: Parameters<typeof controlRealtimeVoiceAgentRun>[0],
   providedDeps?: RealtimeVoiceAgentControlDeps,
 ): Promise<RealtimeVoiceAgentControlResult> {
   const sessionKey = params.sessionKey.trim();
@@ -157,8 +156,6 @@ export async function controlRealtimeVoiceAgentRun(
   let commands:
     | typeof import("./agent-run-control.runtime.js").realtimeVoiceControlRuntime
     | undefined;
-  // Exact registered runs need their owner-bound selector, never a key-only lookup.
-  // Cold requests without a live registration do not load the mutating runtime.
   if (!providedDeps && target && !target.signal.aborted && target.isCurrent()) {
     commands = (await import("./agent-run-control.runtime.js")).realtimeVoiceControlRuntime;
   }
@@ -192,7 +189,6 @@ export async function controlRealtimeVoiceAgentRun(
     return { sessionId, exactOwner, operation: exactOwner ? builtInOwner?.operation : undefined };
   };
   let current = resolveCurrentRun();
-  // Custom dependency adapters own their state; the built-in selector pins its registry owner.
   const legacyOwner =
     target === undefined && !providedDeps && current.sessionId
       ? captureRealtimeVoiceRunOwner(current.sessionId, sessionKey)
@@ -203,8 +199,6 @@ export async function controlRealtimeVoiceAgentRun(
     (current.sessionId === legacySessionId && legacyOwner?.isCurrent() === true);
   const readActivity =
     providedDeps?.getDiagnosticSessionActivitySnapshot ?? getDiagnosticSessionActivitySnapshot;
-  // Global keys are shared across agents. Exact selectors never consult another
-  // session's key-only diagnostics, including when their live owner disappeared.
   const activity =
     target === undefined
       ? readActivity({ sessionId: current.sessionId, sessionKey })
@@ -215,8 +209,6 @@ export async function controlRealtimeVoiceAgentRun(
     current.sessionId || activity?.activeWorkKind || activity?.hasActiveEmbeddedRun,
   );
 
-  // Without an exact live registration, status stays on lightweight diagnostics
-  // and remains available even when the mutating runtime cannot load.
   if (mode === "status") {
     return {
       ok: true,
@@ -246,21 +238,22 @@ export async function controlRealtimeVoiceAgentRun(
   }
   if (!providedDeps && !commands) {
     commands = (await import("./agent-run-control.runtime.js")).realtimeVoiceControlRuntime;
-    // Loading commands can outlive admission; resolve the exact target again
-    // in the continuation that performs the action.
     current = resolveCurrentRun();
   }
   const { sessionId } = current;
   if (!sessionId || (target === undefined && !isLegacyCurrent())) {
     return noActiveRun();
   }
-  // Released dependency adapters may ignore optional preparation callbacks.
   const deferMessagePreparation = !providedDeps && Boolean(target || legacyOwner);
-  const toolAuthorityOverlay = params.getToolAuthorityOverlay?.();
+  const toolAuthorityOverlay = params.getToolAuthorityOverlayAsync
+    ? await params.getToolAuthorityOverlayAsync()
+    : params.getToolAuthorityOverlay?.();
+  params.assertCurrent?.();
   if (toolAuthorityOverlay && (mode === "cancel" || !deferMessagePreparation)) {
     await params.prepareToolAuthorityOverlay?.(toolAuthorityOverlay);
   }
   const preparedOwner = resolveCurrentRun();
+  params.assertCurrent?.();
   if (
     preparedOwner.sessionId !== sessionId ||
     (target ? !target.isCurrent(sessionId) : !isLegacyCurrent())
@@ -272,7 +265,11 @@ export async function controlRealtimeVoiceAgentRun(
       target === undefined
         ? providedDeps
           ? providedDeps.abortEmbeddedAgentRun(sessionId)
-          : await commands!.stopRealtimeVoiceSessionRun({ sessionKey, sessionId })
+          : await commands!.stopRealtimeVoiceSessionRun({
+              sessionKey,
+              sessionId,
+              assertCurrent: params.assertCurrent,
+            })
         : target !== null &&
           (params.cancelRun
             ? await params.cancelRun(target.runId)
@@ -293,8 +290,6 @@ export async function controlRealtimeVoiceAgentRun(
     };
   }
 
-  // Steering and follow-up both enqueue to the active run; follow-up is wrapped
-  // so the runner treats it as deferred context instead of an immediate pivot.
   const prepareMessage = () => {
     const steeringText = [params.getSteeringContext?.(), text].filter(Boolean).join("\n\n");
     const steerText =
@@ -311,23 +306,23 @@ export async function controlRealtimeVoiceAgentRun(
     debounceMs: 0,
     isInboundUserMessage: true,
     toolAuthorityOverlay,
-    // The prepared caller authority carries the paired device that spoke this input.
     inputRequesterDeviceId: toolAuthorityOverlay?.approvalReviewerDeviceId,
-    // Talk cannot present task suggestions, so spoken user input must not inherit
-    // a capable TUI run's model-facing task tools.
     taskSuggestionDeliveryMode: undefined,
   };
   const steerText = deferMessagePreparation ? text : prepareMessage();
   const prepareCurrent = async () => {
-    const overlay = params.getToolAuthorityOverlay?.();
+    const overlay = params.getToolAuthorityOverlayAsync
+      ? await params.getToolAuthorityOverlayAsync()
+      : params.getToolAuthorityOverlay?.();
     if (overlay) {
       await params.prepareToolAuthorityOverlay?.(overlay);
     }
+    params.assertCurrent?.();
     options.toolAuthorityOverlay = overlay;
     options.inputRequesterDeviceId = overlay?.approvalReviewerDeviceId;
   };
   const canInject = () => {
-    options.toolAuthorityOverlay?.operatorAuthority?.assertCurrent();
+    params.assertCurrent?.();
     return target
       ? !target.signal.aborted && target.isCurrent(sessionId)
       : legacyOwner?.isCurrent() === true;
@@ -340,7 +335,10 @@ export async function controlRealtimeVoiceAgentRun(
         }
       },
       compatAssertCurrent: () => {
-        const overlay = params.getToolAuthorityOverlay?.();
+        params.assertCurrent?.();
+        const overlay = params.getToolAuthorityOverlayAsync
+          ? options.toolAuthorityOverlay
+          : params.getToolAuthorityOverlay?.();
         options.toolAuthorityOverlay = overlay;
         options.inputRequesterDeviceId = overlay?.approvalReviewerDeviceId;
         if (overlay && legacyOwner && !legacyOwner.matchesCaller(overlay)) {
@@ -390,7 +388,6 @@ export async function controlRealtimeVoiceAgentRun(
         injectionOptions,
       );
     } catch (error) {
-      // A final refusal proves no enqueue; an accepted or missing receipt stays uncertain.
       const errorMessage = formatErrorMessage(error);
       steer =
         queueAccepted === false
@@ -433,7 +430,7 @@ export async function controlRealtimeVoiceAgentRun(
 
   const unconfirmed = outcome.transcriptCommit === "unconfirmed";
   const message = unconfirmed
-    ? "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying."
+    ? AGENT_INPUT_UNCONFIRMED_MESSAGE
     : mode === "followup"
       ? "Queued that follow-up for the active OpenClaw run."
       : "Got it. I steered the active run.";

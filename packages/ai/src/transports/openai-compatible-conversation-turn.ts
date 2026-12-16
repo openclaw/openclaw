@@ -1,4 +1,3 @@
-// Some providers require a non-empty user or assistant turn before submission.
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 
 function hasNonEmptyMessageContent(content: unknown): boolean {
@@ -20,7 +19,6 @@ function hasNonEmptyMessageContent(content: unknown): boolean {
   });
 }
 
-/** Returns whether an OpenAI-compatible messages payload contains a usable turn. */
 export function hasOpenAICompatibleConversationTurn(messages: unknown): boolean {
   if (!Array.isArray(messages)) {
     return false;

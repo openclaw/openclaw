@@ -27,7 +27,6 @@ import {
 } from "./chat-send-queue-state.ts";
 import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
-import { resetChatInputHistoryNavigation } from "./input-history.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
@@ -47,19 +46,15 @@ export async function sendQueuedChatMessage(
   }
   const retrySessionKey = queued.sessionKey ?? queuedSessionKey;
   const retryAgentId = queued.agentId;
-  const retryOwnerIsCurrent = () => {
-    if (!options?.canDispatch || options.canDispatch()) {
-      return true;
-    }
-    deliveryStateWriter(host, storageMode, id)("failed", INTERRUPTED_SETTINGS_WAIT_ERROR);
-    surfaceChatDeliveryFailure(
-      host,
-      retrySessionKey,
-      retryAgentId,
-      INTERRUPTED_SETTINGS_WAIT_ERROR,
-    );
+  const failPreparation = (error: string) => {
+    deliveryStateWriter(host, storageMode, id)("failed", error);
+    surfaceChatDeliveryFailure(host, retrySessionKey, retryAgentId, error);
     return false;
   };
+  const retryOwnerIsCurrent = () =>
+    !options?.canDispatch ||
+    options.canDispatch() ||
+    failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR);
   if (!retryOwnerIsCurrent()) {
     return "failed";
   }
@@ -77,16 +72,11 @@ export async function sendQueuedChatMessage(
     }
     ({ item: queued, expectedLeafEntryId } = ready);
   }
-  // FIFO and visible history are admitted before preparing transport and the first reply.
-  const { sendPreparedChatQueueItem: sendPrepared, error: preparationError } = await Promise.all([
-    import("./chat-send-delivery.runtime.ts").then(
-      ({ sendPreparedChatQueueItem }) => sendPreparedChatQueueItem,
-    ),
-    loadStreamingMarkdown(),
-  ]).then(
-    ([sendPreparedChatQueueItem]) => ({ sendPreparedChatQueueItem, error: undefined }),
-    (error: unknown) => ({ sendPreparedChatQueueItem: undefined, error }),
-  );
+  void loadStreamingMarkdown().catch(() => undefined);
+  const { sendPreparedChatQueueItem: prepared } =
+    await import("./chat-send-delivery.runtime.ts").catch((error: unknown) => ({
+      sendPreparedChatQueueItem: { error },
+    }));
   if (!connectionIsCurrent()) {
     return "pending";
   }
@@ -97,13 +87,11 @@ export async function sendQueuedChatMessage(
   if (!retryOwnerIsCurrent()) {
     return "failed";
   }
-  if (!sendPrepared) {
-    const error = formatUiError(preparationError);
-    deliveryStateWriter(host, storageMode, id)("failed", error);
-    surfaceChatDeliveryFailure(host, retrySessionKey, retryAgentId, error);
+  if (typeof prepared !== "function") {
+    failPreparation(formatUiError(prepared.error));
     return "failed";
   }
-  return sendPrepared(
+  return prepared(
     host,
     current,
     expectedLeafEntryId,
@@ -134,7 +122,6 @@ export async function deliverChatQueueItem(
       candidate.queue.some((entry) => entry.id === item.id),
     );
     if (!outbox) {
-      // Admission succeeded; removal or another drain can retire the row while we yield.
       chatOutboxOwner(host).syncHost(host);
       return "pending";
     }
@@ -155,8 +142,6 @@ export async function deliverChatQueueItem(
         );
         if (typeof parked === "string") {
           if (parked === "pending") {
-            // A local busy flag can outlive a missed terminal event. Reconcile
-            // through the outbox owner before leaving the follow-up parked.
             void scheduleOutboxDrain(
               host,
               outbox,
@@ -173,8 +158,6 @@ export async function deliverChatQueueItem(
       if (!host.connected || !host.client) {
         return "pending";
       }
-      // FIFO may have already spent a reconnect or settings-event drain while
-      // this row was waiting-model, so foreground admission owns the wakeup.
       const drained = routeVisible
         ? await scheduleOutboxDrain(host, outbox, chatOutboxDrainDependencies, item.id, {
             ...sendOptions,
@@ -197,9 +180,6 @@ export async function deliverChatQueueItem(
           drain,
         )
       : await drain(item);
-  }
-  if (result === "sent" && visibleSessionMatches(host, sessionKey, deliveryAgentId)) {
-    resetChatInputHistoryNavigation(host);
   }
   if (
     deliveryConnectionIsCurrent() &&

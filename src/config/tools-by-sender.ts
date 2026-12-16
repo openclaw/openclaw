@@ -11,7 +11,6 @@ import {
 } from "./types.tools.js";
 
 export type GroupToolPolicySender = {
-  /** Skip sender-specific overlays for trusted non-ingress executions. */
   senderPolicyMode?: "always" | "never";
   messageProvider?: string | null;
   senderId?: string | null;
@@ -114,7 +113,6 @@ function resolveCompiledToolsBySenderPolicy(
   }
 
   const compiled = { buckets, wildcard };
-  // Config is loaded once and treated as immutable; cache compiled sender policy by object identity.
   compiledToolsBySenderCache.set(toolsBySender, compiled);
   return compiled;
 }

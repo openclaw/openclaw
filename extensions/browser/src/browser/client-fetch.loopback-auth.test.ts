@@ -301,7 +301,7 @@ describe("fetchBrowserJson loopback auth", () => {
 
     await expectThrownBrowserFetchError("https://connect.browserbase.com/session", {
       contains: ["Browserbase rate limit reached", "upgrade your plan"],
-      omits: ["max concurrent sessions exceeded"],
+      omits: [noRetry, "max concurrent sessions exceeded"],
     });
   });
 
@@ -359,8 +359,8 @@ describe("fetchBrowserJson loopback auth", () => {
     dispatchError(429, { error: "too many sessions" });
 
     await expectThrownBrowserFetchError("/tabs", {
-      contains: ["Browser service rate limit reached", noRetry],
-      omits: ["too many sessions"],
+      contains: ["Browser service rate limit reached", "Wait for capacity"],
+      omits: [noRetry, "too many sessions"],
     });
   });
 

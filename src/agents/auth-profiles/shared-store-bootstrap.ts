@@ -32,17 +32,15 @@ import { listLegacyAuthProfileSources } from "./legacy-source-files.js";
 import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStorePath,
+  SHARED_AUTH_STORE_STATE_KEY,
 } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import type { SharedAuthStoreOwnership } from "./types.js";
 
 const PRIMARY_ROW_KEY = "primary";
 export const SHARED_AUTH_STORE_MIGRATION_KIND = "shared-auth-store-state-db";
 
-// Ownership objects are process-stable per state root. Doctor replaces the cached object
-// after relocation, so legacy inspection is memoized only for that ownership generation.
 const inspectedLegacySharedAuthOwnerships = new WeakSet<SharedAuthStoreOwnership>();
 
 export function hasInspectedLegacySharedAuthOwnership(
@@ -63,7 +61,6 @@ export type FreshSharedAuthStoreHandoff = {
 };
 const freshSharedAuthStoreHandoffs = new Set<(handoff: FreshSharedAuthStoreHandoff) => void>();
 
-/** Runtime views follow only this producer's proven empty-store relocation. */
 export function registerFreshSharedAuthStoreHandoff(
   handoff: (receipt: FreshSharedAuthStoreHandoff) => void,
 ): () => void {
@@ -130,7 +127,6 @@ export function readSharedAuthLegacyRowsFromDatabase(
   database: EngineConnection,
 ): SharedAuthLegacyRows {
   const db = getNodeSqliteKysely<SourceAuthDatabase>(database);
-  // Legacy sources can predate either auth table; admit their shape once before the row batch.
   const tables = isPostgresSqlConnection(database)
     ? [{ name: "auth_profile_store" }, { name: "auth_profile_state" }]
     : executeWithCachedStatement(
@@ -167,19 +163,13 @@ export function readSharedAuthLegacyRowsFromDatabase(
   };
 }
 
-/** Released synchronous auth-store writes prepare fresh ownership before their transaction. */
 function inspectNativeSharedAuthLegacyRows(sourcePath: string): SharedAuthLegacyRows {
   const postgres = agentEngineInput() !== undefined;
-  if (postgres) {
-    assertEngineStoreExecutionAllowed();
-  }
   if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
     return { store: null, state: null };
   }
   let prepared: ReturnType<typeof prepareSqliteReadOnlyLocationSync> | undefined;
   try {
-    // Prepare in a child: closing the original inode here can release this
-    // process's live auth writer locks on Linux, even through a read-only handle.
     prepared =
       !postgres && isArtifactPreservingStateRead()
         ? prepareSqliteReadOnlyLocationSync(sourcePath)
@@ -198,7 +188,6 @@ function inspectNativeSharedAuthLegacyRows(sourcePath: string): SharedAuthLegacy
   }
 }
 
-/** Doctor prepares private bytes asynchronously; native bootstrap retains its synchronous contract. */
 export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   sourcePath: string,
   behavior: { artifactPreservingReadOnly?: boolean } = {},
@@ -206,9 +195,6 @@ export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
   const postgres = agentEngineInput() !== undefined;
-  if (postgres) {
-    assertEngineStoreExecutionAllowed();
-  }
   if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
     return { store: null, state: null };
   }
@@ -243,6 +229,9 @@ function inspectSharedAuthLegacyRowsAtLocation(
   readLocation: string,
   postgres: boolean,
 ): SharedAuthLegacyRows {
+  if (postgres) {
+    assertEngineStoreExecutionAllowed();
+  }
   let anchor: DatabaseSync;
   try {
     anchor = openNodeSqliteDatabase(readLocation, { readOnly: !postgres });
@@ -252,10 +241,16 @@ function inspectSharedAuthLegacyRowsAtLocation(
   let database: EngineConnection = anchor;
   try {
     if (postgres) {
-      database = openAgentEngineStore(anchor, undefined, sourcePath, true, (connection, error) => {
-        database = connection;
-        throw error;
-      });
+      database = openAgentEngineStore(
+        anchor,
+        undefined,
+        sourcePath,
+        "inspect",
+        (connection, error) => {
+          database = connection;
+          throw error;
+        },
+      );
     }
     return readSharedAuthLegacyRowsFromDatabase(database);
   } catch (error) {
@@ -345,7 +340,6 @@ function initializeFreshSharedAuthStore(env: NodeJS.ProcessEnv): void {
       return;
     }
   } catch {
-    // Doctor owns unreadable or partially migrated legacy state; never infer past it.
     inspectedLegacySharedAuthOwnerships.add(ownership);
     return;
   }
@@ -371,8 +365,6 @@ export function prepareFreshSharedAuthStoreWrite(params: {
   allowExplicitMain: boolean;
   env: NodeJS.ProcessEnv;
 }): boolean {
-  // A main-agent credential is shared; explicit main writes must follow the shared target.
-  // On legacy roots both routes already resolve to the same file, so redirecting is a no-op.
   const isSharedWrite = isSharedAuthProfileWrite(params);
   if (isSharedWrite) {
     initializeFreshSharedAuthStore(params.env);

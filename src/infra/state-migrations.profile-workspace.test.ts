@@ -25,7 +25,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 
 async function makeFixture() {
   const root = tempDirs.make("openclaw-profile-workspace-");
-  // Profile workspace ownership has no plugin-owned migration inputs.
   const bundledRoot = path.join(root, "extensions");
   fs.mkdirSync(bundledRoot);
   const fixture = createMigrationFixture(root, { bundledPluginsDir: bundledRoot });

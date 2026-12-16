@@ -78,11 +78,6 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
     },
     async generateVideo(req) {
       const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
-      if (model !== DEFAULT_MODEL) {
-        throw new Error(
-          `Z.AI video generation does not support model ${model}. Use ${DEFAULT_MODEL}.`,
-        );
-      }
       if ((req.inputVideos?.length ?? 0) > 0 || (req.inputAudios?.length ?? 0) > 0) {
         throw new Error("Z.AI video generation does not support video or audio reference inputs.");
       }
@@ -142,7 +137,6 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       let videoBaseUrl =
         normalizeOptionalString(providerConfig?.baseUrl)?.replace(/\/+$/u, "") ??
         resolveZaiBaseUrl();
-      // Video uses the general API in the same region, even with Coding Plan chat auth.
       if (videoBaseUrl === ZAI_CODING_CN_BASE_URL) {
         videoBaseUrl = resolveZaiBaseUrl("cn");
       } else if (videoBaseUrl === ZAI_CODING_GLOBAL_BASE_URL) {
@@ -217,7 +211,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       });
       return {
         videos: [video],
-        model: DEFAULT_MODEL,
+        model,
         metadata: { taskId, status: completed.task_status, videoUrl },
       };
     },

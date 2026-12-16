@@ -1,6 +1,5 @@
 import { ACCESS_MODE_SELECTED, OPENCLAW_TAB_GROUP_TITLE } from "./relay-core.js";
 
-/** Owns group-scoped authority clocks and the private initial naming exception. */
 export function createTabGroupRevocations({
   createdTabs,
   provenEpochs,
@@ -57,7 +56,6 @@ export function createTabGroupRevocations({
     const next = ++revision;
     revocations.set(group.id, next);
     for (const created of naming) {
-      // This private empty-title event may advance only its own epoch.
       created.epoch.groupRevision = next;
       created.initialGroup = false;
     }

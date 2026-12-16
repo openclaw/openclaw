@@ -19,7 +19,9 @@ const enDreaming = {
         "The nightly dreaming sweep will stop for every agent, not only this agent. Existing memories stay; nothing new gets promoted. This applies right away.",
       disableConfirm: "Turn off dreaming",
       saving: "Saving…",
-      failed: "Couldn’t change dreaming settings. Check your connection and try again.",
+      validationRejected: "OpenClaw rejected the Dreaming settings change.",
+      failed:
+        "OpenClaw couldn’t confirm the change to dreaming. Select Cancel, then Refresh to check the current setting.",
     },
     status: {
       promotedSuffix: "promoted today",
@@ -85,9 +87,8 @@ const enDreaming = {
       backfillComplete: "Backfilled {count} dream diary entries.",
       resetDiaryComplete: "Removed {count} backfilled dream diary entries.",
       clearReplayedComplete: "Cleared {count} replayed short-term entries.",
-      complete: "Dream diary action complete.",
       actionInterrupted:
-        "Connection lost before the memory action was confirmed. It may have completed. Refresh and inspect the results before trying again.",
+        "The connection dropped before OpenClaw could confirm whether the memory action completed. After you reconnect, select Refresh and check the results before trying again.",
       confirmRepairDescription:
         "This archives derived dream cache files and rebuilds them from clean inputs. Your dream diary stays untouched.",
       confirmDedupeDescription:
@@ -108,6 +109,9 @@ const enDreaming = {
         "Imported conversations by topic, to review before any of it becomes durable memory.",
       wikiExplainer:
         "Compiled pages, claims, open questions, and contradictions the system can search.",
+      knowledgeExplainer: "Browse this agent’s Knowledge records and review compiled wiki pages.",
+      searchKnowledge: "Search Knowledge records",
+      browseKnowledge: "Browse Knowledge",
       copyArchivePath: "Copy archive path",
       loadingInsights: "Loading imported insights…",
       noInsights: "No imported insights yet",
@@ -123,9 +127,8 @@ const enDreaming = {
       labels: "Labels:",
       openSourcePage: "Open source page",
       loadingWiki: "Loading memory wiki…",
-      emptyWiki: "Memory wiki is not populated yet",
-      emptyWikiHint:
-        "Right now the wiki mostly has raw source imports and operational reports. This tab becomes useful once syntheses, entities, or concepts start getting written.",
+      emptyWiki: "No compiled wiki pages yet",
+      noCards: "No overview cards yet",
       claims: "Claims",
       openQuestions: "Open questions",
       contradictions: "Contradictions",

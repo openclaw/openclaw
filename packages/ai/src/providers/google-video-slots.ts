@@ -13,7 +13,6 @@ export function createGoogleVideoPlaceholder<T extends { text: string }>(
   return placeholder;
 }
 
-/** Only original slot identities may recover private bytes after mutable payload hooks. */
 export function materializeGoogleVideoSlots(
   payload: unknown,
   slots: GoogleVideoSlots,

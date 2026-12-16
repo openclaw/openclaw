@@ -48,7 +48,6 @@ it.each(["unloaded", "absent", "present"] as const)(
     expect(reconcileHistory(olderHistory, undefined, { resultAgentId: "main" })).toBe(true);
     expect(observation.row).toMatchObject(settled);
 
-    // Ignoring stale metadata must not retire an already pending descriptor read.
     const next = { ...settled, updatedAt: 4, label: "Fresh descriptor" };
     expect(pendingRead(next)).toMatchObject({ status: "current" });
     expect(observation.row).toMatchObject(next);

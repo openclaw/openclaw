@@ -1,3 +1,4 @@
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { ChatDetailsSnapshot } from "./session-details-snapshot-schema.ts";
 import {
@@ -18,7 +19,6 @@ export function isDetailsSubagentWorking(row: Pick<DetailsSubagent, "status">) {
   return row.status === "running" || row.status === "waiting";
 }
 
-/** Older display receipts also contain subsessions; retain only the subagent collection. */
 export function detailsSubagentCollection(value: DetailsSubagents): DetailsSubagents {
   return {
     total:
@@ -65,7 +65,22 @@ export function projectDetailsSubagents(rows: readonly DetailsSubagent[], mobile
   };
 }
 
-/** Display receipts share the transcript's scope and incarnation, never live read authority. */
+export function resolveDetailsSession(details?: {
+  selectedSession?: GatewaySessionRow;
+  sessionFactsReady?: boolean;
+  cachedDetails?: ChatDetailsSnapshot;
+}) {
+  const selected = details?.selectedSession;
+  const cached = !details?.sessionFactsReady && details?.cachedDetails?.session;
+  return selected && cached
+    ? {
+        ...selected,
+        createdActor: selected.createdActor ?? cached.createdActor,
+        participantCount: selected.participantCount ?? cached.participantCount,
+      }
+    : selected;
+}
+
 export function captureChatDetailsSnapshot(
   host: ChatHistoryCursorHost & {
     chatMessagesBySession: ChatMessageCache;

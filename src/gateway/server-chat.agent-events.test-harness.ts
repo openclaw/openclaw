@@ -18,7 +18,7 @@ export type AgentEventTestHarnessOptions = {
   now?: number;
   resolveSessionKeyForRun?: (runId: string, options?: { agentId?: string }) => string | undefined;
   lifecycleErrorRetryGraceMs?: number;
-  delegateChatError?: (runId: string) => boolean;
+  delegateChatError?: AgentEventHandlerOptions["delegateChatError"];
   settleTrackedTerminal?: AgentEventHandlerOptions["settleTrackedTerminal"];
   trackTrackedRunTerminalPersistence?: AgentEventHandlerOptions["trackTrackedRunTerminalPersistence"];
   resolveActiveLifecycleGenerationForRun?: (runId: string) => string | undefined;

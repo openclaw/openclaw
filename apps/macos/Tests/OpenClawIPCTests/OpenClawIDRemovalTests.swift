@@ -154,15 +154,19 @@ struct OpenClawIDRemovalTests {
     @Test func `missing local trust is not reported as verified removal`() async throws {
         let peer = try await OpenClawIDNodeIdentity.loadOrCreate(store: RemovalFixtureIdentity())
         await #expect(throws: OpenClawIDDeviceRouteError.trustUnavailable) {
-            try await OpenClawIDDeviceRoute.refresh(
-                hostname: "studio.example.test",
-                discoveryOrigin: #require(URL(string: "https://id.example.test")),
-                peer: peer,
-                admission: .owner,
-                node: nil,
-                session: nil,
-                store: MissingRemovalTrust())
+            try await Self.refreshWithoutTrust(peer: peer)
         }
+    }
+
+    private nonisolated static func refreshWithoutTrust(peer: OpenClawIDNodeIdentity) async throws {
+        _ = try await OpenClawIDDeviceRoute.refresh(
+            hostname: "studio.example.test",
+            discoveryOrigin: #require(URL(string: "https://id.example.test")),
+            peer: peer,
+            admission: .owner,
+            node: nil,
+            session: { nil },
+            store: MissingRemovalTrust())
     }
 
     @Test func `settings offers enrollment without a remote primary and preserves migration`() {
@@ -225,6 +229,10 @@ private struct MissingRemovalTrust: OpenClawIDNodeTrustStore {
 
     func observe(hostname _: String, state _: OpenClawIDNodeTrustState) {
         Issue.record("Unexpected observation")
+    }
+
+    func prepareEnrollment(_: OpenClawIDEnrollmentTrustRequest) {
+        Issue.record("Unexpected enrollment")
     }
 
     func commit(_: OpenClawIDNodeTrustTarget) {

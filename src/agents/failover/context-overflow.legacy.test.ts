@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   extractObservedOverflowTokenCount,
+  extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../embedded-agent-helpers/context-overflow-observation.js";
 
@@ -76,5 +77,67 @@ describe("extractObservedOverflowTokenCount", () => {
       ),
     ).toBeUndefined();
     expect(extractObservedOverflowTokenCount("rate limit exceeded")).toBeUndefined();
+  });
+});
+
+describe("self-hosted overflow observations", () => {
+  it.each<[string, number, number]>([
+    [
+      "request (9842 tokens) exceeds the available context size (9259 tokens), try increasing it",
+      9842,
+      9259,
+    ],
+    [
+      "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (8500 in the messages, 500 in the completion).",
+      9000,
+      8192,
+    ],
+    [
+      "Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input.",
+      15857,
+      4096,
+    ],
+    [
+      "400 The decoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure that `max_model_len` is no smaller than the number of text tokens.",
+      40000,
+      32768,
+    ],
+    [
+      "400 The decoder prompt (length 32768) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 32768.",
+      32768,
+      32768,
+    ],
+    [
+      "400 The engine prompt length 40000 exceeds the max_model_len 32768. Please reduce prompt.",
+      40000,
+      32768,
+    ],
+    [
+      "The number of tokens to keep from the initial prompt (15857) is greater than the context length (4096).",
+      15857,
+      4096,
+    ],
+    [
+      '400 {"error":{"type":"exceed_context_size_error","n_prompt_tokens":9842,"n_ctx":9259}}',
+      9842,
+      9259,
+    ],
+    ["request (9,842 tokens) exceeds the available context size (9,259 tokens)", 9842, 9259],
+  ])("reads both counts: %s", (text, tokens, limit) => {
+    expect(extractObservedOverflowTokenCount(text)).toBe(tokens);
+    expect(extractObservedOverflowContextWindow(text)).toBe(limit);
+  });
+
+  it.each([
+    undefined,
+    "Prompt too large for this model",
+    "request (9842 tokens) exceeds the available context size (0 tokens)",
+    "request (9842 tokens) exceeds the available context size (-1 tokens)",
+    '400 {"n_ctx":0}',
+    '400 {"n_ctx":9259.5}',
+    '400 {"n_ctx":1e6}',
+    "maximum context length is 99999999999999999999999999999999 tokens",
+  ])("does not invent a usable limit: %s", (text) => {
+    expect(extractObservedOverflowContextWindow(text)).toBeUndefined();
   });
 });

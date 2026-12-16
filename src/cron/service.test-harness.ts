@@ -1,8 +1,8 @@
-// Cron service test harness builds isolated stores, timers, and delivery fixtures.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
+import * as hostMemory from "../infra/host-memory.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
@@ -17,6 +17,15 @@ import {
 } from "./service/state.js";
 import { saveCronStore } from "./store.js";
 import type { CronJob } from "./types.js";
+
+const cronAvailableMemory = vi.fn<() => number>();
+export function mockCronAvailableMemory(bytes: number) {
+  vi.spyOn(hostMemory, "readProcessMemory").mockImplementation(() => ({
+    limitBytes: Infinity,
+    availableBytes: cronAvailableMemory(),
+  }));
+  return cronAvailableMemory.mockReturnValue(bytes);
+}
 
 type NoopLogger = {
   debug: MockFn;
@@ -34,7 +43,6 @@ export function createNoopLogger(): NoopLogger {
   };
 }
 
-/** Capture the facade's actual state while keeping construction and runtime behavior intact. */
 export function createCronServiceWithStateForTest(deps: CronServiceDeps): {
   cron: CronService;
   state: CronServiceState;
@@ -114,7 +122,7 @@ export async function writeCronStoreSnapshot(params: { storePath: string; jobs: 
   });
 }
 
-export function installCronTestHooks(options: {
+function installCronTestHooks(options: {
   logger: ReturnType<typeof createNoopLogger>;
   baseTimeIso?: string;
   fakeTimers?: boolean;
@@ -122,9 +130,6 @@ export function installCronTestHooks(options: {
   beforeEach(() => {
     if (options.fakeTimers !== false) {
       vi.useFakeTimers();
-      // Shared unit-thread workers run with isolate disabled, so leaked cron
-      // timers from a previous file can still sit in the fake-timer queue.
-      // Clear them before advancing time in the next test file.
       vi.clearAllTimers();
       vi.setSystemTime(new Date(options.baseTimeIso ?? "2025-12-13T00:00:00.000Z"));
     }

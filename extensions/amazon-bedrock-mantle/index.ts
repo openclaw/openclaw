@@ -1,8 +1,4 @@
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
-/**
- * Amazon Bedrock Mantle plugin entry. Registers the OpenAI-compatible Mantle
- * provider plus Anthropic stream compatibility hooks.
- */
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawPluginApi, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";

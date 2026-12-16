@@ -184,7 +184,7 @@ describe("GatewayPlugin", () => {
 
   it("reconnects when the socket closes while waiting for identify concurrency", async () => {
     const gateway = timedGateway();
-    await sharedGatewayIdentifyLimiter.wait();
+    await sharedGatewayIdentifyLimiter.schedule(() => true);
     const errorSpy = vi.fn();
     gateway.emitter.on("error", errorSpy);
 
@@ -199,9 +199,9 @@ describe("GatewayPlugin", () => {
     expectConnections(gateway, [false, false]);
   });
 
-  it("does not identify a replacement socket from a stale HELLO", async () => {
+  it("does not identify from a stale HELLO or let it delay the replacement socket", async () => {
     const gateway = timedGateway();
-    await sharedGatewayIdentifyLimiter.wait();
+    await sharedGatewayIdentifyLimiter.schedule(() => true);
 
     const originalSocket = gateway.openSocket();
     originalSocket.hello();
@@ -219,7 +219,7 @@ describe("GatewayPlugin", () => {
 
     replacementSocket?.hello();
 
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(0);
     expect(replacementSocket?.send).toHaveBeenCalledWith(
       expect.stringContaining(`"op":${GatewayOpcodes.Identify}`),
     );
@@ -550,8 +550,6 @@ describe("GatewayPlugin", () => {
   });
 
   it("bounds an oversized HELLO interval before scheduling the first heartbeat", async () => {
-    // Pin the start jitter to the top of its window so the scheduled delay is
-    // exactly the resolved interval; a storm shows up as a heartbeat at t=0.
     const gateway = timedGateway(1);
     gateway.emitter.on("error", () => {});
     const socket = gateway.openSocket();
@@ -582,7 +580,6 @@ describe("GatewayPlugin", () => {
 
       expect(socket.close).toHaveBeenCalledTimes(1);
       expect(gateway.ws).toBeNull();
-      // Only the reconnect deadline remains, before or after the first heartbeat.
       expect(vi.getTimerCount()).toBe(1);
       await vi.advanceTimersByTimeAsync(200);
       expect(socket.send).not.toHaveBeenCalled();

@@ -80,7 +80,6 @@ async function collectLegacyMatrixCredentialSources(params: {
   if (files.length === 0) {
     return [];
   }
-  // Empty-state Doctor scans do not need account topology.
   const { requiresExplicitMatrixDefaultAccount, resolveMatrixDefaultOrOnlyAccountId } =
     await import("./src/account-selection.js");
   return files.map((entry) => {
@@ -368,8 +367,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         }
         try {
           await recordMatrixInboundDedupeMigrationCompletion(params.context, params.env);
-          // Fresh installs scan zero roots; keep the durable receipt silent
-          // there so onboarding doesn't report a migration that touched nothing.
           if (sources.sqliteRoots.length > 0) {
             changes.push(
               `Recorded Matrix inbound dedupe migration completion (${sources.sqliteRoots.length} SQLite roots scanned)`,
@@ -382,7 +379,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         }
       };
 
-      // Gather markers together so the ingress owner keeps the newest duplicate identity.
       const gathered: LegacyInboundDedupeMarker[] = [];
       const sqliteRootsToRetire: string[] = [];
       for (const storageRootDir of sources.sqliteRoots) {
@@ -419,8 +415,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         return { changes, warnings };
       }
 
-      // Retire the legacy sources only after the import succeeded so a failed
-      // run keeps them for the next doctor attempt.
       for (const storageRootDir of sqliteRootsToRetire) {
         try {
           await retireLegacyInboundDedupeSqliteRows(storageRootDir);

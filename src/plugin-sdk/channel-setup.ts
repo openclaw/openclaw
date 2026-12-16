@@ -19,14 +19,10 @@ export {
   splitSetupEntries,
 } from "./setup.js";
 
-/** Metadata used to advertise an optional channel plugin during setup flows. */
 type OptionalChannelSetupParams = Parameters<typeof createOptionalChannelSetupAdapter>[0];
 
-/** Paired setup adapter + setup wizard for channels that may not be installed yet. */
 export type OptionalChannelSetupSurface = {
-  /** Adapter that fails validation with install guidance until the plugin is installed. */
   setupAdapter: ChannelSetupAdapter;
-  /** Wizard status/finalize surface that points operators to the missing plugin. */
   setupWizard: ChannelSetupWizard;
 };
 
@@ -35,9 +31,7 @@ export {
   createOptionalChannelSetupWizard,
 } from "./optional-channel-setup.js";
 
-/** Build both optional setup surfaces from one metadata object. */
 export function createOptionalChannelSetupSurface(
-  /** Optional plugin metadata shared by the adapter and wizard. */
   params: OptionalChannelSetupParams,
 ): OptionalChannelSetupSurface {
   return {

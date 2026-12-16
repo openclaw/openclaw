@@ -1,7 +1,3 @@
-// Synthetic Gateway WS -> HTTP pairing, plus the production capture worker IPC API.
-// Run with the frozen observer in NODE_OPTIONS and SQLMEASURE_OUT set. For per-thread
-// CPU profiles, add --cpu-prof --cpu-prof-dir=... and
-// --import ./scripts/lib/gateway-bench-cpu-profile.mjs before --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -198,7 +194,6 @@ try {
         assert.equal(response.status, outcome === "redeem" ? 200 : 404);
         assert.equal(response.headers.get("cache-control"), "no-store");
         const body = Buffer.from(await response.arrayBuffer());
-        // Boolean comparison keeps bootstrap credentials out of assertion output.
         assert(
           body.equals(outcome === "redeem" ? expected : missing),
           "Pairing redemption/replay returned the wrong response bytes",

@@ -78,7 +78,7 @@ vi.mock("../../agents/model-catalog-decisions.js", () => ({
 }));
 // mock-isolation: Prepared-auth projection admits a synthetic requester without an identity database.
 vi.mock("./users-profile-access.js", () => ({
-  prepareAuthenticatedProfile: async () => ({ assertCurrent: () => {} }),
+  prepareAuthenticatedProfile: async () => ({ profileId: undefined }),
 }));
 import { webSearchHandlers } from "./web-search.js";
 
@@ -157,6 +157,7 @@ it.each([
       access: "synthetic-access-token",
       refresh: "synthetic-refresh-token",
       expires,
+      refreshExpiresAt: expires,
     });
     mocks.catalog.mockResolvedValueOnce(undefined);
     const status = await readStatus({ tools: { web: { search: { provider: "example" } } } });

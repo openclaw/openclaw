@@ -83,8 +83,6 @@ export function normalizeWhatsAppPayloadTextPreservingIndentation(
   return normalized.trim() ? normalized : "";
 }
 
-// The direct API accepts both fields as additive candidates, with mediaUrl first.
-// Keep that contract separate from channel ReplyPayload mediaUrls precedence.
 export function resolveAdditiveWhatsAppMediaUrls(
   payload: Pick<WhatsAppOutboundPayloadLike, "mediaUrl" | "mediaUrls">,
 ): string[] {
@@ -94,7 +92,6 @@ export function resolveAdditiveWhatsAppMediaUrls(
   ]);
 }
 
-// Keep new WhatsApp outbound-media behavior in this helper so payload, gateway, and auto-reply paths stay aligned.
 export function normalizeWhatsAppOutboundPayload<T extends WhatsAppOutboundPayloadLike>(
   payload: T,
   options?: {
@@ -118,8 +115,6 @@ function inferWhatsAppMediaKind(
   media: WhatsAppLoadedMediaLike,
   resolvedContentType?: string,
 ): CanonicalWhatsAppLoadedMedia["kind"] {
-  // Generic binary responses are initially classified as documents; let a
-  // real filename recover their native family instead of preserving that guess.
   const isGenericDocument =
     media.kind === "document" &&
     normalizeMimeType(media.contentType) === "application/octet-stream";
@@ -141,8 +136,6 @@ export async function prepareWhatsAppOutboundMedia(
   media: WhatsAppLoadedMediaLike,
   mediaUrl?: string,
 ): Promise<CanonicalWhatsAppLoadedMedia> {
-  // Infer the kind and native payload MIME from the same filename fact; Baileys
-  // does not replace an explicit application/octet-stream on images or videos.
   const filenameMimeType = mimeTypeFromFilePath(media.fileName);
   const normalizedContentType = normalizeMimeType(media.contentType);
   const resolvedContentType =
@@ -193,7 +186,6 @@ function isWhatsAppNativeVoiceAudio(buffer: Buffer): boolean {
   if (!segmentCount || buffer.toString("latin1", 0, 4) !== "OggS") {
     return false;
   }
-  // RFC 7845: the first Ogg page contains only the Opus identification packet.
   const packetOffset = 27 + segmentCount;
   return (
     buffer.length >= packetOffset + 19 &&

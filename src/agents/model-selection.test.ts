@@ -108,7 +108,6 @@ function resolveConfiguredRefForTest(
   return resolveConfiguredModelRef({
     cfg,
     defaultProvider: "openai",
-    defaultModel: "gpt-5.4",
     ...options,
   });
 }
@@ -118,6 +117,38 @@ it("returns null for invalid refs", () => {
     expect(parseModelRef(raw, "anthropic", { allowPluginNormalization: false }), raw).toBeNull();
   }
 });
+
+it.each([
+  ["listed key", "openai/openai/gpt-5.5", ["openai/openai/gpt-5.5"], "openai/openai/gpt-5.5"],
+  [
+    "qualified ref",
+    "openai/openai/openai/gpt-5.5",
+    ["openai/openai/gpt-5.5"],
+    "openai/openai/gpt-5.5",
+  ],
+  [
+    "exact ID before a longer ID",
+    "openai/openai/gpt-5.5",
+    ["openai/openai/gpt-5.5", "openai/gpt-5.5"],
+    "openai/gpt-5.5",
+  ],
+] as const)(
+  "preserves the configured proxy model selected by its %s",
+  (_name, raw, ids, expectedId) => {
+    const cfg = config({ model: { primary: raw } }, undefined, {
+      openai: {
+        api: "openai-responses",
+        baseUrl: "https://proxy.example/v1",
+        models: ids.map((id) => ({ id })),
+      },
+    });
+    const expected = ref("openai", expectedId);
+    expect(resolveModelRefFromString({ cfg, raw, defaultProvider: "openai" })?.ref).toEqual(
+      expected,
+    );
+    expect(resolveConfiguredRefForTest(cfg)).toEqual(expected);
+  },
+);
 
 it.each([
   [
@@ -507,11 +538,11 @@ it.each([
     'Falling back to "google/claude-3-5-sonnet"',
   ],
   [
-    "warns when an unresolved model falls back to default",
+    "warns when a configured model cannot be resolved",
     "openai/",
     {},
-    ref("openai", "gpt-5.4"),
-    'Model "openai/" could not be resolved. Falling back to default "openai/gpt-5.4".',
+    undefined,
+    'Model "openai/" could not be resolved. Choose a provider/model in Settings → Models.',
   ],
 ] as const)("%s", async (_name, primary, options, expected, warningText) => {
   const warnLogs = createWarnLogCapture("openclaw-model-selection-test");
@@ -592,13 +623,12 @@ it.each([
   [
     "custom provider behind empty default overlay",
     { openai: [], "local-provider": ["local-good"] },
-    "missing-default-model",
     ref("local-provider", "local-good"),
   ],
-  ["hardcoded fallback", { "empty-provider": [] }, "gpt-5.4", ref("openai", "gpt-5.4")],
-] as const)("resolves %s", (_name, providers, defaultModel, expected) => {
+  ["no configured model", { "empty-provider": [] }, undefined],
+] as const)("resolves %s", (_name, providers, expected) => {
   const cfg = config({}, undefined, providerModels(providers));
-  expect(resolveConfiguredRefForTest(cfg, { defaultModel })).toEqual(expected);
+  expect(resolveConfiguredRefForTest(cfg)).toEqual(expected);
 });
 
 it("normalizes retired nested Gemini ids in exact configured provider refs", () => {
@@ -612,7 +642,6 @@ it("normalizes retired nested Gemini ids in exact configured provider refs", () 
   expect(
     resolveConfiguredRefForTest(cfg, {
       defaultProvider: "anthropic",
-      defaultModel: "claude-opus-4-6",
       allowPluginNormalization: false,
     }),
   ).toEqual(ref("kilocode", "google/gemini-3.1-pro-preview"));

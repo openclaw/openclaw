@@ -20,7 +20,11 @@ import { startGatewayServerHarness } from "./server.e2e-ws-harness.js";
 import { broadcastSessionActivitySummary } from "./session-activity-summary-events.js";
 import { drainSessionEventPublications } from "./session-event-prepared-row.js";
 import { observeSessionEventRowRetention } from "./session-event-row-retention.test-support.js";
-import { collectSessionRowFrames } from "./session-row-delta-sockets.test-support.js";
+import {
+  collectSessionRowFrames,
+  resolveLegacyAncestorRefs,
+  withoutAncestorRevisions,
+} from "./session-row-delta-sockets.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks, rpcReq } from "./test-helpers.js";
@@ -187,13 +191,12 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
   await recap(key);
   await drain();
 
-  // A sessionless run uses the real registry's broad agent-runs facts notification.
   registerAgentRunContext("baseline-sessionless", { agentId: "main" });
   onTestFinished(() => clearAgentRunContext("baseline-sessionless"));
   await drain();
   await recap(key);
   await drain();
-  // A deletion of another session reaches the projection's ancestor invalidation hook.
+  expect(await readRetention()).toMatchObject({ entries: keys.length * 2 });
   await request(sockets[0]!, "sessions.delete", { key: keys[2] });
   await drain();
   await recap(key);
@@ -211,7 +214,7 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
   expect(streams.map((frames) => frames.length)).toEqual(frameCounts);
   expect(projection.snapshot({ key, agentId: "main" }).row).toEqual(participantRow);
 
-  const baseline = streams[2]!;
+  const baseline = resolveLegacyAncestorRefs(streams[2]!);
   const reasons: string[] = [];
   for (const encoded of streams.slice(0, 2)) {
     expect(encoded).toHaveLength(baseline.length);
@@ -224,7 +227,9 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
       decoder.dispatch(frame, (event) => {
         decoded = event;
       });
-      expect(decoded?.payload, `decoded frame ${index}`).toEqual(legacy.payload);
+      expect(withoutAncestorRevisions(decoded?.payload), `decoded frame ${index}`).toEqual(
+        legacy.payload,
+      );
       const payload = frame.payload as {
         sessionKey?: string;
         reason?: string;
@@ -237,7 +242,7 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
       }
     }
   }
-  expect(await readRetention()).toMatchObject({ entries: keys.length * 2 });
+  expect(await readRetention()).toMatchObject({ entries: (keys.length - 1) * 2 });
   expect(onReset).not.toHaveBeenCalled();
   expect(reasons).toEqual(
     expect.arrayContaining([

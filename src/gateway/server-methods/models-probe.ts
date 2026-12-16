@@ -7,7 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { modelKey } from "../../agents/model-ref-shared.js";
 import {
   buildModelAliasIndex,
@@ -104,7 +104,7 @@ function modelCandidatesFromConfig(cfg: OpenClawConfig, agentId: string): string
   };
   const aliasIndex = buildModelAliasIndex(selection);
   const primary = resolveNativeModelPrimary(cfg, agentId)
-    ? resolveConfiguredModelRef({ ...selection, defaultModel: DEFAULT_MODEL })
+    ? resolveConfiguredModelRef(selection)
     : undefined;
   const utility = readUtilityModelSetting(cfg, agentId);
   const candidates = [
@@ -181,10 +181,6 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         return;
       }
       const workspaceDir = resolveAgentWorkspaceDir(cfg, scope.agentId);
-      // Probe under the requested provider so model selection, catalog rows, and
-      // a models.providers.<id> override resolve against the surface the client
-      // asked about. The probe planner resolves credentials separately through
-      // the provider's auth alias, matching normal agent runtime planning.
       const summary = await runAuthProbes({
         cfg,
         agentId: scope.agentId,
@@ -196,6 +192,8 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),
           ...(!profileId ? { includeDirectKeys: true } : {}),
+          selectedProfileApi:
+            profileId && provider === "anthropic" ? "anthropic-messages" : undefined,
           timeoutMs,
           concurrency: PROBE_CONCURRENCY,
         },

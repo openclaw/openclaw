@@ -104,3 +104,26 @@ it.each([
     expect(result.output).toContain(error);
   },
 );
+
+it.each([
+  { build: "runtime", files: ["src/gateway/server.config-patch.test.ts"], preset: "runtime" },
+  { build: "private-qa", files: ["src/gateway/server.config-patch.test.ts"], preset: undefined },
+  { build: "runtime", files: ["src/gateway/unknown.test.ts"], preset: undefined },
+])("preserves the $build prerequisite with worker archive $preset", ({ build, files, preset }) => {
+  const rows = nodeRows(
+    manifest({
+      eventName: "pull_request",
+      nodeTestShards: [
+        {
+          ...fixture.nodeTestShards[0],
+          configs: ["test/vitest/vitest.gateway-server.config.ts"],
+          includePatterns: files,
+          pretestBuildMode: build,
+        },
+      ],
+    }),
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0].pretest_build_mode).toBe(build);
+  expect(rows[0].worker_cache_preset).toBe(preset);
+});

@@ -1,4 +1,3 @@
-// Cron delivery plan tests cover delivery target planning rules.
 import { describe, expect, it } from "vitest";
 import { resolveCronDeliveryPlan } from "./delivery-plan.js";
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";

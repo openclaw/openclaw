@@ -13,7 +13,9 @@ service, release, or publication step is part of this workflow.
 
 Pull requests from branches in the canonical repository run focused validation,
 including drafts, when a benchmark source, test, guide, workflow, or Knip entry
-changes. This job checks out the exact PR head and runs the focused tests on
+changes. After installing the pinned parser, the job skips validation if the only
+watched change is verified ordinary commentary in the Knip configuration. A mixed
+benchmark change or an unavailable comparison retains validation. The job checks out the exact PR head and runs the focused tests on
 Node 24.22.1, including real-process timeout and cancellation contracts, plus
 type, lint, format, workflow and Knip checks. It does not run the fifteen-flow
 baseline or upload a measurement artifact. The baseline remains manual-only.

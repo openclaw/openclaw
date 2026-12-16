@@ -1,0 +1,42 @@
+import { loadOriginDeviceToken } from "../infra/device-auth-store.js";
+import { loadDeviceIdentityIfPresentAsync } from "../infra/device-identity-async.js";
+import type { DeviceAuthEntry } from "../shared/device-auth.js";
+import {
+  intersectOperatorScopes,
+  operatorScopeSatisfied,
+} from "../shared/operator-scope-compat.js";
+
+const TUI_OPERATOR_SCOPES = [
+  "operator.admin",
+  "operator.read",
+  "operator.write",
+  "operator.approvals",
+];
+
+export async function loadStoredOriginDeviceAuth(
+  deviceAuthScope: string,
+): Promise<DeviceAuthEntry | null> {
+  try {
+    const identity = await loadDeviceIdentityIfPresentAsync();
+    return identity
+      ? await loadOriginDeviceToken({
+          gatewayScope: deviceAuthScope,
+          deviceId: identity.deviceId,
+          role: "operator",
+        })
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function narrowTuiScopesToGrant(grantedScopes: readonly string[]): string[] | undefined {
+  const sessionOnly =
+    grantedScopes.some((scope) => scope.startsWith("operator.sessions.")) &&
+    !TUI_OPERATOR_SCOPES.some((scope) => operatorScopeSatisfied(scope, grantedScopes));
+  return sessionOnly ? intersectOperatorScopes(TUI_OPERATOR_SCOPES, grantedScopes) : undefined;
+}
+
+export function resolveTuiOperatorScopes(grantedScopes: readonly string[] = []): string[] {
+  return narrowTuiScopesToGrant(grantedScopes) ?? [...TUI_OPERATOR_SCOPES];
+}

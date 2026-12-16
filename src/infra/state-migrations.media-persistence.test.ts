@@ -175,7 +175,6 @@ it("renews maintenance while a synchronous transcript scan outlasts its lease", 
     .mockImplementation((options, run) => originalLease({ ...options, leaseMs: 3_000 }, run));
   using prepareSpy = interceptStatements((_database, sql, statement) => {
     if (sql.includes('from "transcript_events"') && sql.includes('as "event_json"')) {
-      // Native payload hydration blocks the parent while its independent heartbeat renews.
       const delay = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 70);
       const all = statement.all.bind(statement);
       statement.all = () =>
@@ -213,24 +212,23 @@ it("repairs the next agent after another agent loses maintenance ownership", asy
   const second = makeAgent("small");
   const before = readDatabaseSnapshot(first);
   let revoked = false;
-  using _ = interceptStatements((connection, sql, statement) => {
-    if (connection.location() === first && sql.startsWith('update "transcript_events"')) {
-      const run = statement.run.bind(statement);
-      statement.run = new Proxy(run, {
-        apply(target, receiver, args) {
-          const result = Reflect.apply(target, receiver, args);
-          if (revoked) {
-            return result;
-          }
-          using database = openDatabase(resolveOpenClawStateSqlitePath(env));
-          database.exec(
-            "DELETE FROM state_leases WHERE scope = 'core:agent-database-maintenance' AND lease_key = 'global'",
-          );
-          revoked = true;
-          return result;
-        },
+  const originalOpen = nodeSqlite.openNodeSqliteDatabase;
+  using _ = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
+    const connection = originalOpen(...args);
+    if (connection.location() === first && !args[1]?.readOnly) {
+      connection.function("revoke_media_repair_lease", () => {
+        using database = openDatabase(resolveOpenClawStateSqlitePath(env));
+        database.exec(
+          "DELETE FROM state_leases WHERE scope = 'core:agent-database-maintenance' AND lease_key = 'global'",
+        );
+        revoked = true;
+        return null;
       });
+      connection.exec(`CREATE TEMP TRIGGER revoke_media_repair_lease
+        AFTER UPDATE ON main.transcript_events
+        BEGIN SELECT revoke_media_repair_lease(); END`);
     }
+    return connection;
   });
   const { result, preparedPaths } = await migratePrepared(env);
   expect(revoked).toBe(true);
@@ -420,7 +418,6 @@ it("rewrites every active shape and trajectory snapshot, migrates mixed archives
   );
   {
     using database = openDatabase(databasePath);
-    // Individually safe timestamps must not overflow an aggregate migration fingerprint.
     database
       .prepare("UPDATE transcript_events SET created_at = ?")
       .run(Math.floor(Number.MAX_SAFE_INTEGER / 2) + 100);

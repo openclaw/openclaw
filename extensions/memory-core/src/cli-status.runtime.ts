@@ -15,6 +15,7 @@ import {
   withProgress,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
 import {
+  resolveMemorySearchConfig,
   resolveMemorySearchIndexConfig,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -155,7 +156,6 @@ function formatDreamingRepairSummary(repair: RepairDreamingArtifactsResult): str
   }
   return actions.length > 0 ? actions.join(" · ") : "no changes";
 }
-// Another plugin owns the memory slot: report that provider, never the sidecar's own index.
 async function runSelectedMemoryProviderStatus(
   opts: MemoryCommandOptions,
   cfg: OpenClawConfig,
@@ -209,6 +209,7 @@ export async function runMemoryStatus(
     agentId: string;
     status: ReturnType<MemoryManager["status"]>;
     excludedConfiguredSources?: "sessions"[];
+    skippedMultimodalModalities?: string[];
     embeddingProbe?: MemoryEmbeddingProbeResult;
     indexError?: string;
     scan?: MemorySourceScan;
@@ -260,8 +261,6 @@ export async function runMemoryStatus(
             options: opts,
             onError: (err) => {
               indexError = formatErrorMessage(err);
-              defaultRuntime.error(terminalText`Memory index failed: ${indexError}`);
-              process.exitCode = 1;
             },
           });
         } else if (opts.index && !syncFn) {
@@ -269,6 +268,13 @@ export async function runMemoryStatus(
         }
       }
       const status = await readMemorySearchManagerStatus(manager);
+      if (opts.index && syncFn) {
+        indexError ??= status.lastSyncError;
+        if (indexError) {
+          defaultRuntime.error(terminalText`Memory index failed: ${indexError}`);
+          process.exitCode = 1;
+        }
+      }
       const scan = await scanMemoryManagerSources(status);
       const workspaceDir = status.workspaceDir;
       let audit: ShortTermAuditSummary | undefined;
@@ -292,6 +298,8 @@ export async function runMemoryStatus(
         ...(resolveMemorySearchIndexConfig(agentCfg, agentId)?.sessionSourceExcluded
           ? { excludedConfiguredSources: ["sessions"] }
           : {}),
+        skippedMultimodalModalities: resolveMemorySearchConfig(agentCfg, agentId)?.multimodal
+          .skippedModalities,
         embeddingProbe,
         indexError,
         scan,
@@ -306,7 +314,6 @@ export async function runMemoryStatus(
       throw error;
     }
   });
-  // Ctrl+C owns the exit; an interrupted check prints no partial status.
   if (!cfg || signal?.aborted) {
     return;
   }
@@ -320,6 +327,7 @@ export async function runMemoryStatus(
       agentId,
       status,
       excludedConfiguredSources,
+      skippedMultimodalModalities,
       embeddingProbe,
       indexError,
       scan,
@@ -360,6 +368,9 @@ export async function runMemoryStatus(
       extraPaths.length
         ? `${label("Extra paths")} ${info(terminalText`${extraPaths.join(", ")}`)}`
         : null,
+      skippedMultimodalModalities?.length
+        ? `${label("Skipped media")} ${warn(terminalText`${skippedMultimodalModalities.join(", ")} (not supported by the embedding model)`)}`
+        : null,
       `${label("Indexed")} ${success(indexedLabel)}`,
       `${label("Dirty")} ${status.dirty ? warn("yes") : muted("no")}`,
       `${label("Store")} ${info(terminalText`${storePath}`)}`,
@@ -396,8 +407,11 @@ export async function runMemoryStatus(
           : embeddingProbe.ok
             ? "ready"
             : "unavailable";
-      addState("Embeddings", state);
+      addState(opts.index ? "Embeddings before indexing" : "Embeddings", state);
       addField("Embeddings error", embeddingProbe.error, warn);
+    } else {
+      const refusal = asNullableRecord(status.custom)?.embeddingRefusal;
+      addField("Embeddings", typeof refusal === "string" ? refusal : undefined, warn);
     }
     const runtime = deep ? readLlamaCppRuntimeStatus(status) : null;
     if (runtime) {

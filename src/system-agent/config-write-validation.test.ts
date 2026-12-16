@@ -170,8 +170,6 @@ describe("executeSystemAgentOperation approved config writes", () => {
   );
 });
 
-// This unit lane has no worker broker. Keep the real insert-only SQLite kernel;
-// only transport admission is inline. The config CLI and postcommit writer are real.
 describe("chat secret config-write recovery", () => {
   const secret = "synthetic-chat-secret";
   const team = { kind: "team" } as const;
@@ -240,8 +238,6 @@ describe("chat secret config-write recovery", () => {
           committed = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
           expect(committed.gateway?.auth?.token).toMatchObject({ source: "store" });
           if (state !== "restored") {
-            // An external edit after commit prevents rollback from overwriting
-            // the newer owner, including a consumer adopting our new entry.
             const concurrent = structuredClone(committed);
             concurrent.gateway = { ...concurrent.gateway, port: 19002 };
             if (state === "shared") {

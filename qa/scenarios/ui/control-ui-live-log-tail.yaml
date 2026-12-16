@@ -24,7 +24,7 @@ scenario:
   execution:
     kind: playwright
     path: ui/src/e2e/logs-autofollow.e2e.test.ts
-    testNamePattern: returns to the newest line when auto-follow is re-enabled
+    testNamePattern: turns auto-follow off when the reader scrolls up and back on at the end
     summary: >-
       Real Chromium coverage for cursor-based incremental log polling,
       visible append behavior, and auto-follow recovery.
