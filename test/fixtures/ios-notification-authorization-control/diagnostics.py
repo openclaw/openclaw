@@ -183,12 +183,19 @@ def app_identity(app, deadline):
     return result
 
 
+def scheduling_window(started_ms, ended_ms):
+    if type(started_ms) is not int or type(ended_ms) is not int:
+        return None
+    if not 0 <= started_ms <= ended_ms <= 4_102_444_800_000 or ended_ms - started_ms > 60_000:
+        return None
+    return ["--start", f"@{max(0, started_ms // 1000 - 2)}",
+            "--end", f"@{(ended_ms + 999) // 1000 + 2}", "--timezone", "UTC"]
+
+
 def classified_logs(value, started_ms, ended_ms):
-    if not isinstance(value, list) or type(started_ms) is not int or type(ended_ms) is not int:
+    if not isinstance(value, list) or scheduling_window(started_ms, ended_ms) is None:
         return {"status": "unavailable"}
-    if ended_ms < started_ms or ended_ms - started_ms > 60_000:
-        return {"status": "unavailable"}
-    rows = []
+    unique = {}
     matched = 0
     for event in value:
         if not isinstance(event, dict):
@@ -210,11 +217,9 @@ def classified_logs(value, started_ms, ended_ms):
         if not started_ms - 2000 <= stamp_ms <= ended_ms + 2000:
             continue
         matched += 1
-        if len(rows) == 32:
-            continue
         process = pathlib.PurePath(str(event.get("processImagePath", ""))).name
         subsystem = event.get("subsystem")
-        rows.append({
+        row = {
             "process": process if process in ("usernotificationsd", "SpringBoard") else "other",
             "subsystem": subsystem.lower() if isinstance(subsystem, str)
             and subsystem.lower() in SUBSYSTEMS else "other",
@@ -224,15 +229,29 @@ def classified_logs(value, started_ms, ended_ms):
             "numericErrors": [int(code) for code in re.findall(
                 r"\b(?:code|error|reason)\s*[=:]\s*(-?\d{1,6})\b", message, re.I
             )][:8],
-        })
+        }
+        unique.setdefault(json.dumps(row, sort_keys=True), row)
+    rows = sorted(unique.values(), key=lambda row: (
+        bool(row["reasonMentions"]), bool(row["numericErrors"]),
+        bool(row["entitlementMentions"]),
+        bool(set(row["matchedTerms"]) & {"error", "failed", "denied", "invalid", "unauthorized"})
+    ), reverse=True)
     return {"status": "captured" if matched else "no-visible-matching-events",
-            "matched": matched, "truncated": matched > len(rows), "events": rows}
+            "matched": matched, "uniqueClassifications": len(rows),
+            "repeatedEvents": matched - len(rows), "truncated": len(rows) > 32,
+            "events": rows[:32]}
 
 
 def collect(proof_path, built_app, sim):
     deadline = time.monotonic() + 45
     proof = json.loads(proof_path.read_text())
     diagnostic = {"built": app_identity(built_app, deadline)}
+    image_version = os.environ.get("ImageVersion", "")
+    image_os = os.environ.get("ImageOS", "")
+    diagnostic["hostImage"] = {
+        "version": image_version if re.fullmatch(r"[0-9]{8}\.[0-9.]{1,24}", image_version) else None,
+        "os": image_os if re.fullmatch(r"(?:macos[0-9]{2}|xcode-[0-9]{2})(?:-arm64)?", image_os) else None,
+    }
     installed, status = command(["xcrun", "simctl", "get_app_container", sim, BUNDLE, "app"], deadline)
     diagnostic["installedLookup"] = status
     if installed is not None and installed.returncode == 0:
@@ -258,21 +277,22 @@ def collect(proof_path, built_app, sim):
         '(process == "usernotificationsd" OR process == "SpringBoard") AND '
         f'(eventMessage CONTAINS "{BUNDLE}" OR eventMessage CONTAINS "{REQUEST}")'
     )
-    logs, status = command(
-        ["xcrun", "simctl", "spawn", sim, "log", "show", "--style", "json",
-         "--last", "5m", "--info", "--debug", "--predicate", predicate],
-        deadline, max_seconds=15
-    )
-    diagnostic["serviceLog"] = status
-    if logs is not None and logs.returncode == 0:
-        try:
-            app = proof.get("app") or {}
-            diagnostic["serviceLog"] = classified_logs(
-                json.loads(logs.stdout), app.get("schedulingStartEpochMs"),
-                app.get("schedulingEndEpochMs")
-            )
-        except (ValueError, TypeError):
-            diagnostic["serviceLog"] = {"status": "unrecognized"}
+    app = proof.get("app") or {}
+    started_ms, ended_ms = app.get("schedulingStartEpochMs"), app.get("schedulingEndEpochMs")
+    window = scheduling_window(started_ms, ended_ms)
+    diagnostic["serviceLog"] = {"status": "unavailable", "reason": "no-scheduling-window"}
+    if window is not None:
+        logs, status = command(
+            ["xcrun", "simctl", "spawn", sim, "log", "show", "--style", "json",
+             *window, "--info", "--debug", "--predicate", predicate],
+            deadline, max_seconds=15
+        )
+        diagnostic["serviceLog"] = status
+        if logs is not None and logs.returncode == 0:
+            try:
+                diagnostic["serviceLog"] = classified_logs(json.loads(logs.stdout), started_ms, ended_ms)
+            except (ValueError, TypeError):
+                diagnostic["serviceLog"] = {"status": "unrecognized"}
     proof["identityDiagnostic"] = diagnostic
     atomic_write(proof_path, proof)
 
