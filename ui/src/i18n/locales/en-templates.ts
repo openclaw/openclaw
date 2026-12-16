@@ -56,6 +56,8 @@ const enTemplates = {
       "{name} was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
     addFailed: "Couldn’t add the agent. Try again.",
     openChatFailed: "The agent was added, but its chat didn’t open. Select Retry opening chat.",
+    greetingPending: "Your agent was added. Its first reply is taking longer than usual.",
+    openChat: "Open chat",
     retryOpenChat: "Retry opening chat",
     installed: "Installed",
     back: "Back to templates",

@@ -10,6 +10,7 @@ import {
 } from "../../agents/auth-profiles.js";
 import { createAuthProfileStoreFixture } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import * as authProfileSnapshots from "../../agents/auth-profiles/runtime-snapshots.js";
+import * as profileReads from "../../agents/auth-profiles/sqlite-read.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   resetConfigRuntimeState,
@@ -21,6 +22,8 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import { NON_ENV_SECRETREF_MARKER } from "../../secrets/provider-credential-values.js";
 import { resolveProviderAuthLookupMaps } from "../../secrets/provider-env-vars.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import * as profileAuthority from "../../state/user-channel-identity-operations.js";
+import * as userModelAccounts from "../../state/user-model-accounts.js";
 import { createChatRunState } from "../server-chat-state.js";
 import {
   createOpenAiCodexOauthHealthSummary,
@@ -432,6 +435,71 @@ describe("models.authStatus", () => {
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledOnce();
   });
 
+  function personalOptions(scopes: string[], providers: { id: string; label: string }[] = []) {
+    const opts = createOptions({ agentId: "main" }, scopes);
+    const client = opts.client!;
+    client.connect.role = "operator";
+    Object.assign(client, { connId: "actor", authenticatedUserProfile: { profileId: "alice" } });
+    Object.assign(opts.context, {
+      getClientConnIds: () => new Set(["actor"]),
+      modelAccountConnectService: { catalog: () => ({ providers }) },
+    });
+    return opts;
+  }
+
+  it("keeps prepared provider status when personal defaults are unreadable", async () => {
+    mockHealthProvider(createStaticApiKeyProvider("openai"));
+    const opts = personalOptions(["operator.read", "operator.write"]);
+    const links = vi
+      .spyOn(userModelAccounts, "listUserProfileAuthLinksAsync")
+      .mockRejectedValueOnce(new Error("Unreadable personal defaults"));
+    await handler(opts);
+    expect(links).toHaveBeenCalledWith("alice");
+    expectSuccess(
+      opts,
+      expect.objectContaining({
+        providers: [expect.objectContaining({ provider: "openai" })],
+      }),
+    );
+    const result = firstRespondCall(opts)?.[1];
+    expect(result).not.toHaveProperty("personalAccounts");
+    expect(result).not.toHaveProperty("personalExpiryAt");
+  });
+
+  it.each([true, false])(
+    "keeps the selected personal account when reconnect is available: %s",
+    async (available) => {
+      const opts = available
+        ? personalOptions(
+            ["operator.read", "operator.sessions.write"],
+            [{ id: "openai", label: "OpenAI" }],
+          )
+        : personalOptions(["operator.read", "operator.write"]);
+      const links = [{ provider: "openai", authProfileId: "selected", updatedAt: 1 }];
+      vi.spyOn(userModelAccounts, "listUserProfileAuthLinksAsync").mockResolvedValue(links);
+      vi.spyOn(profileAuthority, "prepareUserProfileRolePolicyAuthority").mockResolvedValue({
+        profileId: "alice",
+        role: null,
+        githubLogin: null,
+        isCurrent: () => true,
+        readSource: () => ({ path: "/tmp/unused", env: { OPENCLAW_STATE_DIR: "/tmp" } }),
+      });
+      vi.spyOn(profileReads, "readPersonalCatalogProfiles").mockResolvedValue({
+        links,
+        profiles: {
+          selected: { credential: oauthCredential("openai"), usageStats: { signInRejected: true } },
+        },
+      });
+      await handler(opts);
+      const account = { profileId: "selected" };
+      expect(firstRespondCall(opts)?.[1]?.personalAccounts).toEqual([
+        available
+          ? { ...account, reconnect: { provider: "openai", displayName: "OpenAI", type: "oauth" } }
+          : { ...account, reconnectUnavailable: true },
+      ]);
+    },
+  );
+
   it("keeps shared auth facts private across concurrent client scopes", async () => {
     setPreparedAuthStore({
       version: 1,
@@ -442,7 +510,14 @@ describe("models.authStatus", () => {
           refreshExpiresAt: 1_800_000_000_000,
         }),
       },
-      usageStats: { "openai:default": { lastUsed: 42 } },
+      usageStats: {
+        "openai:default": {
+          lastUsed: 41,
+          lastInheritedUse: 42,
+          disabledUntil: 43,
+          disabledReason: "auth_permanent",
+        },
+      },
     });
     mocks.buildAuthHealthSummary.mockReturnValue(createOpenAiCodexOauthHealthSummary());
 
@@ -454,11 +529,18 @@ describe("models.authStatus", () => {
       email: "owner@example.com",
       displayName: "Work account",
       lastUsedAt: 42,
+      reconnectRequired: true,
       refreshExpiresAt: 1_800_000_000_000,
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
-    for (const field of ["email", "displayName", "lastUsedAt", "refreshExpiresAt"]) {
+    for (const field of [
+      "email",
+      "displayName",
+      "lastUsedAt",
+      "refreshExpiresAt",
+      "reconnectRequired",
+    ]) {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);

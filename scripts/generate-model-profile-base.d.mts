@@ -44,7 +44,9 @@ export type ProfileSource = readonly [
         task: "realtime";
         classId: string;
         mode: "conversation";
+        audio?: "pcm16-mono";
         inputTranscriptionModel?: true;
+        createResponse?: true;
         interruptResponse?: true;
       },
 ];
