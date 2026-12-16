@@ -1,22 +1,185 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
   validateSessionsTitlePrepareParams,
+  validateSessionsTitleRegenerateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareDashboardSessionTitle } from "../dashboard-session-title.js";
+import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import { createChannelMentionProjector } from "../chat-display-projection.channel-mentions.js";
+import {
+  extractProjectedText,
+  userMessageStartsDisplayTurn,
+} from "../chat-display-projection.helpers.js";
+import {
+  prepareDashboardSessionTitle,
+  suggestSessionTitleFromHistory,
+} from "../dashboard-session-title.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import type { TitleMessage } from "../session-title-context.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
+import { readChatHistoryPage } from "./chat-history-pages.js";
+import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
+import { respondError } from "./response.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
+function titleMessages(messages: unknown[]): TitleMessage[] {
+  return messages.flatMap<TitleMessage>((value) => {
+    const message = asOptionalRecord(value);
+    if (
+      !message ||
+      (message.role !== "user" && message.role !== "assistant") ||
+      (message.role === "user" && !userMessageStartsDisplayTurn(message)) ||
+      asOptionalRecord(message.provenance)?.kind === "internal_system" ||
+      isTranscriptOnlyOpenClawAssistantMessage(message)
+    ) {
+      return [];
+    }
+    const content = message.content;
+    const text = extractProjectedText(
+      Array.isArray(content)
+        ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))
+        : content,
+    ).trim();
+    return text ? [{ role: message.role, text }] : [];
+  });
+}
+
 export const sessionTitleHandlers: GatewayRequestHandlers = {
+  "sessions.title.regenerate": defineValidatedGatewayHandler(
+    "sessions.title.regenerate",
+    validateSessionsTitleRegenerateParams,
+    async (options) => {
+      const {
+        params: { key, sessionId },
+        respond,
+        context,
+        client,
+        signal,
+        sessionMutationAuthorization,
+      } = options;
+      const requestAuthority = readGatewayRequestMutationAuthority(options);
+      const selection = await prepareChatHistorySessionRead({
+        context,
+        client,
+        respond,
+        signal,
+        sessionMutationAuthorization,
+        method: "sessions.title.regenerate",
+        sessionKey: key,
+      });
+      if (!selection) {
+        return;
+      }
+      let operator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
+      try {
+        const { entry, selectedSession, rowProjection, readCurrentSharing } = selection;
+        const { cfg, agentId, storePath, canonicalKey } = selectedSession;
+        if (
+          !entry ||
+          entry.sessionId !== sessionId ||
+          entry.incognito ||
+          isIncognitoSessionKey(canonicalKey)
+        ) {
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "Select a current, non-incognito session to suggest a title.",
+          );
+          return;
+        }
+        const assertCurrent = () => {
+          requestAuthority.assertCurrent();
+          sessionMutationAuthorization?.assertCurrent();
+          const row = rowProjection.describe(
+            { key: canonicalKey, agentId, storePath },
+            selectedSession.record,
+          );
+          const current = row?.storedEntry ?? row?.entry;
+          if (
+            current?.sessionId !== sessionId ||
+            current.lifecycleRevision !== entry.lifecycleRevision ||
+            current.sessionStartedAt !== entry.sessionStartedAt
+          ) {
+            throw new SessionMutationAuthorizationChangedError(
+              errorShape(
+                ErrorCodes.INVALID_REQUEST,
+                "Session changed; reopen it before suggesting a title.",
+              ),
+            );
+          }
+        };
+        assertCurrent();
+        const history = await readChatHistoryPage(
+          {
+            entry,
+            sessionId,
+            storePath,
+            sessionAgentId: agentId,
+            canonicalKey,
+            provider: undefined,
+            max: 500,
+            maxHistoryBytes: 1_000_000,
+            responseHistoryBytes: 1_000_000,
+            effectiveMaxChars: 8_000,
+            toolResultMaxChars: 0,
+            offset: undefined,
+            messageId: undefined,
+          },
+          signal,
+          createChannelMentionProjector(context, client, canonicalKey),
+        );
+        assertCurrent();
+        operator = await prepareGatewayOperatorRunAuthority({
+          client,
+          context,
+          hasCurrentClientAuthority: options.hasCurrentClientAuthority,
+          invocationAuthority: { assertCurrent, signal },
+        });
+        if (!(await selection.readRows(readCurrentSharing))) {
+          return;
+        }
+        assertCurrent();
+        const suggestion = await suggestSessionTitleFromHistory({
+          cfg,
+          agentId,
+          entry,
+          messages: titleMessages(history.messages),
+          abortSignal: signal,
+          assertCurrent,
+          operatorAuthority: operator?.authority,
+        });
+        await selection.readRows((read) => {
+          if (!readCurrentSharing(read)) {
+            return;
+          }
+          assertCurrent();
+          if (!suggestion) {
+            respondError(
+              respond,
+              ErrorCodes.UNAVAILABLE,
+              "No title suggestion is available for this conversation.",
+            );
+            return;
+          }
+          respond(true, suggestion);
+        });
+      } finally {
+        operator?.release();
+        selection.release();
+      }
+    },
+  ),
   "sessions.title.prepare": defineValidatedGatewayHandler(
     "sessions.title.prepare",
     validateSessionsTitlePrepareParams,
@@ -112,7 +275,11 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
             throw new SessionMutationAuthorizationChangedError(error);
           }
         };
+        let needsRefinement = false;
         const title = await prepareDashboardSessionTitle({
+          onRefinement: (needed) => {
+            needsRefinement = needed;
+          },
           cfg,
           agentId: agent.agentId,
           entry,
@@ -122,7 +289,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
           operatorAuthority: capturedOperator?.authority,
         });
         assertCurrent();
-        respond(true, { title });
+        respond(true, needsRefinement ? { title, needsRefinement } : { title });
       } catch (error) {
         const failure =
           error instanceof ModelAccountConnectAuthorityError

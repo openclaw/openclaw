@@ -1,3 +1,4 @@
+import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { t } from "../i18n/index.ts";
@@ -21,6 +22,23 @@ type SessionMenuAccessRow = Pick<
 > & {
   pinnable?: boolean;
 };
+
+export function canRegenerateSessionTitle(
+  snapshot: ApplicationGatewaySnapshot | undefined,
+  session: SessionMenuAccessRow & { incognito?: boolean },
+): boolean {
+  return (
+    Boolean(session.sessionId?.trim()) &&
+    !session.incognito &&
+    !isIncognitoSessionKey(session.key) &&
+    readSessionMethodAccess(snapshot, {
+      method: "sessions.title.regenerate",
+      requiredScope: "operator.write",
+      sessionScope: true,
+      session,
+    }).allowed
+  );
+}
 
 export function sessionMenuReasons(params: {
   snapshot: ApplicationGatewaySnapshot | undefined;

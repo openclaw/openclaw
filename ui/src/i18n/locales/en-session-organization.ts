@@ -152,6 +152,8 @@ const enSessionOrganization = {
     sessionSnoozed: "Snoozed until {time}",
     sessionsArchived: "Archived {count} sessions",
     renameSessionPrompt: "Rename session",
+    regenerateTitleStale:
+      "This session or its title changed. Review the current title and try again.",
     renameSessionFailed: "Couldn’t rename the session. Try again.",
     renameGroupFailed: "Couldn’t rename the group. Try again.",
     renameSessionStale:

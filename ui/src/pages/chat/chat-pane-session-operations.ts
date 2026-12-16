@@ -85,6 +85,7 @@ export async function runHeaderSessionOperation(
       resolveSession: resolveCurrentSession,
     });
   switch (action.kind) {
+    case "regenerate-title":
     case "rename": {
       const state = callbacks.state();
       if (!state) {
@@ -145,6 +146,7 @@ export async function runHeaderSessionOperation(
           key: row.key,
           sessionId: row.sessionId,
           sharingRole: row.sharingRole,
+          incognito: row.incognito,
           agentId: resolveChatAgentId(state),
           label: row.label ?? "",
           renameValue: resolveSessionRenameValue(row),
@@ -153,6 +155,7 @@ export async function runHeaderSessionOperation(
           active: true,
         },
         scope,
+        action.kind,
       );
       return;
     }

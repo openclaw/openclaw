@@ -15,6 +15,7 @@ import { dashboardTitleRuntimeEntrypoints } from "./dashboard-session-title-runt
 import {
   maybeGenerateDashboardSessionTitle,
   prepareDashboardSessionTitle,
+  suggestSessionTitleFromHistory,
 } from "./dashboard-session-title.js";
 import {
   withTitleProvider,
@@ -424,7 +425,79 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     },
   );
 
+  it("keeps an uncertain first title until the user asks for a history suggestion", async () => {
+    let raw = JSON.stringify({ title: "Unspecified fix", needsRefinement: true });
+    await withTitleProvider(
+      () => raw,
+      async ({ cfg, storePath, requests }) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:dashboard:unclear", storePath };
+        const sessionId = "unclear";
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+        const open = { ...scope, cfg, sessionId, userMessage: "Fix this" };
+        expect(await maybeGenerateDashboardSessionTitle(open)).toBe(true);
+        expect(loadSessionEntry(scope)?.displayName).toBe("Unspecified fix");
+        expect(
+          await maybeGenerateDashboardSessionTitle({ ...open, userMessage: "Android login fails" }),
+        ).toBe(false);
+        expect(requests).toHaveLength(1);
+        expect(JSON.stringify(requests[0]?.body.messages)).toContain("needsRefinement");
+        raw = '```json\n{"title":"Android login failure","needsRefinement":false}\n```';
+        const messages = [
+          { role: "user", text: "Fix this" },
+          { role: "assistant", text: "Which platform?" },
+          { role: "user", text: "Android login fails" },
+        ] as const;
+        const params = { cfg, agentId: "main", entry: {}, messages, assertCurrent: () => {} };
+        expect(await suggestSessionTitleFromHistory(params)).toEqual({
+          title: "Android login failure",
+          needsRefinement: false,
+        });
+        expect(requests).toHaveLength(2);
+        const sent = JSON.stringify(requests.at(-1)?.body.messages);
+        expect(sent).toContain("Which platform?");
+        expect(sent).toContain("Android login fails");
+        expect(loadSessionEntry(scope)?.displayName).toBe("Unspecified fix");
+        expect(
+          await suggestSessionTitleFromHistory({ ...params, messages: [messages[1]] }),
+        ).toBeNull();
+        expect(requests).toHaveLength(2);
+      },
+    );
+  });
+
+  it("reports uncertainty separately and defers linked drafts until submission", async () => {
+    await withTitleProvider(
+      '{"title":"Attachment review","needsRefinement":true}',
+      async ({ cfg, requests }) => {
+        let uncertain = false;
+        const params = {
+          cfg,
+          agentId: "main",
+          onRefinement: (flag: boolean) => {
+            uncertain = flag;
+          },
+        };
+        expect(
+          await prepareDashboardSessionTitle({
+            ...params,
+            userMessage: "Review https://github.com/example/project/issues/7",
+          }),
+        ).toBeNull();
+        expect(requests).toHaveLength(0);
+        expect(
+          await prepareDashboardSessionTitle({ ...params, userMessage: "Review this attachment" }),
+        ).toBe("Attachment review");
+        expect(uncertain).toBe(true);
+        expect(requests).toHaveLength(1);
+      },
+    );
+  });
+
   const titleCases = [
+    ["malformed structured response", '{"title":"unfinished', null],
+    ["no usable title", '{"needsRefinement":true}', null],
+    ["missing optional flag", '{"title":"Invoice follow-up"}', "Invoice follow-up"],
+
     ["visible output", "Invoice follow-up<think>private", "Invoice follow-up"],
     ["empty output", "", null],
     ["whitespace", " \n ", null],
@@ -582,6 +655,9 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             role: string;
             content: string;
           }>;
+          const instructions = messages.find((message) => message.role === "system")?.content;
+          expect(instructions, name).toContain("subject and intended outcome");
+          expect(instructions, name).toContain("2–4 words");
           const sourceMessage = messages.findLast((message) => message.role === "user");
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,

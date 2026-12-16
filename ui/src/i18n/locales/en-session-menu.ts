@@ -61,6 +61,7 @@ const catalog = {
     status: en.sessionsView.status,
     archived: en.sessionsView.archived,
     renameSessionMenu: "Rename…",
+    regenerateTitleMenu: "Regenerate title…",
     setIconMenu: "Set icon",
     setColorMenu: "Color",
     setIconColorMenu: "Icon & color",

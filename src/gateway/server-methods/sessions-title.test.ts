@@ -206,6 +206,15 @@ describe("sessions.title.prepare", () => {
     }
   });
 
+  it("flags a provisional title when the initial request lacks context", async () => {
+    mocks.runIsolatedCompletion.mockResolvedValueOnce({
+      text: JSON.stringify({ title: "Fix this", needsRefinement: true }),
+    });
+    expect(await prepare({ agentId: "main", message: "Fix this" })).toEqual([
+      [true, { title: "Fix this", needsRefinement: true }],
+    ]);
+  });
+
   const withoutInference = [
     ...["", "invalid/"].map((utilityModel) =>
       titleCase(`disabled or malformed utility ${JSON.stringify(utilityModel)}`, {

@@ -297,7 +297,7 @@ background using only the selected agent's utility model. Preparation sends unse
 draft text to that provider before submission. It starts after at least 12 characters
 and sends at most the first 1,000 characters; it does not send attachments.
 
-Preparation is disabled in incognito and for slash commands. Edits replace stale
+Incognito chats, slash commands and GitHub issue or pull request links skip draft naming. Edits replace stale
 prepared names, and only one request runs at a time. A missing or failed utility model
 does not fall back to the primary model or prevent you from starting the session.
 
@@ -747,11 +747,13 @@ It does not switch the current conversation away from the replacement.
 Likewise, a delayed rename, archive, or restore confirmation clears only the
 original session's checkbox, preserving a replacement you selected meanwhile.
 
-**Rename** in the sidebar, chat header, and Sessions page starts with your custom name, the generated dashboard title, or the first-message excerpt after a failed attempt. While the initial name is pending, the field starts blank. You can still click the title area in the header or use **Rename** in the sidebar or on the Sessions page. Edit the text, then save or press Enter. Saving without changes leaves automatic naming intact. Clearing a custom name restores the generated title or fallback. Channel and account decorations stay outside the editable name. Rename targets the session you started editing. If that session is deleted and recreated at the same key before you save, the edit is rejected instead of renaming the replacement. Reopen Rename on the current session to try again. Resetting the conversation keeps the same session identity and does not invalidate the edit.
+**Rename** in the sidebar, chat header or Sessions page opens your custom name, generated title or first-message excerpt. The field starts blank while naming is pending. Edit it and save or press Enter. Saving unchanged keeps automatic naming. Clearing a custom name restores the generated title or fallback. Channel and account decorations stay outside the field. If someone replaces the session, reopen Rename to edit the replacement. Resetting the same chat keeps the edit valid.
 
-While you edit a title inline, existing rows in that sidebar section keep their order. Status changes still appear, removed sessions leave the list, and new sessions appear after the existing rows. The selected sort resumes when you save or cancel.
+During inline edits, rows keep their order until you save or cancel. Status updates continue, removed sessions disappear and new ones appear last.
 
-Automatic titles follow the language of the first message, including short instructions with quoted literals. Titles are capped at 60 characters and unmatched quotation marks are removed after truncation. If the model returns empty or quote-only output, no title is saved and the session shows a shortened version of the first message when it has text.
+Automatic titles describe the topic and goal in the opening message’s language, not that of quoted text. OpenClaw limits titles to 60 characters, removes unmatched quotes after truncation and falls back to a first-message excerpt for empty or quote-only results. Later messages never rewrite a saved title automatically.
+
+**Regenerate title** suggests a new name from visible chat history. Review or edit the suggestion, then save it or cancel to keep the current name.
 
 **New group** from the sidebar, chat header, or Sessions page keeps the original session selection while the dialog is open and the group is being saved. A deleted or replaced session is not moved; an error is shown and the new group remains available. For a sidebar multi-selection, sessions that still exist can move even if another target fails. Paging a selected session out of the visible list does not cancel its move.
 

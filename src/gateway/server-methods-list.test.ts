@@ -37,7 +37,11 @@ it.each([
     "operator.admin",
     { controlPlaneWrite: true },
   ],
-  ["sessions.title.prepare projects.add", "operator.write", { controlPlaneWrite: true }],
+  [
+    "sessions.title.prepare sessions.title.regenerate projects.add",
+    "operator.write",
+    { controlPlaneWrite: true },
+  ],
   ["projects.searchRemote", "operator.write", {}],
   ["node.runnerInventory.update", "node", { advertise: false }],
   ["mcp.events.list", "operator.read", { since: "2026.10" }],

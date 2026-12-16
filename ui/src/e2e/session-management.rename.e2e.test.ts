@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
+  defaultControlUiFeatureMethods,
   pauseVirtualClock,
   type MockGatewayRequest,
   type MockGatewayWindow,
@@ -20,6 +21,96 @@ const suite = createSessionManagementE2eSuite();
 const renameKey = "agent:main:rename-me";
 
 suite.define(() => {
+  it("previews a regenerated title from either menu and saves only the confirmed edit", () =>
+    suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const row = sessionRow("agent:main:release-notes", "Release notes", Date.now());
+      const method = "sessions.title.regenerate";
+      const title = "Review the release checklist";
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, method],
+        sessions: [row],
+        sessionKey: row.key,
+        historyMessages: [
+          { role: "user", content: "Let's review the checklist before the release." },
+        ],
+        methodResponses: { [method]: { title, needsRefinement: false } },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, row.key));
+      const regenerate = page.getByRole("menuitem", { name: "Regenerate title…", exact: true });
+      const dialog = page.getByRole("dialog", { name: "Rename session", exact: true });
+      const field = dialog.getByRole("textbox");
+      await page.locator(`[data-session-key="${row.key}"]`).click({ button: "right" });
+      await regenerate.waitFor();
+      expect(await gateway.getRequests(method)).toEqual([]);
+      await captureUiProof(suite, page, "sidebar-regenerate-title.png");
+      await regenerate.click();
+      expect((await gateway.waitForRequest(method)).params).toEqual({
+        key: row.key,
+        sessionId: row.sessionId,
+      });
+      expect(await field.inputValue()).toBe(title);
+      await captureUiProof(suite, page, "regenerate-title-draft.png");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      await page
+        .locator(
+          ".chat-pane-cache__pane--active .chat-pane__header .chat-header-session-menu__trigger",
+        )
+        .click();
+      await regenerate.waitFor();
+      await captureUiProof(suite, page, "chat-regenerate-title.png");
+      await regenerate.click();
+      expect(await field.inputValue()).toBe(title);
+      expect(await gateway.getRequests(method)).toHaveLength(2);
+      expect(await gateway.getRequests("sessions.patch")).toEqual([]);
+      await field.fill("Final release checklist");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await gateway.waitForRequest("sessions.patch", {
+        match: { key: row.key, expectedSessionId: row.sessionId, label: "Final release checklist" },
+      });
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(1);
+    }));
+  it("keeps a newer manual title when a previously suggested title is submitted", () =>
+    suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const row = sessionRow(renameKey, "First title", Date.now());
+      const method = "sessions.title.regenerate";
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, method],
+        sessions: [row],
+        sessionKey: row.key,
+        methodResponses: { [method]: { title: "Suggested title", needsRefinement: true } },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, row.key));
+      const sidebar = page.locator(`[data-session-key="${row.key}"]`);
+      await sidebar.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Regenerate title…", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Rename session", exact: true });
+      expect(await dialog.getByRole("textbox").inputValue()).toBe("Suggested title");
+      const changed = {
+        ...row,
+        label: "Manual title",
+        displayName: "Manual title",
+        updatedAt: row.updatedAt + 1,
+      };
+      await gateway.setSessionsListResponse(sessionsListResponse([changed]));
+      await gateway.emitGatewayEvent("sessions.changed", {
+        key: row.key,
+        sessionKey: row.key,
+        sessionId: row.sessionId,
+        agentId: "main",
+        reason: "patch",
+        session: changed,
+        ancestorSessions: [],
+        ts: changed.updatedAt,
+      });
+      await expect.poll(() => sidebar.textContent()).toContain(changed.label);
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect
+        .poll(() => dialog.locator(".callout[role=alert]").textContent())
+        .toContain("This session or its title changed");
+      expect(await gateway.getRequests("sessions.patch")).toEqual([]);
+      await captureUiProof(suite, page, "regenerate-title-changed.png");
+    }));
   it("keeps an unfinished inline rename in place until editing ends", () =>
     suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const now = Date.now();

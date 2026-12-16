@@ -1,10 +1,32 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
-import { sessionMenuReasons } from "./session-menu-access.ts";
+import { canRegenerateSessionTitle, sessionMenuReasons } from "./session-menu-access.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { createHarness, sessionRow } from "./session-organizer-batch-mutations.test-support.ts";
 import { runSessionAction } from "./session-organizer-menu.runtime.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
+
+it("offers title regeneration only for an advertised, writable, non-incognito session", () => {
+  const methods = ["sessions.patch", "sessions.title.regenerate"];
+  const { scope } = createHarness({ methods, scopes: ["operator.write"] });
+  const row = sessionRow(1, { sessionId: "current" });
+  const snapshot = scope.gateway.snapshot;
+  expect(canRegenerateSessionTitle(snapshot, row)).toBe(true);
+  expect(canRegenerateSessionTitle(snapshot, { ...row, sessionId: undefined })).toBe(false);
+  expect(canRegenerateSessionTitle(snapshot, { ...row, incognito: true })).toBe(false);
+  expect(
+    canRegenerateSessionTitle(
+      createHarness({ methods: ["sessions.patch"] }).scope.gateway.snapshot,
+      row,
+    ),
+  ).toBe(false);
+  expect(
+    canRegenerateSessionTitle(
+      createHarness({ methods, scopes: ["operator.read"] }).scope.gateway.snapshot,
+      row,
+    ),
+  ).toBe(false);
+});
 
 it("names the blocked session actions for a read-only connection", () => {
   const h = createHarness({ scopes: ["operator.read"] });

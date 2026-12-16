@@ -11,7 +11,21 @@ export const SessionsTitlePrepareParamsSchema = closedObject({
   incognito: Type.Optional(Type.Boolean()),
 });
 
+export const SessionsTitleRegenerateParamsSchema = closedObject({
+  key: NonEmptyString,
+  sessionId: NonEmptyString,
+});
+
+export const SessionsTitleRegenerateResultSchema = closedObject({
+  title: Type.String({ minLength: 1, maxLength: 60 }),
+  needsRefinement: Type.Boolean(),
+});
+
+export type SessionsTitleRegenerateParams = Static<typeof SessionsTitleRegenerateParamsSchema>;
+export type SessionsTitleRegenerateResult = Static<typeof SessionsTitleRegenerateResultSchema>;
+
 export const SessionsTitlePrepareResultSchema = closedObject({
+  needsRefinement: Type.Optional(Type.Boolean()),
   title: Type.Union([Type.String({ minLength: 1, maxLength: 60 }), Type.Null()]),
 });
 

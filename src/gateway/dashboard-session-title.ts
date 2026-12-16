@@ -30,6 +30,7 @@ import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.j
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { ChatAttachment } from "./chat-attachments.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import { formatSessionTitleContext, type TitleMessage } from "./session-title-context.js";
 import {
   hasExplicitSessionName,
   resolveExplicitSessionName,
@@ -53,7 +54,19 @@ type DashboardSessionTitleModelEntry = Pick<
 
 const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
-const DASHBOARD_SESSION_TITLE_PROMPT =
+const DASHBOARD_SESSION_TITLE_PROMPT = [
+  "Generate a concise session title that identifies the subject and intended outcome so the user can recognize this chat weeks later.",
+  "Aim for 2–4 words (about 24 characters), preferably under 40. Use up to 60 characters when needed to preserve meaning. Never cut a word short.",
+  "Name the affected platform or feature, not the working one. Only use “vs” when the goal is a comparison; then keep both names. For reviews, name the specific concern rather than the review process.",
+  "Drop greetings, generic verbs, tool choices, formatting requests and workflow steps unless they are the topic. Do not imply the work is done.",
+  "Use only supplied details. Do not open links or guess their contents. If the subject is unclear, use the known action and any relevant identifier.",
+  "Use sentence case in the user's language, not the language of quoted material. Preserve proper names. No emoji, trailing punctuation or labels.",
+].join(" ");
+const TITLE_RESULT_INSTRUCTION =
+  'Return just a JSON object with a string "title" and a boolean "needsRefinement". Set needsRefinement to true only when the subject cannot yet be identified, for example an unexplained attachment or “fix this” without context. Missing implementation details do not make the subject unclear.';
+const HISTORY_INSTRUCTION =
+  "Read the user messages in order. Name their shared goal, or the new goal if the user explicitly changed direction. Use assistant replies only to clarify the subject. Ignore progress reports and incidental requests.";
+const AUTOMATION_NAME_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
 
 function decodeTextAttachmentPrefix(attachment: ChatAttachment, maxChars: number): string | null {
@@ -271,11 +284,42 @@ function runsChatsOnly(
   }
 }
 
+function normalizeTitleResult(raw: string, onRefinement?: (needed: boolean) => void) {
+  const value = raw
+    .trim()
+    .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1")
+    .trim();
+  if (!value.startsWith("{") && !value.startsWith("[")) {
+    return normalizeDashboardSessionTitle(value);
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !("title" in parsed) ||
+      typeof parsed.title !== "string"
+    ) {
+      return null;
+    }
+    const title = normalizeDashboardSessionTitle(parsed.title);
+    if (title) {
+      onRefinement?.("needsRefinement" in parsed && parsed.needsRefinement === true);
+    }
+    return title;
+  } catch {
+    return null;
+  }
+}
+
 async function generateDashboardSessionTitle(params: {
   cfg: OpenClawConfig;
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
+  task?: "automation" | "history";
+  onRefinement?: (needed: boolean) => void;
+  resolveLinks?: boolean;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
   abortSignal?: AbortSignal;
@@ -284,7 +328,7 @@ async function generateDashboardSessionTitle(params: {
   retryAfter?: Promise<void>;
   onFallback?: () => void;
 }): Promise<string | null> {
-  const sourceText = params.sourceText;
+  let sourceText = params.sourceText;
   const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!sessionPrimary) {
     params.onFallback?.();
@@ -313,6 +357,16 @@ async function generateDashboardSessionTitle(params: {
     modelPolicy: params.operatorAuthority?.modelPolicy,
   });
   const utilityModelRef = "modelRef" in utility ? utility.modelRef : undefined;
+  if (params.resolveLinks && /https:\/\/github\.com\//iu.test(sourceText)) {
+    const { resolveSessionTitleLinks } = await import("./session-title-links.js");
+    params.assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
+    const links = await resolveSessionTitleLinks(sourceText, params.abortSignal);
+    if (links) {
+      sourceText = JSON.stringify({ request: sourceText, linkedIssues: links });
+    }
+  }
+  const automation = params.task === "automation";
   const generateLabel = async (): Promise<string | null> => {
     try {
       const { generateConversationLabelWithFallback } =
@@ -321,7 +375,12 @@ async function generateDashboardSessionTitle(params: {
       params.abortSignal?.throwIfAborted();
       return await generateConversationLabelWithFallback({
         userMessage: sourceText,
-        prompt: DASHBOARD_SESSION_TITLE_PROMPT,
+        prompt: automation
+          ? AUTOMATION_NAME_PROMPT
+          : params.task === "history"
+            ? `${DASHBOARD_SESSION_TITLE_PROMPT} ${HISTORY_INSTRUCTION}`
+            : DASHBOARD_SESSION_TITLE_PROMPT,
+        ...(!automation ? { outputInstruction: TITLE_RESULT_INSTRUCTION } : {}),
         cfg: params.cfg,
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
@@ -329,7 +388,9 @@ async function generateDashboardSessionTitle(params: {
         regularModelRef,
         ...(preferredProfile ? { preferredProfile } : {}),
         streamParamsMode: params.streamParamsMode,
-        normalizeLabel: normalizeDashboardSessionTitle,
+        normalizeLabel: automation
+          ? normalizeDashboardSessionTitle
+          : (raw) => normalizeTitleResult(raw, params.onRefinement),
         maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
@@ -356,11 +417,40 @@ async function generateDashboardSessionTitle(params: {
   return null;
 }
 
+export async function suggestSessionTitleFromHistory(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  entry: DashboardSessionTitleModelEntry;
+  messages: readonly TitleMessage[];
+  abortSignal?: AbortSignal;
+  assertCurrent: () => void;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+}) {
+  const sourceText = formatSessionTitleContext(params.messages);
+  if (!sourceText) {
+    return null;
+  }
+  let needsRefinement = false;
+  const title = await generateDashboardSessionTitle({
+    ...params,
+    sourceText,
+    task: "history",
+    streamParamsMode: "preferred",
+    onRefinement: (needed) => {
+      needsRefinement = needed;
+    },
+  });
+  params.assertCurrent();
+  params.abortSignal?.throwIfAborted();
+  return title ? { title, needsRefinement } : null;
+}
+
 export async function prepareDashboardSessionTitle(params: {
   cfg: OpenClawConfig;
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   userMessage: string;
+  onRefinement?: (needed: boolean) => void;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -376,6 +466,16 @@ export async function prepareDashboardSessionTitle(params: {
           assertCurrent: params.assertCurrent,
         }),
       );
+    if (
+      sourceText &&
+      params.cfg.gateway?.controlUi?.automaticallyFetchFavicons !== false &&
+      /https:\/\/github\.com\//iu.test(sourceText)
+    ) {
+      const { sessionTitleLinks } = await import("./session-title-links.js");
+      if (sessionTitleLinks(sourceText).size) {
+        return null;
+      }
+    }
     return sourceText
       ? await generateDashboardSessionTitle({
           ...params,
@@ -399,7 +499,9 @@ export async function generateAutomationName(params: {
   operatorAuthority: AdmittedRunOperatorAuthority;
 }): Promise<string | null> {
   const sourceText = resolveSessionTitleSource(params.message);
-  return sourceText ? await generateDashboardSessionTitle({ ...params, sourceText }) : null;
+  return sourceText
+    ? await generateDashboardSessionTitle({ ...params, sourceText, task: "automation" })
+    : null;
 }
 
 export async function generateWorktreeSessionTitle(
@@ -564,6 +666,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         agentId: params.agentId,
         entry: params.entry ?? entry,
         sourceText,
+        resolveLinks:
+          !memory &&
+          !entry.incognito &&
+          autoTitleSessionKind(sessionKey) === "dashboard" &&
+          params.cfg.gateway?.controlUi?.automaticallyFetchFavicons !== false,
         streamParamsMode:
           autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,

@@ -18,6 +18,7 @@ registerSessionPlacementEnglish();
 
 export type SessionMenuData = {
   label: string;
+  canRegenerateTitle?: boolean;
   placementAction?: "dispatch" | "move" | "retry";
   target?: { key: string; agentId?: string };
   sessionId: string | null;
@@ -52,6 +53,7 @@ const SIMPLE_SESSION_ACTIONS = [
   "toggle-unread",
   "toggle-involving-me",
   "rename",
+  "regenerate-title",
   "fork",
   "move-session",
   "new-group",
@@ -178,6 +180,8 @@ export class SessionMenuActions {
         );
       case "set-communication":
         return batch || !this.advanced.communicationAvailable;
+      case "regenerate-title":
+        return batch || !session.canRegenerateTitle || this.actionDisabled("rename");
       case "rename":
       case "set-icon":
       case "set-color":

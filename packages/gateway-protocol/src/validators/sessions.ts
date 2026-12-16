@@ -206,6 +206,10 @@ export const validateSessionsCreateParams = createProtocolValidator(
   S.SessionsCreateParamsSchema,
   Checks.isSessionsCreateParams,
 );
+export const validateSessionsTitleRegenerateParams = createProtocolValidator(
+  S.SessionsTitleRegenerateParamsSchema,
+  Checks.isSessionsTitleRegenerateParams,
+);
 export const validateSessionsTitlePrepareParams = createProtocolValidator(
   S.SessionsTitlePrepareParamsSchema,
   Checks.isSessionsTitlePrepareParams,

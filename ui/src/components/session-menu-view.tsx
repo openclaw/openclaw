@@ -373,6 +373,15 @@ export function useSessionMenuEntries(
           }),
         ]
       : []),
+    ...(!disabled("regenerate-title")
+      ? [
+          item({
+            kind: "regenerate-title",
+            label: t("sessionsView.regenerateTitleMenu"),
+            icon: "refresh",
+          }),
+        ]
+      : []),
     item({
       kind: "toggle-unread",
       label: t(

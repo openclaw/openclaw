@@ -6,7 +6,10 @@ import { resolveSidebarSessionParentKey } from "../../../components/app-sidebar-
 import { BoardGrantedCapabilities } from "../../../components/board/board-widget-capabilities.solid.tsx";
 import { boardWidgetMenuEntries } from "../../../components/board/board-widget-menu.tsx";
 import { activateMenuShortcut } from "../../../components/menu-shortcut-activation.ts";
-import { sessionMenuReasons } from "../../../components/session-menu-access.ts";
+import {
+  canRegenerateSessionTitle,
+  sessionMenuReasons,
+} from "../../../components/session-menu-access.ts";
 import {
   SessionMenuActions,
   type SessionMenuData,
@@ -95,6 +98,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const pinnable = isPinnableUiSessionRow(row);
     const presentation = {
       label: menu.session.label,
+      canRegenerateTitle: canRegenerateSessionTitle(snapshot, row),
       placementAction: sessionMenuPlacementAction(row, agentsList),
       isChild:
         !isSubagentSessionKey(row.key) &&

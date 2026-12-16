@@ -52,7 +52,7 @@ import {
 } from "./app-sidebar-session-menu-renderers.tsx";
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
-import { sessionMenuReasons } from "./session-menu-access.ts";
+import { canRegenerateSessionTitle, sessionMenuReasons } from "./session-menu-access.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   createNestedSession,
@@ -461,6 +461,7 @@ function renderSidebarMenus(
           <SessionMenu
             session={{
               label: session().label,
+              canRegenerateTitle: canRegenerateSessionTitle(context()?.gateway.snapshot, session()),
               placementAction: sessionMenuPlacementAction(
                 currentPlacementSession(),
                 context()?.agents.state.agentsList,

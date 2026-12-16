@@ -606,6 +606,7 @@ export function createMobileHeaderSessionMenu(options: {
     const order = [
       "toggle-pin",
       "rename",
+      "regenerate-title",
       "toggle-unread",
       "compact:open-assign-owner",
       "compact:open-group",

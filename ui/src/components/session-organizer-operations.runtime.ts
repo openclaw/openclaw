@@ -1,4 +1,5 @@
 import type { WorktreesRemoveResult } from "../../../packages/gateway-protocol/src/index.js";
+import type { SessionsTitleRegenerateResult } from "../../../packages/gateway-protocol/src/schema/sessions-title.js";
 import { loadSettings, patchSettings } from "../app/settings.ts";
 import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
@@ -27,6 +28,7 @@ import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
 } from "./session-automation-confirm.tsx";
+import { canRegenerateSessionTitle } from "./session-menu-access.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
@@ -305,6 +307,7 @@ export async function renameSession(
   deps: SessionRenameHost,
   session: SessionActionRow & Pick<SidebarRecentSession, "renameValue" | "userLabel">,
   scope: SidebarSessionMutationScope,
+  action: "rename" | "regenerate-title" = "rename",
 ): Promise<void> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
@@ -320,42 +323,87 @@ export async function renameSession(
   if (!canSubmit()) {
     return;
   }
-  await showInputDialog({
-    signal: deps.sessionData.sessionDraftSignal,
-    gateway: scope.gateway,
-    canSubmit,
-    title: t("sessionsView.renameSessionPrompt"),
-    defaultValue: session.renameValue,
-    submit: async (value) => {
-      const patch = resolveSessionRenamePatch(value, session.renameValue, session.userLabel);
-      if (!patch) {
-        return null;
-      }
-      const currentScope = deps.sessionData.beginSessionMutation(true);
-      if (!currentScope) {
-        return t("sessionsView.actionRequiresConnection");
-      }
-      let failure: string | null = null;
-      const result = await patchSession(deps, session, patch, currentScope, {
-        sessionScope: true,
-        handleError: (error) => {
-          const message = formatUiError(error);
-          const duplicateName = /^label already in use:/iu.test(message);
-          failure = duplicateName ? t("sessionsView.sessionNameInUse") : message;
-          return duplicateName || isArchivedSessionLabelInUseError(error);
-        },
-      });
-      return result === "completed"
-        ? null
-        : (failure ??
-            deps.sessionData.sessionMutationError ??
-            t(
-              result === "stale"
-                ? "sessionsView.renameSessionStale"
-                : "sessionsView.renameSessionFailed",
-            ));
-    },
-  });
+  const signal = deps.sessionData.sessionDraftSignal;
+  const openRename = (draftValue?: string, unchanged?: () => boolean) =>
+    showInputDialog({
+      signal,
+      gateway: scope.gateway,
+      canSubmit,
+      draftValue,
+      title: t("sessionsView.renameSessionPrompt"),
+      defaultValue: session.renameValue,
+      submit: async (value) => {
+        if (unchanged && !unchanged()) {
+          return t("sessionsView.regenerateTitleStale");
+        }
+        const patch = resolveSessionRenamePatch(value, session.renameValue, session.userLabel);
+        if (!patch) {
+          return null;
+        }
+        const currentScope = deps.sessionData.beginSessionMutation(true);
+        if (!currentScope) {
+          return t("sessionsView.actionRequiresConnection");
+        }
+        let failure: string | null = null;
+        const result = await patchSession(deps, session, patch, currentScope, {
+          sessionScope: true,
+          handleError: (error) => {
+            const message = formatUiError(error);
+            const duplicateName = /^label already in use:/iu.test(message);
+            failure = duplicateName ? t("sessionsView.sessionNameInUse") : message;
+            return duplicateName || isArchivedSessionLabelInUseError(error);
+          },
+        });
+        return result === "completed"
+          ? null
+          : (failure ??
+              deps.sessionData.sessionMutationError ??
+              t(
+                result === "stale"
+                  ? "sessionsView.renameSessionStale"
+                  : "sessionsView.renameSessionFailed",
+              ));
+      },
+    });
+  if (action === "rename") {
+    await openRename();
+    return;
+  }
+  const { key, sessionId, userLabel } = session;
+  if (!sessionId || !canRegenerateSessionTitle(scope.gateway.snapshot, session)) {
+    return;
+  }
+  const target = scope.sessions.observeRow(
+    { key, agentId: resolveUiSessionRowAgentId(session, scope.selectedAgentId) },
+    () => {},
+  );
+  const unchanged = () => {
+    const row = target.row;
+    return target.isCurrent() && row?.sessionId === sessionId && row.label === userLabel;
+  };
+  try {
+    if (!unchanged()) {
+      throw new Error(t("sessionsView.regenerateTitleStale"));
+    }
+    const result = await scope.client.request<SessionsTitleRegenerateResult>(
+      "sessions.title.regenerate",
+      { key, sessionId },
+    );
+    if (
+      signal.aborted ||
+      !deps.sessionData.isSessionMutationScopeCurrent(scope) ||
+      !canSubmit() ||
+      !canRegenerateSessionTitle(scope.gateway.snapshot, session)
+    ) {
+      return;
+    }
+    if (!unchanged()) {
+      throw new Error(t("sessionsView.regenerateTitleStale"));
+    }
+    await openRename(result.title, unchanged);
+  } finally {
+    target.dispose();
+  }
 }
 
 export async function assignSessionOwner(

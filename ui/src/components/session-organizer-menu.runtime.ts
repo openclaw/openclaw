@@ -165,10 +165,12 @@ export async function runSessionAction(
   trigger?: HTMLElement | null,
 ): Promise<unknown> {
   switch (action.kind) {
+    case "regenerate-title":
     case "rename":
       return organizer.runOperation(
-        (operations, scope) => operations.renameSession(organizer.deps, session, scope),
-        true,
+        (operations, scope) =>
+          operations.renameSession(organizer.deps, session, scope, action.kind),
+        action.kind === "rename",
       );
     case "toggle-pin":
       return organizer.setPersonalSessionPin(session.key);
