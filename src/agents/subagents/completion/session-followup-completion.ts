@@ -82,7 +82,7 @@ export function promoteFollowupYield(params: {
     return;
   }
   for (const owner of state.executions.values()) {
-    if (owner.ownsWorkerWake(params.requesterTurnRunId, params.entries)) {
+    if (owner.claimWorkerWake(params.requesterTurnRunId, params.entries)) {
       owner.promoteYield(owner.runId, params.entries, params.rearmGeneration);
       return;
     }
@@ -113,13 +113,15 @@ export class SessionFollowupCompletion<
     settled: Deferred;
     yielded: boolean;
     admittedCohort?: Cohort;
-    ownsWake?: (runId: string) => boolean;
+    finished?: true;
     preparedReply?: FollowupReply["preparedReply"];
   };
   private cohort?: Cohort;
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
-  private parallelCommands?: Promise<boolean | "silent">;
+  private readonly commands = new Set<NonNullable<ReturnType<typeof waitForExecYieldWake>>>();
+  private commandFailed = false;
+  private commandVisible = false;
   private acceptedExecution = false;
   private taking = false;
   private consumed = false;
@@ -192,27 +194,30 @@ export class SessionFollowupCompletion<
     if (!this.ownsExecution(runId)) {
       return;
     }
+    this.execution.finished = true;
     this.execution.settled.resolve();
-    if (this.terminal) {
-      this.publish(this.terminal);
-    }
+    this.publishIfComplete();
   }
-  private publish(reply: FollowupReply) {
-    if (!this.parallelCommands || reply.status !== "ok") {
-      this.result.resolve(reply);
+  private publishIfComplete() {
+    if (
+      this.signal.aborted ||
+      !this.execution.finished ||
+      this.commands.size ||
+      (!this.terminal && (!this.execution.yielded || this.cohort))
+    ) {
       return;
     }
-    void this.parallelCommands.then((completed) => {
-      if (!this.signal.aborted) {
-        this.result.resolve(
-          !completed
-            ? commandFailure()
-            : completed === true
-              ? { ...reply, workerReplyVisible: true }
-              : reply,
-        );
-      }
-    });
+    if (this.terminal && this.terminal.status !== "ok") {
+      this.result.resolve(this.terminal);
+    } else if (this.commandFailed) {
+      this.result.resolve(commandFailure());
+    } else {
+      const reply: FollowupReply = this.terminal ?? {
+        status: "ok",
+        terminalReply: { disposition: this.commandVisible ? "empty" : "silent" },
+      };
+      this.result.resolve(this.commandVisible ? { ...reply, workerReplyVisible: true } : reply);
+    }
   }
   ownsExecution(runId: string) {
     return !this.signal.aborted && this.execution.runId === runId;
@@ -228,13 +233,22 @@ export class SessionFollowupCompletion<
       throw new Error("Followup no longer owns this accepted execution.");
     }
   }
-  ownsWorkerWake(runId: string, entries: readonly SubagentRunRecord[]) {
-    return (
-      !this.cohort &&
-      this.execution.ownsWake?.(runId) &&
-      entries.length > 0 &&
-      entries.every((entry) => entry.requesterSessionKey === this.request.targetSessionKey)
-    );
+  claimWorkerWake(runId: string, entries: readonly SubagentRunRecord[]) {
+    if (
+      this.cohort ||
+      this.terminal ||
+      !("workerRequester" in this.request && this.request.workerRequester) ||
+      !entries.length ||
+      entries.some((entry) => entry.requesterSessionKey !== this.request.targetSessionKey)
+    ) {
+      return false;
+    }
+    for (const command of this.commands) {
+      if (command.claimChildYield(runId)) {
+        return true;
+      }
+    }
+    return false;
   }
   promoteYield(runId: string, entries: readonly SubagentRunRecord[], generation: number) {
     this.assertCurrent();
@@ -329,35 +343,14 @@ export class SessionFollowupCompletion<
           (!this.cohort && this.request.requesterSessionKey === this.request.targetSessionKey))
           ? waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal, worker ? "all" : "first")
           : undefined;
-      if (command && this.cohort) {
-        this.parallelCommands = Promise.all([this.parallelCommands, command.settled]).then(
-          ([previous, current]) =>
-            previous === false || !current
-              ? false
-              : previous === true || current === true
-                ? true
-                : "silent",
-        );
-      } else if (command) {
-        if (worker) {
-          this.execution.ownsWake = command.ownsWake;
-        }
-        void Promise.all([this.execution.settled.promise, command.settled]).then(
-          ([, completed]) => {
-            if (this.ownsExecution(runId) && !this.cohort) {
-              const visible = worker && completed === true;
-              this.publish(
-                completed
-                  ? {
-                      status: "ok",
-                      ...(visible ? { workerReplyVisible: true as const } : {}),
-                      terminalReply: { disposition: visible ? "empty" : "silent" },
-                    }
-                  : commandFailure(),
-              );
-            }
-          },
-        );
+      if (command) {
+        this.commands.add(command);
+        void command.settled.then((completed) => {
+          this.commands.delete(command);
+          this.commandFailed ||= !completed;
+          this.commandVisible ||= Boolean(worker && completed === true);
+          this.publishIfComplete();
+        });
       }
       if (this.cohort || command) {
         this.execution.yielded = true;

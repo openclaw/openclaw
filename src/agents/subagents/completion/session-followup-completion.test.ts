@@ -233,16 +233,39 @@ const final = {
   replyText: "B_DONE",
 } as const;
 
-it.each(["child", "command"] as const)(
-  "waits for both worker obligations when %s finishes first",
-  async (first) => {
+it.each([
+  ["child", false],
+  ["command", false],
+  ["child", true],
+  ["command", true],
+] as const)(
+  "waits for both worker obligations when %s finishes first (resumed: %s)",
+  async (first, resumed) => {
     owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
     const command = createProcessSessionFixture({ id: "parallel" });
     command.notifySessionTarget = { sessionKey: "B", sessionId: "worker", generation: "worker" };
-    await markProcessAwaitedByYield(command, "first");
+    const initial = createProcessSessionFixture({ id: "initial" });
+    if (resumed) {
+      initial.notifySessionTarget = command.notifySessionTarget;
+      await markProcessAwaitedByYield(initial, "first");
+      beginNotifyOnExit(initial);
+      await owner.settle("first", yielded);
+      owner.finishExecution("first");
+      initial.execWakeRunId = "resumed";
+    }
+    await markProcessAwaitedByYield(command, resumed ? "resumed" : "first");
     beginNotifyOnExit(command);
     try {
-      const child = await yieldCohort();
+      const child = resumed ? childEntry(1) : await yieldCohort();
+      if (resumed) {
+        promoteFollowupYield({
+          requesterTurnRunId: "resumed",
+          entries: [child],
+          rearmGeneration: 1,
+        });
+        markExitNoticeAdopted(initial, { yieldedRunId: "resumed" });
+        settleNotifyOnExit(initial);
+      }
       const finishChild = async () => {
         const next = successor(child);
         await owner.prepareSuccessor(next);
@@ -274,6 +297,7 @@ it.each(["child", "command"] as const)(
         first === "child" ? final : { status: "ok", workerReplyVisible: true },
       );
     } finally {
+      settleNotifyOnExit(initial);
       settleNotifyOnExit(command);
     }
   },

@@ -321,6 +321,7 @@ export function waitForExecYieldWake(
     pending.clear();
     wake.resolve(outcome);
   };
+  const childHandoffs = new Set<string>();
   let allDelivered = true;
   let terminal: true | "silent" = "silent";
   const observe = (session: ProcessSession) => {
@@ -346,7 +347,7 @@ export function waitForExecYieldWake(
           for (const successor of successors.keys()) {
             observe(successor);
           }
-        } else {
+        } else if (successors?.size || !childHandoffs.has(next)) {
           allDelivered = false;
         }
       } else if (adopted && terminal !== true) {
@@ -366,9 +367,10 @@ export function waitForExecYieldWake(
   }
   return {
     settled: wake.promise,
-    ownsWake: (id: string) => {
+    claimChildYield: (id: string) => {
       for (const session of pending) {
         if (session.execWakeRunId === id) {
+          childHandoffs.add(id);
           return true;
         }
       }
