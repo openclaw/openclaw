@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
+const SESSION_HISTORY_PRELUDE = Symbol.for("openclaw.sessionHistoryPrelude");
 export const MAX_POINTER_IDS = 8;
 export type HandoffAnchor = {
   goalEntryIds: readonly string[];
@@ -14,6 +15,9 @@ export function handoffRecord(message: object) {
 }
 
 export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
+  if (Reflect.get(message, SESSION_HISTORY_PRELUDE) === true) {
+    return undefined;
+  }
   const anchor = asOptionalRecord(handoffRecord(message)?.anchor);
   const ids = anchor?.goalEntryIds;
   const total = anchor?.total;

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
+import {
+  buildSessionContext,
+  projectSessionEntryMessage,
+} from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { filterHeartbeatTranscriptArtifacts } from "../../auto-reply/heartbeat-filter.js";
@@ -286,6 +289,48 @@ it.each(["silent reply", "heartbeat"])(
     expect(JSON.stringify(sent)).not.toContain("R".repeat(80000));
   },
 );
+
+it("does not revive a handoff on a reply kept as reset history", () => {
+  const entries: ContextEntry[] = [];
+  const push = (message: AgentMessage) =>
+    entries.push({
+      type: "message",
+      message,
+      seq: entries.length,
+      id: `id-${Reflect.get(message, "timestamp")}`,
+      parentId: entries.at(-1)?.id ?? null,
+      timestamp: new Date(clock).toISOString(),
+    });
+  push(userTurn("goal"));
+  push(reply(A, "earlier"));
+  push(userTurn("more"));
+  entries.push({
+    type: "custom_message",
+    seq: 3,
+    id: "context",
+    parentId: entries.at(-1)!.id,
+    timestamp: new Date(clock++).toISOString(),
+    customType: "openclaw.runtime-context",
+    content: "x".repeat(25000),
+    display: false,
+  });
+  push(reply(A, "answer"));
+  const original = viewOf(buildSessionContext(entries).messages, B)!;
+  push(userTurn("switch"));
+  push(withContextHandoff(reply(B, "after"), original.record!));
+  entries.push({
+    type: "reset",
+    reason: "reset",
+    seq: entries.length,
+    id: "reset",
+    parentId: entries.at(-1)!.id,
+    firstKeptEntryId: entries[0]!.id,
+    timestamp: new Date(clock++).toISOString(),
+  });
+  const retained = buildSessionContext(entries).messages;
+  expect(retained.at(-1)).toMatchObject({ __openclaw: { contextHandoff: original.record } });
+  expect(viewOf(retained, B)).toBeUndefined();
+});
 
 it("keeps both segments of the previous request when the goal would displace one", () => {
   const segments = [userTurn("first segment"), userTurn("second segment")];
