@@ -304,6 +304,7 @@ it.each([
     sessions,
     client,
     sessionKey: key,
+    chatModelPickerOpenSessionKey: key,
     sessionsResult: sessions.state.result,
     chatModelCatalogInitialized: true,
     chatModelCatalog: ["primary", "other", "shared"]

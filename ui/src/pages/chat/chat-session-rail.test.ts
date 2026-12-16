@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "../../app/theme-branding.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { createMediaQueryList } from "../../test-helpers/media-query.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { makeChatPageHost } from "./chat-pending-inputs.test-support.ts";
 import { createSideChatModelControlProps } from "./chat-session-companion-model-controls.ts";
@@ -517,6 +518,9 @@ describe("ChatSessionRailElement", () => {
   });
 
   it("keeps Side chat's permitted utility model editable under a different restricted default", async () => {
+    vi.stubGlobal("matchMedia", (query: string) =>
+      createMediaQueryList(query, query === "(prefers-reduced-motion: reduce)"),
+    );
     const threads = new ChatSessionCompanionThreads();
     const state = makeChatPageHost({
       requestHandlers: {},
