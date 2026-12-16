@@ -1,5 +1,9 @@
 import { resolve } from "node:path";
-import type { CopilotClient, CopilotClientOptions } from "@github/copilot-sdk";
+import type {
+  CopilotClient,
+  CopilotClientOptions,
+  SpawnedStdioRuntimeConnection,
+} from "@microsoft/copilot-sdk";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { toStringifiedError as toCopilotRuntimeError } from "openclaw/plugin-sdk/error-runtime";
 import { loadCopilotSdk } from "./sdk-loader.js";
@@ -17,10 +21,8 @@ export interface PoolKey {
   readonly runtimeArtifactFingerprint?: string;
 }
 
-export interface ClientCreateOptions extends Omit<
-  CopilotClientOptions,
-  "baseDirectory" | "workingDirectory" | "useLoggedInUser" | "gitHubToken"
-> {
+export interface ClientCreateOptions {
+  readonly mode?: CopilotClientOptions["mode"];
   readonly copilotHome: string;
   readonly useLoggedInUser?: boolean;
   readonly gitHubToken?: string;
@@ -128,13 +130,8 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
     optionsForCreate: ClientCreateOptions,
     runtimeArtifactRequest?: { expected?: AgentHarnessRuntimeArtifactBinding },
   ): Promise<PooledClient> => {
-    if (runtimeArtifactRequest && optionsForCreate.connection) {
-      throw new Error("[copilot] runtime verification requires the packaged stdio runtime");
-    }
     const capture = runtimeArtifactRequest
-      ? await (
-          await import("./runtime-artifact.js")
-        ).captureCopilotRuntimeArtifact(optionsForCreate.env)
+      ? await (await import("./runtime-artifact.js")).captureCopilotRuntimeArtifact()
       : undefined;
     const expected = runtimeArtifactRequest?.expected;
     if (
@@ -155,10 +152,11 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
       ...(runtimeArtifact ? { runtimeArtifactFingerprint: runtimeArtifact.fingerprint } : {}),
     };
     const cacheKey = JSON.stringify(key);
-    const clientOptions = normalizeClientCreateOptions(optionsForCreate, key.copilotHome);
-    if (capture) {
-      clientOptions.connection = capture.connection;
-    }
+    const clientOptions = buildCopilotClientOptions(
+      optionsForCreate,
+      key.copilotHome,
+      capture?.connection,
+    );
     const toHandle = (client: CopilotClient): PooledClient => ({
       key,
       client,
@@ -245,14 +243,22 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
   };
 }
 
-function normalizeClientCreateOptions(
+export function buildCopilotClientOptions(
   options: ClientCreateOptions,
-  normalizedCopilotHome: string,
+  baseDirectory = normalizeCopilotHome(options.copilotHome),
+  connection?: SpawnedStdioRuntimeConnection,
 ): CopilotClientOptions {
-  const { copilotHome: _copilotHome, ...clientOptions } = options;
+  const transport = process.env.COPILOT_SDK_DEFAULT_CONNECTION?.toLowerCase();
+  if (transport && transport !== "stdio" && transport !== "inprocess") {
+    throw new Error("[copilot] COPILOT_SDK_DEFAULT_CONNECTION must be stdio or inprocess");
+  }
   return {
-    ...clientOptions,
-    baseDirectory: normalizedCopilotHome,
+    mode: options.mode ?? "coding-agent",
+    runtime:
+      !connection && transport === "inprocess"
+        ? { kind: "inprocess", baseDirectory }
+        : { kind: "spawned-stdio", ...connection, baseDirectory },
+    github: { token: options.gitHubToken, useLoggedInUser: options.useLoggedInUser },
   };
 }
 

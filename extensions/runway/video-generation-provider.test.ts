@@ -16,6 +16,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
+import { generateVideo as generateVideoRuntime } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { testVideoGenerationDeadlines } from "../test-support/video-generation-deadline.test-support.js";
 import plugin from "./index.js";
@@ -88,6 +89,39 @@ it("lists text and image for Gen-4.5, image only for Turbo, and video only for A
   expect(catalog?.aleph2).toEqual({
     modes: ["videoToVideo"],
     capabilities: { videoToVideo: expect.objectContaining({ enabled: true, maxInputVideos: 1 }) },
+  });
+});
+
+it.each([
+  ["gen4.5", "generate", 10],
+  ["gen4.5", "imageToVideo", 10],
+  ["gen4_turbo", "imageToVideo", 10],
+  ["veo3.1", "generate", 8],
+  ["veo3.1", "imageToVideo", 8],
+  ["veo3.1_fast", "generate", 8],
+  ["veo3.1_fast", "imageToVideo", 8],
+  ["veo3", "generate", 8],
+  ["veo3", "imageToVideo", 8],
+] as const)("submits %s %s at its advertised maximum", async (model, mode, expectedDuration) => {
+  const durationSeconds =
+    provider.catalogByModel?.[model]?.capabilities?.[mode]?.maxDurationSeconds;
+  assert(durationSeconds);
+  mockSuccessfulTask();
+  await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      durationSeconds,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider], getProviderEnvVars: () => [] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    model,
+    duration: expectedDuration,
   });
 });
 
