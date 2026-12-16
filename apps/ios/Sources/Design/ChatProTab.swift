@@ -64,6 +64,7 @@ struct ChatProTab: View {
     @State private var unavailableSessionLinks: Set<OpenClawChatSessionLink> = []
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
+    var showChatList: (() -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
     @State private var changesAvailable: ChatChangesAvailability?
 
@@ -884,7 +885,8 @@ struct ChatProTab: View {
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
             share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
-            sideChat: self.openSideChat)
+            sideChat: self.openSideChat,
+            markedUnread: self.showChatList)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

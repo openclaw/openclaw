@@ -10,6 +10,7 @@ struct ChatActionsMenu: View {
         case share
         case sideChat
         case pin
+        case toggleUnread
         case rename
         case moveToGroup
         case hiddenPullRequests
@@ -32,7 +33,10 @@ struct ChatActionsMenu: View {
         let sections: [[Item]] = [
             (isMainChat ? [] : [.newChat]) + (isSaved && canSideChat ? [.sideChat] : []) +
                 (isSaved && canShare ? [.share] : []),
-            isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
+            isSaved
+                ? [.pin, .toggleUnread] + (isMainChat || !hasInfoPage ? [.rename] : []) +
+                [.moveToGroup, .hiddenPullRequests]
+                : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
             isSaved && canArchive ? [.archive] : [],
         ]
@@ -53,6 +57,7 @@ struct ChatActionsMenu: View {
     /// Opens the chat's Share sheet; nil where the chat can't be shared.
     var share: (() -> Void)?
     var sideChat: (() -> Void)?
+    var markedUnread: (() -> Void)?
 
     @State private var editor: Editor?
     @State private var draftText = ""
@@ -146,6 +151,19 @@ struct ChatActionsMenu: View {
                 Label(
                     isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
                     systemImage: isPinned ? "pin.slash" : "pin")
+            }
+            .disabled(self.isDisabled)
+        case .toggleUnread:
+            let isUnread = self.session?.unread == true
+            Button {
+                if let session = self.session {
+                    self.viewModel?.setSessionUnread(key: session.key, unread: !isUnread, agentID: session.agentId)
+                    if !isUnread { self.markedUnread?() }
+                }
+            } label: {
+                Label(
+                    isUnread ? String(localized: "Mark as Read") : String(localized: "Mark as Unread"),
+                    systemImage: isUnread ? "envelope.open" : "envelope.badge")
             }
             .disabled(self.isDisabled)
         case .rename:

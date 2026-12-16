@@ -7521,6 +7521,8 @@
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3a936f02eea217aa","source":"Couldn’t update this chat"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.24a2831a4edf442c","source":"Create"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.86e14f1e6467b478","source":"Group name"},
+    {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2a07bf5bcaf8ff9f","source":"Mark as Read"},
+    {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.bf9024f01c05cd41","source":"Mark as Unread"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.899b9d1dc07762ad","source":"New Group"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2f4ecf908494f83c","source":"OK"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5fac7ce79407d7d5","source":"Pin"},
