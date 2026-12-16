@@ -156,7 +156,7 @@ export async function moveSessionIntoProject(params: {
       assertCurrent();
       assertUnbound(selected.entry);
       const project = await resolveRequesterProject(cfg, params.projectId, requester, {
-        fresh: true,
+        fresh: "handoff",
       });
       if (!project || project.source === "workspace") {
         throw new ProjectMoveDeclinedError(

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assert, expect, it, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
 import type { SandboxBackendHandle } from "../agents/sandbox/backend-handle.types.js";
 import * as sandboxRuntime from "../agents/sandbox/context.js";
@@ -31,6 +31,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
+import { listSessionProjects } from "./session-project-move-policy.js";
 import { moveSessionIntoProject } from "./session-project-move.js";
 import { listCarryCheckouts, type CarrySource } from "./session-workspace-carry.js";
 
@@ -112,6 +113,7 @@ it.each([
   ["sandbox", "operator.admin", true],
   ["host", "operator.admin", false],
   ["host", "operator.write", false],
+  ["host", "operator.sessions.write", false],
 ] as const)(
   "handles an unbound %s conversation with %s (unavailable project: %s)",
   async (where, requesterScope, unavailableProject) => {
@@ -349,6 +351,24 @@ it.each([
             enqueue.mockRestore();
           }
         } else {
+          if (requesterScope === "operator.sessions.write") {
+            const fetchImpl = vi.fn<typeof fetch>(async () =>
+              Response.json({ visibility: "public" }),
+            );
+            vi.stubGlobal("fetch", fetchImpl);
+            onTestFinished(() => {
+              vi.unstubAllGlobals();
+            });
+            const guest = { kind: "operator" as const, scopes: [requesterScope] };
+            expect(await listSessionProjects(cfg, guest)).toContainEqual(
+              expect.objectContaining({ id: project.id }),
+            );
+            fetchImpl.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+            await expect(move()).rejects.toMatchObject({
+              error: { code: "UNAVAILABLE", retryable: true },
+            });
+            expect(loadSessionEntryReadOnly(target)?.projectId).toBeUndefined();
+          }
           const moved = await move();
           expect(moved).toMatchObject({
             status: "moved",

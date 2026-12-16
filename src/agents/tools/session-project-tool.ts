@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { ProjectAccessUnavailableError } from "../../gateway/session-mutation-authorization-error.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
@@ -197,6 +198,9 @@ export function createSessionProjectTool(
         formatUndeliveredNotice: (result, workError) => {
           if (result?.status === "moved") {
             return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+          }
+          if (workError instanceof ProjectAccessUnavailableError) {
+            return `This conversation didn’t move. ${workError.message}`;
           }
           if (workError instanceof ProjectMoveDeclinedError) {
             if (workError.reason === "project-unavailable") {

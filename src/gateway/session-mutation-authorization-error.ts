@@ -19,6 +19,16 @@ export function sessionMutationForbiddenError(
   return new SessionMutationAuthorizationChangedError(errorShape(ErrorCodes.FORBIDDEN, message));
 }
 
+export class ProjectAccessUnavailableError extends SessionMutationAuthorizationChangedError {
+  constructor() {
+    super(
+      errorShape(ErrorCodes.UNAVAILABLE, "Could not verify project access right now; try again.", {
+        retryable: true,
+      }),
+    );
+  }
+}
+
 export class SessionFileWorkspaceChangedError extends SessionMutationAuthorizationChangedError {
   constructor() {
     super(errorShape(ErrorCodes.FORBIDDEN, "Session workspace changed during file access"));

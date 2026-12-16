@@ -22,6 +22,7 @@ import {
   type CurrentProjectGrant,
 } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
+import { ProjectAccessUnavailableError } from "./session-mutation-authorization-error.js";
 
 export type ProjectRequester =
   | { readonly kind: "internal" }
@@ -113,8 +114,36 @@ const VISIBILITY_CACHE_LIMIT = 1_000;
 const visibilityCache = new Map<string, { isPublic: boolean; expiresAt: number }>();
 
 export type ProjectAccessOptions = {
-  fresh?: boolean;
+  fresh?: boolean | "handoff";
 };
+
+class ProjectVerification {
+  private confirmedUntil = 0;
+
+  constructor(readonly fresh: ProjectAccessOptions["fresh"]) {}
+
+  failed(error: unknown, confirmedUntil: number | undefined, cacheDenial: () => void): false {
+    if (isRecord(error)) {
+      if (
+        error.retryable === true ||
+        error.name === "TimeoutError" ||
+        error.name === "AbortError"
+      ) {
+        this.confirmedUntil = Math.max(this.confirmedUntil, confirmedUntil ?? 0);
+      } else if (error.statusCode === 401 || error.statusCode === 403 || error.statusCode === 404) {
+        cacheDenial();
+      }
+    }
+    return false;
+  }
+
+  result<T>(access: T): T {
+    if (!access && this.fresh === "handoff" && this.confirmedUntil > Date.now()) {
+      throw new ProjectAccessUnavailableError();
+    }
+    return access;
+  }
+}
 
 function cacheVisibility(key: string, isPublic: boolean): void {
   visibilityCache.delete(key);
@@ -129,6 +158,8 @@ async function loadRepositoryIsPublic(params: {
   apiBaseUrl: string;
   fullName: string;
   key: string;
+  verification: ProjectVerification;
+  confirmedUntil?: number;
 }): Promise<boolean> {
   let token: string | undefined;
   try {
@@ -148,10 +179,9 @@ async function loadRepositoryIsPublic(params: {
     cacheVisibility(params.key, isPublic);
     return isPublic;
   } catch (error) {
-    if (isRecord(error) && error.statusCode === 404) {
-      cacheVisibility(params.key, false);
-    }
-    return false;
+    return params.verification.failed(error, params.confirmedUntil, () =>
+      cacheVisibility(params.key, false),
+    );
   }
 }
 
@@ -175,7 +205,7 @@ function resolveGitHubRepository(cfg: OpenClawConfig, originUrl: string | undefi
 async function isPublicGitHubOrigin(
   cfg: OpenClawConfig,
   originUrl: string | undefined,
-  options: ProjectAccessOptions,
+  options: ProjectVerification,
 ): Promise<boolean> {
   const repository = resolveGitHubRepository(cfg, originUrl);
   if (!repository) {
@@ -187,7 +217,14 @@ async function isPublicGitHubOrigin(
   if (!options.fresh && cached && cached.expiresAt > Date.now()) {
     return cached.isPublic;
   }
-  return await loadRepositoryIsPublic({ cfg, apiBaseUrl, fullName, key });
+  return await loadRepositoryIsPublic({
+    cfg,
+    apiBaseUrl,
+    fullName,
+    key,
+    verification: options,
+    confirmedUntil: cached?.isPublic ? cached.expiresAt : undefined,
+  });
 }
 
 const collaboratorCache = new Map<string, { canRead: boolean; expiresAt: number }>();
@@ -204,7 +241,7 @@ async function canGitHubAccountReadRepository(
   repository: { apiBaseUrl: string; fullName: string },
   accountId: number,
   token: string,
-  options: ProjectAccessOptions,
+  options: ProjectVerification,
 ): Promise<boolean> {
   const { apiBaseUrl, fullName } = repository;
   const key = `${apiBaseUrl}\0${fullName.toLowerCase()}\0${accountId}`;
@@ -212,14 +249,10 @@ async function canGitHubAccountReadRepository(
   if (!options.fresh && cached && cached.expiresAt > Date.now()) {
     return cached.canRead;
   }
-  const read = (path: string) =>
-    gitHubPublicApi.fetchGitHubJson(
-      new URL(path, `${apiBaseUrl}/`).href,
-      fetch,
-      token,
-      undefined,
-      apiBaseUrl,
-    );
+  const read = async (path: string) => {
+    const url = new URL(path, `${apiBaseUrl}/`).href;
+    return (await gitHubPublicApi.fetchGitHubJsonPage(url, fetch, token, { apiBaseUrl })).value;
+  };
   try {
     const user = await read(`user/${accountId}`);
     const login = isRecord(user) && user.id === accountId ? user.login : undefined;
@@ -237,10 +270,9 @@ async function canGitHubAccountReadRepository(
     cacheCollaborator(key, canRead);
     return canRead;
   } catch (error) {
-    if (isRecord(error) && error.statusCode === 404) {
-      cacheCollaborator(key, false);
-    }
-    return false;
+    return options.failed(error, cached?.canRead ? cached.expiresAt : undefined, () =>
+      cacheCollaborator(key, false),
+    );
   }
 }
 
@@ -248,7 +280,7 @@ async function canGitHubAccountsReadOrigin(
   cfg: OpenClawConfig,
   originUrl: string | undefined,
   accountIds: readonly number[] | undefined,
-  options: ProjectAccessOptions,
+  options: ProjectVerification,
 ): Promise<boolean> {
   const repository =
     accountIds?.length && resolveConfiguredGitHubHost(cfg) === "github.com"
@@ -291,7 +323,7 @@ async function isGrantedWithGitHubAccess(
   cfg: OpenClawConfig,
   project: ProjectAccessTarget,
   requester: ProjectRequester,
-  options: ProjectAccessOptions,
+  options: ProjectVerification,
 ): Promise<boolean> {
   if (requester.kind !== "operator" || !isProjectGranted(requester, project.id)) {
     return false;
@@ -310,13 +342,7 @@ export async function canRequesterUseProject(
   requester: ProjectRequester,
   options: ProjectAccessOptions = {},
 ): Promise<boolean> {
-  if (hasFullProjectAccess(requester) || project.source === "workspace") {
-    return true;
-  }
-  return (
-    (await isPublicGitHubOrigin(cfg, project.originUrl, options)) ||
-    (await isGrantedWithGitHubAccess(cfg, project, requester, options))
-  );
+  return (await resolveProjectAccess(cfg, project, requester, options)) !== undefined;
 }
 
 export async function resolveProjectAccess(
@@ -325,6 +351,16 @@ export async function resolveProjectAccess(
   requester: ProjectRequester,
   options: ProjectAccessOptions = {},
 ): Promise<"full" | "public" | "granted" | undefined> {
+  const check = new ProjectVerification(options.fresh);
+  return check.result(await lookupProjectAccess(cfg, project, requester, check));
+}
+
+async function lookupProjectAccess(
+  cfg: OpenClawConfig,
+  project: ProjectAccessTarget,
+  requester: ProjectRequester,
+  options: ProjectVerification,
+) {
   if (hasFullProjectAccess(requester) || project.source === "workspace") {
     return "full";
   }
@@ -342,7 +378,10 @@ export async function canRequesterUseRepositoryUrl(
   requester: ProjectRequester,
   options: ProjectAccessOptions = {},
 ): Promise<boolean> {
-  return hasFullProjectAccess(requester) || (await isPublicGitHubOrigin(cfg, url, options));
+  const check = new ProjectVerification(options.fresh);
+  return (
+    hasFullProjectAccess(requester) || check.result(await isPublicGitHubOrigin(cfg, url, check))
+  );
 }
 
 export async function resolveRequesterProject(
@@ -368,7 +407,7 @@ export async function resolveRequesterProjectByGitUrl(
   }
   const parsed = parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
   const projects = parsed ? await findProjectsByCanonicalGitUrl(cfg, parsed.url) : [];
-  return (await filterProjectsForRequester(cfg, projects, requester, { fresh: true }))[0];
+  return (await filterProjectsForRequester(cfg, projects, requester, { fresh: "handoff" }))[0];
 }
 
 export async function filterProjectsForRequester<T extends ProjectAccessTarget>(
@@ -380,8 +419,11 @@ export async function filterProjectsForRequester<T extends ProjectAccessTarget>(
   if (hasFullProjectAccess(requester)) {
     return [...projects];
   }
+  const check = new ProjectVerification(options.fresh);
   const allowed = await Promise.all(
-    projects.map((project) => canRequesterUseProject(cfg, project, requester, options)),
+    projects.map((project) => lookupProjectAccess(cfg, project, requester, check)),
   );
-  return projects.filter((_, index) => allowed[index]);
+  const matches = projects.filter((_, index) => allowed[index]);
+  check.result(matches.length);
+  return matches;
 }

@@ -1288,9 +1288,9 @@ dispatch so authorization failures have one standard structured response:
   workspaces. `projectId` cannot be combined with `cwd` or `execNode`.
   Cloning or reusing a repository by `projectGitUrl` with the Gateway's GitHub
   identity requires `operator.write`. Without it, a `projectGitUrl` that names a
-  registered project the caller can open continues as that `projectId`; any
-  other URL is refused with the same error, whether or not it is registered, and
-  nothing is cloned or fetched.
+  registered project the caller can open continues as that `projectId`.
+  Hidden and unregistered URLs get the same refusal. Neither triggers a clone
+  or Git fetch.
 - Callers without `operator.write` (for example the `guest` and `contributor`
   roles) only see and open agent-workspace projects, registry projects whose
   origin is a public GitHub repository on the configured host, and registry
@@ -1303,8 +1303,14 @@ dispatch so authorization failures have one standard structured response:
   `projects.checkoutOptions`, project skills in `commands.list`,
   `sessions.create` with `projectId`, native background spawns with
   `projectId`, and children that inherit their parent's checkout, which check
-  the child's requester. Discovery caches visibility for up to 10 minutes;
-  creating a session or child asks GitHub again. Existing checkouts are kept.
+  the child's requester. Discovery caches visibility and collaborator permissions
+  for up to 10 minutes. Creating a session by project ID or URL, moving one,
+  or spawning a child checks GitHub again. Cached answers never authorize a
+  handoff. If GitHub is temporarily unavailable or rate-limited and a positive
+  answer is still current, the request fails with retryable `UNAVAILABLE`
+  (native spawns return an error message asking you to try again). Without
+  that confirmation, or after it expires, you get the usual refusal.
+  Existing checkouts are kept.
 - `projects.searchRemote` and `worktrees.list` need `operator.write`;
   worktree listings include every session's paths, repository roots, and branches.
 - `environments.list` needs `operator.read` for plain inventory and

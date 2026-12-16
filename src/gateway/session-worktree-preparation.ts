@@ -89,7 +89,7 @@ export async function resolveSessionProjectRoot(
   worktree: boolean,
   requester: ProjectRequester,
 ): Promise<Result<string, ErrorShape>> {
-  const project = await resolveRequesterProject(cfg, projectId, requester, { fresh: true });
+  const project = await resolveRequesterProject(cfg, projectId, requester, { fresh: "handoff" });
   if (!project) {
     return invalidSessionRequest(`unknown project id: ${projectId}`);
   }
@@ -443,12 +443,12 @@ async function canRequesterInheritParentSource(
   }
   if (source.kind === "repository") {
     return await canRequesterUseRepositoryUrl(cfg, source.repository.url, requester, {
-      fresh: true,
+      fresh: "handoff",
     });
   }
   if (source.projectId) {
     return (
-      (await resolveRequesterProject(cfg, source.projectId, requester, { fresh: true })) !==
+      (await resolveRequesterProject(cfg, source.projectId, requester, { fresh: "handoff" })) !==
       undefined
     );
   }

@@ -42,21 +42,6 @@ import {
 import { agentDiscoveryMock, testState } from "./test-helpers.js";
 import { setupGatewaySessionsHandlerTestHarness } from "./test/server-sessions.test-helpers.js";
 
-vi.mock("./github-public-api.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./github-public-api.js")>()),
-  gitHubPublicApi: {
-    fetchGitHubJson: async (url: string, fetchImpl: typeof fetch) => {
-      const response = await fetchImpl(url);
-      if (!response.ok) {
-        throw Object.assign(new Error(`GitHub ${response.status}`), {
-          statusCode: response.status,
-        });
-      }
-      return await response.json();
-    },
-  },
-}));
-
 const cloneWork = vi.hoisted(() => ({
   materializeProjectClone: vi.fn(async () => {
     throw new Error("unexpected clone");
@@ -73,6 +58,12 @@ vi.mock("./project-github-identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./project-github-identity.js")>()),
   prepareGatewayProjectGitHubIdentity: cloneWork.prepareGatewayProjectGitHubIdentity,
 }));
+
+const RETRY_VERIFICATION = {
+  code: "UNAVAILABLE",
+  message: "Could not verify project access right now; try again.",
+  retryable: true,
+};
 
 const UNAVAILABLE_PROJECT_URL = {
   code: "INVALID_REQUEST",
@@ -95,6 +86,8 @@ async function publishOrigin(repo: string, name: string) {
 }
 
 function stubRepositoryVisibility(visibility: Record<string, string>, readers: string[] = []) {
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
   vi.stubEnv("GH_TOKEN", "service-token");
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -547,6 +540,9 @@ test("retained run clients read project grants live for creation and inherited s
     await managedWorktrees.findLiveByOwner("session", (child as { key: string }).key),
   ).toMatchObject({ repoRoot: privateRepo });
 
+  vi.stubGlobal("fetch", async () => Response.json({}, { status: 503 }));
+  expect(await spawnChild(parentKey)).toEqual([false, undefined, RETRY_VERIFICATION]);
+
   const staff = ensureProfileForEmail("run-grant-staff@example.test");
   setUserProfileRole(staff.id, "staff");
   activeCfg = configFor();
@@ -606,12 +602,16 @@ async function projectUrlFixture(prefix: string) {
     return { entries: catalog.entries, routeVariants: catalog.routeVariants };
   };
   await initializeSessionReadContext(context);
-  const request = async (params: Record<string, unknown>, requestClient = client) => {
+  const request = async (
+    params: Record<string, unknown>,
+    requestClient = client,
+    method = "sessions.create",
+  ) => {
     const respond = vi.fn();
     const req = {
       type: "req" as const,
       id: "create",
-      method: "sessions.create",
+      method,
       params: { agentId: "main", ...params },
     };
     await handleGatewayRequest({
@@ -629,6 +629,32 @@ async function projectUrlFixture(prefix: string) {
   }
   return { cfg, client, context, profile, project, publicRepo, request, scopes, storePath };
 }
+
+test("a GitHub outage blocks creation and moves without revealing hidden projects", async () => {
+  const { client, project, request, storePath } = await projectUrlFixture("project-outage-");
+  const [ok, parent] = await request({});
+  expect(ok).toBe(true);
+  const sessionKey = parent.key;
+  const options = await request({ sessionKey }, client, "projects.moveSessionOptions");
+  expect(options[1].projects).toContainEqual(expect.objectContaining({ id: project.id }));
+  const move = () => request({ sessionKey, projectId: project.id }, client, "projects.moveSession");
+  const create = (name: string) =>
+    request({ message: "Start", projectGitUrl: `https://github.com/openclaw/${name}.git` });
+  vi.stubGlobal("fetch", async () => Response.json({}, { status: 503 }));
+  const retry = [false, undefined, RETRY_VERIFICATION];
+  expect(await move()).toEqual(retry);
+  expect(await request({ projectId: project.id })).toEqual(retry);
+  expect(await create("url-public")).toEqual(retry);
+  for (const name of ["url-hidden", "url-unregistered"]) {
+    expect(await create(name)).toEqual([false, undefined, UNAVAILABLE_PROJECT_URL]);
+  }
+  vi.stubGlobal("fetch", async () => Response.json({}, { status: 404 }));
+  expect(await move()).toMatchObject([false, undefined, { code: "INVALID_REQUEST" }]);
+  const entry = loadSessionEntry({ agentId: "main", sessionKey, storePath });
+  expect(entry?.sessionId).toBe(parent.sessionId);
+  expect(entry?.projectId).toBeUndefined();
+  expect(cloneWork.materializeProjectClone).not.toHaveBeenCalled();
+});
 
 test("a session-scoped spawn opens a registered public repository by its URL", async () => {
   const { cfg, client, context, profile, project, request, storePath } = await projectUrlFixture(

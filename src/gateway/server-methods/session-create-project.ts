@@ -90,7 +90,7 @@ export async function resolveRequestedSessionProject(
       : undefined;
   const project = projectId ? await resolveProjectRegistry(cfg, projectId) : clone;
   const access = project
-    ? await resolveProjectAccess(cfg, project, requester, { fresh: true })
+    ? await resolveProjectAccess(cfg, project, requester, { fresh: "handoff" })
     : undefined;
   if (projectId && !access) {
     return invalidSessionRequest(`unknown project id: ${projectId}`);

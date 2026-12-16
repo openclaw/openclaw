@@ -15,6 +15,7 @@ import {
   bindInProcessSessionRun,
   takeInProcessFreshChildSession,
 } from "../../../gateway/in-process-session-run.js";
+import { resolveProjectAccess } from "../../../gateway/project-access.js";
 import { initializeRepository } from "../../../gateway/server-methods/projects.test-support.js";
 import * as sessionProjectSource from "../../../gateway/session-project-source.js";
 import { registerProjectRegistry } from "../../../projects/project-registry.js";
@@ -108,7 +109,7 @@ it.each([
     vi.stubGlobal("fetch", fetchImpl);
     vi.stubEnv("GH_TOKEN", "service-token");
     try {
-      const result = await spawn({
+      const input: Partial<SpawnInput> = {
         projectRequester: {
           kind: "operator",
           scopes: ["operator.sessions.write"],
@@ -120,7 +121,8 @@ it.each([
           task: "Read README.md",
           ...(source.includes("explicit") ? { projectId: project.id } : {}),
         },
-      });
+      };
+      const result = await spawn(input);
       expect(readEntry(storePath, childSessionKey)).toBeUndefined();
       if (refusal) {
         expect(result).toEqual({
@@ -128,6 +130,16 @@ it.each([
           error: `child session patch failed: ${refusal}`,
         });
         expect(fetchImpl).toHaveBeenCalledOnce();
+        const guest = { kind: "operator" as const, scopes: ["operator.sessions.write"] };
+        fetchImpl.mockResolvedValueOnce(Response.json({ visibility: "public" }));
+        expect(await resolveProjectAccess({}, project, guest, { fresh: true })).toBe("public");
+        fetchImpl.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+        expect(await spawn(input)).toEqual({
+          status: "error",
+          error:
+            "child session patch failed: Could not verify project access right now; try again.",
+        });
+        expect(readEntry(storePath, childSessionKey)).toBeUndefined();
       } else {
         expect(JSON.stringify(result)).not.toContain(INHERIT_REFUSAL);
         expect(fetchImpl.mock.calls.length > 0).toBe(source.includes("role-granted"));

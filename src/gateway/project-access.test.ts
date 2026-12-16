@@ -11,6 +11,7 @@ import {
 import { mergeProfiles, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gitHubPublicApi } from "./github-public-api.js";
 import {
   canRequesterUseRepositoryUrl,
   filterProjectsForRequester,
@@ -397,10 +398,102 @@ describe("project access", () => {
     });
   });
 
+  it.each(["public", "private"])("bounds retry advice to recent %s access", async (kind) => {
+    let now = Date.now();
+    using _ = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const name = `outage-${kind}`;
+    const target = project(name);
+    const requester: ProjectRequester =
+      kind === "public" ? guest : { ...guest, projects: "*", githubAccountIds: [101] };
+    vi.stubEnv("GH_TOKEN", kind === "private" ? "service-token" : "");
+    const permissions = { [`${name}:user101`]: "read", [`${name}:user202`]: "read" };
+    const healthy = visibilityFetch({ [name]: kind }, permissions);
+    const check = () => resolveProjectAccess(cfg, target, requester, { fresh: "handoff" });
+    const discovery = () => resolveProjectAccess(cfg, target, requester);
+    const access = kind === "public" ? "public" : "granted";
+    const fail = (status: number, headers?: HeadersInit) => {
+      const fetchImpl: typeof fetch = async (input, init) => {
+        if (kind === "private") {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (!url.includes("/user101/permission")) {
+            return healthy(input, init);
+          }
+          if (!new Headers(init?.headers).has("authorization")) {
+            return Response.json({}, { status: 404 });
+          }
+        }
+        return Response.json({}, { status, headers });
+      };
+      vi.stubGlobal("fetch", fetchImpl);
+    };
+    fail(503);
+    await expect(check()).resolves.toBeUndefined();
+    vi.stubGlobal("fetch", healthy);
+    await expect(discovery()).resolves.toBe(access);
+    const retry = { error: { code: "UNAVAILABLE", retryable: true } };
+    for (const status of [503, 429, 403]) {
+      fail(status, status === 403 ? { "x-ratelimit-remaining": "0" } : undefined);
+      await expect(check()).rejects.toMatchObject(retry);
+      await expect(discovery()).resolves.toBe(access);
+    }
+    await expect(
+      resolveProjectAccess(cfg, target, requester, { fresh: true }),
+    ).resolves.toBeUndefined();
+    if (kind === "private") {
+      fail(503);
+      const other = { ...requester, githubAccountIds: [101, 202] };
+      await expect(resolveProjectAccess(cfg, target, other, { fresh: "handoff" })).resolves.toBe(
+        "granted",
+      );
+      await expect(
+        resolveProjectAccess(cfg, target, guest, { fresh: "handoff" }),
+      ).resolves.toBeUndefined();
+    }
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("network down");
+    });
+    await expect(check()).rejects.toMatchObject(retry);
+    fail(422);
+    await expect(check()).resolves.toBeUndefined();
+    now += 10 * 60_000;
+    fail(503);
+    await expect(check()).resolves.toBeUndefined();
+    for (const status of [401, 403, 404]) {
+      vi.stubGlobal("fetch", healthy);
+      await expect(check()).resolves.toBe(access);
+      fail(status);
+      await expect(check()).resolves.toBeUndefined();
+      vi.stubGlobal("fetch", healthy);
+      await expect(discovery()).resolves.toBeUndefined();
+      fail(503);
+      await expect(check()).resolves.toBeUndefined();
+    }
+  });
+
+  it("keeps discovery fail-closed when the GitHub facade fails to load", async () => {
+    const broken = () => {
+      throw new Error("plugin unavailable");
+    };
+    using json = vi.spyOn(gitHubPublicApi, "fetchGitHubJson").mockImplementation(broken);
+    using page = vi.spyOn(gitHubPublicApi, "fetchGitHubJsonPage").mockImplementation(broken);
+    using format = vi
+      .spyOn(gitHubPublicApi, "formatControlUiGitHubPreviewError")
+      .mockImplementation(broken);
+    vi.stubEnv("GH_TOKEN", "service-token");
+    const requester: ProjectRequester = { ...guest, projects: "*", githubAccountIds: [101] };
+    await expect(filterProjectsForRequester(cfg, [project("broken")], requester)).resolves.toEqual(
+      [],
+    );
+    expect(json).toHaveBeenCalledOnce();
+    expect(page).toHaveBeenCalledOnce();
+    expect(format).not.toHaveBeenCalled();
+  });
+
   it("caches visibility by API and repository, expires answers and retries failures", async () => {
     let now = Date.now();
     using _ = vi.spyOn(Date, "now").mockImplementation(() => now);
-    const visibility: Record<string, string | number> = { cached: "public", flaky: 403 };
+    const visibility: Record<string, string | number> = { cached: "public", flaky: 503 };
     const fetchImpl = visibilityFetch(visibility);
     const check = (name = "cached", fresh = false) =>
       canRequesterUseRepositoryUrl(cfg, project(name).originUrl, guest, { fresh });
