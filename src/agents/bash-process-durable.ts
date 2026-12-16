@@ -343,14 +343,13 @@ export async function initializeDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
-    const target = session.notifySessionTarget;
-    if (target && session.resumesYieldedRun === undefined) {
+    if (session.notifySessionTarget && session.resumesYieldedRun === undefined) {
       session.wakeOwners = [
         createExecRequestOwner({
           agentId: record.agentId,
           sessionKey: record.sessionKey,
-          sessionId: target.sessionId,
-          storePath: target.storePath,
+          sessionId: session.notifySessionTarget.sessionId,
+          storePath: session.notifySessionTarget.storePath,
         }),
       ];
     }
