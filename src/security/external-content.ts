@@ -131,12 +131,6 @@ const MARKER_CHAR_FOLDS: Record<number, string> = {
   0x276f: ">",
   0x02c2: "<",
   0x02c3: ">",
-  0x200b: "",
-  0x200c: "",
-  0x200d: "",
-  0x2060: "",
-  0xfeff: "",
-  0x00ad: "",
 };
 
 for (const start of [0xff21, 0xff41]) {
@@ -152,15 +146,19 @@ function markerFoldChars(folded?: string): string {
     .join("");
 }
 
-const MARKER_FOLD_PATTERN = new RegExp(`[${markerFoldChars()}]`, "gu");
-const markerRemoval = `[${markerFoldChars("")}]`;
+const MARKER_REMOVAL_CHARS = "\\p{Cf}\\u034f";
+const MARKER_FOLD_PATTERN = new RegExp(`[${markerFoldChars()}${MARKER_REMOVAL_CHARS}]`, "gu");
+const markerRemoval = `[${MARKER_REMOVAL_CHARS}]`;
 const MARKER_REMOVAL_PATTERN = new RegExp(`${markerRemoval}+`, "gu");
 const markerLeft = `[<${markerFoldChars("<")}]`;
 const MARKER_OPEN_PATTERN = new RegExp(`${markerLeft}(?:${markerRemoval}*${markerLeft}){2}`, "u");
 
 function foldPotentialMarkerText(input: string): string | undefined {
   return MARKER_OPEN_PATTERN.test(input)
-    ? input.replace(MARKER_FOLD_PATTERN, (char) => MARKER_CHAR_FOLDS[char.charCodeAt(0)]!)
+    ? input.replace(MARKER_FOLD_PATTERN, (char) => {
+        const codePoint = char.codePointAt(0);
+        return codePoint === undefined ? "" : (MARKER_CHAR_FOLDS[codePoint] ?? "");
+      })
     : undefined;
 }
 
@@ -180,16 +178,26 @@ function markerSourceOffsets(input: string, folded: string) {
   };
 }
 
+const MARKER_TAIL = /(?:[^>]|>(?!>>))*>>>/;
+
 const MARKER_BOUNDARIES = [
   [
-    /<<<\s*EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
+    new RegExp(`<<<\\s*EXTERNAL[\\s_]+UNTRUSTED[\\s_]+CONTENT${MARKER_TAIL.source}`, "gi"),
     "[[MARKER_SANITIZED]]",
   ],
   [
-    /<<<\s*END[\s_]+EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
+    new RegExp(
+      `<<<\\s*END[\\s_]+EXTERNAL[\\s_]+UNTRUSTED[\\s_]+CONTENT${MARKER_TAIL.source}`,
+      "gi",
+    ),
     "[[END_MARKER_SANITIZED]]",
   ],
 ] as const;
+
+const TRUNCATE_MARKER_PATTERN = new RegExp(
+  `<<<\\s*(?:END[\\s_]+)?EXTERNAL[\\s_]+UNTRUSTED[\\s_]+CONTENT(${MARKER_TAIL.source})?`,
+  "giu",
+);
 
 function replaceMarkers(content: string): string {
   const folded = foldPotentialMarkerText(content);
@@ -249,9 +257,7 @@ export function truncateSanitizedExternalContent(
     let retained = candidate;
     const folded = retained.length < value.length ? foldPotentialMarkerText(retained) : undefined;
     if (folded !== undefined) {
-      const markers =
-        /<<<\s*(?:END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT((?:\s+id=\\*"[^"]*")?\s*>>>)?/giu;
-      for (const match of folded.matchAll(markers)) {
+      for (const match of folded.matchAll(TRUNCATE_MARKER_PATTERN)) {
         if (!match[1]) {
           const sourceOffset = markerSourceOffsets(retained, folded);
           retained = retained.slice(0, sourceOffset?.(match.index) ?? match.index);
