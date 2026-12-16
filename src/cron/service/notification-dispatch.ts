@@ -115,6 +115,7 @@ async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
   outcome: CronFailureNotificationDelivery,
+  transportAtMs?: number,
 ): Promise<FailureAlertRecordResult> {
   let ownsCycle: boolean | undefined;
   try {
@@ -133,6 +134,7 @@ async function recordFailureAlertOutcome(
           jobId: cycle.jobId,
           runAtMs: cycle.runAtMs,
           alertAtMs: cycle.alertAtMs,
+          transportAtMs,
           notificationId: cycle.notificationId,
           outcome: {
             ...outcome,
@@ -204,6 +206,7 @@ async function transportFailureAlert(
           state,
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
+          state.deps.nowMs(),
         );
         if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
           await enqueueCronNotification(state, params, routing, { failedTransport: true });

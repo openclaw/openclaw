@@ -180,7 +180,6 @@ describe("CronService failure repair", () => {
       expect(f.requestHeartbeat).not.toHaveBeenCalled();
       const brief = request?.message ?? "";
       expect(brief).toContain(`(id ${job.id}), created in this conversation, failed.`);
-      expect(brief).toContain("The user was not alerted.");
       expect(brief).toContain(`automations update jobId "${job.id}"`);
       expect(brief).toContain("This is the only repair request for this failure streak.");
       expect(brief).not.toMatch(/^[^<]*gmail sync/u);
@@ -270,6 +269,16 @@ describe("CronService failure repair", () => {
       await vi.waitFor(() => expectNotifications(f, 2, 3, 1));
       expectAlertTextContaining(f.sendCronFailureAlert, "posts");
       expect(alertCallArg(f.sendCronFailureAlert).text).not.toContain("replies");
+      await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
+        delivered: true,
+        status: "delivered",
+      });
+      f.runIsolatedAgentJob.mockResolvedValueOnce({
+        ...partial,
+        checks: [{ id: "posts", requestRepair: "Posts unavailable" }],
+      });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 2, 3, 1);
     }),
   );
 

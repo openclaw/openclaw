@@ -188,6 +188,7 @@ export function recordCronFailureAlertOutcomeInWorker(
       for (const { notice } of job?.state.checkFailures ?? []) {
         if (notice && notice.notificationId === input.notificationId && !notice.delivery) {
           notice.delivery = input.outcome.status;
+          notice.alertedAtMs ??= input.transportAtMs;
           settledCheck = true;
         }
       }
