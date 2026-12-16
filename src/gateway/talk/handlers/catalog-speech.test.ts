@@ -433,6 +433,50 @@ it("does not publish readiness that expired while speech discovery was blocked",
   }
 });
 
+it.each(["speech", "realtime"] as const)(
+  "publishes installed dictation on ordinary expiry before %s settles",
+  async (kind) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const cfg: OpenClawConfig = {
+      talk: { transcription: { provider: "local" }, realtime: { provider: "live" } },
+      plugins: { enabled: false },
+    };
+    const context = { getRuntimeConfig: () => cfg };
+    const read = () =>
+      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const pending = createDeferred<boolean>();
+    const speech = vi.fn(async () => true);
+    const live = vi.fn(async () => true);
+    const available = vi.fn(async () => false);
+    registry.providers = [speechProvider(speech)];
+    registry.realtime = [realtimeProvider(live, "live")];
+    registry.transcription = [
+      { ...providerFields(available, "local"), local: true, createSession: unexpectedSession },
+    ];
+    expectCatalog(await read(), "transcription", { activeProvider: "local", ready: false });
+    const held = kind === "speech" ? speech : live;
+    held.mockReturnValueOnce(pending.promise);
+    available.mockResolvedValue(true);
+    try {
+      await vi.advanceTimersByTimeAsync(30000);
+      await read();
+      await vi.advanceTimersByTimeAsync(0);
+      expectCatalog(await read(), "transcription", { activeProvider: "local", ready: true });
+      expect(held).toHaveBeenCalledTimes(2);
+    } finally {
+      pending.resolve(false);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    const settled = await read();
+    expectCatalog(settled, "transcription", { activeProvider: "local", ready: true });
+    expectCatalog(
+      settled,
+      kind,
+      kind === "speech" ? { providers: [{ configured: false }] } : { ready: false },
+    );
+  },
+);
+
 it.each([
   { kind: "speech", reject: true },
   { kind: "speech", reject: false },

@@ -545,11 +545,12 @@ function readTalkCatalog(
             async (transcription) => {
               preparedMetadata = await pendingMetadata;
               retained.transcriptionSettled = true;
-              if (!retained.siblings || lifetime?.aborted || entries.get(key) !== retained) {
+              const previous = retained.siblings ?? retained.snapshot;
+              if (!previous || lifetime?.aborted || entries.get(key) !== retained) {
                 return;
               }
               if (transcription) {
-                publish({ ...retained.siblings, transcription });
+                publish({ ...previous, transcription });
               }
               if (retained.superseded && !retained.voicePending) {
                 const replacement = readTalkCatalog(context, context.getRuntimeConfig(), params);
