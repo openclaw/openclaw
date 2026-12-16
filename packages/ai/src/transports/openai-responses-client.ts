@@ -14,7 +14,11 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
+import {
+  modelRequestBodyState,
+  prepareModelRequestBody,
+  registerAudioInputStream,
+} from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -687,7 +691,7 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
         applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),
   });
-  return Object.assign(stream, { audioInputApi: "openai-responses" as const });
+  return registerAudioInputStream(stream, "openai-responses");
 }
 
 export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {

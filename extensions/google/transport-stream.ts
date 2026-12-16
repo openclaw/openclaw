@@ -46,6 +46,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { registerGoogleAudioInputStream } from "./audio-input-stream.js";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
@@ -637,9 +638,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
 }
 
 export function createGoogleGenerativeAiTransportStreamFn(): StreamFn {
-  return Object.assign(createGoogleTransportStreamFn("google-generative-ai"), {
-    audioInputApi: "google-generative-ai" as const,
-  });
+  return registerGoogleAudioInputStream(createGoogleTransportStreamFn("google-generative-ai"));
 }
 
 export function createGoogleVertexTransportStreamFn(): StreamFn {

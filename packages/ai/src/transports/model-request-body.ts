@@ -1,3 +1,24 @@
+import type { StreamFn } from "@openclaw/llm-core";
+
+export type AudioInputApi = "openai-responses" | "openai-completions" | "google-generative-ai";
+const audioStreamsKey = Symbol.for("openclaw.ai.audioInputStreams");
+const store: typeof globalThis & { [audioStreamsKey]?: WeakMap<object, AudioInputApi> } =
+  globalThis;
+
+export function registerAudioInputStream(stream: StreamFn, api: AudioInputApi): StreamFn {
+  (store[audioStreamsKey] ??= new WeakMap()).set(stream, api);
+  return stream;
+}
+
+export function resolveAudioInputApi(stream: object | undefined): AudioInputApi | undefined {
+  return stream && store[audioStreamsKey]?.get(stream);
+}
+
+export function inheritAudioInputStream(wrapper: StreamFn, source: object | undefined): StreamFn {
+  const api = resolveAudioInputApi(source);
+  return api && !resolveAudioInputApi(wrapper) ? registerAudioInputStream(wrapper, api) : wrapper;
+}
+
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 

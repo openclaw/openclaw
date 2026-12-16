@@ -1,4 +1,5 @@
 import { text } from "node:stream/consumers";
+import { resolveAudioInputApi } from "@openclaw/ai/internal/model-request-body";
 import {
   createOpenAICompletionsTransportStreamFn,
   createOpenAIResponsesTransportStreamFn,
@@ -136,7 +137,7 @@ it.each(routes)(
             { apiKey: "fixture" },
           );
         await withDictationAudio(turn, async (delivery) => {
-          await prepareDictationRoute(run, "main", streamFn.audioInputApi, undefined);
+          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
           expect(delivery.confirmed).toBe(false);
           const input = createBaseInput();
           await submitEmbeddedAttemptPrompt({
@@ -213,7 +214,7 @@ it.each(["rejected", "interrupted", "rewritten"])(
           effectiveContextTokenBudget: 16000,
         });
         await withDictationAudio(turn, async (delivery) => {
-          await prepareDictationRoute(run, "main", streamFn.audioInputApi, undefined);
+          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
           const result = await (
             await withDictationRequest(turn, model, "transcript", () =>
               stream(
@@ -254,9 +255,15 @@ it("refuses changed, unavailable and custom routes before starting the stream", 
     expect(() => assertDictationSelection(turn, turn.provider, turn.model, "cli")).toThrow(
       /again as text/,
     );
-    await expect(prepareDictationRoute(run, "main", undefined, undefined)).rejects.toThrow(
-      /again as text/,
+    const custom = Object.assign(
+      () => {
+        throw new Error("unexpected stream call");
+      },
+      { audioInputApi: model.api },
     );
+    await expect(
+      prepareDictationRoute(run, "main", resolveAudioInputApi(custom), undefined),
+    ).rejects.toThrow(/again as text/);
     await expect(
       prepareDictationRoute(run, "main", "openai-responses", "websocket"),
     ).rejects.toThrow(/again as text/);

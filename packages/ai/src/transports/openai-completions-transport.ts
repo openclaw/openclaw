@@ -33,7 +33,7 @@ import {
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { prepareModelRequestBody, registerAudioInputStream } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
@@ -268,7 +268,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       "managed",
     );
   };
-  return Object.assign(stream, { audioInputApi: "openai-completions" as const });
+  return registerAudioInputStream(stream, "openai-completions");
 }
 
 function withoutToolFields(payload: unknown) {

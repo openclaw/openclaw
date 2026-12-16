@@ -57,7 +57,7 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
-import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
+import { resolveChatSendRouting, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
   chatSendAdmissionHoldReason,
@@ -637,6 +637,9 @@ export async function handleSendChat(
     if (!inlineEdit) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
+    const canSendRecording = () =>
+      canSendVolatileQueueItem(host, queued) &&
+      !resolveChatSendRouting(host, queued).controlUiReconnectResume;
     let dictationAudio: ChatSendSubmitOptions["dictationAudio"];
     if (
       opts.dictationAudio &&
@@ -647,11 +650,13 @@ export async function handleSendChat(
       !replyTarget &&
       !attachmentsToSend.length &&
       !effectiveMentions?.length &&
+      !appContext &&
+      !workContext &&
       acceptsAmbientContext &&
       !applyRunPolicy &&
       !pendingSettings &&
       uploadsEnabled(host.uploadConfig) &&
-      canSendVolatileQueueItem(host, queued)
+      canSendRecording()
     ) {
       const supported = await supportsDictationAudio(host, submittedSessionKey, submittedAgentId);
       const current = readQueuedMessageById(host, queued.id);
@@ -667,7 +672,7 @@ export async function handleSendChat(
         restoreRejectedChatDelivery(host, queued, recovery);
         return false;
       }
-      if (supported && canSendVolatileQueueItem(host, queued) && !hasDirectSessionRun(host)) {
+      if (supported && canSendRecording() && !hasDirectSessionRun(host)) {
         dictationAudio = opts.dictationAudio;
       }
     }

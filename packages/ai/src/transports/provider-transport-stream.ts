@@ -1,6 +1,7 @@
 import type { Api, Model, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { inheritAudioInputStream } from "./model-request-body.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
@@ -52,7 +53,7 @@ function createProviderOwnedGoogleTransportStreamFn(
       ...options,
       headers: resolveOpencodeSessionHeaders(requestModel, options),
     });
-  return Object.assign(delegated, { audioInputApi: streamFn.audioInputApi });
+  return inheritAudioInputStream(delegated, streamFn);
 }
 
 type TransportDispatch = {

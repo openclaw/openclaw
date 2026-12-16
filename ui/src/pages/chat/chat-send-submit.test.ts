@@ -43,6 +43,60 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
+function publishAppContext(host: ChatHost) {
+  publishMcpAppContext(expectDefined(host.client, "recovery client"), {
+    viewId: "app-view",
+    sessionKey: host.sessionKey,
+    title: "Changed app context",
+    state: {
+      updateId: "changed-app",
+      content: [{ type: "resource_link", name: "Changed app", uri: "https://example.test/app" }],
+    },
+  });
+}
+
+it.each(["app", "work", "resume"])(
+  "sends dictated text once with %s context instead of audio",
+  async (kind) => {
+    vi.stubGlobal("location", new URL("https://example.test/chat"));
+    setDictationAudioEnabled(true);
+    onTestFinished(() => {
+      setDictationAudioEnabled(false);
+    });
+    const workContext = { page: "workboard", title: "Welcome email" };
+    const host = makeChatHost({
+      chatMessage: "Keep these words",
+      currentSessionId: "session-a",
+      getWorkContext: () => (kind === "work" ? workContext : undefined),
+      requestHandlers: {
+        "chat.dictationSupport": { supported: true },
+        "chat.send": { status: "started" },
+      },
+    });
+    if (kind === "app") {
+      publishAppContext(host);
+    }
+    if (kind === "resume") {
+      host.reconnectResumeSessionId = "session-a";
+    }
+    await handleSendChat(host, undefined, { dictationAudio: { wavBase64: "clip" } });
+    expectRequestCounts(host.request, { "chat.send": 1, "chat.dictationSupport": 0 });
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe("Keep these words");
+    expect(payload).not.toHaveProperty("dictationAudio");
+    if (kind === "resume") {
+      expect(payload).toMatchObject({ sessionId: "session-a", __controlUiReconnectResume: true });
+      expect(host.reconnectResumeSessionId).toBeNull();
+    } else if (kind === "app") {
+      expect(payload.appContext).toEqual([
+        { title: "Changed app", uri: "https://example.test/app" },
+      ]);
+    } else {
+      expect(payload.workContext).toMatchObject(workContext);
+    }
+  },
+);
+
 it.each(["rejected", "uncertain", "provider"])(
   "keeps %s dictation out of the outbox and retries only as text",
   async (failure) => {
@@ -500,18 +554,6 @@ describe("reply submission", () => {
 });
 
 describe("failure recovery submission", () => {
-  function publishAppContext(host: ChatHost) {
-    publishMcpAppContext(expectDefined(host.client, "recovery client"), {
-      viewId: "app-view",
-      sessionKey: host.sessionKey,
-      title: "Changed app context",
-      state: {
-        updateId: "changed-app",
-        content: [{ type: "resource_link", name: "Changed app", uri: "https://example.test/app" }],
-      },
-    });
-  }
-
   it.each([
     { locale: "en", messageId: "quoted-message", text: "Quoted reply without a transcript ID" },
     {

@@ -25,34 +25,15 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
-export async function requestChatSend(
-  state: ChatHost,
-  params: {
-    message: string;
-    dictationAudio?: DictationAudio;
-    appContext?: ChatAppContextAttachment[];
-    workContext?: ChatWorkContext;
-    mentions?: readonly HumanMention[];
-    attachments?: ChatAttachment[];
-    runId: string;
-    sessionKey?: string;
-    agentId?: string;
-    queueMode?: QueueMode;
-    intent?: ChatSendIntent;
-    useTalkSettings?: true;
-    sessionId?: string;
-    replyToId?: string;
-    expectedLeafEntryId?: string | null;
-    widgetPrompt?: true;
-  },
-): Promise<ChatSendAck> {
-  if (params.attachments?.length || params.dictationAudio) {
-    assertUploadsEnabled(state.uploadConfig);
-  }
+type ChatSendRouting = {
+  sessionKey?: string;
+  agentId?: string;
+  sessionId?: string;
+  intent?: ChatSendIntent;
+};
+
+export function resolveChatSendRouting(state: ChatHost, params: ChatSendRouting) {
   const sessionKey = params.sessionKey ?? state.sessionKey;
-  if (sessionKey === state.sessionKey && state.isRouteSessionPending?.()) {
-    throw new Error(t("chat.thread.loading"));
-  }
   const selectedAgentId = params.agentId
     ? normalizeAgentId(params.agentId)
     : resolveUiSelectedSessionAgentId(state);
@@ -66,14 +47,45 @@ export async function requestChatSend(
     canReuseCurrentSessionId && typeof currentSessionId === "string" && currentSessionId.trim()
       ? currentSessionId.trim()
       : undefined;
-  const row = chatProviderReviewRow(state, sessionKey, selectedAgentId);
-  if (row?.providerReview) {
-    throw new Error(t("chat.providerReview.pausedBody"));
-  }
   const sessionId = params.sessionId ?? (params.intent ? undefined : routingSessionId);
   const controlUiReconnectResume = Boolean(
     !params.intent && sessionId && state.reconnectResumeSessionId === sessionId,
   );
+  return { selectedAgentId, sessionId, controlUiReconnectResume };
+}
+
+export async function requestChatSend(
+  state: ChatHost,
+  params: ChatSendRouting & {
+    message: string;
+    dictationAudio?: DictationAudio;
+    appContext?: ChatAppContextAttachment[];
+    workContext?: ChatWorkContext;
+    mentions?: readonly HumanMention[];
+    attachments?: ChatAttachment[];
+    runId: string;
+    queueMode?: QueueMode;
+    useTalkSettings?: true;
+    replyToId?: string;
+    expectedLeafEntryId?: string | null;
+    widgetPrompt?: true;
+  },
+): Promise<ChatSendAck> {
+  if (params.attachments?.length || params.dictationAudio) {
+    assertUploadsEnabled(state.uploadConfig);
+  }
+  const sessionKey = params.sessionKey ?? state.sessionKey;
+  if (sessionKey === state.sessionKey && state.isRouteSessionPending?.()) {
+    throw new Error(t("chat.thread.loading"));
+  }
+  const { selectedAgentId, sessionId, controlUiReconnectResume } = resolveChatSendRouting(
+    state,
+    params,
+  );
+  const row = chatProviderReviewRow(state, sessionKey, selectedAgentId);
+  if (row?.providerReview) {
+    throw new Error(t("chat.providerReview.pausedBody"));
+  }
   const attachments = buildChatApiAttachments(params.attachments);
   const hasAudio = attachments?.some((attachment) =>
     attachment.mimeType.toLowerCase().startsWith("audio/"),

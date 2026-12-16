@@ -1,4 +1,5 @@
 import type { ApiRegistry } from "@openclaw/ai";
+import { inheritAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 import { createTransportAwareStreamFnForModel } from "@openclaw/ai/transports";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getModelLlmRuntime } from "../llm/model-runtime-binding.js";
@@ -14,9 +15,11 @@ import {
   getModelProviderRuntimePluginHandle,
   resolveProviderRuntimePluginHandle,
 } from "../plugins/provider-hook-runtime.js";
-import { resolveProviderStreamFn } from "../plugins/provider-runtime.js";
 import type { ProviderPrepareExtraParamsContext } from "../plugins/provider-runtime.types.js";
-import { configureAiTransportRuntimeHost } from "./ai-transport-runtime-host.js";
+import {
+  configureAiTransportRuntimeHost,
+  resolveAgentProviderStream,
+} from "./ai-transport-runtime-host.js";
 import { ensureCustomApiRegistered } from "./custom-api-registry.js";
 import {
   unwrapHeaderSentinelsForProviderEgress,
@@ -56,7 +59,7 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
     runtimeModel,
     "plugin provider stream construction",
   );
-  const providerStreamFn = resolveProviderStreamFn({
+  const providerStreamFn = resolveAgentProviderStream({
     provider: runtimeModel.provider,
     config: params.cfg,
     workspaceDir: params.workspaceDir,
@@ -121,10 +124,7 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           );
         }
       : providerWrappedStreamFn;
-  const audioInputApi = (providerStreamFn ?? transportFallback)?.audioInputApi;
-  if (audioInputApi && !preparedStreamFn.audioInputApi) {
-    Object.assign(preparedStreamFn, { audioInputApi });
-  }
+  inheritAudioInputStream(preparedStreamFn, providerStreamFn ?? transportFallback);
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }

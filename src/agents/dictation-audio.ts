@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Model, StreamFn } from "@openclaw/llm-core";
+import { resolveAudioInputApi, type AudioInputApi } from "@openclaw/ai/internal/model-request-body";
+import type { Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEnabledDebugProxySettings } from "../proxy-capture/env.js";
@@ -177,7 +178,7 @@ export async function supportsDictationAudio(
     const stream =
       registerProviderStreamForModel({ model, cfg, agentDir, workspaceDir }) ??
       createBoundaryAwareStreamFnForModel(model, { cfg, agentDir, workspaceDir });
-    return stream?.audioInputApi === model.api;
+    return resolveAudioInputApi(stream) === model.api;
   } catch {
     return false;
   }
@@ -201,7 +202,7 @@ export function assertDictationSelection(
 export async function prepareDictationRoute(
   run: Run & { model: Model; config?: OpenClawConfig; thinkLevel?: string },
   agentId: string,
-  audioInputApi: StreamFn["audioInputApi"],
+  audioInputApi: AudioInputApi | undefined,
   transport: unknown,
 ) {
   const turn = current(run);

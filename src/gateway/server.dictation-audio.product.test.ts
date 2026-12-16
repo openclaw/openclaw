@@ -52,11 +52,23 @@ it(
         "dictation-proof",
       );
       provider.config.models[0].input = ["text", "audio"];
+      provider.config.models.push({
+        ...provider.config.models[0],
+        id: "text-backup",
+        name: "Text backup",
+        input: ["text"],
+      });
       const model = productModelConfig(state.workspaceDir, provider);
       const token = "synthetic-dictation";
       const origin = "http://localhost:43121";
       const cfg = {
-        agents: { defaults: { ...model.defaults, utilityModel: "" } },
+        agents: {
+          defaults: {
+            ...model.defaults,
+            model: { ...model.defaults.model, fallbacks: [`${provider.providerId}/text-backup`] },
+            utilityModel: "",
+          },
+        },
         models: model.models,
         plugins: { enabled: false, slots: { memory: "none" } },
         tools: { profile: "minimal" },
