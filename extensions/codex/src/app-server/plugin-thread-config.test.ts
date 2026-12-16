@@ -2558,21 +2558,26 @@ describe("Codex plugin thread config", () => {
         codexAppInventoryResponse(method, [appInfo("google-calendar-app", true)], params),
     });
 
+    let activated = false;
     const config = await buildCodexPluginThreadConfig({
       pluginConfig: calendarPluginConfig(),
       appCache,
       appCacheKey: "runtime",
       nowMs: 1,
       request: async (method) => {
-        if (method === "plugin/installed" || method === "plugin/list") {
-          return pluginList([
-            pluginSummary("google-calendar", { installed: false, enabled: false }),
-          ]);
+        if (method === "plugin/installed") {
+          return pluginInstalled(
+            activated ? [pluginSummary("google-calendar", { installed: true, enabled: true })] : [],
+          );
+        }
+        if (method === "plugin/search") {
+          return pluginSearch([pluginSummary("google-calendar")]);
         }
         if (method === "plugin/read") {
           return pluginDetail("google-calendar", [appSummary("google-calendar-app")]);
         }
         if (method === "plugin/install") {
+          activated = true;
           return { authPolicy: "ON_USE", appsNeedingAuth: [] } satisfies v2.PluginInstallResponse;
         }
         if (method === "skills/list") {
@@ -2588,6 +2593,7 @@ describe("Codex plugin thread config", () => {
       },
     });
 
+    expect(activated).toBe(true);
     expect(config.configPatch?.apps).toMatchObject({
       "google-calendar-app": { enabled: true },
     });

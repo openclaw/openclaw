@@ -8,7 +8,7 @@ import {
   appSummary,
   pluginDetail,
   pluginInstalled,
-  pluginList,
+  pluginSearch,
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
@@ -90,8 +90,12 @@ describe("Codex marketplace-qualified plugin inventory", () => {
       pluginConfig: configuredPlugin("trusted-company", "audit"),
       configCwd: "/repo/company",
       request: async (method, params) => {
-        expect(params).toEqual({ cwds: ["/repo/company"] });
-        if (method === "plugin/installed" || method === "plugin/list") {
+        if (method === "plugin/installed" || method === "plugin/search") {
+          expect(params).toEqual(
+            method === "plugin/installed"
+              ? { cwds: ["/repo/company"] }
+              : { cwds: ["/repo/company"], searchTerm: "audit", limit: 16 },
+          );
           const marketplace = {
             name: "untrusted-company",
             path: "/repo/untrusted/.agents/plugins/marketplace.json",
@@ -100,7 +104,7 @@ describe("Codex marketplace-qualified plugin inventory", () => {
           };
           return method === "plugin/installed"
             ? { marketplaces: [marketplace], marketplaceLoadErrors: [] }
-            : { marketplaces: [marketplace], marketplaceLoadErrors: [], featuredPluginIds: [] };
+            : pluginSearch(marketplace.plugins, marketplace);
         }
         throw new Error(`unexpected request ${method}`);
       },
@@ -166,8 +170,8 @@ describe("Codex marketplace-qualified plugin inventory", () => {
             marketplaceLoadErrors: [],
           } satisfies v2.PluginInstalledResponse;
         }
-        if (method === "plugin/list") {
-          return pluginList(
+        if (method === "plugin/search") {
+          return pluginSearch(
             [pluginSummary("security-review", { installed: false, enabled: false })],
             {
               name: "company-tools",
@@ -187,7 +191,10 @@ describe("Codex marketplace-qualified plugin inventory", () => {
 
     expect(calls).toEqual([
       { method: "plugin/installed", params: { cwds: ["/repo/company"] } },
-      { method: "plugin/list", params: { cwds: ["/repo/company"] } },
+      {
+        method: "plugin/search",
+        params: { cwds: ["/repo/company"], searchTerm: "security-review", limit: 16 },
+      },
       {
         method: "plugin/read",
         params: {
@@ -267,14 +274,14 @@ describe("Codex marketplace-qualified plugin inventory", () => {
         if (method === "plugin/installed") {
           return { marketplaces: [], marketplaceLoadErrors: [] };
         }
-        if (method === "plugin/list") {
+        if (method === "plugin/search") {
           catalogCalls += 1;
           return catalogCalls === 1
-            ? pluginList([pluginSummary("security-review")], {
+            ? pluginSearch([pluginSummary("security-review")], {
                 name: "company-tools",
                 path: "/repo/company/.agents/plugins/marketplace.json",
               })
-            : pluginList([pluginSummary("calendar")], {
+            : pluginSearch([pluginSummary("calendar")], {
                 name: "openai-curated",
                 path: "/managed/openai-curated/marketplace.json",
               });
