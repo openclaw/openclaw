@@ -71,6 +71,20 @@ pub(crate) enum ConfirmedTerminalReply {
     Stopped,
 }
 
+impl ConfirmedTerminalReply {
+    pub(crate) fn from_receipt(receipt: &Value) -> Option<Self> {
+        if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+            Some(Self::Silent)
+        } else if receipt["status"] == "error"
+            && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+        {
+            Some(Self::Stopped)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
@@ -199,6 +213,8 @@ pub(crate) struct ChatSendResult {
     #[serde(flatten)]
     ack: QuickChatAck,
     pub(crate) gateway_generation: GatewayGeneration,
+    #[serde(skip_serializing)]
+    pub(crate) side_question: bool,
 }
 
 impl ChatSendResult {
@@ -931,6 +947,11 @@ impl GatewayClient {
         generation: GatewayGeneration,
     ) -> Result<ChatSendResult, RequestFailure> {
         self.with_generation(generation, || Ok(()))?;
+        let side_question = message
+            .split_once(|c: char| c == ':' || c.is_whitespace())
+            .is_some_and(|(command, _)| {
+                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
+            });
         let request = if let Some(run_id) = retry_run_id {
             GatewayRequest::ChatAbort {
                 target: target.clone(),
@@ -972,6 +993,7 @@ impl GatewayClient {
             target,
             ack,
             gateway_generation: generation,
+            side_question,
         })
     }
 
@@ -1002,17 +1024,7 @@ impl GatewayClient {
         generation: GatewayGeneration,
     ) -> Result<Option<ConfirmedTerminalReply>, String> {
         let receipt = self.chat_run_result(run_id, generation, 5000).await?;
-        Ok(
-            if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
-                Some(ConfirmedTerminalReply::Silent)
-            } else if receipt["status"] == "error"
-                && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
-            {
-                Some(ConfirmedTerminalReply::Stopped)
-            } else {
-                None
-            },
-        )
+        Ok(ConfirmedTerminalReply::from_receipt(&receipt))
     }
 
     pub(crate) async fn chat_history(
@@ -4504,6 +4516,7 @@ esac
                 message: None,
             }),
             gateway_generation: GatewayGeneration(1),
+            side_question: true,
         };
         assert_eq!(
             serde_json::to_value(result).expect("serialized chat send result"),

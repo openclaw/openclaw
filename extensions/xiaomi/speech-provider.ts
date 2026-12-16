@@ -13,10 +13,10 @@ import {
   asOptionalRecord,
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { XIAOMI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEFAULT_XIAOMI_TTS_BASE_URL = "https://api.xiaomimimo.com/v1";
 const DEFAULT_XIAOMI_TTS_MODEL = "mimo-v2.5-tts";
-const DEFAULT_XIAOMI_TTS_VOICE = "mimo_default";
 const DEFAULT_XIAOMI_TTS_FORMAT = "mp3";
 const XIAOMI_TTS_VOICE_DESIGN_MODEL = "mimo-v2.5-tts-voicedesign";
 const DEFAULT_XIAOMI_TTS_VOICE_DESIGN_STYLE =
@@ -58,7 +58,9 @@ function normalizeXiaomiTtsProviderConfig(rawConfig: Record<string, unknown>) {
     model:
       options.model ?? trimToUndefined(process.env.XIAOMI_TTS_MODEL) ?? DEFAULT_XIAOMI_TTS_MODEL,
     voice:
-      options.voice ?? trimToUndefined(process.env.XIAOMI_TTS_VOICE) ?? DEFAULT_XIAOMI_TTS_VOICE,
+      options.voice ??
+      trimToUndefined(process.env.XIAOMI_TTS_VOICE) ??
+      XIAOMI_SPEECH_DEFAULTS.voice,
     format:
       options.format ??
       normalizeXiaomiTtsFormat(process.env.XIAOMI_TTS_FORMAT) ??

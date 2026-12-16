@@ -1322,6 +1322,64 @@ async function createCadence(result: () => Awaited<ReturnType<Evaluator>>) {
 
 describe("cron trigger cadence", () => {
   installHarnessCleanup();
+  it.each([
+    {
+      name: "a fired manual check",
+      everyMs: 180_000,
+      manualOffsetMs: 60_000,
+      fireEvery: 2,
+      activeHours: undefined,
+    },
+    {
+      name: "a manual check outside active hours",
+      everyMs: 24 * 60 * 60_000,
+      manualOffsetMs: 8 * 60 * 60_000,
+      fireEvery: 3,
+      activeHours: { start: "08:00", end: "12:00", timezone: "UTC" },
+    },
+  ])("keeps quiet interval checks on schedule after $name", async (scenario) => {
+    const anchorMs = Date.parse("2026-12-15T09:00:00.000Z");
+    vi.setSystemTime(anchorMs);
+    let count = 0;
+    const { h } = await createCadence(() => {
+      count += 1;
+      return evaluated(count % scenario.fireEvery === 0, { state: count });
+    });
+    h.cron.pauseScheduling();
+    const job = await h.cron.add(
+      mainWatcher("interval watcher", {
+        schedule: { kind: "every", everyMs: scenario.everyMs, anchorMs },
+        activeHours: scenario.activeHours,
+      }),
+    );
+    await runWhenDue(h.cron, job.id);
+    const firstDue = anchorMs + scenario.everyMs;
+    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBe(firstDue);
+
+    const manualAt = anchorMs + scenario.manualOffsetMs;
+    vi.setSystemTime(manualAt);
+    await h.cron.run(job.id, "force");
+    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBe(firstDue);
+    await runWhenDue(h.cron, job.id);
+
+    const nextAt = firstDue + scenario.everyMs;
+    expect((await readStoredJob(h.storePath, job.id))?.state).toMatchObject({
+      nextRunAtMs: nextAt,
+      lastRunAtMs: manualAt,
+      triggerState: scenario.fireEvery === 2 ? 3 : 2,
+    });
+    await h.restart(Date.now() + 5_000);
+    h.cron.pauseScheduling();
+    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBe(nextAt);
+    vi.setSystemTime(nextAt - 1);
+    expect(await h.cron.run(job.id, "due")).toMatchObject({ ran: false, reason: "not-due" });
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)?.state).toMatchObject({
+      lastRunAtMs: nextAt,
+      lastRunStatus: "ok",
+      triggerState: scenario.fireEvery === 2 ? 4 : 3,
+    });
+  });
   it("does not replay a quiet occurrence after an earlier fired payload", async () => {
     let first = true;
     const { h, evaluate } = await createCadence(() => {

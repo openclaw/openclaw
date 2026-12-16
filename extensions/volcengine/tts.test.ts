@@ -1,5 +1,7 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { parseTtsDirectives } from "openclaw/plugin-sdk/speech";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
 import { createClosedChunkStream } from "../test-support/streaming-error-response.js";
 import { buildVolcengineSpeechProvider } from "./speech-provider.js";
@@ -34,12 +36,19 @@ const TTS_ENV_KEYS = [
 
 beforeEach(() => {
   fetchWithSsrFGuardMock.mockReset();
+  vi.stubEnv("VOLCENGINE_TTS_VOICE", undefined);
   for (const key of TTS_ENV_KEYS) {
     vi.stubEnv(key, undefined);
   }
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+function requestBody(): unknown {
+  const body: unknown = fetchWithSsrFGuardMock.mock.calls[0]?.[0].init.body;
+  assert(typeof body === "string", "Expected a JSON speech request");
+  return JSON.parse(body);
+}
 
 function synthesize(
   providerConfig: Record<string, unknown> = { apiKey: "test-api-key" },
@@ -85,6 +94,56 @@ describe("Volcengine speech provider", () => {
       locale: "en-US",
       gender: "female",
     });
+  });
+
+  it("uses the generated voice without rewriting the advertised catalog", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
+      VOLCENGINE_SPEECH_DEFAULTS: { voice: "en_male_adam_mars_bigtts" },
+    }));
+    try {
+      const { default: catalog } = await import("./capability-catalog.js");
+      const speech = expectDefined(catalog.speechProviders[0], "Volcengine speech provider");
+      expect(speech.id).toBe("volcengine");
+      expect(speech.aliases).toEqual(["bytedance", "doubao"]);
+      expect(await speech.listVoices?.({})).toEqual(await provider.listVoices?.({}));
+      mockResponse();
+      await speech.synthesize({
+        text: "hello",
+        cfg: {},
+        providerConfig: { apiKey: "test-api-key" },
+        target: "audio-file",
+        timeoutMs: 1000,
+      });
+      expect(requestBody()).toHaveProperty("req_params.speaker", "en_male_adam_mars_bigtts");
+    } finally {
+      vi.doUnmock("./model-profiles/speech.generated.js");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    ["volcengine", "speakerVoice", true],
+    ["bytedance", "volcengine_voice", true],
+    ["doubao", "volcenginevoice", true],
+    ["doubao", "voice", false],
+  ] as const)("routes %s/%s with allowVoice=%s", async (alias, key, allowVoice) => {
+    const { overrides, warnings } = parseTtsDirectives(
+      `[[tts:provider=${alias} ${key}=en_male_smith_mars_bigtts]]`,
+      { ...directivePolicy, allowVoice },
+      { providers: [provider] },
+    );
+    expect(warnings).toEqual([]);
+    mockResponse();
+    await synthesize(
+      { apiKey: "test-api-key", voice: "en_female_sarah_mars_bigtts" },
+      { providerOverrides: overrides.providerOverrides?.volcengine },
+    );
+    expect(requestBody()).toHaveProperty(
+      "req_params.speaker",
+      allowVoice ? "en_male_smith_mars_bigtts" : "en_female_sarah_mars_bigtts",
+    );
   });
 
   it("sends the documented Seed Speech API key payload and returns voice-note Opus metadata", async () => {
@@ -189,6 +248,53 @@ describe("Volcengine speech provider", () => {
       error: "Volcengine TTS error 3001: load grant failed",
     },
   ])("$name responses", ({ name, code, params, secret, failure, status, error }) => {
+    it.each([
+      [undefined, undefined, undefined, "en_female_anna_mars_bigtts"],
+      [" ", " ", " ", "en_female_anna_mars_bigtts"],
+      [" env-voice ", " ", undefined, "env-voice"],
+      ["env-voice", " config-voice ", " ", "config-voice"],
+      ["env-voice", "config-voice", " call-voice ", "call-voice"],
+    ] as const)(
+      "sends the selected voice for env=%j, config=%j and override=%j",
+      async (env, voice, override, expected) => {
+        vi.stubEnv("VOLCENGINE_TTS_VOICE", env);
+        const config = expectDefined(
+          provider.resolveConfig?.({
+            cfg: {},
+            rawConfig: { providers: { volcengine: { ...params, voice } } },
+            timeoutMs: 1000,
+          }),
+          "Volcengine speech config",
+        );
+        mockResponse(Response.json({ code, data: Buffer.from("voice-audio").toString("base64") }));
+        const result = await synthesize(config, { providerOverrides: { voice: override } });
+        if (code === 0) {
+          expect(requestBody()).toEqual({
+            user: { uid: "openclaw" },
+            req_params: {
+              text: "hello",
+              speaker: expected,
+              audio_params: { format: "mp3", sample_rate: 24000 },
+            },
+          });
+        } else {
+          expect(requestBody()).toHaveProperty("audio", {
+            voice_type: expected,
+            encoding: "mp3",
+            speed_ratio: 1,
+            volume_ratio: 1,
+            pitch_ratio: 1,
+          });
+        }
+        expect(result).toEqual({
+          audioBuffer: Buffer.from("voice-audio"),
+          outputFormat: "mp3",
+          fileExtension: ".mp3",
+          voiceCompatible: false,
+        });
+      },
+    );
+
     it.each([
       [
         "malformed base64",

@@ -1207,14 +1207,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     ]);
     const { entries, agentState, recordUpdate, persist } = fixture;
     const permissionNotice = "## Permission change\nWrite access was removed.";
-    const prompt = `## Tools\nread\n<!-- openclaw:attempt:PERMISSION -->\n${permissionNotice}\n<!-- /openclaw:attempt:PERMISSION -->`;
+    const prompt = "## Tools\nread";
     const runtime = await fixture.prepare();
     const prepare = runtime.prepareSystemPromptUpdate!;
-    const first = await prepare(prompt);
+    const first = await prepare(prompt, true, permissionNotice);
     expect(first.update?.content).toBe(permissionNotice);
     expect(agentState.messages).toEqual([runtimeContext]);
 
-    const retry = await prepare(prompt);
+    const retry = await prepare(prompt, true, permissionNotice);
     expect(retry.update?.content).toBe(permissionNotice);
     expectDefined(retry.commit, "in-history prompt commit")();
     recordUpdate(retry.update!);
@@ -1222,7 +1222,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(buildSessionContext(entries).messages).toContainEqual(
       expect.objectContaining({ role: "custom", content: permissionNotice }),
     );
-    expect((await prepare(prompt)).update).toBeUndefined();
+    expect((await prepare(prompt, true, permissionNotice)).update).toBeUndefined();
 
     const pinned = retry.systemPrompt;
     const restricted = await prepare("## Tools\nNo tools are available.");

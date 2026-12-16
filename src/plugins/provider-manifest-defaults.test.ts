@@ -1,11 +1,14 @@
 import type { ModelCatalog } from "@openclaw/model-catalog-core/model-catalog-types";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { overlayCatalogMetadata } from "../agents/model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
 import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
 import { createPreparedModelCatalogWorkerInput } from "../agents/prepared-model-catalog-worker.js";
 import { catalogAgentFacts } from "../agents/prepared-model-catalog-worker.shared.test-support.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
+import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import { planManifestModelCatalogRows } from "../model-catalog/manifest-planner.js";
 import { restorePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
@@ -32,8 +35,21 @@ vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => (
       model: "model",
       defaultThinkingLevel: "high",
     },
+    {
+      profileId: "fixture/static",
+      pluginId: "static-owner",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "low",
+    },
   ],
 }));
+
+const manifestOnly = {
+  pluginId: "static-owner",
+  providerCatalogEntry: undefined,
+  providerDiscoverySource: undefined,
+};
 
 function prepare(
   overrides: Partial<Parameters<typeof prepareProviderManifestModelDefaults>[0]> = {},
@@ -75,11 +91,183 @@ describe("manifest profile default source", () => {
     { origin: "global" },
     { pluginId: "external" },
     { providerCatalogEntry: "other-entry.ts" },
+    { providerCatalogEntry: "./dist/provider-discovery.js" },
     { providerDiscoverySource: undefined },
+    { providerDiscoverySource: "" },
+    { providerDiscoverySource: "   " },
   ])("does not mint a source for a different or unadmitted owner: %j", (overrides) => {
     const prepared = prepare(overrides);
     expect(prepared.defaults).toBeUndefined();
     expect(prepared.modelCatalog?.providers?.fixture?.models[0]?.compat).toBeUndefined();
+  });
+
+  it("binds only the exact manifest-only provider and model to one source", () => {
+    const preview = { id: "model-preview", compat: { defaultThinkingLevel: "high" } };
+    const other = { models: [{ id: "model" }] };
+    const modelCatalog: ModelCatalog = {
+      providers: {
+        fixture: {
+          models: [
+            { id: "model", compat: { defaultThinkingLevel: "low", supportsTools: true } },
+            preview,
+          ],
+        },
+        other,
+      },
+    };
+    const prepared = prepare({ ...manifestOnly, modelCatalog });
+    const [exact, sibling] = expectDefined(
+      prepared.modelCatalog?.providers?.fixture?.models,
+      "static models",
+    );
+    expect(exact?.compat).toMatchObject({ defaultThinkingLevel: "low", supportsTools: true });
+    const original = modelCatalog.providers?.fixture?.models[0]?.compat;
+    expect(original).toEqual({ defaultThinkingLevel: "low", supportsTools: true });
+    expect(captureProfileDefaultSources([original])).toEqual([]);
+    expect(sibling).toBe(preview);
+    expect(prepared.modelCatalog?.providers?.other).toBe(other);
+    expect(structuredClone(prepared.defaults)).toStrictEqual({
+      fixture: { models: [{ id: "model", compat: { defaultThinkingLevel: "low" } }] },
+    });
+    const [source] = captureProfileDefaultSources([exact?.compat]);
+    expect(source).toStrictEqual({
+      profileId: "fixture/static",
+      pluginId: "static-owner",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "low",
+    });
+    expect(captureProfileDefaultSources([prepared.defaults?.fixture?.models[0]?.compat])[0]).toBe(
+      source,
+    );
+    expect(captureProfileDefaultSources([sibling?.compat])).toEqual([]);
+  });
+
+  it("keeps installed discovery catalogs unmarked even with a matching scalar", () => {
+    const models = [{ id: "model", compat: { defaultThinkingLevel: "high" } }];
+    const modelCatalog = { providers: { fixture: { models } } };
+    const prepared = prepare({ origin: "global", officialProviders: ["fixture"], modelCatalog });
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    expect(prepared.defaults).toBeUndefined();
+  });
+
+  it("selects the prepared profile for an official manifest-only install", () => {
+    const models = [
+      {
+        id: "model",
+        reasoning: true,
+        compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "high"] },
+      },
+    ];
+    const prepared = prepare({
+      ...manifestOnly,
+      origin: "global",
+      officialProviders: ["fixture"],
+      modelCatalog: { providers: { fixture: { models } } },
+    });
+    const model = expectDefined(prepared.modelCatalog?.providers?.fixture?.models[0], "model");
+    expect(model.compat?.defaultThinkingLevel).toBe("low");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "fixture",
+        model: "model",
+        agentRuntime: "openclaw",
+        catalog: [{ ...model, provider: "fixture" }],
+        preparedModelProfile: prepareThinkingProfileFixture({
+          provider: "fixture",
+          modelId: "model",
+          wireModelId: "model",
+          level: "high",
+        }),
+      }),
+    ).toEqual({
+      requestedLevel: "high",
+      level: "high",
+      supported: true,
+      requestedProfileDefault: true,
+    });
+  });
+
+  it.each([
+    { values: ["high"], expected: "high" },
+    { values: [undefined], expected: "medium" },
+    { values: ["low", "low"], expected: "low" },
+    { values: ["high", "low"], expected: "high" },
+  ])("keeps stale or ambiguous manifest defaults unmarked for $values", ({ values, expected }) => {
+    const models = values.map((defaultThinkingLevel) => ({
+      id: "model",
+      reasoning: true,
+      compat: { defaultThinkingLevel, thinkingLevels: ["low", "medium", "high"] },
+    }));
+    const modelCatalog = { providers: { fixture: { models } } };
+    const before = structuredClone(modelCatalog);
+    const installed = prepare({
+      ...manifestOnly,
+      origin: "config",
+      officialProviders: ["fixture"],
+      modelCatalog,
+    });
+    expect(installed.modelCatalog).toBe(modelCatalog);
+    expect(installed.defaults).toBeUndefined();
+    const prepared = prepare({ ...manifestOnly, modelCatalog });
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    expect(modelCatalog).toStrictEqual(before);
+    expect(prepared.defaults).toBeUndefined();
+    expect(captureProfileDefaultSources(models.map((model) => model.compat))).toEqual([]);
+    const selection = resolveThinkingSelectionForModel({
+      provider: "fixture",
+      model: "model",
+      agentRuntime: "openclaw",
+      catalog: [{ ...models[0]!, provider: "fixture" }],
+      preparedModelProfile: prepareThinkingProfileFixture({
+        provider: "fixture",
+        modelId: "model",
+        wireModelId: "model",
+        level: "low",
+      }),
+    });
+    expect(selection).toEqual({ requestedLevel: expected, level: expected, supported: true });
+  });
+
+  it.each([
+    { origin: "global" },
+    { origin: "config" },
+    { origin: "workspace" },
+    { origin: "workspace", officialProviders: ["fixture"] },
+    { origin: "global", officialProviders: ["other"] },
+    { pluginId: "other" },
+    { pluginId: "fixture" },
+    { providerCatalogEntry: "" },
+    { providerCatalogEntry: "catalog.ts" },
+    { providerDiscoverySource: "" },
+    { providerDiscoverySource: "/plugins/static-owner/catalog.ts" },
+    {
+      providerCatalogEntry: "./dist/catalog.js",
+      providerDiscoverySource: "/plugins/static-owner/dist/catalog.js",
+    },
+  ])("leaves a packaged default unmarked for an unadmitted route %j", (overrides) => {
+    const modelCatalog = {
+      providers: {
+        fixture: { models: [{ id: "model", compat: { defaultThinkingLevel: "low" } }] },
+      },
+    };
+    const prepared = prepare({ ...manifestOnly, ...overrides, modelCatalog });
+    expect(prepared.defaults).toBeUndefined();
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    const unmarked = prepared.modelCatalog?.providers?.fixture?.models[0];
+    expect(unmarked?.compat?.defaultThinkingLevel).toBe("low");
+    expect(captureProfileDefaultSources([unmarked?.compat])).toEqual([]);
+  });
+
+  it.each([
+    ["other", "model"],
+    ["fixture", "model-preview"],
+  ])("does not project a manifest-only default onto %s/%s", (provider, id) => {
+    const modelCatalog = { providers: { [provider]: { models: [{ id }] } } };
+    const prepared = prepare({ ...manifestOnly, modelCatalog });
+    expect(prepared.defaults).toBeUndefined();
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    expect(prepared.modelCatalog?.providers?.[provider]?.models[0]?.compat).toBeUndefined();
   });
 
   it("copies and freezes only scalar defaults without mutating the manifest", () => {

@@ -10,10 +10,13 @@ import {
   buildSingleProviderApiKeyCatalog,
   findCatalogTemplate,
 } from "./provider-catalog.js";
+import { runProviderStaticCatalog } from "./provider-discovery.js";
 import {
+  bindProviderManifestModelDefaults,
   captureProfileDefaultSources,
   hasProfileDefaultOrigin,
   prepareProviderManifestModelDefaults,
+  restoreProfileDefaultBindings,
 } from "./provider-manifest-defaults.js";
 
 describe("manifest model projection", () => {
@@ -89,6 +92,50 @@ describe("manifest model projection", () => {
       expect(seed).toStrictEqual(before);
     },
   );
+
+  it("keeps static discovery defaults scoped to the selected family member", async () => {
+    const ids = ["tencent-tokenhub", "tencent-tokenplan"];
+    const shared = {
+      ...catalog,
+      models: ["hy4", "hy4-flash"].map((id) => ({
+        id,
+        contextWindow: 32_768,
+        maxTokens: 8192,
+        compat: { defaultThinkingLevel: "high" },
+      })),
+    };
+    const family = buildManifestProviderCatalogFamily({
+      surfaces: ids.map((id) => ({ id, label: id, catalog: shared })),
+    });
+    const before = await family.staticCatalog();
+    expect(family.staticDiscovery.map((provider) => provider.id)).toEqual(ids);
+    for (const [index, provider] of family.staticDiscovery.entries()) {
+      const model = shared.models[index]!.id;
+      const source = {
+        profileId: `fixture/${provider.id}-${model}`,
+        pluginId: "tencent",
+        provider: provider.id,
+        model,
+        defaultThinkingLevel: "high",
+      };
+      const compat = { defaultThinkingLevel: "high" };
+      restoreProfileDefaultBindings([source], [{ target: compat, sourceIndex: 0 }]);
+      const defaults = { [provider.id]: { models: [{ id: model, compat }] } };
+      for (const member of family.staticDiscovery) {
+        const result = await runProviderStaticCatalog({
+          provider: bindProviderManifestModelDefaults(member, defaults),
+        });
+        assert(result && "provider" in result);
+        expect(result.provider.models).toHaveLength(shared.models.length);
+        for (const row of result.provider.models) {
+          const selected = member.id === provider.id && row.id === model;
+          expect(row.compat?.defaultThinkingLevel).toBe("high");
+          expect(captureProfileDefaultSources([row.compat])[0]).toBe(selected ? source : undefined);
+        }
+      }
+    }
+    expect(await family.staticCatalog()).toStrictEqual(before);
+  });
 
   it.each([
     ["raw manifest", () => buildManifestModelProviderConfig({ providerId, catalog }).models],

@@ -97,6 +97,9 @@ extension OpenClawChatViewModel {
         self.retireStreamingSource(for: reconciled.messages)
         self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.messages = reconciled.messages
+        #if os(iOS)
+        self.retireRecordedStoppedTools()
+        #endif
         self.flushPendingStreamingAssistantDisplay()
         self.markTimelineChanged()
     }
@@ -159,7 +162,14 @@ extension OpenClawChatViewModel {
             guard self.streamingPriorMessageIDs.isEmpty || boundary != nil else { return text }
             let start = boundary.map { self.messages.index(after: $0) } ?? self.messages.startIndex
             let recorded = self.messages[start...].contains { message in
-                message.isCompletedReply && message.rawText.hasPrefix(live) &&
+                #if os(iOS)
+                // An interrupted row ends its run, whatever part of the live words it shows.
+                let settled = message
+                    .isInterruptedReply || (message.isCompletedReply && message.rawText.hasPrefix(live))
+                #else
+                let settled = message.isCompletedReply && message.rawText.hasPrefix(live)
+                #endif
+                return settled &&
                     (message.workRunID == runID || self.provisionalFinalMessagesByID[message.id]?.runId == runID)
             }
             return recorded ? nil : text

@@ -2,7 +2,6 @@
 import SwiftUI
 import UIKit
 
-/// The complete gallery is metadata; only the first three cards acquire pixels in the transcript.
 struct ChatMessagePhotoAlbum {
     struct Page {
         let item: ChatImageViewerItem
@@ -15,10 +14,10 @@ struct ChatMessagePhotoAlbum {
 
     let pages: [Page]
 
-    init?(_ attachments: [OpenClawChatMessageContent], sentPhotos: Bool) {
+    init?(_ attachments: [OpenClawChatMessageContent]) {
         guard attachments.count >= 5 else { return nil }
         let pages = attachments.compactMap { attachment in
-            ChatImageViewerItem.gallery(in: [attachment], sentPhotos: sentPhotos).first.map {
+            ChatImageViewerItem.gallery(in: [attachment], sentPhotos: true).first.map {
                 Page(item: $0, content: attachment)
             }
         }
@@ -63,7 +62,7 @@ struct ChatMessagePhotoAlbum {
     }
 }
 
-struct ChatMessagePhotoStack: View {
+struct ChatMessagePhotoGrid: View {
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.openClawChatColumn) private var column
     @Environment(\.imageComment) private var imageComment
@@ -74,26 +73,26 @@ struct ChatMessagePhotoStack: View {
     @State private var retryGenerations: [String: Int] = [:]
     let album: ChatMessagePhotoAlbum
 
-    /// Back cards turn the same way and peek only above and past the trailing edge of the cover,
-    /// so the stack reads as one object leaning into the bubble's side.
-    static let cards: [(angle: Double, offset: CGSize)] = [
-        (0, .zero),
-        (2, CGSize(width: 5, height: -6)),
-        (4, CGSize(width: 9, height: -10)),
-    ]
-    /// Room the back cards take outside the cover; the layout reserves it so nothing overlaps.
-    static let peek: CGFloat = 16
+    private static let tileCount = 4
 
     var body: some View {
-        let side = min(176, self.column.bubbleAndMediaMaxWidth - Self.peek)
+        let side = self.column.userImageTileSide
+        let gap = ChatColumnLayout.userImageTileGap
         let ready = self.gateway?.isResolverReady() == true
-        let failed = self.album.pages.prefix(Self.cards.count).map(\.item.artifactId).filter {
+        let failed = self.album.pages.prefix(Self.tileCount).map(\.item.artifactId).filter {
             self.failedPreviews.contains($0)
         }
         VStack(spacing: 0) {
-            self.galleryButton(side: side, ready: ready)
-            // Separate controls: the full gallery remains available even if its cover didn’t load.
-            if self.album.pages.prefix(Self.cards.count)
+            Grid(horizontalSpacing: gap, verticalSpacing: gap) {
+                ForEach(0..<2, id: \.self) { row in
+                    GridRow {
+                        ForEach(0..<2, id: \.self) { column in
+                            self.tile(row * 2 + column, side: side, ready: ready)
+                        }
+                    }
+                }
+            }
+            if self.album.pages.prefix(Self.tileCount)
                 .contains(where: { self.removedPreviews.contains($0.item.artifactId) })
             {
                 Text(String(localized: "Image removed."))
@@ -106,54 +105,53 @@ struct ChatMessagePhotoStack: View {
                         self.retryGenerations[id, default: 0] &+= 1
                     }
                 }
-                .frame(width: side + Self.peek)
+                .frame(width: 2 * side + gap)
             }
         }
     }
 
-    private func galleryButton(side: CGFloat, ready: Bool) -> some View {
-        let label = String(format: String(localized: "%lld images"), Int64(self.album.pages.count))
+    private func tile(_ index: Int, side: CGFloat, ready: Bool) -> some View {
+        let page = self.album.pages[index]
+        let id = page.item.artifactId
+        let isLast = index == Self.tileCount - 1
         let shape = RoundedRectangle(cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous)
+        let count = String(format: String(localized: "%lld images"), Int64(self.album.pages.count))
         return Button {
-            self.openGallery()
+            self.openGallery(at: id)
         } label: {
-            ZStack(alignment: .bottomLeading) {
-                ForEach([2, 1, 0], id: \.self) { index in
-                    let page = self.album.pages[index]
-                    let id = page.item.artifactId
-                    let card = Self.cards[index]
-                    ChatImageViewerThumbnail(image: self.previews[page.previewID], artifactId: id, fillsProposal: true)
-                        .id(id)
-                        .frame(width: side, height: side)
-                        .background(OpenClawChatTheme.assistantText.opacity(0.07), in: shape)
-                        .background(Color(uiColor: OpenClawChatTheme.canvasUIColor), in: shape)
-                        .overlay(shape.strokeBorder(.primary.opacity(index == 0 ? 0.1 : 0.16), lineWidth: 1))
-                        // Separates each card from the one behind it, not from the canvas.
-                        .shadow(color: .black.opacity(index == 2 ? 0 : 0.18), radius: 3, y: 1)
-                        .rotationEffect(.degrees(card.angle))
-                        .offset(card.offset)
-                        .task(id: "\(id):\(ready):\(self.retryGenerations[id, default: 0])") {
-                            let visit = self.visits[id] ?? OpenClawChatImageVisit()
-                            self.visits[id] = visit
-                            await visit.display { await self.loadPreview(page, ready: ready) }
-                        }
-                        .onDisappear { self.visits.removeValue(forKey: id)?.cancel() }
+            ChatImageViewerThumbnail(
+                image: self.previews[page.previewID],
+                artifactId: id,
+                fillsProposal: true)
+                .id(id)
+                .frame(width: side, height: side)
+                .background(OpenClawChatTheme.assistantText.opacity(0.07))
+                .overlay {
+                    if isLast {
+                        Color.black.opacity(0.5)
+                        Text(verbatim: "+\(self.album.pages.count - Self.tileCount)")
+                            .font(OpenClawChatTypography.headline.bold())
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                    }
                 }
-                Text(label)
-                    .font(OpenClawChatTypography.footnote.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.55), in: Capsule())
-                    .padding(10)
-            }
-            .padding(.trailing, Self.peek)
-            .padding(.top, Self.peek)
-            .contentShape(Rectangle())
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .accessibilityLabel(page.item.label)
+        .accessibilityAddTraits(.isImage)
+        .accessibilityValue(isLast ? count : "")
         .accessibilityHint(String(localized: "Opens the image full screen."))
+        .task(id: "\(id):\(ready):\(self.retryGenerations[id, default: 0])") {
+            let visit = self.visits[id] ?? OpenClawChatImageVisit()
+            self.visits[id] = visit
+            await visit.display { await self.loadPreview(page, ready: ready) }
+        }
+        .onDisappear { self.visits.removeValue(forKey: id)?.cancel() }
     }
 
     private func loadPreview(_ page: ChatMessagePhotoAlbum.Page, ready: Bool) async {
@@ -216,18 +214,17 @@ struct ChatMessagePhotoStack: View {
     }
 
     private func removePreview(_ id: String) {
-        guard let page = self.album.pages.prefix(Self.cards.count).first(where: { $0.item.artifactId == id })
+        guard let page = self.album.pages.prefix(Self.tileCount).first(where: { $0.item.artifactId == id })
         else { return }
         self.previews.removeValue(forKey: page.previewID)
         self.failedPreviews.remove(id)
         self.removedPreviews.insert(id)
     }
 
-    private func openGallery() {
+    private func openGallery(at id: String) {
         let pages = self.album.pages
-        let id = pages[0].item.artifactId
         var thumbnails: [String: UIImage] = [:]
-        for page in pages.prefix(Self.cards.count) {
+        for page in pages.prefix(Self.tileCount) {
             thumbnails[page.item.artifactId] = self.previews[page.previewID]
         }
         ChatImageViewerController.present(
@@ -237,8 +234,6 @@ struct ChatMessagePhotoStack: View {
             thumbnails: thumbnails,
             usesReducedThumbnails: true,
             comment: self.imageComment,
-            // Every page closes back into the cover: the cards behind it are partly hidden and
-            // later pages have no card at all.
             zoomSourceID: id,
             onReplacement: { self.retryGenerations[$0, default: 0] &+= 1 },
             onRemoval: self.removePreview,
