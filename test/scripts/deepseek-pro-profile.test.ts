@@ -333,7 +333,7 @@ it("carries the admitted V4 Pro and Flash defaults through each catalog to the r
           defaultThinkingLevel: "high",
         },
       ]);
-      return { ...profile, source: sources[0] };
+      return { profile, source: sources[0] };
     });
     const resolveCold = createBundledStaticCatalogModelResolver({
       includeRuntimeDiscovery: true,
@@ -368,9 +368,9 @@ it("carries the admitted V4 Pro and Flash defaults through each catalog to the r
         if (source) {
           expect(source.model).toBe(row.id);
         }
-        for (const profile of profiles) {
+        for (const { profile, source: expectedSource } of profiles) {
           if (row.id === profile.modelId) {
-            expect(source).toBe(profile.source);
+            expect(source).toBe(expectedSource);
             await verifySelection(provider, row, profile);
           } else if (source) {
             expect(source.profileId).not.toBe(profile.profileId);
