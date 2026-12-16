@@ -4,8 +4,13 @@ import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
+import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import * as admission from "../../infra/sqlite-database-admission.js";
-import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
@@ -341,7 +346,10 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
                 content: [{ type: "toolCall", id: `call-${i}`, name: "read", arguments: {} }],
                 timestamp: i * 3 + 2,
               }),
-              providerReplay: { opaque: `checkpoint-${i}` },
+              providerReplay: {
+                type: "openai-responses-compaction",
+                encryptedContent: `checkpoint-${i}`,
+              },
             },
           },
           {
@@ -352,7 +360,9 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
               role: "toolResult",
               toolCallId: `call-${i}`,
               toolName: "read",
-              content: [{ type: "text", text: "x".repeat(1600) }],
+              content: [
+                { type: "text", text: `marker-${i}-` + "x".repeat(i === turns - 1 ? 64 : 1800) },
+              ],
               isError: false,
               timestamp: i * 3 + 3,
             },
@@ -364,34 +374,82 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
       return scope;
     };
 
-    const small = await seedTurns("fixed-sql-small", 2);
-    const large = await seedTurns("fixed-sql-large", 5);
+    const small = await seedTurns("fixed-sql-small", 3);
+    const large = await seedTurns("fixed-sql-large", 6);
+    const db = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptScope(small))).db;
+    if ("prepare" in db) {
+      enableNodeSqliteKyselyStatementCache(db);
+    }
+
+    const extractToolTexts = (events: unknown[]) =>
+      events.flatMap((event) => {
+        if (!event || typeof event !== "object" || !("message" in event)) {
+          return [];
+        }
+        const message = (
+          event as {
+            message?: { role?: string; toolCallId?: string; content?: Array<{ text?: string }> };
+          }
+        ).message;
+        if (message?.role !== "toolResult") {
+          return [];
+        }
+        return [[message.toolCallId, message.content?.[0]?.text ?? ""] as const];
+      });
+    const hasProviderReplay = (events: unknown[]) =>
+      events.some(
+        (event) =>
+          event &&
+          typeof event === "object" &&
+          "message" in event &&
+          Boolean((event as { message?: { providerReplay?: unknown } }).message?.providerReplay),
+      );
+
+    const preparedBatchSql: string[] = [];
+    const originalPrepare = requireNodeSqlite().DatabaseSync.prototype.prepare;
+    const prepareSpy = vi
+      .spyOn(requireNodeSqlite().DatabaseSync.prototype, "prepare")
+      .mockImplementation(function (this: unknown, sqlText: string) {
+        if (
+          sqlText.includes('from "transcript_events"') &&
+          sqlText.includes('"seq" in (SELECT value FROM json_each(?))')
+        ) {
+          preparedBatchSql.push(sqlText);
+        }
+        return originalPrepare.call(this, sqlText);
+      });
     const sql = observeHostDataSql();
     try {
       const smallContext = readSessionTranscriptModelContext(small, undefined, {
-        maxBytes: 2400,
-        maxEvents: 20,
+        maxBytes: 4200,
+        maxEvents: 30,
+        toolResultOverflow: "omit",
       });
-      const largeContext = readSessionTranscriptModelContext(large, undefined, {
-        maxBytes: 3600,
-        maxEvents: 20,
-      });
-      expect(smallContext.events.length).toBeGreaterThan(2);
-      expect(largeContext.events.length).toBeGreaterThan(smallContext.events.length);
+      const smallPreparedCount = preparedBatchSql.length;
+      const smallTools = extractToolTexts(smallContext.events);
+      expect(smallPreparedCount).toBeGreaterThan(0);
+      expect(hasProviderReplay(smallContext.events)).toBe(false);
+      expect(smallTools.some(([, text]) => text.includes("omitted"))).toBe(true);
+      expect(smallTools.at(-1)?.[1]).toContain("marker-2-");
 
-      const batchPayloadSql = new Set(
-        sql.queries.filter(
-          (query) =>
-            query.includes('from "transcript_events"') &&
-            query.includes('"seq" in (SELECT value FROM json_each(?))') &&
-            query.includes("json_extract("),
-        ),
+      const largeContext = readSessionTranscriptModelContext(large, undefined, {
+        maxBytes: 6800,
+        maxEvents: 30,
+        toolResultOverflow: "omit",
+      });
+      const largeTools = extractToolTexts(largeContext.events);
+      expect(hasProviderReplay(largeContext.events)).toBe(false);
+      expect(largeTools.filter(([, text]) => text.includes("omitted")).length).toBeGreaterThan(
+        smallTools.filter(([, text]) => text.includes("omitted")).length,
       );
-      // Both sessions (different batch sizes & omission counts) share the same fixed SQL statements.
-      expect(batchPayloadSql.size).toBeGreaterThan(0);
-      expect(batchPayloadSql.size).toBeLessThanOrEqual(2);
+      expect(largeTools.at(-1)?.[1]).toContain("marker-5-");
+
+      // Second session with a different batch size and more omissions reuses the already-prepared batch statements.
+      expect(preparedBatchSql.length).toBe(smallPreparedCount);
       expect(sql.queries.some((query) => query.includes("CASE seq WHEN"))).toBe(false);
+      expect(sql.queries.some((query) => query.includes("json_extract("))).toBe(true);
     } finally {
+      prepareSpy.mockRestore();
       sql.restore();
     }
   }));

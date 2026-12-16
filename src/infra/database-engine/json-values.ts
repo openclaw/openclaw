@@ -100,13 +100,16 @@ export function jsonObjectTextLookup(
   objectJson: string,
   key: Expression<number>,
 ): RawBuilder<string | null> {
-  return isPostgresSqlConnection(db)
-    ? /* kysely-allow-raw: Engine-owned JSONB key lookup avoids variable-length CASE statements. */ sql<
-        string | null
-      >`(${objectJson}::jsonb ->> (${key})::text)`
-    : /* kysely-allow-raw: Engine-owned JSON1 key lookup avoids variable-length CASE statements. */ sql<
-        string | null
-      >`json_extract(${objectJson}, '$."' || ${key} || '"')`;
+  if (isPostgresSqlConnection(db)) {
+    return /* kysely-allow-raw: Engine-owned JSONB key lookup avoids variable-length CASE statements. */ sql<
+      string | null
+    >`(${objectJson}::jsonb ->> (${key})::text)`;
+  }
+  return jsonPathValue<string | null>(
+    db,
+    sql.val(objectJson),
+    /* kysely-allow-raw: Quote integer key for SQLite JSON1 path lookup. */ sql<string>`'$."' || ${key} || '"'`,
+  );
 }
 
 export function jsonObjectTextEntries(db: DatabaseSync | PostgresSqlConnection, value: string) {
