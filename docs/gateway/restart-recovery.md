@@ -59,7 +59,9 @@ If the Gateway stops while an agent is processing a subagent result, the agent
 continues from the result already saved in its chat history. If the interrupted
 turn left a managed workspace pending, the recovery input waits for preparation to
 finish. Setup scripts require the recovered caller's current administrator
-authority, and setup failures produce the ordinary actionable error.
+authority, and setup failures produce the ordinary actionable error. The marker
+stays durable until the resumed turn is admitted, so another restart during
+preparation recovers it again.
 
 The recovery input stays in the agent transcript but is hidden from the Control
 UI chat feed. The continued answer appears as its own turn. The separate update
@@ -70,7 +72,9 @@ outcome (`restart-sentinel`) remains visible with any actionable failure guidanc
 A crash or `SIGKILL` cannot write shutdown markers. Startup instead recovers runs
 that were accepted and unfinished when the previous Gateway process ended
 unexpectedly. Plain chat input becomes recoverable when it is accepted; commands
-such as `/goal` or skill rewrites become recoverable when their runs start. Older
+such as `/goal` or skill rewrites become recoverable when their runs start. A plain
+message that a hook ends without starting a run can keep its marker and be retried
+after a crash. Older
 orphaned root runs, and roots with missing boot history, receive an interruption
 notice in their chat instead. Files, external actions, and tool effects may already
 have changed, so the agent checks them before repeating work.
@@ -94,8 +98,9 @@ Startup recovers each agent database independently. An unavailable database logs
 other agents. Recovery runs before the same session accepts fresh input; a new
 message to a recovering session waits until its resume input and retained queued
 inputs are in place. Gateway readiness does not wait for recovered turns to enter
-their queues. Startup retries in the Control UI back off from 500 milliseconds to
-eight seconds.
+their queues. Catalog and read-only methods such as `models.list`, `mentions.list`,
+and `sessions.github.options` use their own data owners' readiness. Startup retries
+in the Control UI back off from 500 milliseconds to eight seconds.
 
 The Gateway logs an outcome for each recovery candidate under `restart-resume`.
 The summary counts resumed, skipped, and parked sessions. A resumed outcome means

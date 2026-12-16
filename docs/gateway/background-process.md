@@ -177,7 +177,8 @@ outside the Gateway's cgroup, with `RemainAfterExit=yes` and
 `KillMode=control-group`. `process kill` stops it through `systemctl --user stop`.
 `timeoutSeconds` maps to `RuntimeMaxSec`. Durable work shares the
 [host-exec memory budget](/tools/exec#host-memory-protection) with ordinary
-commands. If a cleared unit still holds processes, its log stays at its original
+commands, and each new unit has hard RAM and swap bounds equal to the full shared
+allowance. If a cleared unit still holds processes, its log stays at its original
 path until the unit is empty.
 
 On macOS, each command is a transient `ai.openclaw.durable-proc.<opaque id>`
@@ -273,6 +274,9 @@ Timeout, cancellation, `process kill`, and a failed launch stop the whole proces
 tree. Request Stop also stops tracked children of its ordinary commands. The local
 TUI shell and managed workers stop everything when a command exits. Sandbox runtime
 lifetimes remain with the [sandbox backend](/gateway/sandboxing#modes-scope-and-backend).
+Managed sandbox workspace finalization bounds each container inspection, pause, and
+resume command to 30 seconds; a failed or timed-out operation keeps its recovery
+receipt rather than treating the pause or resume as successful.
 
 A live ordinary background session blocks cooperative host suspension and safe
 Gateway restart until its exit is confirmed; `process remove` does not change that.
@@ -294,7 +298,9 @@ Process helpers drop inherited instrumentation hooks (`--import`, `--require`,
 `-r`, `--loader`, and `--experimental-loader`) from `NODE_OPTIONS` and keep other
 options such as `--max-old-space-size`. Executed commands keep their environment.
 Source installations whose loader runs its own child reaper must build their
-process helpers.
+process helpers. Portable workers use the native helper from their Node host; in
+environments that prohibit process-group signaling, use matching current host and
+worker builds, because an unsupported cleanup contract fails before launch.
 
 When spawning long-running child processes outside the exec/process tools (CLI respawns, gateway helpers), attach the child-process bridge helper so termination signals forward and listeners detach on exit/close. This avoids orphaned processes on systemd and keeps shutdown consistent across platforms.
 
