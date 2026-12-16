@@ -224,51 +224,28 @@ async function runPostCorePluginConvergenceWithLease(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
   let config = recovered.config;
-  const migrateSettings = async (installOwners: string[]) => {
-    const { snapshot } = await readConfigFileSnapshotForWrite({
-      skipPluginValidation: true,
-      observe: false,
-    });
-    await using migration = await preparePluginUpdateConfigMigration({
-      config: recovered.config,
-      snapshot,
-      installRecords: records,
-      installOwners,
-      assertCurrent: () => beforePersistentEffect?.(),
-    });
-    return migration.config;
-  };
-  const warnMigrationFailure = (pluginId: string, error: unknown) => {
-    const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw doctor --fix\` to retry. If it fails again, run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
-    warnings.push({ ...convergenceNotice(message, []), kind: "load", pluginId });
-  };
   const updatedPluginIds = recordsBeforeRepair
     ? Object.keys(records).filter((id) => !isDeepStrictEqual(records[id], recordsBeforeRepair[id]))
     : [];
-  try {
-    if (updatedPluginIds.length > 0) {
-      config = await migrateSettings(updatedPluginIds);
-    }
-  } catch {
-    beforePersistentEffect?.();
-    const migratablePluginIds: string[] = [];
-    for (const pluginId of updatedPluginIds) {
-      try {
-        await migrateSettings([pluginId]);
-        migratablePluginIds.push(pluginId);
-      } catch (error) {
-        beforePersistentEffect?.();
-        warnMigrationFailure(pluginId, error);
-      }
-    }
+  if (updatedPluginIds.length > 0) {
     try {
-      if (migratablePluginIds.length > 0) {
-        config = await migrateSettings(migratablePluginIds);
-      }
+      const { snapshot } = await readConfigFileSnapshotForWrite({
+        skipPluginValidation: true,
+        observe: false,
+      });
+      await using migration = await preparePluginUpdateConfigMigration({
+        config: recovered.config,
+        snapshot,
+        installRecords: records,
+        installOwners: updatedPluginIds,
+        assertCurrent: () => beforePersistentEffect?.(),
+      });
+      config = migration.config;
     } catch (error) {
       beforePersistentEffect?.();
-      for (const pluginId of migratablePluginIds) {
-        warnMigrationFailure(pluginId, error);
+      for (const pluginId of updatedPluginIds) {
+        const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw doctor --fix\` to retry. If it fails again, run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
+        warnings.push({ ...convergenceNotice(message, []), kind: "load", pluginId });
       }
     }
   }

@@ -455,29 +455,29 @@ it.for([
         configPersistence: "caller",
       });
 
+      const migrated = { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
+      const kept = { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
+      const updated = fails ? kept : migrated;
       expect(result.config.plugins?.entries).toEqual({
-        broken: {
-          enabled: true,
-          config: { [fails ? "oldToken" : "token"]: "${PROBE_TOKEN}", path: "${PROBE_PATH}" },
-        },
-        current: { enabled: true, config: { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
-        renamed: { enabled: true, config: { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
-        updated: { enabled: true, config: { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
+        broken: { enabled: true, config: updated },
+        current: { enabled: true, config: kept },
+        renamed: { enabled: true, config: updated },
+        updated: { enabled: true, config: updated },
       });
-      expect(result.configChanges).toEqual([
-        "Updated plugin settings for the new plugin versions.",
-      ]);
+      expect(result.configChanges).toEqual(
+        fails ? [] : ["Updated plugin settings for the new plugin versions."],
+      );
       expect(result.warnings).toEqual(
         fails
-          ? [
+          ? ["broken", "renamed", "updated"].map((pluginId) =>
               expect.objectContaining({
                 kind: "load",
-                pluginId: "broken",
+                pluginId,
                 message: expect.stringMatching(
                   /fixture migration refused.*openclaw doctor --fix.*openclaw config validate/,
                 ),
               }),
-            ]
+            )
           : [],
       );
       expect(result.errored).toBe(false);

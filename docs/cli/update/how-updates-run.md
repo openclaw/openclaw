@@ -963,8 +963,8 @@ fails the update.
 
 When plugin convergence updates a plugin, it applies the new version's own
 settings migration, as `openclaw plugins update` does, and saves the settings
-together with the install records. If that migration fails, the plugin's settings
-stay as they were and the update reports a warning that names the plugin. Run
+together with the install records. If that migration fails, the updated plugins'
+settings stay as they were and the update reports a warning for each of them. Run
 `openclaw doctor --fix` to retry; running `openclaw update` again does not. If
 it fails again, run `openclaw config validate` and correct the settings
 it lists before the next Gateway restart.
