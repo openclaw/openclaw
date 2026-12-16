@@ -1842,9 +1842,9 @@ describe("createTelegramBot", () => {
       }
       const onUpdateId = vi.fn();
 
-      await createTelegramBot({
-        ...(mode === "spooled replay" ? { updateOffset: { lastUpdateId: 700, onUpdateId } } : {}),
-      });
+      await createTelegramBot(
+        mode === "spooled replay" ? { updateOffset: { lastUpdateId: 700, onUpdateId } } : {},
+      );
       const handler = getMessageHandler();
       const sender = { id: 123456789, username: "testuser" };
       const ctx = makePrivateTextContext({
@@ -1962,9 +1962,9 @@ describe("createTelegramBot", () => {
       const getFileSpy = vi.fn(async () => ({ file_path: "photos/p1.jpg" }));
 
       try {
-        await createTelegramBot({
-          ...(dmPolicy === "pairing" ? { testTimings: TELEGRAM_TEST_TIMINGS } : {}),
-        });
+        await createTelegramBot(
+          dmPolicy === "pairing" ? { testTimings: TELEGRAM_TEST_TIMINGS } : {},
+        );
         const handler = getMessageHandler();
 
         await handler({
