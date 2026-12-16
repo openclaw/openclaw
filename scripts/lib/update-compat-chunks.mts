@@ -302,8 +302,14 @@ function ownerAt(
   return owner;
 }
 
+function isUpdateStatusOwner(owner: string): boolean {
+  return (
+    owner === "src/cli/update-cli/status.ts" || owner === "src/cli/update-cli/status-recovery.ts"
+  );
+}
+
 function isPostSwapImport(owner: string, node: ts.CallExpression): boolean {
-  if (owner === "src/cli/update-cli/wizard.ts") {
+  if (owner === "src/cli/update-cli/wizard.ts" || isUpdateStatusOwner(owner)) {
     return false;
   }
   if (owner !== "src/cli/runtime-cleanup-scope.ts") {
@@ -683,7 +689,7 @@ export function parseUpdateCompatibilityInventory(
   return { schemaVersion: 1, releases };
 }
 
-function collectRequiredCompatibilityChunks(
+export function collectRequiredCompatibilityChunks(
   releases: UpdateCompatibilityRelease[],
 ): UpdateCompatibilityChunk[] {
   const requiredByPath = new Map<string, UpdateCompatibilityChunk>();
@@ -695,6 +701,7 @@ function collectRequiredCompatibilityChunks(
         imports: [],
         exports: [],
       };
+      merged.imports.push(...chunk.imports);
       for (const entry of chunk.exports) {
         const previous = merged.exports.find((candidate) => candidate.exported === entry.exported);
         const key = `${chunk.path}:${entry.exported}`;
@@ -715,7 +722,19 @@ function collectRequiredCompatibilityChunks(
       requiredByPath.set(chunk.path, merged);
     }
   }
-  return [...requiredByPath.values()];
+  return [...requiredByPath.values()].flatMap((chunk) => {
+    const imports = chunk.imports.filter((entry) => !isUpdateStatusOwner(entry.owner));
+    const names = new Set(imports.flatMap((entry) => entry.exports));
+    const statusNames = new Set(
+      chunk.imports
+        .filter((entry) => isUpdateStatusOwner(entry.owner))
+        .flatMap((entry) => entry.exports),
+    );
+    const exports = chunk.exports.filter(
+      (entry) => !statusNames.has(entry.exported) || names.has(entry.exported),
+    );
+    return imports.length || exports.length ? [{ ...chunk, imports, exports }] : [];
+  });
 }
 
 const ISOLATED_COMPATIBILITY_ORIGINS = new Set([
@@ -737,14 +756,14 @@ export function listUpdateCompatibilityChunkPaths(
   inventory: UpdateCompatibilityInventory,
 ): string[] {
   return [
-    ...new Set(
-      inventory.releases.flatMap((release) => [
-        ...release.chunks
-          .filter((chunk) => HASHED_CHUNK.test(chunk.path))
-          .map((chunk) => chunk.path),
-        ...(release.version === "2026.10.1" ? [STABLE_10_1_CLEANUP_OWNER] : []),
-      ]),
-    ),
+    ...new Set([
+      ...collectRequiredCompatibilityChunks(inventory.releases)
+        .filter((chunk) => HASHED_CHUNK.test(chunk.path))
+        .map((chunk) => chunk.path),
+      ...(inventory.releases.some((release) => release.version === "2026.10.1")
+        ? [STABLE_10_1_CLEANUP_OWNER]
+        : []),
+    ]),
   ].toSorted();
 }
 
@@ -829,11 +848,15 @@ export function writeUpdateCompatibilityChunks(params: {
   }
   const ownerModules = new Set([...origins.values()].map((origin) => origin.module));
   const candidates = new Map<string, Map<string, { file: string; exported: string }>>();
+  const previousGenerated = new Set<string>();
   for (const file of moduleFiles(distDir)) {
     const relative = portable(path.relative(distDir, file));
     const source = fs.readFileSync(file, "utf8");
+    if (isUpdateCompatibilityChunk(source)) {
+      previousGenerated.add(relative);
+      continue;
+    }
     if (
-      isUpdateCompatibilityChunk(source) ||
       ![...bundledModuleRegions(source)].some(
         ([, owner]) => owner !== undefined && ownerModules.has(owner),
       )
@@ -962,6 +985,11 @@ export function writeUpdateCompatibilityChunks(params: {
   }
   if (params.dryRun) {
     return [...outputs.keys()].toSorted();
+  }
+  for (const relative of previousGenerated) {
+    if (!outputs.has(relative)) {
+      fs.unlinkSync(path.join(distDir, relative));
+    }
   }
   for (const [relative, contents] of outputs) {
     const destination = path.join(distDir, relative);

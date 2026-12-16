@@ -8,6 +8,7 @@ import { createManagedHandoffBuildConfigs } from "../scripts/lib/managed-handoff
 import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.mts";
 import { runtimeProcessBuildEntries } from "../scripts/lib/runtime-process-build-entries.mts";
 import {
+  collectRequiredCompatibilityChunks,
   isExternalUpdateCompatibilityExport,
   isInlineUpdateCompatibilityExport,
   readUpdateCompatibilityInventory,
@@ -1138,7 +1139,7 @@ function compileUpdateCompatibilityConsumers(rootDir: string): string[] {
   );
   const recordedOrigins = new Map<string, { module: string; symbol: string }>();
   for (const release of inventory.releases) {
-    for (const chunk of release.chunks) {
+    for (const chunk of collectRequiredCompatibilityChunks([release])) {
       for (const { origin } of chunk.exports) {
         recordedOrigins.set(`${origin.module}:${origin.symbol}`, origin);
       }

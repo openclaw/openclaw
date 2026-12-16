@@ -15,6 +15,7 @@ import {
   discoverStaticExtensionAssets,
 } from "../../scripts/lib/static-extension-assets.mts";
 import {
+  collectRequiredCompatibilityChunks,
   parseUpdateCompatibilityInventory,
   readUpdateCompatibilityInventory,
   recordUpdateCompatibilityRelease,
@@ -652,13 +653,13 @@ describe("runtime postbuild static assets", () => {
     expect(f.read("install.runtime.js")).toBe(aliasSource("install.runtime-Aaa111.mjs"));
   });
 
-  it("keeps every recorded previous-release lazy import loadable after replacement", async () => {
+  it("keeps every required previous-release update import loadable after replacement", async () => {
     const rootDir = createTempDir("openclaw-runtime-postbuild-update-compat-");
     writeUpdateCompatibilityBuildFixture(rootDir);
     postbuild(rootDir, { env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" } });
 
     for (const release of previousReleaseInventory.releases) {
-      for (const chunk of release.chunks) {
+      for (const chunk of collectRequiredCompatibilityChunks([release])) {
         const loaded = await load(rootDir, `dist/${chunk.path}`);
         for (const { exported, origin } of chunk.exports) {
           if (origin.module === "@openclaw/fs-safe/path" && origin.symbol === "isPathInside") {

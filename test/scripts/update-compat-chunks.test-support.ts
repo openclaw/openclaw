@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  collectRequiredCompatibilityChunks,
   listUpdateCompatibilityChunkPaths,
   readUpdateCompatibilityInventory,
 } from "../../scripts/lib/update-compat-chunks.mts";
@@ -18,7 +19,7 @@ export function writeUpdateCompatibilityBuildFixture(rootDir: string): void {
   const modules = new Map<string, { file: string; lines: string[] }>();
   const stableTargets = new Map<string, Map<string, string>>();
   for (const release of previousReleaseInventory.releases) {
-    for (const chunk of release.chunks) {
+    for (const chunk of collectRequiredCompatibilityChunks([release])) {
       const stable = stableTargets.get(chunk.path) ?? new Map<string, string>();
       for (const { exported, origin } of chunk.exports) {
         const key = `${origin.module}:${origin.symbol}`;
