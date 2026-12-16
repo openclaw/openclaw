@@ -19,6 +19,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
@@ -632,32 +633,32 @@ export async function accountFollowupTurn(params: {
     storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
   });
   const queueKey = turn.queued.run.sessionKey ?? defaults.sessionKey ?? sessionKey;
-  if (
-    queueKey &&
+  const entry = accounting.activeSessionEntry;
+  const refreshModel =
     accounting.fallbackTransition.stateChanged &&
     !accounting.fallbackExhausted &&
-    !accounting.preserveUserFacingSessionState
-  ) {
-    const entry = accounting.activeSessionEntry;
+    !accounting.preserveUserFacingSessionState;
+  if (queueKey?.trim() && (refreshModel || (accounting.autoCompactionCount > 0 && entry))) {
     refreshQueuedFollowupSession({
-      key: queueKey,
+      target: resolveFollowupSessionTarget(
+        queueKey,
+        turn.queued.run,
+        turn.session.kind === "session" ? turn.session.storePath : undefined,
+        turn.operation,
+      ),
       previousSessionId: turn.queued.run.sessionId,
       nextSessionId: entry?.sessionId ?? turn.queued.run.sessionId,
       nextSessionFile: queueKey,
-      nextProvider: accounting.sessionModel.provider,
-      nextModel: accounting.sessionModel.model,
-      nextModelOverrideSource:
-        entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-      nextAuthProfileId: entry?.authProfileOverride,
-      nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
-    });
-  }
-  if (accounting.autoCompactionCount > 0 && accounting.activeSessionEntry) {
-    refreshQueuedFollowupSession({
-      key: queueKey ?? "",
-      previousSessionId: turn.queued.run.sessionId,
-      nextSessionId: accounting.activeSessionEntry.sessionId,
-      nextSessionFile: queueKey ?? sessionKey,
+      ...(refreshModel
+        ? {
+            nextProvider: accounting.sessionModel.provider,
+            nextModel: accounting.sessionModel.model,
+            nextModelOverrideSource:
+              entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
+            nextAuthProfileId: entry?.authProfileOverride,
+            nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
+          }
+        : {}),
     });
   }
   const diagnosticsPayload = await buildReplyDiagnosticsPayload({

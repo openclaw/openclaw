@@ -604,7 +604,7 @@ export async function installSystemdService(
   return await withSystemdInstall(input, installSelectedSystemdService);
 }
 
-async function installSelectedSystemdService(args: GatewayServiceInstallArgs) {
+async function installSelectedSystemdService(args: SystemdInstallArgs) {
   const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
     const { env, preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
@@ -724,7 +724,7 @@ export async function uninstallSystemdService({
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
   } else {
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }
   if (implicitGateway && defaultProfile) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {

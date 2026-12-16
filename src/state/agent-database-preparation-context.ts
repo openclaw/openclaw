@@ -3,15 +3,6 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
-export type AgentDatabasePreparedIntegrity = {
-  agentId: string;
-  path: string;
-  env: NodeJS.ProcessEnv;
-  identity: string;
-  birthtime: string;
-  integrityVerifiedAt?: number;
-};
-
 export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
@@ -20,7 +11,6 @@ export type AgentInputRecoveryAdmission = {
 };
 
 export type AgentDatabasePreparation = {
-  observePreparedIntegrity?: (prepared: AgentDatabasePreparedIntegrity) => void;
   readonly hasPendingAgents: boolean;
   registerInputRecovery(agentId: string, recovery: AgentInputRecoveryAdmission): void;
   isAgentInputRecoveryPending(agentId: string): boolean;
@@ -67,10 +57,6 @@ export function withAgentDatabasePreparationContext<T>(
   run: () => T,
 ): T {
   return preparation.getStore() === resolveOwner ? run() : preparation.run(resolveOwner, run);
-}
-
-export function captureAgentDatabaseIntegrityObserver() {
-  return preparation.getStore()?.()?.observePreparedIntegrity;
 }
 
 export function waitForAgentDatabasePreparation(

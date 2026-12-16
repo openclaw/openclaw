@@ -65,7 +65,7 @@ function validateReleaseAdvisoryJobs(value, expected = []) {
 
 export function validateReleaseManifestAdvisoryJobs(
   manifest,
-  { deferWaiverPolicy = false, waiverPolicy } = {},
+  { deferWaiverPolicy = false, waiverPolicy, authenticatedEvidence } = {},
 ) {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
     throw new Error("Release advisory manifest is invalid");
@@ -77,6 +77,23 @@ export function validateReleaseManifestAdvisoryJobs(
       Array.isArray(manifest.childEvidence))
   ) {
     throw new Error("Release advisory child evidence is invalid");
+  }
+  if (manifest.receiptRecovery !== undefined) {
+    if (
+      manifest.childEvidence !== undefined ||
+      !manifest.receiptRecovery ||
+      authenticatedEvidence?.current?.workflowRefProof !== "receipt-backed-recovery-v1" ||
+      !isDeepStrictEqual(authenticatedEvidence.current.manifest, manifest) ||
+      !Array.isArray(manifest.advisoryJobs)
+    ) {
+      throw new Error(
+        "Release advisories require matching authenticated receipt recovery evidence",
+      );
+    }
+    return validateReleaseAdvisoryJobs(
+      manifest.advisoryJobs,
+      authenticatedEvidence.children.flatMap((child) => child.advisoryJobs),
+    );
   }
   const normalCi = manifest.childEvidence?.normalCi;
   if (normalCi !== undefined) {

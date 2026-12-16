@@ -660,9 +660,9 @@ unit file in the shell's directory does not hide the manager's installed service
 The current unit name takes precedence over legacy names within the manager's
 paths. When those paths cannot be queried, local definitions remain available
 for inspection. Uninstall still verifies an implicitly selected legacy service
-before removing it. Refreshing a discovered legacy profile service updates that
-same file and its adjacent backup, rather than creating a second copy in the
-shell's config directory.
+before removing it. Refreshing a discovered current or legacy profile service
+updates that same file and its adjacent backup, rather than creating a second
+copy in the shell's config directory.
 
 Managed units escape literal paths automatically. In a custom unit, do not add
 shell quotes around `WorkingDirectory=` or `EnvironmentFile=` paths, even when

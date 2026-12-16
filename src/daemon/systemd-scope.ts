@@ -34,11 +34,14 @@ import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
   GATEWAY_SERVICE_KIND,
   isGatewayServiceEnv,
-  NODE_SERVICE_KIND,
   resolveGatewayProfileSuffix,
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
-import { detectGatewayLauncherMarker } from "./inspect-markers.js";
+import {
+  detectGatewayLauncherMarker,
+  hasGatewayServiceMarker,
+  resolveGatewayCommand,
+} from "./inspect-markers.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
@@ -75,6 +78,7 @@ import {
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
+  readSystemdServiceCommandLocation,
   resolveInstalledSystemdServiceNameCandidates,
   resolveSystemdServiceName,
   resolveSystemdUnitPathForName,
@@ -85,7 +89,11 @@ import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadPaths,
 } from "./systemd-unit-load-paths.js";
-import { parseSystemdInlineEnvironment, splitSystemdLogicalLines } from "./systemd-unit.js";
+import {
+  parseSystemdExecStart,
+  parseSystemdInlineEnvironment,
+  splitSystemdLogicalLines,
+} from "./systemd-unit.js";
 
 type SystemdDiscoveryOptions = Pick<
   GatewayServiceReadOptions,
@@ -696,6 +704,7 @@ export async function resolveLegacySystemdInstallEnvironment(
   env: GatewayServiceEnv,
   environment?: GatewayServiceEnv,
 ) {
+  const unitPath = target.unitPath;
   const command = await readSystemdGatewayCommand(env, target);
   const entry = command ? resolveServiceEntrypointIndex(command.programArguments) : undefined;
   const unverified =
@@ -703,7 +712,7 @@ export async function resolveLegacySystemdInstallEnvironment(
   if (!command?.sourcePath || entry === undefined) {
     throw new Error(unverified);
   }
-  if (command.sourcePath !== target.unitPath) {
+  if (command.sourcePath !== unitPath) {
     const status = formatCliCommand("openclaw gateway status", env);
     throw new Error(
       `A different service file is in use. OpenClaw left this file unchanged. Run ${status} to see the active file.`,
@@ -806,6 +815,81 @@ async function systemdUnitsShareInstallation(
   return true;
 }
 
+async function readLegacySystemdGatewayTarget(
+  env: GatewayServiceEnv,
+  target: SystemdServiceReadTarget,
+  options?: SystemdDiscoveryOptions,
+): Promise<SystemdServiceReadTarget | null> {
+  const timeoutMs = options?.checkDeadline?.() ?? options?.timeoutMs ?? 5000;
+  const now = getServiceInspectionClock();
+  const deadline = now() + timeoutMs;
+  const location = await readSystemdServiceCommandLocation(
+    env,
+    target,
+    timeoutMs,
+    Boolean(options?.requireLoaded),
+  ).catch(async (error: unknown) => {
+    if (
+      options?.requireLoaded ||
+      !(error instanceof ServiceInspectionError) ||
+      !["systemd-busctl-unavailable", "service-manager-unavailable"].includes(error.reason ?? "")
+    ) {
+      throw error;
+    }
+    const remaining = Math.min(options?.checkDeadline?.() ?? timeoutMs, deadline - now());
+    if (
+      remaining <= 0 ||
+      (await execSystemctl(["--version"], env, remaining)).errorCode !== "ENOENT"
+    ) {
+      throw error;
+    }
+    return { kind: "not-loaded" as const };
+  });
+  const command = location.kind === "command" ? location.command : undefined;
+  const unitPath = command ? command.sourcePath : target.unitPath;
+  if (
+    !unitPath ||
+    !path.posix.isAbsolute(unitPath) ||
+    path.posix.basename(unitPath) !== path.posix.basename(target.unitPath)
+  ) {
+    return null;
+  }
+  options?.checkDeadline?.();
+  const contents = await fs.readFile(unitPath, "utf8");
+  const environment = parseSystemdInlineEnvironment(contents);
+  const kind = environment.OPENCLAW_SERVICE_KIND?.trim();
+  const execStart = splitSystemdLogicalLines(contents)
+    .map((line) => line.trim())
+    .findLast((line) => {
+      const separator = line.indexOf("=");
+      return separator >= 0 && line.slice(0, separator).trim() === "ExecStart";
+    });
+  const localArguments = parseSystemdExecStart(
+    execStart?.slice(execStart.indexOf("=") + 1).trim() ?? "",
+  );
+  const programArguments = command?.programArguments ?? localArguments;
+  if (kind && kind !== GATEWAY_SERVICE_KIND) {
+    return null;
+  }
+  const marked = hasGatewayServiceMarker(environment);
+  const invocation = resolveGatewayCommand(programArguments);
+  if (
+    !invocation ||
+    !isForegroundGatewayRunArgv(invocation.argv) ||
+    (!marked &&
+      (await detectGatewayLauncherMarker("linux", programArguments, command?.workingDirectory)) !==
+        "openclaw")
+  ) {
+    if (marked || (await detectGatewayLauncherMarker("linux", localArguments)) === "openclaw") {
+      throw new Error(
+        "The service was left unchanged because OpenClaw could not verify that its command starts a Gateway.",
+      );
+    }
+    return null;
+  }
+  return { ...target, unitPath };
+}
+
 async function findMarkerOwnedSystemSystemdUnit(
   env: GatewayServiceEnv,
   options: SystemdDiscoveryOptions | undefined,
@@ -815,6 +899,7 @@ async function findMarkerOwnedSystemSystemdUnit(
   const deadline =
     options?.timeoutMs && options.timeoutMs > 0 ? now() + options.timeoutMs : undefined;
   const allowedNames = new Set(resolveInstalledSystemdServiceNameCandidates(env));
+  const legacyNames = new Set([...allowedNames].slice(1));
   const explicitUnit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
   const matchesIdentity = (label: string) =>
     systemdUnitMatchesIdentity(label, allowedNames, explicitUnit);
@@ -847,6 +932,13 @@ async function findMarkerOwnedSystemSystemdUnit(
         unitPath,
       };
       if (matchesIdentity(svc.label)) {
+        if (!explicitUnit && systemdUnitMatchesIdentity(svc.label, legacyNames, false)) {
+          const legacy = await readLegacySystemdGatewayTarget(env, target, options);
+          if (!legacy) {
+            continue;
+          }
+          return legacy;
+        }
         return target;
       }
       if (allowCustom && !custom.has(target.unitName)) {
@@ -970,20 +1062,19 @@ export async function findSystemdGatewayScope(
         continue;
       }
       options?.checkDeadline?.();
-      if (
-        !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-        name.startsWith("openclaw-node-") &&
-        parseSystemdInlineEnvironment(
-          await fs.readFile(unitPath, "utf8"),
-        ).OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND
-      ) {
-        continue;
-      }
-      return {
+      const target: SystemdServiceReadTarget = {
         scope,
         unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
         unitPath,
       };
+      if (!env.OPENCLAW_SYSTEMD_UNIT?.trim() && name !== candidates[0]) {
+        const legacy = await readLegacySystemdGatewayTarget(env, target, options);
+        if (!legacy) {
+          continue;
+        }
+        return legacy;
+      }
+      return target;
     }
   }
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {

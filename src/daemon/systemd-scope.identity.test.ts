@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as native from "./exec-file.js";
 import {
   ServiceInspectionError,
   ServiceOwnershipRefusalError,
@@ -10,8 +11,9 @@ import {
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
 import * as manager from "./systemd-command-query.js";
+import { createSystemdExecFixture } from "./systemd-exec.test-support.js";
 import { findSystemdGatewayInstallation, findSystemdGatewayScope } from "./systemd-scope.js";
-import { readSystemdServiceExecStart } from "./systemd-service-files.js";
+import * as serviceFiles from "./systemd-service-files.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
@@ -31,6 +33,7 @@ vi.mock("./systemd-service-files.js", async (importOriginal) => {
         : original.readSystemdServiceExecStart(...args),
   };
 });
+const { readSystemdServiceExecStart } = serviceFiles;
 const HOME = "/tmp/openclaw-test-home";
 const systemPath = (name: string) => `/etc/systemd/system/${name}.service`;
 const userPath = (name: string) => `${HOME}/.config/systemd/user/${name}.service`;
@@ -60,6 +63,17 @@ function marker(name: string) {
 }
 
 beforeEach(() => {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
+  vi.spyOn(native, "execFileUtf8").mockImplementation(
+    createSystemdExecFixture(
+      async () => {
+        throw new Error("Unexpected native command during identity discovery");
+      },
+      { useScenarioResponse: false },
+    ),
+  );
   readCommand.refusal = undefined;
   files = [];
   managerDirectories = [`${HOME}/.config/systemd/user`];
@@ -179,9 +193,9 @@ it.each(selectionCases)(
     if (source === "marker") {
       marker(name);
     }
-    if (kind) {
+    if (source !== "aliases") {
       vi.spyOn(fs, "readFile").mockResolvedValue(
-        `[Service]\nEnvironment=OPENCLAW_SERVICE_KIND=${kind}\n`,
+        `[Service]\nExecStart=/usr/bin/openclaw gateway\nEnvironment=OPENCLAW_SERVICE_KIND=${kind ?? "gateway"}\n`,
       );
     }
     const selected = {
