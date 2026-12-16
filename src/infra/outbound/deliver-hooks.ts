@@ -150,7 +150,6 @@ export async function applyMessageSendingHook(params: {
   if (!params.enabled) {
     return unchanged();
   }
-  // The runner handles fail-open handlers. Let rejected runs reach the delivery owner.
   const group = getGroupThreadDispatchContext();
   const sendingResult = await params.hookRunner!.runMessageSending(
     {
