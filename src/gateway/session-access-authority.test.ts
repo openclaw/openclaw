@@ -64,7 +64,8 @@ vi.mock("../agents/tools/gateway-caller-context.js", async (original) => ({
   ...(await original<typeof import("../agents/tools/gateway-caller-context.js")>()),
   getGatewayToolCallerIdentity: () => mocks.ambient,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: () => {
     if (!mocks.toolAllowed) {
       throw new Error("tool denied");

@@ -624,7 +624,8 @@
   }
 }
 
-.chat-tool-card__header > .chat-tool-card__actions {
+.chat-tool-card__header > .chat-tool-card__actions,
+.chat-tool-card--flush:is(:hover, :focus-within) > .chat-tool-card__actions {
   opacity: 1;
 }
 
@@ -654,10 +655,6 @@
 
 .chat-tool-card--flush:has(> .chat-tool-card__actions) .chat-tool-term__cmd {
   padding-inline-end: calc(var(--chat-tool-action-size, 40px) + 18px);
-}
-
-.chat-tool-card--flush:is(:hover, :focus-within) > .chat-tool-card__actions {
-  opacity: 1;
 }
 
 @media (pointer: coarse) {

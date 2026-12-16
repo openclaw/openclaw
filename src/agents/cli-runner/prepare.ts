@@ -171,6 +171,7 @@ import {
   prepareCliToolResolvedPrompt,
   prepareCliSystemPrompt,
   prepareCliTurnPromptContext,
+  resolveCliModelProfilePrompt,
   splitCliRuntimeFacts,
 } from "./prompt-context.js";
 import { admitCliRunParams, prepareCliRunModelAuthority } from "./run-admission.js";
@@ -609,6 +610,18 @@ async function prepareCliRunContextWithinReadFence(
     params = { ...params, toolAuthorityFingerprint: questionFingerprint };
   }
   const selectedModel = params.requesterModel ?? boundModel;
+  const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
+  const promptContribution = includeTurnContext
+    ? resolveCliModelProfilePrompt({
+        config: runConfig,
+        agentId: sessionAgentId,
+        provider: selectedModel.provider,
+        modelId: selectedModel.model,
+        wireModelId: normalizedModel,
+        runtime: backendResolved.id,
+        previous: params.preparedModelProfile,
+      })
+    : undefined;
   const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
@@ -982,15 +995,23 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  const extraSystemPromptHash = resolveCliBootstrapPromptHash({
-    baseHash: resolveCliToolAvailabilityHash(
-      baseExtraSystemPromptHash,
-      params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
-    ),
-    bootstrapMode,
-    bootstrapTruncationNotice,
-    contextFiles,
-  });
+  // Compact and fork may replay an older native prefix. Do not acknowledge a
+  // profile change until an ordinary turn can actually deliver it.
+  const extraSystemPromptHash =
+    isControlOperation && params.cliSessionBinding
+      ? params.cliSessionBinding.extraSystemPromptHash
+      : resolveCliBootstrapPromptHash({
+          promptContribution: canTransportSystemPrompt(backendResolved.config)
+            ? promptContribution
+            : undefined,
+          baseHash: resolveCliToolAvailabilityHash(
+            baseExtraSystemPromptHash,
+            params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
+          ),
+          bootstrapMode,
+          bootstrapTruncationNotice,
+          contextFiles,
+        });
   let activeWorkspaceCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
   const prepareNativeWorktreeWorkspaceBinding = () => {
     if (!mcpLoopbackRuntime || !mcpGrant) {
@@ -1465,6 +1486,7 @@ async function prepareCliRunContextWithinReadFence(
       : skipsSystemPromptBuild
         ? (forkPrompt?.systemPrompt ?? "")
         : await prepareCliSystemPrompt({
+            promptContribution,
             preparedTtsPreferences: params.preparedTtsPreferences,
             preparedSessionEntry: params.sessionEntry,
             requester: { operatorAuthority, senderIsOwner: params.senderIsOwner },
@@ -1530,7 +1552,6 @@ async function prepareCliRunContextWithinReadFence(
         ? "session-expired"
         : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
     const privateContext = executionTarget.kind === "plugin";
-    const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,
@@ -1618,6 +1639,8 @@ async function prepareCliRunContextWithinReadFence(
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
+        promptContribution,
+        extraSystemPrompt: includeTurnContext ? extraPrompt.persistent : undefined,
         configuredTimezone: runConfig.agents?.defaults?.userTimezone,
         userMessage: params.userTurnTranscriptRecorder?.message,
         prompt: preparedPrompt,

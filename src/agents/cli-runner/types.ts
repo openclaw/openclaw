@@ -76,6 +76,8 @@ export type RunCliAgentParams = Pick<
   | "disableTrajectory"
   | "toolBindings"
 > & {
+  /** The provisional choice travels with the route until the final backend and wire model are known. */
+  preparedModelProfile?: import("../model-profile.types.js").PreparedCandidateModelProfile;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   sessionTarget?: SessionTranscriptRuntimeTarget;

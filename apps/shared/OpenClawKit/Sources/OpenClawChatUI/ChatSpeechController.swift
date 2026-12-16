@@ -103,6 +103,7 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
     @ObservationIgnored private var localSpeech: (any ChatSpeechLocalSpeaking)?
     private let playbackCoordinator: ChatMediaPlaybackCoordinator
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
+    @ObservationIgnored private var ownsAudioSession = false
 
     public convenience init(synthesize: @escaping OpenClawChatSpeechSynthesis) {
         self.init(
@@ -141,11 +142,19 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
 
     /// Starts speaking the message, or stops if it is already active.
     public func toggle(messageID: UUID, text: String) {
+        self.toggle(messageID: messageID, text: text, playbackAllowed: { true })
+    }
+
+    func toggle(
+        messageID: UUID,
+        text: String,
+        playbackAllowed: @escaping @MainActor @Sendable () -> Bool)
+    {
         if self.isActive(messageID) {
             self.stop()
             return
         }
-        self.start(messageID: messageID, text: text)
+        self.start(messageID: messageID, text: text, playbackAllowed: playbackAllowed)
     }
 
     public func stop() {
@@ -159,20 +168,32 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         self.deactivateAudioSession()
     }
 
-    private func start(messageID: UUID, text: String) {
+    private func start(
+        messageID: UUID,
+        text: String,
+        playbackAllowed: @escaping @MainActor @Sendable () -> Bool)
+    {
         self.stop()
         let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !spoken.isEmpty else { return }
+        guard !spoken.isEmpty, playbackAllowed() else { return }
         self.playbackCoordinator.activate(self)
         self.phase = .preparing(messageID)
         self.playbackTask = Task { [weak self] in
-            await self?.run(messageID: messageID, text: spoken)
+            await self?.run(messageID: messageID, text: spoken, playbackAllowed: playbackAllowed)
         }
     }
 
-    private func run(messageID: UUID, text: String) async {
+    private func run(
+        messageID: UUID,
+        text: String,
+        playbackAllowed: @MainActor @Sendable () -> Bool) async
+    {
         let clip = try? await self.synthesize(text)
         guard !Task.isCancelled else { return }
+        guard playbackAllowed() else {
+            self.stop()
+            return
+        }
 
         self.activateAudioSession()
         self.phase = .speaking(messageID)
@@ -212,16 +233,23 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         // audible like other tap-to-play media while ducking (not stopping)
         // whatever else is playing.
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            try session.setActive(true)
+            self.ownsAudioSession = true
+        } catch {
+            self.ownsAudioSession = false
+        }
         #endif
     }
 
     private func deactivateAudioSession() {
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(
-            false,
-            options: [.notifyOthersOnDeactivation])
+        guard self.ownsAudioSession else { return }
+        self.ownsAudioSession = false
+        let session = AVAudioSession.sharedInstance()
+        guard session.category == .playback else { return }
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         #endif
     }
 }

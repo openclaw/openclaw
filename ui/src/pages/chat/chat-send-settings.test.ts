@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   createResolvedModelPatch,
   createSessionsListResult,
@@ -14,11 +15,14 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import {
+  clearChatQueue,
   flushChatQueueForEvent,
   resumeChatQueue,
+  retryQueuedChatMessage,
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
@@ -28,6 +32,7 @@ import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { admitInitialTurnHandoff } from "./initial-turn-handoff-admission.ts";
 import { prepareInitialTurnHandoff } from "./initial-turn-handoff.ts";
+import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -279,6 +284,74 @@ it.each([
       patch.resolve(createResolvedModelPatch(model, "openai"));
       await Promise.allSettled([loading, selection, send]);
       drain.mockRestore();
+    }
+  },
+);
+
+it.each(["before", "after"] as const)(
+  "retains failed edited sends when clearing a queue stopped %s settings fail",
+  async (timing) => {
+    const patch = createDeferred<SessionsPatchResult>();
+    const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+    initial.sessions[0]!.sessionId = "main";
+    const host = modelHost({
+      currentSessionId: "main",
+      chatRunId: "active-run",
+      requestHandlers: {
+        "sessions.patch": () => patch.promise,
+        "sessions.list": initial,
+        "sessions.abort": { status: "aborted" },
+        "chat.history": idleChatHistory("main"),
+        "chat.send": { status: "started" },
+      },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    onTestFinished(() => setChatQueuePaused(host, false));
+    await host.sessions.refresh({ agentId: "main", force: true });
+    for (const text of ["Meeting notes", "Visible follow-up"]) {
+      host.chatMessage = text;
+      await handleSendChat(host, undefined, { followUpMode: "queue" });
+    }
+    expect(host.chatQueue).toHaveLength(2);
+    const sourceId = host.chatQueue[0]!.id;
+    const selection = switchChatModel(host, `openai/${model}`);
+    beginQueuedMessageEdit(host, sourceId);
+    updateQueuedMessageEdit(host, "Revised meeting notes");
+    const sending = handleSendChat(host, "Revised meeting notes", {
+      resumeQueuedMessageEditId: sourceId,
+      attachmentsOverride: [],
+    });
+    try {
+      await waitForFast(() =>
+        expect(
+          host.chatQueue.find((item) => item.text === "Revised meeting notes")?.sendState,
+        ).toBe("waiting-model"),
+      );
+      if (timing === "before") {
+        await handleAbortChat(host, { scope: "session", preserveDraft: true });
+      }
+      patch.reject(new Error("Settings request failed"));
+      await Promise.all([selection, sending]);
+      if (timing === "after") {
+        await handleAbortChat(host, { scope: "session", preserveDraft: true });
+      }
+      clearChatQueue(host);
+      expect(host.chatQueue, "Clear must preserve the failed edit").toMatchObject([
+        { text: "Revised meeting notes", sendState: "failed", sendAttempts: 0 },
+      ]);
+      expect(listStoredChatOutboxes(host).flatMap(({ queue }) => queue)).toMatchObject([
+        { text: "Revised meeting notes", sendSubmittedAtMs: expect.any(Number) },
+      ]);
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+      expectRpc(
+        host.request,
+        "chat.send",
+        expect.objectContaining({ message: "Revised meeting notes" }),
+      );
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    } finally {
+      patch.resolve(createResolvedModelPatch(model, "openai"));
+      await Promise.allSettled([selection, sending]);
     }
   },
 );
