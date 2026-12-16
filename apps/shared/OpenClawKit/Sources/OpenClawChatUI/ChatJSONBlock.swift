@@ -5,6 +5,7 @@ import SwiftUI
 struct ChatJSONBlock: View {
     let block: ChatCodeBlock
     let bodyScale: CGFloat
+    var isAnswer = false
     @State private var tree: [ChatJSONRow]?
     @State private var showingTree = false
 
@@ -28,7 +29,7 @@ struct ChatJSONBlock: View {
                 .font(OpenClawChatTypography.footnote)
                 .padding(ChatContentBlockMetrics.inset)
             } else {
-                ChatCodeBlockBody(block: self.block, bodyScale: self.bodyScale)
+                ChatCodeBlockBody(block: self.block, bodyScale: self.bodyScale, isAnswer: self.isAnswer)
             }
         }
         .task(id: self.block.code) {

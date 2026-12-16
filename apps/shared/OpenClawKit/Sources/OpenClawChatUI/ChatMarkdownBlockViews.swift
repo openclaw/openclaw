@@ -20,7 +20,7 @@ struct ChatCodeBlockView: View {
         } else {
             #if os(iOS)
             if self.block.isComplete, self.block.language?.lowercased() == "json" {
-                ChatJSONBlock(block: self.block, bodyScale: self.bodyScale)
+                ChatJSONBlock(block: self.block, bodyScale: self.bodyScale, isAnswer: self.isAnswer)
             } else {
                 self.codeBlock
             }
