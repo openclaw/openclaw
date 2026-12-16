@@ -15,6 +15,7 @@ import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import {
   operatorRefusalGuidance,
+  operatorRefusalHashInput,
   readOperatorRefusalCause,
 } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -533,7 +534,10 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
+  const cause =
+    params.errorReason ??
+    params.failureNotificationDetail ??
+    operatorRefusalHashInput(params.error);
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
@@ -561,7 +565,9 @@ function recordErrorStreak(
   const count = job.state.consecutiveErrors ?? 0;
   const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
   const [streakCause, streakStart] = streak.split("@");
-  const cause = sha256Hex(job.state.lastErrorReason ?? result.error?.trim() ?? "");
+  const cause = sha256Hex(
+    job.state.lastErrorReason ?? operatorRefusalHashInput(result.error) ?? "",
+  );
   const kept = Number(streakStart);
   const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
   incident.signature = `${notified}~${cause}@${base}`;

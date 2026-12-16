@@ -4,6 +4,7 @@ import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
 import { errorShapeFromError } from "./error-shape.js";
 import {
   OperatorRefusalError,
+  operatorRefusalHashInput,
   readOperatorRefusalCause,
   type OperatorRefusalCause,
 } from "./operator-refusal.js";
@@ -139,19 +140,37 @@ describe("reading persisted operator refusals", () => {
   it.each([
     [
       "access-ended",
+      "start this request",
       "I did not start this request. Your access to this Gateway has ended. Ask a Gateway admin to restore it.",
     ],
     [
       "github-not-linked",
+      "inspect this PR",
       "I did not inspect this PR. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
     ],
     [
       "creator-read-shared-audience",
+      "search your sessions",
       "I did not search your sessions. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
     ],
-  ])("recovers the %s cause from the original stored text", (cause, text) => {
-    expect(readOperatorRefusalCause(`  ${text} | Synthetic delivery detail`)).toBe(cause);
-  });
+  ] as const)(
+    "recovers the %s cause and hash input from both wordings",
+    (cause, action, legacy) => {
+      const suffix = "  | Synthetic delivery detail | more detail";
+      const original = legacy + suffix;
+      const current = new OperatorRefusalError(cause, { action }).message;
+      expect(readOperatorRefusalCause(`  ${original}`)).toBe(cause);
+      expect(operatorRefusalHashInput(`  ${original}  `)).toBe(original);
+      expect(operatorRefusalHashInput(`  ${current}${suffix}  `)).toBe(original);
+      expect(operatorRefusalHashInput(current + " | Different detail")).toBe(
+        legacy + " | Different detail",
+      );
+      const differentAction = new OperatorRefusalError(cause, { action: "retry this action" });
+      expect(operatorRefusalHashInput(differentAction.message + suffix)).toBe(
+        original.replace(action, "retry this action"),
+      );
+    },
+  );
 
   it.each([
     undefined,
@@ -162,5 +181,6 @@ describe("reading persisted operator refusals", () => {
     "OpenClaw did not search your sessions. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
   ])("does not infer a refusal from %j", (text) => {
     expect(readOperatorRefusalCause(text)).toBeUndefined();
+    expect(operatorRefusalHashInput(text)).toBe(text);
   });
 });

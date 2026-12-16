@@ -6,6 +6,11 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  operatorRefusalText,
+  refuseMissingCronPinnedAccount,
+} from "../../gateway/operator-refusal.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { markCronJobActive } from "../active-jobs.js";
@@ -15,6 +20,7 @@ import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronJob, CronRunOutcome } from "../types.js";
+import { normalizeCronRunErrorText } from "./execution-errors.js";
 import {
   createAlertJob,
   createAlertState,
@@ -55,6 +61,99 @@ describe("cron failure alert outcome write-back", () => {
     });
     return { store, state, job };
   }
+
+  it("keeps a stored refusal incident and its streak through a copy change", async () => {
+    const store = fixtures.makeStorePath();
+    const job = createAlertJob({ id: "stored-refusal-incident", dueAt });
+    job.delivery = { mode: "none" };
+    job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" };
+    const missingAccount = new Error('Auth profile "openai:example" was not found.');
+    const legacy = normalizeCronRunErrorText(
+      new Error(
+        "I did not run this automation. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+        { cause: missingAccount },
+      ),
+    );
+    const current = normalizeCronRunErrorText(refuseMissingCronPinnedAccount(missingAccount));
+    const providerFailure = "Selected inference account catalog changed";
+    let now = endedAt;
+    const makeState = () => {
+      const send = vi.fn<SendCronFailureAlert>(async (params) => {
+        await params.onDeliverySettled({ delivered: true, status: "delivered" });
+      });
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => now,
+        sendCronFailureAlert: send,
+      });
+      return { state, send };
+    };
+    let runtime = makeState();
+    const readJob = async () => (await loadCronStore(store.storePath)).jobs[0]!;
+    const fail = async (error: string, at: number) => {
+      now = at;
+      const stored = await readJob();
+      await finalizeCompletedCronRunOutcomes(runtime.state, [
+        {
+          jobId: stored.id,
+          job: stored,
+          activeJobMarker: markCronJobActive(stored.id),
+          ...authorCronRunCompletion(stored, { status: "error", error, provider: "openai" }),
+          startedAt: now - 10,
+          endedAt: now,
+        },
+      ]);
+      await Promise.all(runtime.send.mock.results.map((result) => result.value));
+      return (await readJob()).state;
+    };
+    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+    await fail(providerFailure, endedAt);
+    const firstRefusedAt = endedAt + 60_000;
+    await fail(legacy, firstRefusedAt);
+    const saved = await fail(legacy, firstRefusedAt + 60_000);
+    expect(runtime.send).toHaveBeenCalledTimes(2);
+    expect(runtime.send.mock.lastCall?.[0].payload.text).toContain(
+      'Automation "stored-refusal-incident" failed\nCause: automation-account-missing',
+    );
+    expect(saved).toMatchObject({
+      consecutiveErrors: 3,
+      lastError: legacy,
+      lastFailureAlertAtMs: firstRefusedAt,
+    });
+    expect(saved.failureAlertIncident?.signature).toMatch(
+      new RegExp(`^[a-f0-9]{64}~${sha256Hex(legacy)}@1$`),
+    );
+
+    runtime = makeState();
+    const reminderAt = firstRefusedAt + 24 * 60 * 60_000;
+    const withinQuietPeriod = await fail(current, reminderAt - 1);
+    expect.soft(runtime.send).not.toHaveBeenCalled();
+    expect.soft(withinQuietPeriod.lastFailureAlertAtMs).toBe(firstRefusedAt);
+    expect.soft(withinQuietPeriod.failureAlertIncident).toEqual(saved.failureAlertIncident);
+
+    const atReminder = await fail(current, reminderAt);
+    expect.soft(runtime.send).toHaveBeenCalledOnce();
+    expect
+      .soft(runtime.send.mock.lastCall?.[0].payload.text)
+      .toContain('Automation "stored-refusal-incident" failed 4 times in a row');
+    expect(atReminder.lastError).toBe(current);
+    expect(
+      readCronRunHistoryPageForTests({
+        storeKey: cronStoreKey(store.storePath),
+        jobId: job.id,
+        sortDir: "asc",
+      }).entries.map((entry) => entry.error),
+    ).toEqual([providerFailure, legacy, legacy, current, current]);
+
+    await fail(
+      operatorRefusalText("automation-owner-removed", "run this automation"),
+      reminderAt + 60_000,
+    );
+    expect(runtime.send).toHaveBeenCalledTimes(2);
+    expect(runtime.send.mock.lastCall?.[0].payload.text).toContain(
+      'Automation "stored-refusal-incident" failed\nCause: automation-owner-removed',
+    );
+  });
 
   it.each([
     { name: "the original owner", initialOwner: "alpha" },
