@@ -49,6 +49,7 @@ import {
   QWEN_TOKEN_PLAN_THINKING_ONLY_MODEL_PROFILE,
   VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE,
   VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE,
+  XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE,
   ZAI_GLM_52_MODEL_PROFILE,
   ZAI_GLM_53_MODEL_PROFILE,
 } from "./providers.generated.js";
@@ -80,6 +81,7 @@ const hostBindings: readonly HostBinding[] = [
   [VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE, { canonicalModelId: "nemotron-3-super" }],
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],
+  [XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-pro" }],
   [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
   [QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],

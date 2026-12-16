@@ -211,6 +211,7 @@ export async function runExecProcess({
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
+  shellPathBaseline?: string;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   githubProfileDir?: string;
   pathPrepend?: string[];

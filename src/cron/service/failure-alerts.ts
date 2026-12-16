@@ -28,7 +28,10 @@ import {
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
+import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
+import { formatCronScriptFailure } from "../script-failure.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,
@@ -57,6 +60,16 @@ const REJECTED_API_KEY_HINT =
 const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
+const PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronScriptFailure(
+  "trigger",
+  "internal_error",
+  SCHEDULED_PARENT_UNAVAILABLE_ERROR,
+);
+const LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronScriptFailure(
+  "trigger",
+  "internal_error",
+  "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+);
 
 export function failureNotificationDeliveryFromJobState(
   job: CronJob,
@@ -533,7 +546,8 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
+  const cause =
+    params.errorReason ?? params.failureNotificationDetail ?? cronFailureHashInput(params.error);
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
@@ -553,15 +567,43 @@ function failureIncident(params: {
   };
 }
 
+function cronFailureHashInput(
+  error: string | undefined,
+  detail?: CronFailureNotificationDetail,
+): string | undefined {
+  // The typed script incident is already stable. Preserve legacy streak inputs without
+  // changing the error stored in job state or history.
+  if (detail?.kind === "script-failure" && detail.code === "internal_error" && error) {
+    const prefix = formatCronScriptFailure(detail.source, detail.code, "");
+    if (error.startsWith(prefix)) {
+      if (error === PARENT_UNAVAILABLE_TRIGGER_ERROR) {
+        return LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR;
+      }
+      const message = error.slice(prefix.length).trimEnd();
+      if (message === message.trimStart()) {
+        const legacyMessage = cronRefusalHashInput(message);
+        if (legacyMessage !== undefined && legacyMessage !== message) {
+          return formatCronScriptFailure(detail.source, detail.code, legacyMessage);
+        }
+      }
+    }
+  }
+  return cronRefusalHashInput(error);
+}
+
 function recordErrorStreak(
   incident: FailureAlertIncident,
   job: CronJob,
-  result: { error?: string },
+  result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
 ): number {
   const count = job.state.consecutiveErrors ?? 0;
   const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
   const [streakCause, streakStart] = streak.split("@");
-  const cause = sha256Hex(job.state.lastErrorReason ?? result.error?.trim() ?? "");
+  const cause = sha256Hex(
+    job.state.lastErrorReason ??
+      cronFailureHashInput(result.error, result.failureNotificationDetail) ??
+      "",
+  );
   const kept = Number(streakStart);
   const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
   incident.signature = `${notified}~${cause}@${base}`;

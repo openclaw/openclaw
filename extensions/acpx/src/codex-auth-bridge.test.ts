@@ -118,7 +118,7 @@ describe("prepareAcpxCodexAuthConfig", () => {
     await fs.access(generatedClaude.wrapperPath);
   });
 
-  it("launches the installation's adapter before falling back to npm if it is removed", async () => {
+  it("launches the installation's adapter before falling back to npm outside the launch cwd", async () => {
     const packageName = "codex-acp";
     const { root, generated, prepare } = createWrapperFixture();
     const pluginRoot = path.join(root, "installation");
@@ -167,8 +167,11 @@ describe("prepareAcpxCodexAuthConfig", () => {
     const present = await execFileAsync(process.execPath, [wrapperPath], options);
     expect(present.stdout.trim()).toBe("installed adapter");
     await fs.rm(installedBin);
-    const reclaimed = await execFileAsync(process.execPath, [wrapperPath], options);
-    expect(reclaimed.stdout.trim()).toBe("fallback adapter");
+    // The npm fallback must not pick up the package planted in the launch cwd; offline it
+    // can only report the missing registry cache.
+    await expect(execFileAsync(process.execPath, [wrapperPath], options)).rejects.toMatchObject({
+      stderr: expect.stringContaining("ENOTCACHED"),
+    });
   });
 
   it.each(["before-orphan", "after-orphan"])(

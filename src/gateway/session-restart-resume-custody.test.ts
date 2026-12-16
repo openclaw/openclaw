@@ -62,7 +62,7 @@ function revokePairedDevice(stateDir: string, device: ReturnType<typeof pairedOp
 type WokenAs = { profileId?: string; scopes?: readonly string[] };
 
 const MISSING_SOURCE_NOTICE =
-  "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+  "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 
 it.each([
   { requester: "historical", ended: false, correction: false },
