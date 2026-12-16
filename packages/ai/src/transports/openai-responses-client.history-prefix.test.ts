@@ -194,6 +194,9 @@ it("replays an unstored ClawRouter Persistent tool turn and drops timing on fixe
     ...host,
     buildModelFetch: () => async (input, init) => {
       expect(String(input)).toBe(`${astra.baseUrl}/responses`);
+      expect(new Headers(init?.headers).get("x-request-id")).toBe(
+        `run:model:${requests.length + 1}`,
+      );
       requests.push(await requestBody(init));
       const output =
         requests.length === 1
@@ -214,7 +217,8 @@ it("replays an unstored ClawRouter Persistent tool turn and drops timing on fixe
         reasoningEffort: "high",
         persistentReasoning,
       } satisfies OpenAIResponsesOptions;
-      return (await stream(astra, { messages }, options)).result();
+      const headers = { "X-Request-ID": `run:model:${requests.length + 1}` };
+      return (await stream({ ...astra, headers }, { messages }, options)).result();
     };
     const turn = new PersistentResponsesTurn();
     const first = await send(turn);
