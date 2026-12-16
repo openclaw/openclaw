@@ -15,6 +15,14 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { inspectUpdateDatabaseContexts } from "./update-command-database-context.js";
 import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
 
+const nodeRuntime = vi.hoisted(() => vi.fn());
+vi.mock("../../daemon/node-service.js", () => ({
+  resolveNodeService: () => ({
+    readCommand: async () => ({ environment: { OPENCLAW_SERVICE_KIND: "node", ...env } }),
+    readRuntime: nodeRuntime,
+  }),
+}));
+
 vi.mock("./update-command-database-context.js", async (original) => ({
   ...(await original<typeof import("./update-command-database-context.js")>()),
   inspectUpdateDatabaseContexts: vi.fn(),
@@ -42,6 +50,7 @@ let original: Buffer;
 let prepared: ReturnType<typeof adoptPreparedLocation>;
 let releaseReader: (() => void) | undefined;
 beforeEach(() => {
+  nodeRuntime.mockReset().mockResolvedValue({ status: "stopped" });
   root = fs.realpathSync(dirs.make("update-schema-cleanup-"));
   const handoff = path.join(root, "handoff");
   fs.mkdirSync(handoff);
@@ -74,7 +83,7 @@ function makeSnapshot(name: string, onFailure?: Parameters<typeof adoptPreparedL
   return adoptPreparedLocation(location, directory, false, onFailure);
 }
 
-function runUpdate(packageAlreadyCurrent = false) {
+function runUpdate(packageAlreadyCurrent = false, refuseUpdate = vi.fn()) {
   return preflightUpdateCommandSchemas({
     root,
     updateInstallKind: "package",
@@ -86,9 +95,26 @@ function runUpdate(packageAlreadyCurrent = false) {
     packageTargetSchemaVersions: packageAlreadyCurrent ? { state: 0, agent: 0 } : versions,
     packageAlreadyCurrent,
     opts: {},
-    refuseUpdate: vi.fn(),
+    refuseUpdate,
   });
 }
+
+it("refuses a live same-state node host before preparing the package", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  const refuse = vi.fn();
+  await expect(runUpdate(false, refuse)).resolves.toBeUndefined();
+  expect(refuse).toHaveBeenCalledWith(
+    "database-migration-owner-live",
+    expect.stringContaining("Node host (PID 5151) keeps the state open"),
+    undefined,
+    undefined,
+  );
+});
+
+it("admits an already-current package while a node host runs", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  await expect(runUpdate(true)).resolves.toMatchObject(admittedSchemas);
+});
 
 it.each([
   ["DELETE", false],

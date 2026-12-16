@@ -315,7 +315,7 @@ describe("mutable update execution", () => {
     { node: "running", nodeState: "default" },
     { node: "stopped", nodeState: "same" },
   ] as const)(
-    "refuses before preparation while a node service keeps the state open (node=$node, node state=$nodeState)",
+    "refuses before the Gateway stops while a node service keeps the state open (node=$node, node state=$nodeState)",
     async ({ node, nodeState }) => {
       await withTestDir({ prefix: "update-node-" }, async (state) => {
         vi.stubEnv("OPENCLAW_STATE_DIR", state);
@@ -345,7 +345,6 @@ describe("mutable update execution", () => {
           expect(JSON.stringify(execution?.result)).toContain(
             `Node host (PID 5151) keeps the state open`,
           );
-          expectNoPackageMutation();
         } else {
           expect(execution).toMatchObject({ mutationStarted: true, result: { status: "ok" } });
         }
