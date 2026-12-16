@@ -284,6 +284,12 @@ function registerNativeHookRelayInternal(
         return deferMcpToolApprovals;
       },
       ready,
+      withChildApproval: async (childId, signal, run) => {
+        if (!retained || !retention?.allowPreToolUse(childId) || !readRelayLifetime(registration)) {
+          return undefined;
+        }
+        return retained.withApproval(signal, run);
+      },
       bindForegroundTurn: (threadId, turnId) => {
         const lifetime = readRelayLifetime(registration);
         if (!lifetime) {

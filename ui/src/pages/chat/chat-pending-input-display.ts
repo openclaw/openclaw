@@ -3,12 +3,11 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
-import { isSubagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
+import { isRealUserInput, normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildMessageItems, isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
@@ -61,8 +60,7 @@ export function preparePendingInputQueueItems(
         ((input.queued && input.state === "queued") ||
           (input.state === "cancelled" && input.endCause === "revoked")) &&
         input.runId &&
-        asNullableRecord(input.message)?.display !== false &&
-        !isSubagentCompletionMessage(input.message),
+        isRealUserInput(input.message),
     )
     .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
     .map<ChatQueueDisplayItem>((input) => {

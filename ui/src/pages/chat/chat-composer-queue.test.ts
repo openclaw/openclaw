@@ -63,6 +63,35 @@ function pendingSteerFixture(requestHandlers: Record<string, unknown> = {}) {
 }
 
 describe("chat composer steering queue", () => {
+  it("offers Steer and Remove only for human messages in a mixed server queue", () => {
+    const { host, view } = pendingSteerFixture();
+    const items = ["internal_system", "inter_session", "external_user"].map((kind, index) => ({
+      state: "queued" as const,
+      queued: true as const,
+      id: kind,
+      runId: `run-${kind}`,
+      acceptedAt: index + 1,
+      message: { role: "user", content: "Continue the task", provenance: { kind } },
+    }));
+    applyChatPendingInputs(host, { items, total: items.length, queuedCount: items.length });
+    const onQueueSteer = vi.fn();
+    const onQueueRemove = vi.fn();
+    const { container } = renderQueue({
+      queue: [],
+      displayQueue: buildPendingInputQueueItems(view.queuedInputs),
+      canAbort: true,
+      canRemoveServerQueued: true,
+      onQueueSteer,
+      onQueueRemove,
+    });
+    const rows = all(container, "item");
+    expect(rows.map((row) => row.dataset.chatQueueItem)).toEqual(["pending-input:external_user"]);
+    find(rows[0], "steer")?.click();
+    find(rows[0], "remove")?.click();
+    expect(onQueueSteer).toHaveBeenCalledExactlyOnceWith("pending-input:external_user");
+    expect(onQueueRemove).toHaveBeenCalledExactlyOnceWith("pending-input:external_user");
+  });
+
   it("highlights selected people and known skills without promoting plain tokens", async () => {
     const originalCommands = [...SLASH_COMMANDS];
     onTestFinished(() => replaceSlashCommands(originalCommands));
