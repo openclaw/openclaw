@@ -4,6 +4,10 @@ import type {
   CronTriggerFailureCode,
 } from "./types.js";
 
+export function formatCronTriggerFailure(code: CronTriggerFailureCode, error: string): string {
+  return `cron trigger evaluation failed (${code}): ${error}`;
+}
+
 function classifyCronScriptFailure(
   code: CronTriggerFailureCode,
 ): CronRunErrorClassification | undefined {

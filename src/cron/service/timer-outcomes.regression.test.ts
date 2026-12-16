@@ -9,13 +9,19 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
+import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
+import { buildScheduledExecutionContext } from "../execution-context.js";
+import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
+import { prAutoFixFailureCode } from "../session-pr-auto-fix.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
+import { scriptFailure } from "../trigger-script-result.js";
 import type { CronStoredJob } from "../types.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { finalizeUpdatedJob } from "./jobs-mutation.js";
@@ -28,6 +34,7 @@ import {
 import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
+import { executeJobCore } from "./timer-execution.js";
 import { applyJobResult } from "./timer-outcomes.js";
 import { isRunnableJob } from "./timer-runnable.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
@@ -39,6 +46,157 @@ const meaningfulResult = {
   summary: "First report ready.",
   atMs: startedAt + 10,
 };
+
+const legacyParentUnavailable =
+  "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.";
+const currentParentUnavailable =
+  "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.";
+const triggerError = (message: string) =>
+  `cron trigger evaluation failed (internal_error): ${message}`;
+
+it("keeps a command trigger's consecutive failure count when paused-parent wording changes", async () => {
+  const parentSessionKey = "agent:main:dashboard:removed";
+  const runCommandJob = vi.fn();
+  const { storePath } = timerRegressionFixtures.makeStorePath();
+  let now = startedAt;
+  let legacy = true;
+  const {
+    state,
+    job: fixtureJob,
+    apply,
+    deferredNotifications,
+  } = outcomeFixture(
+    startedAt,
+    {
+      payload: { kind: "command", argv: ["never-executed"] },
+      schedule: { kind: "every", everyMs: 5 * 60_000, anchorMs: startedAt },
+      trigger: { script: "return { fire: false }" },
+      sourceConversation: { sessionKey: parentSessionKey, sessionId: "removed" },
+      delivery: { mode: "none" },
+      failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
+    },
+    {
+      storePath,
+      nowMs: () => now,
+      runCommandJob,
+      admitScheduledOccurrence: async ({ job }) => ({
+        pause: { reason: "removed", parentSessionKey },
+        release() {},
+        async mint(run) {
+          return {
+            result: buildScheduledExecutionContext(job, {
+              trigger: "cron",
+              occurrence: { runId: run.runId, executionRevision: "" },
+              agentId: run.agentId,
+              runSessionKey: run.runSessionKey,
+              agentMainSessionKey: "agent:main:main",
+              agentSandboxMode: "off",
+              parentRow: { missing: true },
+            }),
+            bind() {},
+            current: () => undefined,
+            release() {},
+          };
+        },
+      }),
+      evaluateCronTrigger: async ({ job, occurrence }) => {
+        const run = {
+          cfg: {},
+          agentId: "main",
+          runId: "trigger-run",
+          runSessionKey: "agent:main:cron:trigger-run",
+        };
+        try {
+          prepareCronRunAdmission({
+            ...run,
+            jobId: job.id,
+            sessionKey: run.runSessionKey,
+            deliveryAttemptFence: null,
+            scheduledExecution: await occurrence.mint(run),
+          });
+        } catch (error) {
+          // Replay the pre-upgrade error at the trigger catch boundary; no script runs.
+          const failure = legacy ? new Error(legacyParentUnavailable) : error;
+          return scriptFailure(
+            formatErrorMessageWithCode(failure),
+            prAutoFixFailureCode({ job }, failure),
+          );
+        }
+        throw new Error("The fixture must not run the trigger script");
+      },
+    },
+  );
+  const fail = async (at: number, expected: string) => {
+    now = at + 1;
+    const outcome = await executeJobCore(state, fixtureJob, undefined, { migrationPending: false });
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: triggerError(expected),
+      failureNotificationDetail: {
+        kind: "script-failure",
+        source: "trigger",
+        code: "internal_error",
+      },
+    });
+    apply({ ...outcome, startedAt: at, endedAt: now });
+    expect(fixtureJob.enabled).toBe(true);
+    expect(fixtureJob.state.lastError).toBe(triggerError(expected));
+  };
+
+  await fail(startedAt, legacyParentUnavailable);
+  const incident = fixtureJob.state.failureAlertIncident?.signature;
+  expect(incident).toMatch(
+    new RegExp(`^[a-f0-9]{64}~${sha256Hex(triggerError(legacyParentUnavailable))}@0$`),
+  );
+  await fail(fixtureJob.state.nextRunAtMs!, legacyParentUnavailable);
+  legacy = false;
+  await fail(fixtureJob.state.nextRunAtMs!, currentParentUnavailable);
+  expect.soft(fixtureJob.state.failureAlertIncident?.signature).toBe(incident);
+  expect(fixtureJob.state.lastFailureAlertAtMs).toBe(startedAt + 1);
+  const alerts = () => deferredNotifications.filter((entry) => entry.kind === "failure-alert");
+  expect(alerts()).toHaveLength(1);
+
+  await fail(startedAt + 24 * 60 * 60_000, currentParentUnavailable);
+  expect(alerts()).toHaveLength(2);
+  expect(alerts().at(-1)?.payload.text).toContain("failed 4 times in a row");
+  expect(runCommandJob).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "no script detail", detail: {} },
+  { name: "payload detail", detail: cronScriptFailureMetadata("payload", "internal_error") },
+  { name: "different trigger code", detail: cronScriptFailureMetadata("trigger", "invalid_input") },
+  {
+    name: "extra diagnostic text",
+    detail: cronScriptFailureMetadata("trigger", "internal_error"),
+    suffix: " | Different underlying error",
+  },
+  {
+    name: "independent provider reason",
+    detail: {
+      ...cronScriptFailureMetadata("trigger", "internal_error"),
+      errorClassification: { kind: "reason", reason: "billing" } as const,
+    },
+    reason: "billing",
+  },
+])(
+  "keeps $name distinct from the legacy parent-unavailable streak",
+  ({ detail, suffix, reason }) => {
+    const { job, apply } = outcomeFixture(startedAt);
+    apply({
+      status: "error",
+      error: triggerError(legacyParentUnavailable),
+      ...cronScriptFailureMetadata("trigger", "internal_error"),
+    });
+    const error = triggerError(currentParentUnavailable) + (suffix ?? "");
+    apply({ status: "error", error, ...detail });
+    expect(job.state.lastError).toBe(error);
+    expect(job.state.lastErrorReason).toBe(reason);
+    expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+      `${sha256Hex(reason ?? error)}@1`,
+    );
+  },
+);
 
 it("retains the last meaningful result across quiet checks and execution failures", () => {
   const { job, apply } = outcomeFixture(startedAt);
