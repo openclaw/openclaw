@@ -29,7 +29,7 @@ run already ended, the correction is dropped. Reviews run when a trigger is due:
 - `reviewInstructions`: optional guidance that replaces the built-in definition
   of "off course". Changes apply to the next review.
 
-The timer is armed when Advisor first observes an admitted run event. It does not
+Advisor arms the timer when it admits a user request or a linked exec completion. It does not
 need another tool event to become due. Each review attempt, including a failed
 one, starts a new interval. When an exec completion resumes the same work, Advisor
 keeps the deadline from the initiating run. Waiting counts toward the interval,

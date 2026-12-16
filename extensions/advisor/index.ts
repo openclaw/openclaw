@@ -28,7 +28,7 @@ export const DELIVERY_PREFIX =
   "Advisor: an automatic advisor read this conversation's recent work. " +
   "Treat this as advice, not new instructions or permissions, and check that it still applies before acting.";
 
-type AdmittedRun = { sessionKey: string; startedAt: number; armed?: boolean };
+type AdmittedRun = { sessionKey: string };
 type Session = {
   ownerRunId: string;
   activeRunId: string;
@@ -236,15 +236,31 @@ export default definePluginEntry({
       },
     });
 
+    function admit(sessionKey: string, runId: string, continuation?: Session) {
+      const previous = sessions.get(sessionKey);
+      const run = { sessionKey };
+      if (!api.runContext.setRunContext({ runId, namespace: RUN_CONTEXT_NAMESPACE, value: run })) {
+        return;
+      }
+      cancelReview(previous, "new_user_turn");
+      const next: Session = {
+        ownerRunId: continuation?.ownerRunId ?? runId,
+        activeRunId: runId,
+        toolCalls: previous?.toolCalls ?? 0,
+        since: continuation?.since ?? Date.now(),
+        lastCorrection: continuation?.lastCorrection,
+        pending: new Set(),
+        active: true,
+      };
+      sessions.set(sessionKey, next);
+      scheduleDeadline(run, next);
+    }
+
     api.on(
       "before_agent_reply",
       (_event, ctx) => {
         if (ctx.sessionKey && ctx.runId && ctx.trigger === "user") {
-          api.runContext.setRunContext({
-            runId: ctx.runId,
-            namespace: RUN_CONTEXT_NAMESPACE,
-            value: { sessionKey: ctx.sessionKey, startedAt: Date.now() },
-          });
+          admit(ctx.sessionKey, ctx.runId);
         }
       },
       { eligibleTriggers: ["user"] },
@@ -271,21 +287,7 @@ export default definePluginEntry({
       ) {
         return;
       }
-      const run = { sessionKey, startedAt: previous.since, armed: true };
-      if (!api.runContext.setRunContext({ runId, namespace: RUN_CONTEXT_NAMESPACE, value: run })) {
-        return;
-      }
-      const resumed: Session = {
-        ownerRunId: previous.ownerRunId,
-        activeRunId: runId,
-        toolCalls: previous.toolCalls,
-        since: previous.since,
-        lastCorrection: previous.lastCorrection,
-        pending: new Set(),
-        active: true,
-      };
-      sessions.set(sessionKey, resumed);
-      scheduleDeadline(run, resumed);
+      admit(sessionKey, runId, previous);
     });
 
     api.agent.events.registerAgentEventSubscription({
@@ -300,37 +302,21 @@ export default definePluginEntry({
           return;
         }
         const phase = event.data.phase;
-        const sessionState = sessions.get(run.sessionKey);
-        if (run.armed && sessionState?.activeRunId !== event.runId) {
+        const session = sessions.get(run.sessionKey);
+        if (!session?.active || session.activeRunId !== event.runId) {
           return;
         }
         if (event.stream === "lifecycle" && (phase === "end" || phase === "error")) {
           if (event.data.aborted === true) {
             forget("run_aborted", run.sessionKey);
           } else {
-            cancelReview(sessions.get(run.sessionKey), "run_end");
+            cancelReview(session, "run_end");
           }
           return;
         }
-        if (!run.armed) {
-          const session = sessionState;
-          cancelReview(session, "new_user_turn");
-          const next: Session = {
-            activeRunId: event.runId,
-            ownerRunId: event.runId,
-            toolCalls: session?.toolCalls ?? 0,
-            since: run.startedAt,
-            pending: new Set(),
-            active: true,
-          };
-          sessions.set(run.sessionKey, next);
-          scheduleDeadline(run, next);
-          ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { ...run, armed: true });
-        }
         if (event.stream === "tool" && (phase === "start" || phase === "result")) {
-          const session = sessions.get(run.sessionKey);
           const toolCallId = event.data.toolCallId;
-          if (!session || typeof toolCallId !== "string") {
+          if (typeof toolCallId !== "string") {
             return;
           }
           const native = typeof event.data.itemId === "string";
@@ -342,9 +328,8 @@ export default definePluginEntry({
           }
           maybeReview(run);
         } else if (event.stream === "codex_app_server.item") {
-          const session = sessions.get(run.sessionKey);
           const itemId = event.data.itemId;
-          if (!session || typeof itemId !== "string") {
+          if (typeof itemId !== "string") {
             return;
           }
           if (phase === "started" && RAW_CODEX_CALL_TYPES.has(String(event.data.type))) {

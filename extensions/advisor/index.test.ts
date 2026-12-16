@@ -347,3 +347,17 @@ it("arms a linked completion before its first tool and ignores late events from 
   await run.flush();
   expect(run.forkSession).toHaveBeenCalledTimes(1);
 });
+
+it("retires the previous launch when a CLI user turn starts before admission and uses no tools", async () => {
+  const run = await startAdvisor(2, "NO_CHANGE", "user", 20);
+  await run.tool(0);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.send("lifecycle", "start", {}, 0, "fresh");
+  await run.admit("fresh");
+  await run.send("lifecycle", "end", {}, 0, "fresh");
+  await run.resume("late", "run-1");
+  await run.tool(0, "late");
+  await run.startRun("next");
+  await run.tool(1, "next");
+});
