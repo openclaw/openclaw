@@ -2626,7 +2626,7 @@ describe("native hook relay registry", () => {
         toolInput: { command: "printf 'ok'\r\n\u001b[31mred\u001b[0m" },
       },
       expected:
-        "Tool: exec\nCwd: /repo\\u{1B}[31m/red\\u{1B}[0m\nModel: gpt-5.4\\u{202E}denied\nCommand: printf 'ok'\\u{D}\\u{A}\\u{1B}[31mred\\u{1B}[0m",
+        "Tool: exec\nCwd: /repo\\u{1B}[31m/red\\u{1B}[0m\nModel: gpt-5.4\\u{202E}denied\nCommand: printf 'ok'\\u{D}\n\\u{1B}[31mred\\u{1B}[0m",
     },
     {
       kind: "omitted keys",

@@ -146,7 +146,37 @@ describe("native hook relay approval wait handling", () => {
     const [method, , params] = mockCallGatewayTool.mock.calls[0]!;
     expect(method).toBe("plugin.approval.request");
     expect((params as { description: string }).description).toContain(
-      "Command: df -h \\u{1B}]0;\\u{A}touch /tmp/marker\\u{A}\\u{7}",
+      "Command: df -h \\u{1B}]0;\ntouch /tmp/marker\n\\u{7}",
+    );
+  });
+
+  it.each([
+    { kind: "indented continuation line", command: "printf '%s' 'first\n  second'" },
+    {
+      kind: "many lines",
+      command: `${Array.from({ length: 22 }, () => "echo 1").join("\n")}\necho done`,
+    },
+  ])("keeps the whole $kind command on the permission card", async ({ command }) => {
+    mockCallGatewayTool.mockResolvedValueOnce({ id: "approval-1", decision: "deny" });
+    const relay = registerRelay({ relayId: "codex-approval-multiline-command" });
+
+    await invokeNativeHookRelay({
+      provider: "codex",
+      relayId: relay.relayId,
+      event: "permission_request",
+      rawPayload: {
+        hook_event_name: "PermissionRequest",
+        cwd: "/repo",
+        tool_name: "mcp__ops__run",
+        tool_use_id: "native-multiline-command",
+        tool_input: { command },
+      },
+    });
+
+    const [method, , params] = mockCallGatewayTool.mock.calls[0]!;
+    expect(method).toBe("plugin.approval.request");
+    expect((params as { description: string }).description).toBe(
+      `Tool: mcp__ops__run\nCwd: /repo\nCommand: ${command}`,
     );
   });
 
