@@ -1,16 +1,26 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { inspectActionsArtifactZipWithPolicy } from "./lib/actions-artifact-archive.mjs";
 
 const [command, role] = process.argv.slice(2);
 if (
-  !["provision", "register", "cleanup"].includes(command) ||
+  !["recover", "provision", "register", "cleanup", "seal-vm", "seal-runner"].includes(command) ||
   !["decision", "drain", "nightly"].includes(role)
 ) {
   throw new Error(
-    "Usage: boat-release-runner.mjs provision|register|cleanup decision|drain|nightly",
+    "Usage: boat-release-runner.mjs recover|provision|register|cleanup|seal-vm|seal-runner decision|drain|nightly",
   );
 }
 const env = process.env;
@@ -33,16 +43,18 @@ const attempt =
 if (!/^[1-9]\d*$/.test(attempt)) {
   throw new Error("Invalid Boat runner workflow attempt.");
 }
-const identity = [
-  env.GITHUB_REPOSITORY,
-  env.GITHUB_WORKFLOW_REF,
-  env.GITHUB_RUN_ID,
-  attempt,
-  role,
-].join("\n");
-const hash = createHash("sha256").update(identity).digest("hex");
-const leaseID = `cbx_${hash.slice(0, 12)}`;
-const label = `release-${role}-${hash.slice(0, 20)}`;
+function allocationIdentity(runAttempt) {
+  const identity = [
+    env.GITHUB_REPOSITORY,
+    env.GITHUB_WORKFLOW_REF,
+    env.GITHUB_RUN_ID,
+    runAttempt,
+    role,
+  ].join("\n");
+  const hash = createHash("sha256").update(identity).digest("hex");
+  return { leaseID: `cbx_${hash.slice(0, 12)}`, label: `release-${role}-${hash.slice(0, 20)}` };
+}
+const { leaseID, label } = allocationIdentity(attempt);
 const receiptPath = join(env.RUNNER_TEMP, `boat-${role}-runner.json`);
 const crabbox = env.CRABBOX_BIN || "crabbox";
 const providerArgs = [
@@ -59,6 +71,8 @@ const providerArgs = [
 ];
 const childEnv = {
   ...env,
+  BOAT_WORKFLOW_TOKEN: undefined,
+  GITHUB_TOKEN: undefined,
   BOX_ORG: env.BOAT_ORG,
   CRABBOX_ASCII_BOX_API_KEY: env.BOAT_API_KEY,
   CRABBOX_ASCII_BOX_CLI: "boat",
@@ -66,10 +80,15 @@ const childEnv = {
   CRABBOX_MAX_TTL: "24h",
   BOAT_NO_UPDATE: "1",
 };
+const githubEnv = {
+  ...childEnv,
+  BOAT_API_KEY: undefined,
+  CRABBOX_ASCII_BOX_API_KEY: undefined,
+};
 
-function run(binary, args, timeout, input) {
+function run(binary, args, timeout, input, environment = childEnv) {
   return spawnSync(binary, args, {
-    env: childEnv,
+    env: environment,
     input,
     encoding: "utf8",
     timeout: timeout ?? 180_000,
@@ -94,12 +113,12 @@ function output(name, value) {
     `${name}=${typeof value === "string" ? value : JSON.stringify(value)}\n`,
   );
 }
-function vmReceipt(text) {
+function vmReceipt(text, expectedLease = leaseID) {
   const receipt = JSON.parse(text);
   if (
     !receipt ||
     Object.keys(receipt).toSorted().join(",") !== "createdAt,id,leaseID" ||
-    receipt.leaseID !== leaseID ||
+    receipt.leaseID !== expectedLease ||
     !/^bx_[A-Za-z0-9_-]+$/.test(receipt.id) ||
     !Number.isFinite(Date.parse(receipt.createdAt))
   ) {
@@ -107,15 +126,15 @@ function vmReceipt(text) {
   }
   return receipt;
 }
-function runnerReceipt(text) {
+function runnerReceipt(text, expected = { leaseID, label }) {
   const receipt = JSON.parse(text);
   const fields = receipt && Object.keys(receipt).toSorted().join(",");
   if (
     fields !== "leaseID,name,runnerID,scope,version" ||
     receipt.version !== 1 ||
-    receipt.leaseID !== leaseID ||
+    receipt.leaseID !== expected.leaseID ||
     receipt.scope !== `orgs/${org}` ||
-    receipt.name !== label ||
+    receipt.name !== expected.label ||
     !Number.isSafeInteger(receipt.runnerID) ||
     receipt.runnerID <= 0
   ) {
@@ -124,8 +143,216 @@ function runnerReceipt(text) {
   return receipt;
 }
 
-if (command === "provision") {
-  const smallNightly = role === "nightly";
+function receiptSignature(receipt) {
+  if (!env.BOAT_API_KEY || !env.GITHUB_SHA) {
+    throw new Error("Authenticating Boat receipts requires the hosted Boat key and source SHA.");
+  }
+  return createHmac("sha256", env.BOAT_API_KEY)
+    .update(JSON.stringify(["openclaw-boat-receipt-v1", env.GITHUB_SHA, receipt]))
+    .digest("hex");
+}
+
+function authenticateReceipt(text, kind, previous) {
+  const envelope = JSON.parse(text);
+  if (
+    !envelope ||
+    Object.keys(envelope).toSorted().join(",") !== "receipt,signature" ||
+    typeof envelope.signature !== "string" ||
+    !/^[a-f0-9]{64}$/.test(envelope.signature) ||
+    !timingSafeEqual(
+      Buffer.from(envelope.signature, "hex"),
+      Buffer.from(receiptSignature(envelope.receipt), "hex"),
+    )
+  ) {
+    throw new Error(
+      `Original Boat ${kind} receipt for attempt ${previous} is not authenticated; reconcile that allocation and start a new workflow run.`,
+    );
+  }
+  return JSON.stringify(envelope.receipt);
+}
+
+function githubCollection(endpoint, field, token) {
+  const result = run("gh", ["api", "--paginate", "--slurp", endpoint], 60_000, undefined, {
+    ...githubEnv,
+    GH_TOKEN: token,
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `Could not read prior Boat ${field} (${result.error?.code || result.signal || result.status}); check token access before retrying.`,
+    );
+  }
+  let pages;
+  try {
+    pages = JSON.parse(result.stdout);
+  } catch {}
+  if (
+    !Array.isArray(pages) ||
+    pages.length === 0 ||
+    pages.some((page) => !Array.isArray(page?.[field]))
+  ) {
+    throw new Error(`Invalid prior Boat ${field} response; recovery is unconfirmed.`);
+  }
+  const entries = pages.flatMap((page) => page[field]);
+  if (entries.some((entry) => typeof entry?.name !== "string")) {
+    throw new Error(`Invalid prior Boat ${field} identity; recovery is unconfirmed.`);
+  }
+  return entries;
+}
+
+function downloadReceipt(artifact, kind, previous) {
+  if (
+    artifact.expired !== false ||
+    artifact.workflow_run?.id !== Number(env.GITHUB_RUN_ID) ||
+    artifact.workflow_run?.head_sha !== env.GITHUB_SHA
+  ) {
+    throw new Error(
+      `Original Boat ${kind} artifact for attempt ${previous} is unavailable or belongs to another source; reconcile that allocation and start a new workflow run.`,
+    );
+  }
+  const maxArchiveBytes = 64 * 1024;
+  if (
+    !Number.isSafeInteger(artifact.id) ||
+    artifact.id <= 0 ||
+    !Number.isSafeInteger(artifact.size_in_bytes) ||
+    artifact.size_in_bytes <= 0 ||
+    artifact.size_in_bytes > maxArchiveBytes
+  ) {
+    throw new Error(`Original Boat ${kind} archive identity or size is invalid.`);
+  }
+  const downloaded = spawnSync(
+    "gh",
+    ["api", `repos/${env.GITHUB_REPOSITORY}/actions/artifacts/${artifact.id}/zip`],
+    {
+      env: { ...githubEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
+      timeout: 60_000,
+      maxBuffer: maxArchiveBytes,
+    },
+  );
+  if (downloaded.error || downloaded.status !== 0) {
+    throw new Error(`Original Boat ${kind} receipt could not be downloaded.`);
+  }
+  const file = `boat-${role}-${kind}.json`;
+  const files = inspectActionsArtifactZipWithPolicy(downloaded.stdout, {
+    expectedEntries: [file],
+    maxArchiveBytes,
+    maxCompressedEntryBytes: () => maxArchiveBytes,
+    maxEntryBytes: () => 4096,
+    maxExpandedBytes: 4096,
+  });
+  return authenticateReceipt(files.get(file).toString("utf8"), kind, previous);
+}
+
+function recover() {
+  if (attempt === "1") {
+    return;
+  }
+  if (!env.BOAT_WORKFLOW_TOKEN || !env.GH_TOKEN || !env.GITHUB_SHA) {
+    throw new Error("Prior Boat recovery requires workflow read access and the runner App token.");
+  }
+  const artifacts = githubCollection(
+    `repos/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}/artifacts?per_page=100`,
+    "artifacts",
+    env.BOAT_WORKFLOW_TOKEN,
+  );
+  const jobName =
+    role === "nightly" ? "Provision Boat nightly runner" : `Provision Boat ${role} watcher`;
+  const stepName = role === "nightly" ? "Provision nightly runner" : "Provision Boat watcher";
+  const root = mkdtempSync(join(env.RUNNER_TEMP, `boat-${role}-recovery-`));
+  try {
+    for (let previous = 1; previous < Number(attempt); previous++) {
+      const prefix = `boat-release-${env.GITHUB_RUN_ID}-${previous}-${role}-`;
+      const receiptArtifact = (kind) => {
+        const matches = artifacts.filter((artifact) => artifact.name === `${prefix}${kind}`);
+        if (matches.length > 1) {
+          throw new Error(`Multiple original Boat ${kind} artifacts for attempt ${previous}.`);
+        }
+        return matches[0];
+      };
+      const vmArtifact = receiptArtifact("vm");
+      const runnerArtifact = receiptArtifact("runner");
+      const jobs = githubCollection(
+        `repos/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${previous}/jobs?per_page=100`,
+        "jobs",
+        env.BOAT_WORKFLOW_TOKEN,
+      );
+      const matches = jobs.filter(
+        (job) => job.name === jobName || job.name.endsWith(` / ${jobName}`),
+      );
+      if (matches.length === 0 && !vmArtifact && !runnerArtifact) {
+        continue;
+      }
+      if (
+        matches.length !== 1 ||
+        matches[0].status !== "completed" ||
+        matches[0].head_sha !== env.GITHUB_SHA
+      ) {
+        throw new Error(`Prior Boat allocation job is unconfirmed for attempt ${previous}.`);
+      }
+      const job = matches[0];
+      if (!Array.isArray(job.steps)) {
+        throw new Error(`Prior Boat allocation steps are unconfirmed for attempt ${previous}.`);
+      }
+      const step = job.steps.find((candidate) => candidate.name === stepName);
+      const neverStarted =
+        step?.conclusion === "skipped" ||
+        (step?.started_at === null && ["pending", "queued"].includes(step.status)) ||
+        (job.steps.length === 0 && ["skipped", "cancelled"].includes(job.conclusion));
+      if (neverStarted && !vmArtifact && !runnerArtifact) {
+        continue;
+      }
+      if (!step || neverStarted || !vmArtifact) {
+        throw new Error(
+          `Original Boat VM receipt is missing or inconsistent for attempt ${previous}; reconcile that allocation and start a new workflow run.`,
+        );
+      }
+      const expected = allocationIdentity(String(previous));
+      const vm = downloadReceipt(vmArtifact, "vm", previous);
+      vmReceipt(vm, expected.leaseID);
+      let runner = "";
+      if (runnerArtifact) {
+        runner = downloadReceipt(runnerArtifact, "runner", previous);
+        runnerReceipt(runner, expected);
+      } else {
+        const runners = githubCollection(
+          `orgs/${org}/actions/runners?name=${encodeURIComponent(expected.label)}&per_page=100`,
+          "runners",
+          env.GH_TOKEN,
+        );
+        if (runners.some((candidate) => candidate.name === expected.label)) {
+          throw new Error(
+            `Original Boat runner receipt is missing for attempt ${previous}; reconcile its registered runner before retrying.`,
+          );
+        }
+      }
+      const cleaned = run(
+        process.execPath,
+        [fileURLToPath(import.meta.url), "cleanup", role],
+        10 * 60_000,
+        undefined,
+        {
+          ...childEnv,
+          RUNNER_TEMP: root,
+          BOAT_VM_RECEIPT: vm,
+          BOAT_RUNNER_RECEIPT: runner,
+          BOAT_RUNNER_ATTEMPT: String(previous),
+        },
+      );
+      if (cleaned.error || cleaned.status !== 0) {
+        if (cleaned.stderr) {
+          process.stderr.write(cleaned.stderr);
+        }
+        throw new Error(
+          `Boat cleanup remains unconfirmed for attempt ${previous}; no replacement was allocated.`,
+        );
+      }
+      console.log(`Reconciled Boat ${role} allocation from attempt ${previous}.`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function preflight() {
   if (!env.BOAT_API_KEY || !env.BOAT_ORG) {
     throw new Error("Set BOAT_API_KEY and BOAT_ORG before provisioning.");
   }
@@ -142,6 +369,25 @@ if (command === "provision") {
       "Install a Crabbox release with portable Actions cleanup receipts before provisioning.",
     );
   }
+}
+
+if (command === "seal-vm" || command === "seal-runner") {
+  const kind = command === "seal-vm" ? "vm" : "runner";
+  const receipt =
+    kind === "vm"
+      ? vmReceipt(env.BOAT_VM_RECEIPT || "null")
+      : runnerReceipt(env.BOAT_RUNNER_RECEIPT || "null");
+  const path = join(env.RUNNER_TEMP, `boat-${role}-${kind}.json`);
+  writeFileSync(path, JSON.stringify({ receipt, signature: receiptSignature(receipt) }), {
+    mode: 0o600,
+  });
+  chmodSync(path, 0o600);
+} else if (command === "recover") {
+  preflight();
+  recover();
+} else if (command === "provision") {
+  const smallNightly = role === "nightly";
+  preflight();
   const acquired = run(
     crabbox,
     [

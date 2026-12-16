@@ -29,12 +29,23 @@ const profileSources = /** @type {const} */ ([
     { provider: "azure-speech", task: "speech-synthesis" },
   ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
+  ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
+  [
+    "OPENAI_REALTIME_CONVERSATION",
+    "extensions/openai/model-profiles/realtime-conversation.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
   [
     "OPENAI_REALTIME_TRANSCRIPTION",
     "extensions/openai/model-profiles/realtime-transcription.yml",
@@ -57,8 +68,23 @@ const profileSources = /** @type {const} */ ([
     { provider: "elevenlabs", task: "speech-synthesis" },
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
+  [
+    "XAI_SPEECH",
+    "extensions/xai/model-profiles/speech.yml",
+    { provider: "xai", task: "speech-synthesis" },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  [
+    "VYDRA_SPEECH",
+    "extensions/vydra/model-profiles/speech.yml",
+    { provider: "vydra", task: "speech-synthesis" },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
+  [
+    "MICROSOFT_SPEECH",
+    "extensions/microsoft/model-profiles/speech.yml",
+    { provider: "microsoft", task: "speech-synthesis" },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "VOLCENGINE_SPEECH",
@@ -77,6 +103,10 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
+  [
+    "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
+    "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
+  ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   [
@@ -416,26 +446,41 @@ export async function generateModelProfileModules(sources = profileSources) {
     const manifestPath = posix.join(posix.dirname(source), "../openclaw.plugin.json");
     const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
     const manifest = JSON.parse(original);
+    const { providerCatalogEntry } = manifest;
+    const keys = [manifest.id, provider, ...models];
+    if (providerCatalogEntry !== undefined) {
+      keys.push(providerCatalogEntry);
+    }
+    const catalogs = manifest.modelCatalog?.providers;
+    const providerKeys = Object.keys(catalogs ?? {}).filter(
+      (key) => key.trim().toLowerCase() === provider,
+    );
     const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
       !defaultThinkingLevel ||
-      !manifest.id ||
-      !manifest.providerCatalogEntry ||
-      !manifest.providers?.includes(provider)
+      keys.some((key) => typeof key !== "string" || !key || key.trim() !== key) ||
+      !Array.isArray(manifest.providers) ||
+      !manifest.providers.includes(provider) ||
+      providerKeys.length !== 1 ||
+      providerKeys[0] !== provider ||
+      !Array.isArray(catalogs[provider]?.models)
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
     let changed = false;
     for (const model of models) {
-      const rows = manifest.modelCatalog?.providers?.[provider]?.models?.filter(
-        (row) => row.id === model,
+      const rows = catalogs[provider].models.filter(
+        (row) => typeof row?.id === "string" && row.id.trim() === model,
       );
-      if (rows?.length !== 1) {
+      if (rows.length !== 1 || rows[0].id !== model) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       if (
-        manifestDefaults.some((entry) => entry.pluginId === manifest.id && entry.model === model)
+        manifestDefaults.some(
+          (entry) =>
+            entry.pluginId === manifest.id && entry.provider === provider && entry.model === model,
+        )
       ) {
         throw new Error(
           `Duplicate manifest default for ${model} in ${manifestPath} from ${source}`,
@@ -444,7 +489,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       manifestDefaults.push({
         profileId: `${namespace}/${name}`,
         pluginId: manifest.id,
-        providerCatalogEntry: manifest.providerCatalogEntry,
+        providerCatalogEntry,
         provider,
         model,
         defaultThinkingLevel,

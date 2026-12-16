@@ -77,6 +77,21 @@ it("isolates the main-only scheduling canary while preserving cleanup admission"
   const provisionSteps: workflow.WorkflowStep[] = nightly.jobs.boat_nightly_runner.steps;
   const provision = workflow.requiredWorkflowStep(provisionSteps, "Provision nightly runner");
   expect(provision.with).toMatchObject({ operation: "provision", role: "nightly" });
+  const recover = workflow.requiredWorkflowStep(provisionSteps, "Recover earlier Boat allocations");
+  expect(recover.uses).toBe(provision.uses);
+  expect(recover.with).toMatchObject({ operation: "recover", role: "nightly" });
+  expect(recover.with?.["runner-group"]).toBe("${{ vars.BOAT_RELEASE_RUNNER_GROUP }}");
+  expect(recover.id).toBe("recovery");
+  expect(provision.with?.["runner-token"]).toBe("${{ steps.recovery.outputs.token }}");
+  expect(provisionSteps.indexOf(recover)).toBeLessThan(provisionSteps.indexOf(provision));
+  expect(recover["continue-on-error"]).toBeUndefined();
+  expect(recover["timeout-minutes"]).toBe(10);
+  expect(nightly.jobs.boat_nightly_runner["timeout-minutes"]).toBe(40);
+  expect(nightly.jobs.boat_nightly_runner.name).toBe("Provision Boat nightly runner");
+  expect(nightly.jobs.boat_nightly_runner.permissions).toEqual({
+    actions: "read",
+    contents: "read",
+  });
   expect(canary.steps.slice(1, 3)).toEqual(steps.slice(0, 2));
   const admits = (name: string, override = {}) =>
     workflow.evaluateWorkflow(`\${{ ${nightly.jobs[name].if} }}`, { ...context, ...override });
