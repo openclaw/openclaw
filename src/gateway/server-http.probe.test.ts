@@ -19,6 +19,7 @@ import {
   type AgentDatabaseAdmissionRefusal,
 } from "../state/agent-database-admission.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
+import { getToolsInvokeHttpModule } from "./server-http-modules.js";
 import {
   AUTH_TOKEN,
   AUTH_NONE,
@@ -153,6 +154,8 @@ it("refuses authenticated tool calls until startup plugins are ready", async () 
   await withProbeServer(
     { isStartupPluginRuntimeReady: () => false },
     async (probe) => {
+      // Prepare the real lazy route before dispatch starts either response timer.
+      await getToolsInvokeHttpModule();
       const post = { path: "/tools/invoke", method: "POST" };
       expect((await probe.request(post)).res.statusCode).toBe(401);
       await probe.json({ ...post, authorization: "Bearer test-token" }, 503, {
