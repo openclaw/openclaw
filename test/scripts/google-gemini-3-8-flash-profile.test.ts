@@ -147,103 +147,99 @@ const requests = flashes.flatMap((entry) =>
   routes.map(([baseUrl, api, expectedApi]) => ({ entry, baseUrl, api, expectedApi })),
 );
 
-it.each(requests)(
-  "serializes $entry.modelId via $baseUrl with API override $api",
-  async ({ entry, baseUrl, api, expectedApi }) => {
-    const { modelId } = entry;
-    const flash = prepareFlash(entry);
-    const { google, route, query } = flash;
-    const cfg: OpenClawConfig = {
-      ...query.cfg,
-      models: { providers: { google: { baseUrl, api, models: [] } } },
+it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) => {
+  const { entry, baseUrl, api, expectedApi } = params;
+  const { modelId } = entry;
+  const flash = prepareFlash(entry);
+  const { google, route, query } = flash;
+  const cfg: OpenClawConfig = {
+    ...query.cfg,
+    models: { providers: { google: { baseUrl, api, models: [] } } },
+  };
+  const model = google.normalizeResolvedModel?.({
+    ...route,
+    model: { ...flash.model, baseUrl },
+    config: cfg,
+  });
+  assert(model);
+  expect(model).toMatchObject({ api: expectedApi, baseUrl, id: modelId });
+  const streamFn = google.createStreamFn?.({ ...route, model });
+  assert(streamFn);
+  const interactions = expectedApi === "google-interactions";
+  const sse = interactions
+    ? 'data: {"event_type":"step.delta","delta":{"type":"text","text":"ok"}}\n\ndata: {"event_type":"interaction.completed"}\n\n'
+    : 'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}\n\ndata: [DONE]\n\n';
+  using fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+  });
+  for (const [requested, configured, expected] of [
+    [undefined, undefined, "medium"],
+    [undefined, "high", "high"],
+    ["off", "high", "off"],
+  ] as const) {
+    const config = configured
+      ? { ...cfg, agents: { defaults: { ...cfg.agents?.defaults, thinkingDefault: configured } } }
+      : cfg;
+    const input = { ...query, cfg: config, catalog: [model], level: requested };
+    const baseline = { requestedLevel: expected, level: expected, supported: true };
+    const unprepared = resolveThinkingSelection({ ...input, preparedModelProfile: undefined });
+    expect(unprepared).toEqual(baseline);
+    const selected = resolveThinkingSelection(input);
+    expect(selected).toEqual({
+      ...baseline,
+      ...(expected === "medium" ? { requestedProfileDefault: true } : {}),
+    });
+    const thinkingLevel = selected.level;
+    assert(thinkingLevel === expected);
+    const initial = { ...route, config, requested, model, agentRuntime: query.agentRuntime };
+    expect(resolveInitialThinkLevel(initial)).toBe(expected);
+    expect(
+      resolveInitialThinkLevel({
+        ...initial,
+        preparedModelProfile: query.preparedModelProfile,
+      }),
+    ).toBe(thinkingLevel);
+    const wrapped = google.wrapStreamFn?.({ ...route, model, streamFn, thinkingLevel });
+    assert(wrapped);
+    const options = {
+      apiKey: "synthetic-key",
+      reasoning: thinkingLevel,
+      maxTokens: 64,
+      ...(baseUrl === vertex ? { project: "fixture", location: "us-central1" } : {}),
     };
-    const model = google.normalizeResolvedModel?.({
-      ...route,
-      model: { ...flash.model, baseUrl },
-      config: cfg,
-    });
-    assert(model);
-    expect(model).toMatchObject({ api: expectedApi, baseUrl, id: modelId });
-    const streamFn = google.createStreamFn?.({ ...route, model });
-    assert(streamFn);
-    const interactions = expectedApi === "google-interactions";
-    const sse = interactions
-      ? 'data: {"event_type":"step.delta","delta":{"type":"text","text":"ok"}}\n\ndata: {"event_type":"interaction.completed"}\n\n'
-      : 'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}\n\ndata: [DONE]\n\n';
-    using fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-      return new Response(sse, { headers: { "content-type": "text/event-stream" } });
-    });
-    for (const [requested, configured, expected] of [
-      [undefined, undefined, "medium"],
-      [undefined, "high", "high"],
-      ["off", "high", "off"],
-    ] as const) {
-      const config = configured
-        ? { ...cfg, agents: { defaults: { ...cfg.agents?.defaults, thinkingDefault: configured } } }
-        : cfg;
-      const input = { ...query, cfg: config, catalog: [model], level: requested };
-      const baseline = { requestedLevel: expected, level: expected, supported: true };
-      const unprepared = resolveThinkingSelection({ ...input, preparedModelProfile: undefined });
-      expect(unprepared).toEqual(baseline);
-      const selected = resolveThinkingSelection(input);
-      expect(selected).toEqual({
-        ...baseline,
-        ...(expected === "medium" ? { requestedProfileDefault: true } : {}),
+    const stream = await wrapped(
+      model,
+      { messages: [{ role: "user", content: "Reply ok.", timestamp: 1 }] },
+      options,
+    );
+    const result = await stream.result();
+    expect(result.stopReason, result.errorMessage).toBe("stop");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0]!;
+    const request = new Request(url, init);
+    fetch.mockClear();
+    expect(request.headers.has("x-goog-api-key")).toBe(true);
+    expect(request.headers.has("authorization")).toBe(false);
+    const body: unknown = await request.json();
+    if (interactions) {
+      expect(request.url).toBe(studio + "/interactions?alt=sse");
+      expect(body).toHaveProperty("model", modelId);
+      expect(body).toHaveProperty("generation_config", {
+        max_output_tokens: 64,
+        thinking_level: expected === "off" ? "low" : expected,
+        thinking_summaries: expected === "off" ? "none" : "auto",
       });
-      const thinkingLevel = selected.level;
-      assert(thinkingLevel === expected);
-      const initial = { ...route, config, requested, model, agentRuntime: query.agentRuntime };
-      expect(resolveInitialThinkLevel(initial)).toBe(expected);
-      expect(
-        resolveInitialThinkLevel({
-          ...initial,
-          preparedModelProfile: query.preparedModelProfile,
-        }),
-      ).toBe(thinkingLevel);
-      const wrapped = google.wrapStreamFn?.({ ...route, model, streamFn, thinkingLevel });
-      assert(wrapped);
-      const options = {
-        apiKey: "synthetic-key",
-        reasoning: thinkingLevel,
-        maxTokens: 64,
-        ...(baseUrl === vertex ? { project: "fixture", location: "us-central1" } : {}),
-      };
-      const stream = await wrapped(
-        model,
-        { messages: [{ role: "user", content: "Reply ok.", timestamp: 1 }] },
-        options,
-      );
-      const result = await stream.result();
-      expect(result.stopReason, result.errorMessage).toBe("stop");
-      expect(fetch).toHaveBeenCalledTimes(1);
-      const [url, init] = fetch.mock.calls[0]!;
-      const request = new Request(url, init);
-      fetch.mockClear();
-      expect(request.headers.has("x-goog-api-key")).toBe(true);
-      expect(request.headers.has("authorization")).toBe(false);
-      const body: unknown = await request.json();
-      if (interactions) {
-        expect(request.url).toBe(studio + "/interactions?alt=sse");
-        expect(body).toHaveProperty("model", modelId);
-        expect(body).toHaveProperty("generation_config", {
-          max_output_tokens: 64,
-          thinking_level: expected === "off" ? "low" : expected,
-          thinking_summaries: expected === "off" ? "none" : "auto",
-        });
-      } else {
-        const path =
-          baseUrl === vertex ? "/v1/projects/fixture/locations/us-central1/publishers/google" : "";
-        expect(request.url).toBe(
-          `${baseUrl}${path}/models/${modelId}:streamGenerateContent?alt=sse`,
-        );
-        expect(body).toHaveProperty("generationConfig", {
-          maxOutputTokens: 64,
-          thinkingConfig:
-            expected === "off"
-              ? { thinkingLevel: "LOW" }
-              : { includeThoughts: true, thinkingLevel: expected.toUpperCase() },
-        });
-      }
+    } else {
+      const path =
+        baseUrl === vertex ? "/v1/projects/fixture/locations/us-central1/publishers/google" : "";
+      expect(request.url).toBe(`${baseUrl}${path}/models/${modelId}:streamGenerateContent?alt=sse`);
+      expect(body).toHaveProperty("generationConfig", {
+        maxOutputTokens: 64,
+        thinkingConfig:
+          expected === "off"
+            ? { thinkingLevel: "LOW" }
+            : { includeThoughts: true, thinkingLevel: expected.toUpperCase() },
+      });
     }
-  },
-);
+  }
+});
