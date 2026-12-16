@@ -109,4 +109,65 @@ describe("Tier 2 real route: native subagent spawn (subagent-spawn-gateway.ts)",
 
     expect(gatewayResolverSpy).toHaveBeenCalledTimes(0);
   });
+
+  it("W8_native_spawn_failure_sets_barrier_and_blocks_reemission", async () => {
+    const stateDir = makeTempDir("oc-route-spawn-w8-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(db, "entry-sw8", "root-sw8", "T_SW8", now);
+
+    const gatewayResolverSpy = vi.fn(() => {
+      throw new Error("gateway rpc timeout");
+    });
+
+    // First child launch fails after claim -> sets mid-turn barrier (has_ended_unknown = 1)!
+    await expect(
+      runWithContinuationTurnContext(
+        { db, turnRunId: "T_SW8", entryIds: ["entry-sw8"], rootEntryIds: ["root-sw8"] },
+        () =>
+          callNativeSubagentGateway(
+            {
+              method: "agent",
+              params: {
+                sessionKey: "agent:main:subagent:child-w8-1",
+                idempotencyKey: "idem-w8-1",
+              },
+            },
+            undefined,
+            { gatewayContextResolver: gatewayResolverSpy as never },
+          ),
+      ),
+    ).rejects.toThrow();
+
+    // Verify barrier is set (`has_ended_unknown = 1`) and re-emitted child launch is REFUSED BEFORE gatewayResolverSpy!
+    const inv = db
+      .prepare(
+        `SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_SW8'`,
+      )
+      .get() as { has_ended_unknown: number };
+    expect(inv.has_ended_unknown).toBe(1);
+    const callsAfterFirst = gatewayResolverSpy.mock.calls.length;
+
+    await expect(
+      runWithContinuationTurnContext(
+        { db, turnRunId: "T_SW8", entryIds: ["entry-sw8"], rootEntryIds: ["root-sw8"] },
+        () =>
+          callNativeSubagentGateway(
+            {
+              method: "agent",
+              params: {
+                sessionKey: "agent:main:subagent:child-w8-2",
+                idempotencyKey: "idem-w8-2",
+              },
+            },
+            undefined,
+            { gatewayContextResolver: gatewayResolverSpy as never },
+          ),
+      ),
+    ).rejects.toThrow(ContinuationEffectBlockedError);
+    expect(gatewayResolverSpy).toHaveBeenCalledTimes(callsAfterFirst);
+  });
 });

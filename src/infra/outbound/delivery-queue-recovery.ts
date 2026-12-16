@@ -5,7 +5,10 @@ import type {
   ChannelMessageUnknownSendReconciliationResult,
 } from "../../channels/message/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { claimActiveContinuationEffect } from "../../state/continuation-turn-context.js";
+import {
+  claimActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../../state/continuation-turn-context.js";
 import { sleep } from "../../utils/sleep.js";
 import {
   captureDeliveryQueueStateContext,
@@ -784,47 +787,54 @@ async function drainQueuedEntry(
     );
     releaseWriterAuthority = release;
     let dispatchAdmitted = false;
-    const result = await deliver({
-      ...deliveryParams,
-      deliveryQueueOwner: owner,
-      assertDirectAdapterHandoff: () => {
-        deliveryParams.assertDirectAdapterHandoff?.();
-        generation?.assertCurrent();
-      },
-      onPayloadDeliveryOutcome: collectPayloadOutcome,
-      onMessageSentEvent: (event, sourceIndex) => messageSentEvents.push({ sourceIndex, event }),
-      onPlatformSendStart: async () => {
-        platformSendStarted = true;
-      },
-      onDeliveryResult: async (deliveryResult) => {
-        if (!deliveredResults.includes(deliveryResult)) {
-          deliveredResults.push(deliveryResult);
-        }
-        postSendState ??= await persistPostSendState();
-      },
-      onPlatformSendDispatch: async () => {
-        await deliveryParams.onPlatformSendDispatch?.();
-        generation?.assertCurrent();
-        claimActiveContinuationEffect({
-          effectKind: "channel_egress",
-          conflictScopeKey: `queue-recovery:${entry.channel}:${entry.to}`,
-          payload: { entryId: entry.id, channel: entry.channel, to: entry.to },
-          routeHint: {
-            agentId: entry.mirror?.agentId,
-            sessionKey: entry.mirror?.sessionKey,
-          },
-        });
-        if (dispatchAdmitted) {
-          return;
-        }
-        if (opts.shouldContinue?.() === false) {
-          throw new OutboundDeliveryAdmissionClosedError();
-        }
-        // One admitted attempt owns its complete adapter fanout. Later parts
-        // must settle even when shutdown starts after the first dispatch.
-        dispatchAdmitted = true;
-      },
-    });
+    let lastContinuationClaim: ReturnType<typeof claimActiveContinuationEffect>;
+    let result: unknown;
+    try {
+      result = await deliver({
+        ...deliveryParams,
+        deliveryQueueOwner: owner,
+        assertDirectAdapterHandoff: () => {
+          deliveryParams.assertDirectAdapterHandoff?.();
+          generation?.assertCurrent();
+        },
+        onPayloadDeliveryOutcome: collectPayloadOutcome,
+        onMessageSentEvent: (event, sourceIndex) => messageSentEvents.push({ sourceIndex, event }),
+        onPlatformSendStart: async () => {
+          platformSendStarted = true;
+        },
+        onDeliveryResult: async (deliveryResult) => {
+          if (!deliveredResults.includes(deliveryResult)) {
+            deliveredResults.push(deliveryResult);
+          }
+          postSendState ??= await persistPostSendState();
+        },
+        onPlatformSendDispatch: async () => {
+          await deliveryParams.onPlatformSendDispatch?.();
+          generation?.assertCurrent();
+          lastContinuationClaim = claimActiveContinuationEffect({
+            effectKind: "channel_egress",
+            conflictScopeKey: `queue-recovery:${entry.channel}:${entry.to}`,
+            payload: { entryId: entry.id, channel: entry.channel, to: entry.to },
+            routeHint: {
+              agentId: entry.mirror?.agentId,
+              sessionKey: entry.mirror?.sessionKey,
+            },
+          });
+          if (dispatchAdmitted) {
+            return;
+          }
+          if (opts.shouldContinue?.() === false) {
+            throw new OutboundDeliveryAdmissionClosedError();
+          }
+          // One admitted attempt owns its complete adapter fanout. Later parts
+          // must settle even when shutdown starts after the first dispatch.
+          dispatchAdmitted = true;
+        },
+      });
+    } catch (err) {
+      recordActiveContinuationTimeoutBarrier(lastContinuationClaim);
+      throw err;
+    }
     const results = isOutboundDeliveryResultArray(result) ? result : [];
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     const confirmedBatch =

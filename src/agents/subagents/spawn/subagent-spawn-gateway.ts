@@ -19,7 +19,11 @@ import type { WorkerTurnExecutionIdentity } from "../../../gateway/worker-enviro
 import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
-import { claimActiveContinuationEffect } from "../../../state/continuation-turn-context.js";
+import {
+  claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../../../state/continuation-turn-context.js";
 import { captureRequesterOrigin, requesterCreatorProfileId } from "../../requester-origin.js";
 import {
   getGatewayToolCallerIdentity,
@@ -133,21 +137,79 @@ async function dispatchSubagentGateway(
   );
   const allowModelOverride = authorization !== undefined;
   const gatewayCaller = getGatewayToolCallerIdentity();
-  if (params.method === "agent") {
-    claimActiveContinuationEffect({
-      effectKind: "child_spawn",
-      conflictScopeKey: `subagent:${String(params.params.sessionKey ?? "")}`,
-      payload: {
-        method: params.method,
-        sessionKey: params.params.sessionKey,
-        idempotencyKey: params.params.idempotencyKey,
-      },
-      routeHint: {
-        agentId: options?.requester?.agentId ?? gatewayCaller?.agentId,
-        sessionKey: options?.requester?.sessionKey ?? gatewayCaller?.sessionKey,
-      },
+  const continuationClaim =
+    params.method === "agent"
+      ? claimActiveContinuationEffect({
+          effectKind: "child_spawn",
+          conflictScopeKey: `subagent:${String(params.params.sessionKey ?? "")}`,
+          payload: {
+            method: params.method,
+            sessionKey: params.params.sessionKey,
+            idempotencyKey: params.params.idempotencyKey,
+          },
+          routeHint: {
+            agentId: options?.requester?.agentId ?? gatewayCaller?.agentId,
+            sessionKey: options?.requester?.sessionKey ?? gatewayCaller?.sessionKey,
+          },
+        })
+      : undefined;
+  try {
+    return await dispatchSubagentGatewayAdmitted({
+      params,
+      authorization,
+      options,
+      sessionSpawnContext,
+      parentExecutionIdentityToken,
+      authorizedParams,
+      leastPrivilegeScopes,
+      allowModelOverride,
+      gatewayCaller,
+    }).then((result) => {
+      completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
+      return result;
     });
+  } catch (err) {
+    recordActiveContinuationTimeoutBarrier(continuationClaim);
+    throw err;
   }
+}
+
+async function dispatchSubagentGatewayAdmitted({
+  params,
+  authorization,
+  options,
+  sessionSpawnContext,
+  parentExecutionIdentityToken,
+  authorizedParams,
+  leastPrivilegeScopes,
+  allowModelOverride,
+  gatewayCaller,
+}: {
+  params: SubagentGatewayRequest;
+  authorization?: SubagentLaunchAuthorization;
+  options?: {
+    agentRunTracking?: "native_subagent";
+    gatewayContextResolver?: GatewayContextResolver;
+    preparedLaunch?: PreparedSessionRun;
+    requester?: ReturnType<typeof captureSubagentSpawnGatewayContext>["requester"];
+  };
+  sessionSpawnContext: ReturnType<typeof readSubagentGatewayExecutionIdentity> extends infer R
+    ? R extends { sessionSpawnContext?: infer S }
+      ? S
+      : undefined
+    : undefined;
+  parentExecutionIdentityToken: ReturnType<
+    typeof readSubagentGatewayExecutionIdentity
+  > extends infer R
+    ? R extends { parentExecutionIdentityToken?: infer P }
+      ? P
+      : undefined
+    : undefined;
+  authorizedParams: Record<string, unknown>;
+  leastPrivilegeScopes: ReturnType<typeof resolveLeastPrivilegeOperatorScopesForMethod>;
+  allowModelOverride: boolean;
+  gatewayCaller: ReturnType<typeof getGatewayToolCallerIdentity>;
+}): Promise<{ response: SubagentGatewayResponse; registrationRequired: boolean }> {
   const gatewayContextResolver =
     options?.gatewayContextResolver ??
     gatewayCaller?.gatewayContextResolver ??

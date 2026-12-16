@@ -35,7 +35,10 @@ import { isIncognitoSessionKey, normalizeOptionalAgentId } from "../../../routin
 import { recordSessionCreated } from "../../../sessions/session-created.js";
 import { waitForSessionParticipantRecording } from "../../../sessions/session-participant-recording.js";
 import { recordSubagentSpawned } from "../../../sessions/session-state-events.js";
-import { claimActiveContinuationEffect } from "../../../state/continuation-turn-context.js";
+import {
+  claimActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../../../state/continuation-turn-context.js";
 import { resolveConfiguredAcpSubagentTargetIds } from "../../agent-roster.js";
 import { resolveSessionAgentId } from "../../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
@@ -509,7 +512,7 @@ export async function spawnAcpDirect(
           }
         : {};
       ctx.assertActive?.();
-      claimActiveContinuationEffect({
+      const continuationClaim = claimActiveContinuationEffect({
         effectKind: "child_spawn",
         conflictScopeKey: `acp:${sessionKey}`,
         payload: {
@@ -524,78 +527,83 @@ export async function spawnAcpDirect(
           sessionKey: requesterInternalKey,
         },
       });
-      childCreationEntry =
-        (await upsertSessionEntryCore(
-          { storePath, sessionKey, agentId: ownerAgentId },
-          {
-            ...creation.stamp,
-            ...(spawnMode === "run" && !requestThreadBinding && !admission.childSessionPatch
-              ? { lifecycleRevision: crypto.randomUUID() }
-              : {}),
-            spawnedBy: requesterInternalKey,
-            completionOwnerSessionKey: ownership.completionRequesterSessionKey,
-            // Navigation parent is stamped at creation so the durable tree edge
-            // does not depend on the control-lineage field.
-            parentSessionKey: requesterInternalKey,
-            ...childSessionPatch,
-            inheritedToolPolicyVersion: 1,
-            ...(ctx.inheritedToolPolicySource
-              ? { inheritedToolPolicySource: ctx.inheritedToolPolicySource }
-              : {}),
-            ...inheritedToolAllowPatch(ctx.inheritedToolAllowlist),
-            ...inheritedToolDenyPatch(ctx.inheritedToolDenylist),
-            ...(senderRestricted
-              ? {
-                  spawnedWorkspaceDir: ctx.workspaceDir ?? requesterRoot,
-                  spawnedCwd: runtimeCwd,
-                  sessionRoot: requesterRoot,
-                  permissionMode: ctx.sessionPermissionPolicy?.mode,
-                }
-              : {}),
-            ...(params.label ? { label: params.label } : {}),
-            // Same trust rules as native spawn: stamped last, from trusted host facts only.
-            ...creation.parentPatch,
-          },
-          sessionEntryCommitGuardOptions(creation.assertCurrent),
-        )) ?? undefined;
-      const initializedSession = await withAcpResumeSessionAuthorization(
-        resumeOwnership,
-        (revalidateResume) =>
-          runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
-            initializeAcpSpawnRuntime({
-              assertActive: ctx.assertActive,
-              revalidateResume,
-              cfg,
-              sessionKey,
-              ownerAgentId,
-              runtimeAgentId: targetAgentId,
-              runtimeMode: spawnMode === "session" ? "persistent" : "oneshot",
-              backendId,
-              resumeSessionId: params.resumeSessionId,
-              runtimeOptions: runtimeOptionsResult.runtimeOptions,
-              modelExplicit: runtimeOptionsResult.modelExplicit,
-              thinkingExplicit: runtimeOptionsResult.thinkingExplicit,
-              cwd: runtimeCwd,
-            }),
-          ),
-      );
-      closeRuntimeOnFailure = initializedSession.initialized.closeRuntimeOnFailure;
-      ctx.assertActive?.();
-      const binding = preparedBinding
-        ? await runWithAgentToolSourceExecutionScope(ctx.assertActive, () => {
-            ctx.assertActive?.();
-            return bindPreparedAcpThread({
-              assertActive: ctx.assertActive,
-              cfg,
-              sessionKey,
-              targetAgentId: ownerAgentId,
-              label: params.label,
-              preparedBinding,
-              initializedRuntime: initializedSession,
-            });
-          })
-        : null;
-      return { initializedSession, binding };
+      try {
+        childCreationEntry =
+          (await upsertSessionEntryCore(
+            { storePath, sessionKey, agentId: ownerAgentId },
+            {
+              ...creation.stamp,
+              ...(spawnMode === "run" && !requestThreadBinding && !admission.childSessionPatch
+                ? { lifecycleRevision: crypto.randomUUID() }
+                : {}),
+              spawnedBy: requesterInternalKey,
+              completionOwnerSessionKey: ownership.completionRequesterSessionKey,
+              // Navigation parent is stamped at creation so the durable tree edge
+              // does not depend on the control-lineage field.
+              parentSessionKey: requesterInternalKey,
+              ...childSessionPatch,
+              inheritedToolPolicyVersion: 1,
+              ...(ctx.inheritedToolPolicySource
+                ? { inheritedToolPolicySource: ctx.inheritedToolPolicySource }
+                : {}),
+              ...inheritedToolAllowPatch(ctx.inheritedToolAllowlist),
+              ...inheritedToolDenyPatch(ctx.inheritedToolDenylist),
+              ...(senderRestricted
+                ? {
+                    spawnedWorkspaceDir: ctx.workspaceDir ?? requesterRoot,
+                    spawnedCwd: runtimeCwd,
+                    sessionRoot: requesterRoot,
+                    permissionMode: ctx.sessionPermissionPolicy?.mode,
+                  }
+                : {}),
+              ...(params.label ? { label: params.label } : {}),
+              // Same trust rules as native spawn: stamped last, from trusted host facts only.
+              ...creation.parentPatch,
+            },
+            sessionEntryCommitGuardOptions(creation.assertCurrent),
+          )) ?? undefined;
+        const initializedSession = await withAcpResumeSessionAuthorization(
+          resumeOwnership,
+          (revalidateResume) =>
+            runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
+              initializeAcpSpawnRuntime({
+                assertActive: ctx.assertActive,
+                revalidateResume,
+                cfg,
+                sessionKey,
+                ownerAgentId,
+                runtimeAgentId: targetAgentId,
+                runtimeMode: spawnMode === "session" ? "persistent" : "oneshot",
+                backendId,
+                resumeSessionId: params.resumeSessionId,
+                runtimeOptions: runtimeOptionsResult.runtimeOptions,
+                modelExplicit: runtimeOptionsResult.modelExplicit,
+                thinkingExplicit: runtimeOptionsResult.thinkingExplicit,
+                cwd: runtimeCwd,
+              }),
+            ),
+        );
+        closeRuntimeOnFailure = initializedSession.initialized.closeRuntimeOnFailure;
+        ctx.assertActive?.();
+        const binding = preparedBinding
+          ? await runWithAgentToolSourceExecutionScope(ctx.assertActive, () => {
+              ctx.assertActive?.();
+              return bindPreparedAcpThread({
+                assertActive: ctx.assertActive,
+                cfg,
+                sessionKey,
+                targetAgentId: ownerAgentId,
+                label: params.label,
+                preparedBinding,
+                initializedRuntime: initializedSession,
+              });
+            })
+          : null;
+        return { initializedSession, binding };
+      } catch (err) {
+        recordActiveContinuationTimeoutBarrier(continuationClaim);
+        throw err;
+      }
     },
     async dispatchTurn(state) {
       const deliveryPlan = resolveAcpSpawnBootstrapDeliveryPlan({

@@ -363,4 +363,62 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
     ).c;
     expect(afterActorRows).toBe(beforeRows);
   });
+
+  it("W8_deliver_channel_egress_failure_sets_barrier_and_blocks_reemission", async () => {
+    const stateDir = makeTempDir("oc-route-egress-w8-");
+    const agentHandle = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    });
+    const db = agentHandle.db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(db, "entry-ew8", "root-ew8", "T_EW8", now);
+
+    const sendTextSpy = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("socket timeout after write"))
+      .mockResolvedValueOnce({ channel: "testchan", messageId: "msg-dup" });
+
+    const fakeRegistry = {
+      channels: [
+        {
+          pluginId: "testchan",
+          plugin: {
+            id: "testchan",
+            outbound: {
+              deliveryMode: "direct",
+              sendText: sendTextSpy,
+            },
+          },
+        },
+      ],
+    } as unknown as PluginRegistry;
+
+    const handler = await withPluginRuntimeRegistryScope(fakeRegistry, () =>
+      createChannelHandler({
+        cfg: {} as never,
+        channel: "testchan",
+        to: "dest-ew8",
+        deps: {} as never,
+      }),
+    );
+
+    // First egress fails/times out -> sets mid-turn barrier (has_ended_unknown = 1)!
+    await expect(
+      runWithContinuationTurnContext(
+        { db, turnRunId: "T_EW8", entryIds: ["entry-ew8"], rootEntryIds: ["root-ew8"] },
+        () => handler.sendText("first post"),
+      ),
+    ).rejects.toThrow(/socket timeout/);
+    expect(sendTextSpy).toHaveBeenCalledTimes(1);
+
+    // Re-emitted second egress in the same turn -> REFUSED BEFORE sendTextSpy (call count stays 1)!
+    await expect(
+      runWithContinuationTurnContext(
+        { db, turnRunId: "T_EW8", entryIds: ["entry-ew8"], rootEntryIds: ["root-ew8"] },
+        () => handler.sendText("re-emitted post"),
+      ),
+    ).rejects.toThrow(ContinuationEffectBlockedError);
+    expect(sendTextSpy).toHaveBeenCalledTimes(1);
+  });
 });

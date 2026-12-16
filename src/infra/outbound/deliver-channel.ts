@@ -24,6 +24,7 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import {
   claimActiveContinuationEffect,
   completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
 } from "../../state/continuation-turn-context.js";
 import { formatErrorMessage } from "../errors.js";
 import type {
@@ -260,10 +261,16 @@ function createPluginHandler(
           sessionKey: params.session?.key,
         },
       });
-      return send().then((result) => {
-        completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
-        return result;
-      });
+      return send().then(
+        (result) => {
+          completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
+          return result;
+        },
+        (err) => {
+          recordActiveContinuationTimeoutBarrier(continuationClaim);
+          throw err;
+        },
+      );
     };
     return params.withDirectAdapterHandoff
       ? await params.withDirectAdapterHandoff(initiate)
