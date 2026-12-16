@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
@@ -44,10 +45,21 @@ it("shows a handoff's prompt sizes on the line and announces them once", () => {
       }}
     />
   ));
-  const rule = view.container.querySelector(".chat-divider__rule")!;
+  const rule = view.container.querySelector<HTMLElement>(".chat-divider__rule")!;
   expect(rule.querySelector(".chat-divider__metric")?.textContent).toBe("256.8k → 23.3k tokens");
-  expect(rule.getAttribute("title")).toBe("Context handoff done · 256.8k → 23.3k tokens");
-  expect(rule.getAttribute("aria-label")?.split("256.8k").length).toBe(2);
+  const tooltip = rule.closest("openclaw-tooltip") as (HTMLElement & { content: string }) | null;
+  expect(tooltip?.content).toBe("Context handoff done · 256.8k → 23.3k tokens");
+  const hover = new MouseEvent("pointerenter", { bubbles: true, composed: true });
+  Object.defineProperty(hover, "pointerType", { value: "mouse" });
+  rule.dispatchEvent(hover);
+  flush();
+  const described = (rule.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/u)
+    .filter(Boolean)
+    .map((id) => rule.ownerDocument.getElementById(id)?.textContent ?? "")
+    .join(" ");
+  const announced = `${rule.getAttribute("aria-label")} ${rule.getAttribute("title") ?? ""} ${described}`;
+  expect(announced.split("256.8k").length).toBe(2);
 });
 
 it.each(["queued", "cancelled", "history"] as const)(

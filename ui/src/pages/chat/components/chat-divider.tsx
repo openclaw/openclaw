@@ -5,6 +5,7 @@ import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
+import { Tooltip } from "../../../components/solid/tooltip.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import {
@@ -63,14 +64,15 @@ function SystemLine(props: {
   children?: JSX.Element;
   metric?: string;
   title?: string;
-  /** The title repeats what the line already reads (a handoff's inline sizes); keep it out of the label. */
+  /** The title repeats what the line already reads (a handoff's inline sizes): show it on hover only,
+      never in the accessible name or description. */
   titleShown?: boolean;
 }) {
-  return (
+  const rule = () => (
     <div
       class="chat-divider__rule"
       role="separator"
-      title={props.title}
+      title={props.titleShown ? undefined : props.title}
       aria-label={[props.label, props.metric, props.titleShown ? undefined : props.title]
         .filter(Boolean)
         .join(", ")}
@@ -94,6 +96,15 @@ function SystemLine(props: {
       </span>
       <span class="chat-divider__line" />
     </div>
+  );
+  return (
+    <Show when={props.titleShown && props.title} fallback={rule()}>
+      {(title) => (
+        <Tooltip content={title()} describe={false}>
+          {rule()}
+        </Tooltip>
+      )}
+    </Show>
   );
 }
 
