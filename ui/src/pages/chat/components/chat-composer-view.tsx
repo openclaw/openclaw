@@ -33,6 +33,7 @@ import { AttachmentPreview, AttachmentReadStatus } from "./chat-attachments.tsx"
 import { ComposerContent } from "./chat-composer-content.tsx";
 import { ContextNotice } from "./chat-composer-context.tsx";
 import {
+  blockedFollowUpReason,
   microphonePickerWithTalk,
   renderChatPrimaryActionsSolid as ChatPrimaryActions,
 } from "./chat-composer-controls.tsx";
@@ -215,6 +216,7 @@ export function renderChatComposerView(
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
   };
+  const followUpReason = () => blockedFollowUpReason(context().runControlsProps);
   const primaryComposerStatus = createMemo(() =>
     props.disabledReason
       ? {
@@ -236,7 +238,9 @@ export function renderChatComposerView(
             icon: <Icon name="alertTriangle" />,
             dismissible: !context().mentionError,
           }
-        : null,
+        : followUpReason()
+          ? { text: followUpReason(), tone: "info" as const, icon: <Icon name="clock" /> }
+          : null,
   );
   const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
     equals: (previous, next) => Boolean(previous) === Boolean(next),
