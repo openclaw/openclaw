@@ -688,6 +688,26 @@ describe("chat transcript rendering", () => {
       expect(spoken?.length).toBeLessThanOrEqual(500);
     });
 
+    it("names a file once removed failures leave room for it", async () => {
+      const failure = (index: number) => ({
+        type: "attachment_error",
+        attachment: {
+          code: "file-not-found",
+          kind: "document",
+          label: `missing-${index}-${"x".repeat(50)}.pdf`,
+        },
+      });
+      const summary = file("/media/s/summary.pdf");
+      const [initial, delivered] = await announce(
+        [summary, ...[0, 1, 2, 3].map(failure)],
+        [summary],
+      );
+      expect(initial).toMatch(/^missing-0-/u);
+      expect(initial).not.toContain("summary.pdf");
+      expect(initial?.length).toBeLessThanOrEqual(500);
+      expect(delivered).toBe("Attached file: summary.pdf");
+    });
+
     it("keeps a named failure first ahead of many attachments and long prose", async () => {
       const [spoken] = await announce([
         { type: "text", text: "Here is the requested summary. ".repeat(25) },

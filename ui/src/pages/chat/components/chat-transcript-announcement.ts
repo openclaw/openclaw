@@ -29,6 +29,7 @@ type AnnouncementPart = {
   text: string;
   attachments?: readonly string[];
   spokenAttachments?: readonly string[];
+  failures?: readonly string[];
 };
 
 export type TranscriptAnnouncement = {
@@ -43,7 +44,7 @@ type ChatRenderItem = SystemEventRenderItem;
 const ANNOUNCEMENT_MAX_CHARS = 500;
 const ATTACHMENT_CUE_MAX_CHARS = 100;
 
-function assistantMessageAttachmentFailureText(message: unknown): string | null {
+function assistantMessageAttachmentFailures(message: unknown): string[] {
   const rawContent = asOptionalRecord(message)?.content;
   const content: unknown[] = Array.isArray(rawContent) ? rawContent : [];
   const failures = content.flatMap((item) =>
@@ -51,13 +52,10 @@ function assistantMessageAttachmentFailureText(message: unknown): string | null 
       (block) => block.type === "attachment_error",
     ),
   );
-  const failureText = failures
-    .map(
-      ({ attachment }) =>
-        `${attachment.label}: ${t("chat.attachments.notSent")}. ${attachmentFailureReason(attachment.code)}`,
-    )
-    .join(" ");
-  return failureText || null;
+  return failures.map(
+    ({ attachment }) =>
+      `${attachment.label}: ${t("chat.attachments.notSent")}. ${attachmentFailureReason(attachment.code)}`,
+  );
 }
 
 function spokenProse(text: string | null | undefined): string {
@@ -88,7 +86,7 @@ function assistantMessageAttachmentLabels(message: unknown): string[] {
 }
 
 function boundedAnnouncement(
-  lead: string | null | undefined,
+  failures: readonly string[],
   labels: readonly string[],
   prose = "",
 ): { text: string; spokenAttachments: string[] } {
@@ -100,8 +98,8 @@ function boundedAnnouncement(
     used += text.length + (parts.length ? 1 : 0);
     parts.push(text);
   };
-  if (lead) {
-    add(truncateUtf16Safe(lead, ANNOUNCEMENT_MAX_CHARS));
+  if (failures.length) {
+    add(truncateUtf16Safe(failures.join(" "), ANNOUNCEMENT_MAX_CHARS));
   }
   for (const label of labels) {
     const cue = truncateUtf16Safe(label, ATTACHMENT_CUE_MAX_CHARS);
@@ -120,17 +118,37 @@ type MessageAnnouncement = Omit<AnnouncementPart, "key">;
 
 function assistantMessageAnnouncement(message: unknown): MessageAnnouncement | null {
   const attachments = assistantMessageAttachmentLabels(message);
+  const failures = assistantMessageAttachmentFailures(message);
   const { text, spokenAttachments } = boundedAnnouncement(
-    assistantMessageAttachmentFailureText(message),
+    failures,
     attachments,
     spokenProse(extractTextCached(message)),
   );
-  return text ? { text, attachments, spokenAttachments } : null;
+  return text ? { text, attachments, spokenAttachments, failures } : null;
 }
 
 function assistantMessageFailureAnnouncement(message: unknown): MessageAnnouncement | null {
-  const text = assistantMessageAttachmentFailureText(message);
+  const text = assistantMessageAttachmentFailures(message).join(" ");
   return text ? { text } : null;
+}
+
+function unspokenNames(names: readonly string[], spoken: ReadonlyMap<string, number>): string[] {
+  const remaining = new Map(spoken);
+  return names.filter((name) => {
+    const count = remaining.get(name) ?? 0;
+    remaining.set(name, count - 1);
+    return count <= 0;
+  });
+}
+
+function replySignature(reply: AnnouncementPart): string {
+  return JSON.stringify([reply.failures ?? [], reply.attachments ?? []]);
+}
+
+function addNames(counts: Map<string, number>, names: readonly string[]): void {
+  for (const name of names) {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
 }
 
 function countNames(names: readonly string[]): Map<string, number> {
@@ -238,7 +256,7 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
-  private replyAttachments: readonly string[] = [];
+  private replySignature = "";
   private spokenAttachments = new Map<string, number>();
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
@@ -257,9 +275,9 @@ export class TranscriptAnnouncementState {
     if (this.replyKey === undefined || !announce) {
       if (!reply || reply.key !== this.replyKey) {
         this.spokenAttachments = countNames(reply?.attachments ?? []);
+        this.replySignature = reply ? replySignature(reply) : "";
       }
       this.replyKey = reply?.key ?? null;
-      this.replyAttachments = reply?.attachments ?? [];
       this.fallbackKey = fallback?.key;
       this.current = null;
       return;
@@ -272,19 +290,9 @@ export class TranscriptAnnouncementState {
       }
     }
     const newReply = reply && reply.key !== this.replyKey;
-    const attachments = reply?.attachments ?? [];
-    const changed =
-      reply &&
-      !newReply &&
-      (attachments.length !== this.replyAttachments.length ||
-        attachments.some((label, index) => label !== this.replyAttachments[index]));
-    const unspoken = new Map(this.spokenAttachments);
+    const changed = reply && !newReply && replySignature(reply) !== this.replySignature;
     const newAttachments = changed
-      ? attachments.filter((label) => {
-          const remaining = unspoken.get(label) ?? 0;
-          unspoken.set(label, remaining - 1);
-          return remaining <= 0;
-        })
+      ? unspokenNames(reply.attachments ?? [], this.spokenAttachments)
       : [];
     const attempt = announcement?.attempt;
     const saved = announcement?.saved;
@@ -317,13 +325,11 @@ export class TranscriptAnnouncementState {
         : newFallback && !alreadyAnnounced && fallback.text;
       const update = newReply
         ? { text: reply.text, spokenAttachments: reply.spokenAttachments ?? [] }
-        : boundedAnnouncement(null, newAttachments);
+        : boundedAnnouncement([], newAttachments);
       if (newReply) {
         this.spokenAttachments = new Map();
       }
-      for (const label of update.spokenAttachments) {
-        this.spokenAttachments.set(label, (this.spokenAttachments.get(label) ?? 0) + 1);
-      }
+      addNames(this.spokenAttachments, update.spokenAttachments);
       this.replyKey = reply?.key ?? this.replyKey;
       const text = [modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS), update.text]
         .filter(Boolean)
@@ -331,7 +337,7 @@ export class TranscriptAnnouncementState {
       this.current = text ? { text } : null;
     }
     if (reply) {
-      this.replyAttachments = attachments;
+      this.replySignature = replySignature(reply);
     }
   }
 }
