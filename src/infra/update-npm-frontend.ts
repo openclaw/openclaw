@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveBunGlobalInstallOwner } from "./detect-package-manager.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
   GIT_RELEASE_LAUNCHER,
@@ -18,22 +19,26 @@ export function readPackageForwardingLauncher(root: string) {
     .catch(ignoreMissingPath);
 }
 
-export async function resolveServingNpmFrontend(
+// The npm or Bun global package that forwards to the serving managed release.
+export async function resolveServingPackageFrontend(
   root: string,
   timeoutMs: number,
   runCommand: CommandRunner,
-) {
+): Promise<{ manager: "npm" | "bun"; frontend: string } | undefined> {
   const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
   if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
     return undefined;
   }
-  const layout = await probeNpmGlobalPrefix(runCommand, timeoutMs);
-  if (!layout) {
-    return undefined;
+  const launcher = path.join(slot.prefix, GIT_RELEASE_LAUNCHER);
+  const npmLayout = await probeNpmGlobalPrefix(runCommand, timeoutMs);
+  if (npmLayout) {
+    const npmFrontend = path.join(npmLayout.globalRoot, "openclaw");
+    if ((await readPackageForwardingLauncher(npmFrontend)) === launcher) {
+      return { manager: "npm", frontend: npmFrontend };
+    }
   }
-  const frontend = path.join(layout.globalRoot, "openclaw");
-  return (await readPackageForwardingLauncher(frontend)) ===
-    path.join(slot.prefix, GIT_RELEASE_LAUNCHER)
-    ? frontend
+  const bunFrontend = path.join(resolveBunGlobalInstallOwner().globalRoot, "openclaw");
+  return (await readPackageForwardingLauncher(bunFrontend)) === launcher
+    ? { manager: "bun", frontend: bunFrontend }
     : undefined;
 }
