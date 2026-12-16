@@ -17,7 +17,7 @@ import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { resolveCronToolsAllowExecTargetRecoveryError } from "../scheduled-tool-policy.js";
 import { isCronScratchEffectivelyEmpty } from "../scratch-contract.js";
 import { readCronScratchSnapshotByKey } from "../scratch-read.js";
-import { cronScriptFailureMetadata } from "../script-failure.js";
+import { cronScriptFailureMetadata, formatCronScriptFailure } from "../script-failure.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import { ownsCronSource } from "../source-schedule.js";
 import { appendCronPayloadText } from "../stream-schedule.js";
@@ -320,7 +320,7 @@ export async function executeJobCore(
       if (evaluation.kind === "error") {
         return {
           status: "error",
-          error: `cron trigger evaluation failed (${evaluation.code}): ${evaluation.error}`,
+          error: formatCronScriptFailure("trigger", evaluation.code, evaluation.error),
           ...cronScriptFailureMetadata("trigger", evaluation.code),
           triggerEval: { fired: false, stateChanged: false },
         };
@@ -518,7 +518,7 @@ async function executeDetachedCronJob(
   CronRunOutcome &
     CronRunTelemetry &
     CronRunDeliveryResult &
-    Pick<CronJobExecutionResult, "nextCheck" | "scriptEvidence">
+    Pick<CronJobExecutionResult, "nextCheck">
 > {
   const interrupted = () => {
     const error = abortErrorMessage(abortSignal);
@@ -642,6 +642,5 @@ async function executeDetachedCronJob(
     model: res.model,
     provider: res.provider,
     usage: res.usage,
-    scriptEvidence: res.scriptEvidence,
   };
 }

@@ -475,13 +475,16 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       0o755,
     );
     const sibling = path.join(path.dirname(replacement), "openclaw");
-    await save(`${operator}:${previous}:/usr/bin:/bin`, path.join(previous, "bun"));
+    const hostBin = dirs.make("launchd-host-cli-");
+    await writeFile(path.join(hostBin, "openclaw"), "#!/bin/sh\necho host\n", 0o755);
+    await save(`${operator}:${previous}:${hostBin}:/usr/bin:/bin`, path.join(previous, "bun"));
     await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: replacement });
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const restarted = await readLaunchAgentProgramArguments(env);
     mockProcessPlatform("darwin");
     const executable = vi.spyOn(process, "execPath", "get").mockReturnValue(replacement);
     vi.spyOn(process, "argv", "get").mockReturnValue([replacement, entry, "gateway"]);
+    const fixtureBin = (dir: string) => dir.startsWith(`${env.HOME}${path.sep}`);
     const withGateway = async (
       environment: NodeJS.ProcessEnv | undefined,
       check: () => void | Promise<void>,
@@ -491,9 +494,22 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         cleanup = close;
         return vi.fn();
       });
-      await withEnvAsync({ OPENCLAW_PATH_BOOTSTRAPPED: undefined, ...environment }, async () => {
+      const gatewayEnv = {
+        OPENCLAW_PATH_BOOTSTRAPPED: undefined,
+        ...environment,
+        PNPM_HOME: hostBin,
+        PATH: (environment?.PATH ?? process.env.PATH ?? "")
+          .split(path.delimiter)
+          .filter(fixtureBin)
+          .join(path.delimiter),
+      };
+      await withEnvAsync(gatewayEnv, async () => {
         try {
           ensureOpenClawCliOnPath();
+          process.env.PATH = (process.env.PATH ?? "")
+            .split(path.delimiter)
+            .filter((dir, index) => index === 0 || fixtureBin(dir))
+            .join(path.delimiter);
           await check();
         } finally {
           cleanup?.();

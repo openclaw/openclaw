@@ -106,6 +106,10 @@ export function simplePluginBody(id: string) {
   return `module.exports = { id: ${JSON.stringify(id)}, register() {} };`;
 }
 
+export function writeSimplePlugin(id: string) {
+  return writePlugin({ id, body: simplePluginBody(id) });
+}
+
 export function updatePluginManifest(
   plugin: Pick<TempPlugin, "dir">,
   patch: Record<string, unknown>,
@@ -320,6 +324,13 @@ export function loadRegistryFromSinglePlugin(params: {
       },
     },
   });
+}
+
+export function loadAllowedPlugin(
+  plugin: TempPlugin,
+  options?: Parameters<typeof loadRegistryFromSinglePlugin>[0]["options"],
+) {
+  return loadRegistryFromSinglePlugin({ plugin, pluginConfig: { allow: [plugin.id] }, options });
 }
 
 export function loadRegistryFromAllowedPlugins(

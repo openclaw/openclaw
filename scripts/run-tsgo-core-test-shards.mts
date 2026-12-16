@@ -192,7 +192,7 @@ export async function createChangedCiTypeCheckPlan(
     compilerPaths.every((file) => file.startsWith("extensions/"))
       ? "noncore"
       : "all";
-  const physicalExtensionInputs = () => {
+  const physicalInputs = () => {
     try {
       return compilerPaths.every((file) => {
         const absolute = path.resolve(cwd, file);
@@ -206,14 +206,15 @@ export async function createChangedCiTypeCheckPlan(
       return false;
     }
   };
-  if (scope === "noncore" && !physicalExtensionInputs()) {
+  if (scope === "noncore" && !physicalInputs()) {
     return { mode: "full", graphs: TSGO_CI_GRAPHS };
   }
   const { inspectCiTsgoCheckGraphs } = await import("./check-tsgo-core-boundary.mts");
   const inspected = await inspectCiTsgoCheckGraphs({ cwd, scope });
   const selected =
     compilerPaths.every((file) => existsSync(path.resolve(cwd, file))) &&
-    (scope !== "noncore" || physicalExtensionInputs())
+    (!(scope === "noncore" || compilerPaths.some((file) => file.endsWith(".json"))) ||
+      physicalInputs())
       ? selectChangedCiTsgoGraphs(paths, inspected, { scope })
       : undefined;
   return { mode: selected ? "changed" : "full", graphs: selected ?? TSGO_CI_GRAPHS };

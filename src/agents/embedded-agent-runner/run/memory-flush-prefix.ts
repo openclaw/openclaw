@@ -1,6 +1,7 @@
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
+import { resolveAgentToolSurfacePlan } from "../../tool-surface-model-plan.js";
 import { resolvePromptHistoryId } from "../session-prompt-history-id.js";
 import { parseSystemPromptRouteKey } from "../session-prompt-state.js";
 import { readToolSurfaceCheckpoint } from "../session-tool-checkpoint.js";
@@ -16,8 +17,8 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const pin = readToolSurfaceCheckpoint(entries);
   const route = parseSystemPromptRouteKey(pin?.routeKey);
   // A detached flush reuses the saved surface, even if a fresh turn would select Code Mode.
-  const codeModeSurface =
-    typeof route?.surface === "string" && route.surface.startsWith("code-mode");
+  const surface = typeof route?.surface === "string" ? route.surface.split(":", 1)[0] : undefined;
+  const codeModeSurface = surface === "code-mode";
   if (
     !pin ||
     typeof pin.prefix !== "string" ||
@@ -41,7 +42,22 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
         agentId,
         readRunOperatorAuthority(attempt)?.participationCeiling,
         (toolPolicy) => toolPolicy === pin.toolPolicy,
-        { codeModeControlsEnabled: codeModeSurface },
+        surface === "tools" || surface === "directory"
+          ? resolveAgentToolSurfacePlan({
+              config: attempt.config,
+              runtimePlan: attempt.runtimePlan,
+              model: attempt.model,
+              modelId: attempt.modelId,
+              modelProvider: attempt.provider,
+              agentId,
+              sessionKey: attempt.sandboxSessionKey ?? attempt.sessionKey,
+              trigger: "memory",
+              memoryFlushDispatcher: "tool-search",
+              toolsEnabled: true,
+              forceDirectMessageTool: false,
+              isRawModelRun: false,
+            })
+          : { codeModeControlsEnabled: codeModeSurface },
       )
   ) {
     return undefined;

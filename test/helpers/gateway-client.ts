@@ -35,9 +35,12 @@ export async function acquireGatewayTestClient(
             const cleanup = () => client.stopAndWait({ timeoutMs: 1_000 });
             await (wait.verifyCleanup ? wait.verifyCleanup(cleanup) : cleanup());
           } catch (cleanupError) {
+            const primary =
+              result.error instanceof Error ? result.error.message.slice(0, 512) : "unknown error";
             throw new GatewayTestClientCleanupError(
               [result.error, cleanupError],
-              "QA gateway fixture failed",
+              `Gateway client acquisition failed (rollback also failed): ${primary}`,
+              { cause: result.error },
             );
           }
           throw result.error;

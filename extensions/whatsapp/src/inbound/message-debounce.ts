@@ -3,7 +3,7 @@ import {
   type InboundDebounceCreateParams,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
+import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
@@ -112,14 +112,18 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     return messages;
   };
 
+  // Messages with different sender id sets never share a batch, so each keeps its own tool policy.
   const senderKey = (message: WhatsAppQueuedInboundMessage): string =>
-    message.admission.conversation.kind === "group"
-      ? (getPrimaryIdentityId(message.platform.sender ?? null) ??
-        message.platform.senderJid ??
-        message.platform.senderE164 ??
-        message.platform.senderName ??
-        message.admission.sender.id)
-      : message.admission.conversation.id;
+    [
+      message.admission.conversation.kind === "group"
+        ? (getPrimaryIdentityId(message.platform.sender ?? null) ??
+          message.platform.senderJid ??
+          message.platform.senderE164 ??
+          message.platform.senderName ??
+          message.admission.sender.id)
+        : message.admission.conversation.id,
+      ...(getIdentityAliasIds(message.platform.sender ?? null) ?? []),
+    ].join(",");
 
   const splitTurns = (entries: BufferedMessage[]) => {
     const turns: BufferedMessage[][] = [];

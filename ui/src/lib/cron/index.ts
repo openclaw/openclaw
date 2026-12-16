@@ -6,6 +6,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
+import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronRunResult } from "../../api/types.ts";
@@ -546,9 +547,14 @@ export async function toggleCronJob(
   return updated;
 }
 
-export async function switchCronJobToScript(state: CronState, job: CronJob, script: string) {
+export async function applyCronReviewOffer(state: CronState, job: CronJob, offer: CronReviewOffer) {
   await withCronBusy(state, job, async (client, reportFeedback, isCurrent) => {
-    const patch = { payload: buildCronScriptSwitchPayload(job.payload, script) };
+    const patch = {
+      payload:
+        offer.kind === "script"
+          ? buildCronScriptSwitchPayload(job.payload, offer.script)
+          : { kind: "agentTurn" as const, message: offer.message },
+    };
     if (
       await updateCronJobDefinition(state, client, job, patch, "save", isCurrent, reportFeedback)
     ) {

@@ -667,7 +667,7 @@ export async function restoreGitBackupDirectory(params: {
       database.exec(ownerSchema);
     }
     if (restoreIdentity.role === "agent") {
-      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema);
+      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema, { integrity: {} });
     }
     validateRestoredOwner(database, stagedPath, restoreIdentity, manifest.userVersion);
     const tables: GitBackupTableResult[] = [];

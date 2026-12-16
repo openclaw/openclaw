@@ -78,7 +78,6 @@ it("gives version-2 plugin tools live worker-turn invocation authority", async (
       });
       throw completed;
     },
-    runWorkspaceCommand: vi.fn(),
     syncWorkspace: vi.fn(),
     reconcileWorkspace: vi.fn(worker.reconcileUnchangedLocalWorkspace),
     stop: vi.fn(),

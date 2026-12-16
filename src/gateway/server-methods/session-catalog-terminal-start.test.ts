@@ -133,7 +133,7 @@ describe("sessions.catalog.startTerminal", () => {
         },
       ],
       ErrorCodes.FORBIDDEN,
-      expect.stringContaining('I did not start a session with agent "main"'),
+      expect.stringContaining('OpenClaw did not start a session with agent "main"'),
     ],
     [
       "refuses sandboxed agents before requesting a terminal plan",
