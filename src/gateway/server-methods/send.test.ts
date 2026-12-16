@@ -520,7 +520,11 @@ describe("gateway send conversation ownership", () => {
       ]);
     }
     expect(resolveConfirmedThread).toHaveBeenCalledOnce();
-    expect(resolveConfirmedThread).toHaveBeenCalledWith({ action: "send", params: request.params, result });
+    expect(resolveConfirmedThread).toHaveBeenCalledWith({
+      action: "send",
+      params: request.params,
+      result,
+    });
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
   });
 

@@ -11,8 +11,8 @@ import type {
   ChannelMessageToolSchemaContribution,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
@@ -38,7 +38,10 @@ import {
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import { normalizeTelegramChatId, parseTelegramTarget, telegramThreadParent } from "./targets.js";
-import { buildTelegramConversationId, resolveTelegramDeliveryThread } from "./topic-conversation.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramDeliveryThread,
+} from "./topic-conversation.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
 
@@ -133,55 +136,59 @@ export function telegramMessageToolHints({
     : [];
 }
 
-export const resolveConfirmedTelegramThread: NonNullable<NonNullable<ChannelPlugin["threading"]>["resolveConfirmedThread"]> =
-  ({action, params, result}) => {
-    const value = asNonArrayRecord(result);
-    if (value?.ok !== true || typeof value.chatId !== "string") {
+export const resolveConfirmedTelegramThread: NonNullable<
+  NonNullable<ChannelPlugin["threading"]>["resolveConfirmedThread"]
+> = ({ action, params, result }) => {
+  const value = asNonArrayRecord(result);
+  if (value?.ok !== true || typeof value.chatId !== "string") {
+    return undefined;
+  }
+  const chatId = normalizeTelegramChatId(value.chatId);
+  if (!chatId || chatId === "0") {
+    return undefined;
+  }
+  let id: number | undefined;
+  let inbox = false;
+  if (action === "send") {
+    const target = readStringValue(params.to) ?? readStringValue(params.target);
+    if (!target) {
       return undefined;
     }
-    const chatId = normalizeTelegramChatId(value.chatId);
-    if (!chatId || chatId === "0") {
+    const parsed = parseTelegramTarget(target);
+    const thread = resolveTelegramDeliveryThread(parsed, readTelegramThreadId(params));
+    id = parseStrictPositiveInteger(asNonArrayRecord(value.receipt)?.threadId);
+    if (parsed.chatId !== chatId || thread.id !== id) {
       return undefined;
     }
-    let id: number | undefined;
-    let inbox = false;
-    if (action === "send") {
-      const target = readStringValue(params.to) ?? readStringValue(params.target);
-      if (!target) {
-        return undefined;
-      }
-      const parsed = parseTelegramTarget(target);
-      const thread = resolveTelegramDeliveryThread(parsed, readTelegramThreadId(params));
-      id = parseStrictPositiveInteger(asNonArrayRecord(value.receipt)?.threadId);
-      if (parsed.chatId !== chatId || thread.id !== id) {
-        return undefined;
-      }
-      inbox = thread.scope === "direct-messages";
-    } else if (action === "topic-create") {
-      id = parseStrictPositiveInteger(value.topicId);
-    } else if (action === "topic-edit") {
-      id = parseStrictPositiveInteger(value.messageThreadId);
-    } else if (isTelegramThreadControl(action)) {
-      id = parseStrictPositiveInteger(value.threadId);
-    }
-    if (!id) {
-      return undefined;
-    }
-    const direct = !chatId.startsWith("-");
-    return {
-      kind: direct ? "user" : "group",
-      id: buildTelegramConversationId({chatId, thread:{id,scope:inbox ? "direct-messages" : direct ? "dm" : "forum"}}),
-      threadId: String(id),
-      name: readStringValue(value.name),
-    };
+    inbox = thread.scope === "direct-messages";
+  } else if (action === "topic-create") {
+    id = parseStrictPositiveInteger(value.topicId);
+  } else if (action === "topic-edit") {
+    id = parseStrictPositiveInteger(value.messageThreadId);
+  } else if (isTelegramThreadControl(action)) {
+    id = parseStrictPositiveInteger(value.threadId);
+  }
+  if (!id) {
+    return undefined;
+  }
+  const direct = !chatId.startsWith("-");
+  return {
+    kind: direct ? "user" : "group",
+    id: buildTelegramConversationId({
+      chatId,
+      thread: { id, scope: inbox ? "direct-messages" : direct ? "dm" : "forum" },
+    }),
+    threadId: String(id),
+    name: readStringValue(value.name),
   };
+};
 
 export const telegramThreadOperations = {
   create: "topic-create",
   list: "thread-list",
   reply: {
-    action:"send",
-    resolveTarget({target,threadId}) {
+    action: "send",
+    resolveTarget({ target, threadId }) {
       const parsed = parseTelegramTarget(target);
       const embedded = parsed.messageThreadId ?? parsed.directMessagesTopicId;
       if (threadId !== undefined) {
@@ -190,13 +197,15 @@ export const telegramThreadOperations = {
           throw new Error("Provide one matching positive Telegram topic ID.");
         }
         if (embedded === undefined) {
-          return {target:`${telegramThreadParent(target)}:topic:${id}`};
+          return { target: `${telegramThreadParent(target)}:topic:${id}` };
         }
       }
       if (embedded === undefined) {
-        throw new Error("Telegram thread replies need a topic target such as -1001:topic:23 or --thread-id.");
+        throw new Error(
+          "Telegram thread replies need a topic target such as -1001:topic:23 or --thread-id.",
+        );
       }
-      return {target};
+      return { target };
     },
   },
   edit: "topic-edit",

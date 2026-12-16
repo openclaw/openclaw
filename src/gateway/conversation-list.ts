@@ -77,10 +77,12 @@ async function resolveDirectoryIdentity(
   });
 }
 
-export async function registerConfirmedThread(params: DirectoryScope & {
-  entry: ChannelDirectoryEntry & { threadId:string };
-  assertCurrent: () => void;
-}) {
+export async function registerConfirmedThread(
+  params: DirectoryScope & {
+    entry: ChannelDirectoryEntry & { threadId: string };
+    assertCurrent: () => void;
+  },
+) {
   params.assertCurrent();
   const observedAt = Date.now();
   const identity = await resolveDirectoryIdentity(params, params.entry, "observed");
@@ -90,7 +92,7 @@ export async function registerConfirmedThread(params: DirectoryScope & {
   const prepared = await prepareConversationRouteEligibilitiesForAgent({
     config: params.config,
     agentId: params.agentId,
-    conversations: [{...identity, target:identity.deliveryTarget}],
+    conversations: [{ ...identity, target: identity.deliveryTarget }],
   });
   try {
     const authorize = () => {
@@ -102,8 +104,9 @@ export async function registerConfirmedThread(params: DirectoryScope & {
     };
     authorize();
     const scope = await prepareConversationRegistryScope(params);
-    await registerConversationAddresses(scope,[identity],observedAt,authorize,{
-      query:{conversationRef:identity.conversationRef}, preserveExisting:true,
+    await registerConversationAddresses(scope, [identity], observedAt, authorize, {
+      query: { conversationRef: identity.conversationRef },
+      preserveExisting: true,
     });
   } finally {
     prepared.dispose();
@@ -156,8 +159,11 @@ function projectThreadPage(
       firstSeenAt: row.firstSeenAt,
       lastSeenAt: row.lastSeenAt,
       thread: {
-        source: entry.source ?? (row.observedFromSession ? "session" : row.threadSource ?? "registry"),
-        observedAt: entry.observedAt ?? (row.observedFromSession || row.threadSource === "observed" ? row.lastSeenAt : undefined),
+        source:
+          entry.source ?? (row.observedFromSession ? "session" : (row.threadSource ?? "registry")),
+        observedAt:
+          entry.observedAt ??
+          (row.observedFromSession || row.threadSource === "observed" ? row.lastSeenAt : undefined),
         closed: entry.closed,
         hidden: entry.hidden,
       },
@@ -328,7 +334,7 @@ export async function runGatewayConversationList(params: {
             continue;
           }
           const identity = await resolveDirectoryIdentity(
-            {config:params.config,agentId:params.agentId,plugin,accountId},
+            { config: params.config, agentId: params.agentId, plugin, accountId },
             entry,
             batch ? "imported" : listing ? "listing" : undefined,
           );

@@ -42,31 +42,65 @@ function expectActions(
 
 describe("telegram actions contract", () => {
   it.each([
-    ["topic-create", {topicId: 7, name:"Builds"}, {}, "-1001:topic:7"],
-    ["topic-edit", {messageThreadId: 7}, {}, "-1001:topic:7"],
-    ["thread-reopen", {threadId:7}, {}, "-1001:topic:7"],
-    ["thread-hide", {threadId:1}, {}, "-1001:topic:1"],
-    ["send", {chatId:"405",receipt:{threadId:"7"}}, {to:"telegram:405",threadId:"7"}, "405:topic:7"],
-    ["send", {receipt:{threadId:"7"}}, {to:"-1001:direct-topic:7"}, "-1001:direct-topic:7"],
-    ["send", {receipt:{threadId:"9"}}, {to:"-1001:topic:7",threadId:9}, "-1001:topic:9"],
-    ["send", {receipt:{threadId:"9"}}, {to:"-1001:topic:7",threadId:8,message_thread_id:9}, "-1001:topic:9"],
-    ["send", {receipt:{threadId:"7"}}, {to:"-1001:direct-topic:7",threadId:9}, "-1001:direct-topic:7"],
+    ["topic-create", { topicId: 7, name: "Builds" }, {}, "-1001:topic:7"],
+    ["topic-edit", { messageThreadId: 7 }, {}, "-1001:topic:7"],
+    ["thread-reopen", { threadId: 7 }, {}, "-1001:topic:7"],
+    ["thread-hide", { threadId: 1 }, {}, "-1001:topic:1"],
+    [
+      "send",
+      { chatId: "405", receipt: { threadId: "7" } },
+      { to: "telegram:405", threadId: "7" },
+      "405:topic:7",
+    ],
+    [
+      "send",
+      { receipt: { threadId: "7" } },
+      { to: "-1001:direct-topic:7" },
+      "-1001:direct-topic:7",
+    ],
+    ["send", { receipt: { threadId: "9" } }, { to: "-1001:topic:7", threadId: 9 }, "-1001:topic:9"],
+    [
+      "send",
+      { receipt: { threadId: "9" } },
+      { to: "-1001:topic:7", threadId: 8, message_thread_id: 9 },
+      "-1001:topic:9",
+    ],
+    [
+      "send",
+      { receipt: { threadId: "7" } },
+      { to: "-1001:direct-topic:7", threadId: 9 },
+      "-1001:direct-topic:7",
+    ],
   ] as const)("projects the confirmed %s destination", (action, extra, params, id) => {
-    const entry=telegramPlugin.threading?.resolveConfirmedThread?.({action,params,result:{ok:true,chatId:"-1001",...extra}});
-    expect(entry).toMatchObject({id,threadId:id.split(":").at(-1),kind:id.startsWith("-")?"group":"user"});
+    const entry = telegramPlugin.threading?.resolveConfirmedThread?.({
+      action,
+      params,
+      result: { ok: true, chatId: "-1001", ...extra },
+    });
+    expect(entry).toMatchObject({
+      id,
+      threadId: id.split(":").at(-1),
+      kind: id.startsWith("-") ? "group" : "user",
+    });
   });
 
   it.each([
-    ["send", {to:"-1001"}, {receipt:{threadId:"7"}}],
-    ["send", {to:"-1001:topic:7"}, {receipt:{threadId:"9"}}],
-    ["send", {to:"-1001:topic:7",threadId:9}, {receipt:{threadId:"7"}}],
-    ["send", {to:"-1002:topic:7"}, {receipt:{threadId:"7"}}],
-    ["send", {to:"-1001:topic:7"}, {}],
-    ["topic-create", {}, {ok:false,topicId:7}],
-    ["thread-delete", {}, {threadId:7}],
-    ["topic-edit", {}, {messageThreadId:0}],
-  ] as const)("ignores unconfirmed or deleted %s destinations", (action,params,extra) => {
-    expect(telegramPlugin.threading?.resolveConfirmedThread?.({action,params,result:{ok:true,chatId:"-1001",...extra}})).toBeUndefined();
+    ["send", { to: "-1001" }, { receipt: { threadId: "7" } }],
+    ["send", { to: "-1001:topic:7" }, { receipt: { threadId: "9" } }],
+    ["send", { to: "-1001:topic:7", threadId: 9 }, { receipt: { threadId: "7" } }],
+    ["send", { to: "-1002:topic:7" }, { receipt: { threadId: "7" } }],
+    ["send", { to: "-1001:topic:7" }, {}],
+    ["topic-create", {}, { ok: false, topicId: 7 }],
+    ["thread-delete", {}, { threadId: 7 }],
+    ["topic-edit", {}, { messageThreadId: 0 }],
+  ] as const)("ignores unconfirmed or deleted %s destinations", (action, params, extra) => {
+    expect(
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        action,
+        params,
+        result: { ok: true, chatId: "-1001", ...extra },
+      }),
+    ).toBeUndefined();
   });
 
   it("keeps topic deletion out of model discovery and binds the CLI confirmation to the account", () => {
@@ -273,7 +307,9 @@ describe("telegram actions contract", () => {
   it.each(["-1001:topic:23", "123:topic:77", "-1001:direct-topic:9"])(
     "sends thread replies through the existing topic target %s",
     (target) => {
-      expect(telegramPlugin.threading?.operations?.reply?.resolveTarget({target})).toEqual({target});
+      expect(telegramPlugin.threading?.operations?.reply?.resolveTarget({ target })).toEqual({
+        target,
+      });
     },
   );
 
@@ -292,9 +328,9 @@ describe("telegram actions contract", () => {
   it.each(["-1001", "-1001:topic:0", "-1001:topic:invalid"])(
     "rejects thread reply target %s before a parent send",
     (target) => {
-      expect(() =>
-        telegramPlugin.threading?.operations?.reply?.resolveTarget({target}),
-      ).toThrow("topic target");
+      expect(() => telegramPlugin.threading?.operations?.reply?.resolveTarget({ target })).toThrow(
+        "topic target",
+      );
     },
   );
 
@@ -303,19 +339,29 @@ describe("telegram actions contract", () => {
       create: "topic-create",
       list: "thread-list",
       edit: "topic-edit",
-      reply: {action:"send", resolveTarget:expect.any(Function)},
+      reply: { action: "send", resolveTarget: expect.any(Function) },
     });
   });
 
-  it("embeds an explicit topic once and rejects conflicting or incomplete addresses",()=>{
+  it("embeds an explicit topic once and rejects conflicting or incomplete addresses", () => {
     const reply = telegramPlugin.threading?.operations?.reply;
-    expect(reply?.resolveTarget({target:"-1001",threadId:"23"})).toEqual({target:"-1001:topic:23"});
-    expect(reply?.resolveTarget({target:"456",threadId:"9"})).toEqual({target:"456:topic:9"});
-    expect(reply?.resolveTarget({target:"-1001:direct-topic:9",threadId:"9"})).toEqual({target:"-1001:direct-topic:9"});
-    for(const threadId of ["0","-1","3a","42"]) {
-      expect(()=>reply?.resolveTarget({target:"-1001:topic:23",threadId})).toThrow(/matching/);
+    expect(reply?.resolveTarget({ target: "-1001", threadId: "23" })).toEqual({
+      target: "-1001:topic:23",
+    });
+    expect(reply?.resolveTarget({ target: "456", threadId: "9" })).toEqual({
+      target: "456:topic:9",
+    });
+    expect(reply?.resolveTarget({ target: "-1001:direct-topic:9", threadId: "9" })).toEqual({
+      target: "-1001:direct-topic:9",
+    });
+    for (const threadId of ["0", "-1", "3a", "42"]) {
+      expect(() => reply?.resolveTarget({ target: "-1001:topic:23", threadId })).toThrow(
+        /matching/,
+      );
     }
-    expect(()=>reply?.resolveTarget({target:"-1001:topic:0",threadId:"23"})).toThrow(/parent/);
+    expect(() => reply?.resolveTarget({ target: "-1001:topic:0", threadId: "23" })).toThrow(
+      /parent/,
+    );
   });
 
   it("routes listing by chat without exposing a delivery action", () => {

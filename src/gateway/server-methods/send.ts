@@ -192,7 +192,16 @@ export const sendHandlers: GatewayRequestHandlers = {
         }
         return { cfg, channel, plugin, canonicalAction };
       },
-      work: async ({ cfg, channel, plugin, canonicalAction, accountId, effectiveAccountId, dedupeKey, authorize }) => {
+      work: async ({
+        cfg,
+        channel,
+        plugin,
+        canonicalAction,
+        accountId,
+        effectiveAccountId,
+        dedupeKey,
+        authorize,
+      }) => {
         try {
           return await withChannelReadAuthority(
             request.action === "download-file" || messageAuthority.assertReadCurrent
@@ -385,31 +394,44 @@ export const sendHandlers: GatewayRequestHandlers = {
               }
               try {
                 const entry = plugin.threading?.resolveConfirmedThread?.({
-                  action:request.action, params:request.params, result: payload,
+                  action: request.action,
+                  params: request.params,
+                  result: payload,
                 });
                 if (entry) {
-                  const owner = resolveRequestedSessionAgentId(cfg,sessionKey,agentId ?? sourceReplyOwner?.agentId);
-                  if (!owner.ok || authorizeMessageActionSendAgent({cfg,client,agentId: owner.agentId})) {
+                  const owner = resolveRequestedSessionAgentId(
+                    cfg,
+                    sessionKey,
+                    agentId ?? sourceReplyOwner?.agentId,
+                  );
+                  if (
+                    !owner.ok ||
+                    authorizeMessageActionSendAgent({ cfg, client, agentId: owner.agentId })
+                  ) {
                     throw new Error("The selected agent cannot register this thread.");
                   }
                   await registerConfirmedThread({
-                    config:cfg,
-                    agentId:owner.agentId,
+                    config: cfg,
+                    agentId: owner.agentId,
                     plugin,
-                    accountId:effectiveAccountId,
+                    accountId: effectiveAccountId,
                     entry,
                     assertCurrent: () => {
-                      if (!authorize() || selectLiveRuntimeConfig(context.getRuntimeConfig()) !== cfg) {
+                      if (
+                        !authorize() ||
+                        selectLiveRuntimeConfig(context.getRuntimeConfig()) !== cfg
+                      ) {
                         throw new Error("The thread owner changed during delivery.");
                       }
                     },
                   });
                 }
               } catch {
-                const warning = "The action succeeded but the thread address could not be saved. Keep the thread ID for discovery.";
-                context.logGateway?.warn?.(warning,{channel,action:request.action});
+                const warning =
+                  "The action succeeded but the thread address could not be saved. Keep the thread ID for discovery.";
+                context.logGateway?.warn?.(warning, { channel, action: request.action });
                 if (isRecord(payload)) {
-                  payload = {...payload,threadDiscoveryWarning:warning};
+                  payload = { ...payload, threadDiscoveryWarning: warning };
                 }
               }
               await scheduleDeliveredSourceReplyTranscriptMirror({

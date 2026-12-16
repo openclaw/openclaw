@@ -65,7 +65,11 @@ import {
 } from "./bot-info-cache.js";
 import type { TelegramBotInfo } from "./bot-info.js";
 import { buildTelegramRoutingTarget } from "./bot/helpers.js";
-import { resolveConfirmedTelegramThread, telegramMessageActions, telegramThreadOperations } from "./channel-actions.js";
+import {
+  resolveConfirmedTelegramThread,
+  telegramMessageActions,
+  telegramThreadOperations,
+} from "./channel-actions.js";
 import {
   buildTelegramCommandsListChannelData,
   buildTelegramModelBrowseChannelData,
@@ -865,8 +869,8 @@ export const telegramPlugin = createChatChannelPlugin({
   threading: {
     operations: telegramThreadOperations,
     resolveConfirmedThread: resolveConfirmedTelegramThread,
-    discovery:{source:"known",scope:"parent"},
-    threadAddressing:"address",
+    discovery: { source: "known", scope: "parent" },
+    threadAddressing: "address",
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",

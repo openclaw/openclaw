@@ -162,7 +162,9 @@ export function selectConversationRowsFromDatabase(
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
         ...(row.label ? { label: row.label } : {}),
-        ...(row.thread_source === "imported" || row.thread_source === "observed" ? { threadSource: row.thread_source } : {}),
+        ...(row.thread_source === "imported" || row.thread_source === "observed"
+          ? { threadSource: row.thread_source }
+          : {}),
         ...(role && hasCurrentBinding && row.current_session_id && row.current_session_key
           ? {
               sessionId: row.current_session_id,
