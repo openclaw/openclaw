@@ -243,12 +243,14 @@ verify_auto_merge_unstable_checks() {
   local pr="$1"
   # --timeout bounds the single pass's evidence reads; --once never waits.
   local watch_args=("$pr" "$PREP_HEAD_SHA" --completion rollup --once --timeout 120)
+  if [ "$MERGE_REQUIRED_CHECKS_PASSED" = true ]; then watch_args+=(--merge-admission); fi
   [ -z "${MERGE_REPO_NAME:-}" ] || watch_args+=(--repo "$MERGE_REPO_NAME")
   if ! OCTOPOOL_FRESH=1 node "$script_parent_dir/watch-pr-ci.mjs" "${watch_args[@]}" >.local/merge-unstable-watch.log 2>&1; then
     cat .local/merge-unstable-watch.log >&2
-    merge_outcome_stop "auto-merge admission of MERGEABLE/UNSTABLE requires a GREEN CI watcher pass at the prepared head: only superseded same workflow/event/job runs may be non-passing and the ci.yml run must succeed; inspect .local/merge-unstable-watch.log"
+    merge_outcome_stop "auto-merge admission of MERGEABLE/UNSTABLE requires a GREEN CI watcher pass at the prepared head: resolve blocking checks and confirm ci.yml succeeded; inspect .local/merge-unstable-watch.log"
     return 1
   fi
+  grep '^REPORT UNAVAILABLE:' .local/merge-unstable-watch.log || true
 }
 
 merge_verify() {

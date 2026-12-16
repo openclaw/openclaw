@@ -318,3 +318,262 @@ describePosix("native superseded-only UNSTABLE merge handoff", () => {
     expect(outcomeRecord(f)).toMatchObject({ head: f.head, route: "immediate", phase: "complete" });
   });
 });
+
+describePosix("optional report admission", () => {
+  function prepare(name: string, artifact: string, run: number, workflow: number) {
+    const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-report-"));
+    delete f.env.OPENCLAW_TESTBOX;
+    f.env.OPENCLAW_PR_GATES_REMOTE = "github";
+    f.seedPreparedMerge();
+    writeGates(
+      f,
+      `PR_NUMBER=42\nDOCS_ONLY=false\nCHANGELOG_REQUIRED=false\nGATES_MODE=github_pending\nHOSTED_GATES_TARGET_HEAD_SHA=${f.head}\n`,
+    );
+    const download = artifact === "bundle-sizes";
+    const path = `.github/workflows/${download ? "bundle-size" : "macos-periphery"}.yml`;
+    const blob = { type: "file", path, sha: "a".repeat(40) };
+    const suite = {
+      databaseId: run + 1,
+      status: "COMPLETED",
+      conclusion: "CANCELLED",
+      workflowRun: {
+        databaseId: run,
+        event: "pull_request",
+        file: { path },
+        displayTitle: `Optional ${workflow} [${download ? "advisory" : "report"}]`,
+        runAttempt: 1,
+        workflow: { databaseId: workflow },
+      },
+    };
+    const report = {
+      kind: "CheckRun" as const,
+      databaseId: 42,
+      name,
+      status: "COMPLETED",
+      conclusion: "FAILURE",
+      isRequired: false,
+      checkSuite: suite,
+    };
+    const producer = { ...report, databaseId: 41, name: "Build index", conclusion: "CANCELLED" };
+    const gate = {
+      ...report,
+      databaseId: 10,
+      name: "openclaw/ci-gate",
+      isRequired: true,
+      conclusion: "SUCCESS",
+      checkSuite: {
+        databaseId: 100,
+        workflowRun: { databaseId: 1, event: "pull_request", workflow: { databaseId: 10 } },
+      },
+    };
+    const status = (context: string) => ({
+      kind: "StatusContext" as const,
+      context,
+      state: "SUCCESS",
+    });
+    const nodes = [
+      gate,
+      { ...gate, name: "security-fast", databaseId: 11, isRequired: false },
+      status(gate.name),
+      status("openclaw/dependency-review"),
+      status("openclaw/security-sensitive-review"),
+      producer,
+      report,
+    ];
+    const rollup = {
+      state: "FAILURE",
+      contexts: {
+        totalCount: nodes.length,
+        nodes,
+        pageInfo: { hasNextPage: false, endCursor: null },
+      },
+    };
+    const failure = {
+      annotation_level: "failure",
+      message: download
+        ? `Unable to download artifact(s): Artifact not found for name: ${artifact}-${run}-1
+        Please ensure that your artifact is not expired and the artifact was uploaded using a compatible version of toolkit/upload-artifact.
+        For more information, visit the GitHub Artifacts FAQ: https://github.com/actions/toolkit/blob/main/packages/artifact/docs/faq.md`
+        : `Unhandled error: Error: Missing or invalid ${artifact}-${run}-1 artifact`,
+    };
+    const reportEvidence = {
+      [`repos/fixture/repo/contents/${path}?ref=${f.head}`]: blob,
+      [`repos/fixture/repo/contents/${path}?ref=${f.main}`]: blob,
+      "repos/fixture/repo/check-runs/42/annotations?per_page=100": [failure],
+      [`repos/fixture/repo/actions/runs/${run}/artifacts?per_page=100`]: {
+        total_count: 0,
+        artifacts: [],
+      },
+      "repos/fixture/repo/actions/jobs/42": {
+        id: 42,
+        run_id: run,
+        run_attempt: 1,
+        head_sha: f.head,
+        name,
+        status: "completed",
+        conclusion: "failure",
+        steps: [
+          {
+            name: download ? "Download size report" : "Verify shared report artifacts",
+            status: "completed",
+            conclusion: "failure",
+          },
+          { name: "Run analysis", status: "completed", conclusion: "skipped" },
+        ],
+      },
+    };
+    f.configure({
+      metadata: { ...f.metadata, mergeStateStatus: "UNSTABLE" },
+      requiredCheckRows: [checkRow("skipping"), checkRow("pass")],
+      hostedCi: "scheduled",
+      rollup,
+      reportEvidence,
+    });
+    return { f, rollup, reportEvidence, report, producer };
+  }
+
+  it("refuses missing gates and ambiguous or unrelated failures before intent", () => {
+    const { f, rollup, reportEvidence, report, producer } = prepare(
+      "Summarize bundle sizes",
+      "bundle-sizes",
+      901,
+      52,
+    );
+    const configure = (changes: Parameters<Fixture["configure"]>[0]) =>
+      f.configure({
+        rollup,
+        reportEvidence,
+        rollupReview: null,
+        requiredCheckRows: [checkRow("pass")],
+        ...changes,
+      });
+    for (const requiredCheckRows of [[], [checkRow("fail")], [checkRow("pending")]]) {
+      configure({ requiredCheckRows });
+      const { events } = observe(f, () => f.run(["merge-run", "42", "--auto-merge"]), 1);
+      expect(events.some((event) => isMerge(event) || isGraphqlMerge(event))).toBe(false);
+      expectNoIntent(f);
+    }
+    const job = reportEvidence["repos/fixture/repo/actions/jobs/42"];
+    const replace = (from: typeof report, patch: Partial<typeof report>) => ({
+      rollup: {
+        ...rollup,
+        contexts: {
+          ...rollup.contexts,
+          nodes: rollup.contexts.nodes.map((node) =>
+            node === from ? { ...from, ...patch } : node,
+          ),
+        },
+      },
+    });
+    const status = (state: string) => ({
+      rollup: {
+        ...rollup,
+        contexts: {
+          ...rollup.contexts,
+          nodes: rollup.contexts.nodes.map((node) =>
+            node.kind === "StatusContext" && node.context === "openclaw/security-sensitive-review"
+              ? { ...node, state }
+              : node,
+          ),
+        },
+      },
+    });
+    const annotation = (message: string) => ({
+      reportEvidence: {
+        ...reportEvidence,
+        "repos/fixture/repo/check-runs/42/annotations?per_page=100": [
+          { annotation_level: "failure", message },
+        ],
+      },
+    });
+    for (const changes of [
+      annotation("Unable to download artifact(s): Artifact not found for name: bundle-sizes-901-2"),
+      annotation(
+        "Unable to download artifact(s): Digest validation failed for artifact(s): bundle-sizes-901-1",
+      ),
+      { rollupReview: "REVIEW_REQUIRED" },
+      {
+        reportEvidence: {
+          ...reportEvidence,
+          [`repos/fixture/repo/contents/.github/workflows/bundle-size.yml?ref=${f.head}`]: {
+            type: "file",
+            path: ".github/workflows/bundle-size.yml",
+            sha: "b".repeat(40),
+          },
+        },
+      },
+      status("PENDING"),
+      status("FAILURE"),
+      replace(report, { isRequired: true }),
+      replace(report, { isRequired: undefined }),
+      replace(producer, { conclusion: "SUCCESS" }),
+      replace(producer, { conclusion: "FAILURE" }),
+      { rollup: { ...rollup, contexts: { ...rollup.contexts, totalCount: 99 } } },
+      {
+        reportEvidence: {
+          ...reportEvidence,
+          "repos/fixture/repo/actions/jobs/42": { ...job, head_sha: f.main },
+        },
+      },
+      {
+        reportEvidence: {
+          ...reportEvidence,
+          "repos/fixture/repo/actions/jobs/42": {
+            ...job,
+            steps: [{ name: "Run analysis", status: "completed", conclusion: "failure" }],
+          },
+        },
+      },
+      {
+        reportEvidence: {
+          ...reportEvidence,
+          "repos/fixture/repo/actions/runs/901/artifacts?per_page=100": {
+            total_count: 1,
+            artifacts: [],
+          },
+        },
+      },
+      {
+        reportEvidence: {
+          ...reportEvidence,
+          "repos/fixture/repo/actions/runs/901/artifacts?per_page=100": {
+            total_count: 1,
+            artifacts: [{ name: "bundle-sizes-901-1" }],
+          },
+        },
+      },
+    ]) {
+      configure(changes);
+      const { output } = observe(
+        f,
+        () =>
+          f.shell(
+            `node "$script_parent_dir/watch-pr-ci.mjs" 42 ${f.head} --repo fixture/repo --completion rollup --once --merge-admission && exit 0; exit 1`,
+          ),
+        1,
+      );
+      expect(output).not.toContain("REPORT UNAVAILABLE:");
+      expect(output).toMatch(/FAILING checks=|rollup detail evidence is incomplete/u);
+    }
+  }, 360_000);
+
+  it.each([
+    ["Intersect shared OpenClawKit dead code", "shared-periphery-ios", 49048433082, 311923403],
+    ["Summarize bundle sizes", "bundle-sizes", 901, 52],
+  ] as const)(
+    "keeps %s visible and dispatches exactly once",
+    (name, artifact, run, workflow) => {
+      const { f } = prepare(name, artifact, run, workflow);
+      const { output, events } = observe(f, () => f.run(["merge-run", "42", "--auto-merge"]));
+      expect(output).toContain(`REPORT UNAVAILABLE: ${name}`);
+      expect(events.filter(isGraphqlMerge)).toHaveLength(1);
+      expect(events.some(isMerge)).toBe(false);
+      expect(outcomeRecord(f)).toMatchObject({
+        head: f.head,
+        route: "immediate",
+        phase: "complete",
+      });
+    },
+    360_000,
+  );
+});

@@ -17,7 +17,7 @@ import { createCiRunReader } from "./lib/watch-pr-ci-run.mts";
 import { createPrMetadataReader } from "./pr-lib/github.mjs";
 
 const USAGE =
-  "Usage: node scripts/watch-pr-ci.mjs <pr-number> <head-sha> [--repo owner/repo] [--after run-id] [--attach-timeout 900] [--timeout 3600] [--interval 120] [--completion rollup|ci-run] [--once]";
+  "Usage: node scripts/watch-pr-ci.mjs <pr-number> <head-sha> [--repo owner/repo] [--after run-id] [--attach-timeout 900] [--timeout 3600] [--interval 120] [--completion rollup|ci-run] [--once] [--merge-admission]";
 
 const optional = <T,>(schema: z.ZodType<T>) => schema.optional().catch(undefined);
 const optionalNullable = <T,>(schema: z.ZodType<T>) => optional(schema.nullable());
@@ -131,6 +131,7 @@ export function parseArgs(argv: string[]) {
         interval: { type: "string", default: "120" },
         completion: { type: "string", default: "rollup" },
         once: { type: "boolean", default: false },
+        "merge-admission": { type: "boolean" },
       },
     });
   } catch {
@@ -159,6 +160,9 @@ export function parseArgs(argv: string[]) {
     interval: positiveInteger(parsed.values.interval, "--interval"),
     completion,
     once: parsed.values.once,
+    ...(parsed.values["merge-admission"] && parsed.values.once && completion === "rollup"
+      ? { admission: true }
+      : {}),
   };
   if (!/^[0-9a-f]{40}$/u.test(args.headSha)) {
     throw new Error("head-sha must be a full 40-character commit SHA");
@@ -198,6 +202,7 @@ export function classifyRollup(
   reconciledChecks: ReadonlyMap<number, string> = new Map(),
   replacement?: PrRunReplacement,
   pendingEvidence: ReadonlySet<RollupCheck> = new Set(),
+  reportUnavailable?: (check: RollupCheck) => boolean,
 ) {
   const rawNodes = rollup?.contexts?.nodes ?? [];
   const hiddenContextCount = Math.max(
@@ -295,7 +300,18 @@ export function classifyRollup(
     rollup?.state === "FAILURE" ||
     (rollup?.state === "PENDING" && reconciledCount > 0)
   ) {
-    if (failingChecks.length > 0) {
+    const onlyFailure = failingChecks.length === 1 ? failingChecks[0] : undefined;
+    if (
+      onlyFailure &&
+      rollup.state === "FAILURE" &&
+      hiddenContextCount === 0 &&
+      pendingCount === 0 &&
+      reportUnavailable?.(onlyFailure)
+    ) {
+      console.log(
+        `REPORT UNAVAILABLE: ${failingNames[0]} (check ${onlyFailure.databaseId} failed)`,
+      );
+    } else if (failingChecks.length > 0) {
       return {
         verdict: "FAILING",
         pendingCount,
@@ -316,11 +332,12 @@ export function classifyRollup(
     }
     const hasUnresolvedChecks = checks.some(
       (check) =>
-        pendingEvidence.has(check) ||
-        (check.kind === "StatusContext"
-          ? check.state !== "SUCCESS"
-          : check.status !== "COMPLETED" ||
-            !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(check.conclusion ?? "")),
+        check !== onlyFailure &&
+        (pendingEvidence.has(check) ||
+          (check.kind === "StatusContext"
+            ? check.state !== "SUCCESS"
+            : check.status !== "COMPLETED" ||
+              !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(check.conclusion ?? ""))),
     );
     if (hasUnresolvedChecks) {
       return { verdict: "PENDING", pendingCount, failingNames: [], supersededCount };
@@ -545,6 +562,143 @@ function githubPendingCount(rollup: RollupPayload | null | undefined) {
     .reduce((total, { count }) => total + count, 0);
 }
 
+function unavailableReport(
+  check: RollupCheck,
+  pr: RollupPage,
+  ciRun: number,
+  read: (path: string) => unknown,
+) {
+  const nodes = pr.statusCheckRollup?.contexts?.nodes ?? [];
+  const threads = pr.reviewThreads;
+  if (
+    pr.mergeable !== "MERGEABLE" ||
+    (pr.reviewDecision !== null && pr.reviewDecision !== "APPROVED") ||
+    !threads ||
+    threads.pageInfo.hasNextPage ||
+    !threads.nodes.every((thread) => thread.isResolved)
+  ) {
+    return false;
+  }
+  const green = (name: string) =>
+    nodes.some(
+      (c) =>
+        c.kind === "CheckRun" &&
+        c.name === name &&
+        c.status === "COMPLETED" &&
+        c.conclusion === "SUCCESS" &&
+        c.checkSuite?.workflowRun?.databaseId === ciRun &&
+        (name !== "openclaw/ci-gate" || c.isRequired === true),
+    );
+  if (
+    !green("openclaw/ci-gate") ||
+    !green("security-fast") ||
+    !["openclaw/ci-gate", "openclaw/security-sensitive-review", "openclaw/dependency-review"].every(
+      (context) =>
+        nodes.some(
+          (c) => c.kind === "StatusContext" && c.context === context && c.state === "SUCCESS",
+        ),
+    )
+  ) {
+    return false;
+  }
+  const suite = check?.checkSuite;
+  const run = suite?.workflowRun;
+  if (
+    check.conclusion !== "FAILURE" ||
+    !check.name ||
+    check.kind !== "CheckRun" ||
+    !check.databaseId ||
+    check.status !== "COMPLETED" ||
+    !suite?.databaseId ||
+    suite.status !== "COMPLETED" ||
+    suite.conclusion !== "CANCELLED" ||
+    !run?.databaseId ||
+    !run.workflow?.databaseId ||
+    run.databaseId === ciRun ||
+    run.event !== "pull_request" ||
+    run.runAttempt !== 1 ||
+    !run.displayTitle?.match(/ \[(?:report|advisory)\]$/u) ||
+    !run.file?.path.match(/^\.github\/workflows\/[\w.-]+\.ya?ml$/u) ||
+    !pr.baseRefOid?.match(/^[a-f0-9]{40}$/u)
+  ) {
+    return false;
+  }
+  const siblings = nodes.filter((c) => c.checkSuite?.databaseId === suite.databaseId);
+  if (
+    !siblings.every(
+      (c) =>
+        c.isRequired === false &&
+        c.status === "COMPLETED" &&
+        c.checkSuite?.workflowRun?.databaseId === run.databaseId,
+    ) ||
+    !siblings.some((c) => isOptionalCancelledCheck(c))
+  ) {
+    return false;
+  }
+  const job = AttemptJobSchema.omit({ runner_id: true })
+    .extend({
+      steps: z.array(
+        z.object({
+          name: z.string(),
+          status: z.literal("completed"),
+          conclusion: z.enum(["success", "skipped", "failure"]),
+        }),
+      ),
+    })
+    .parse(read(`actions/jobs/${check.databaseId}`));
+  const failed = job.steps.filter((step) => step.conclusion === "failure");
+  if (
+    job.id !== check.databaseId ||
+    job.name !== check.name ||
+    job.run_id !== run.databaseId ||
+    job.run_attempt !== run.runAttempt ||
+    job.head_sha !== pr.headRefOid ||
+    job.status !== "completed" ||
+    job.conclusion !== "failure" ||
+    failed.length !== 1 ||
+    !/^(?:Verify (?:.+ )?report artifacts|Download (?:.+ )?report)$/u.test(failed[0]?.name ?? "") ||
+    !job.steps.slice(job.steps.indexOf(failed[0]) + 1).some((step) => step.conclusion === "skipped")
+  ) {
+    return false;
+  }
+  const notes = z
+    .array(
+      z.object({ annotation_level: z.enum(["failure", "warning", "notice"]), message: z.string() }),
+    )
+    .max(99)
+    .parse(read(`check-runs/${job.id}/annotations?per_page=100`));
+  const errors = notes.filter((note) => note.annotation_level === "failure");
+  const message = errors[0]?.message ?? "";
+  const artifact =
+    /^Unhandled error: Error: Missing or invalid ([\w.-]+) artifact$/u.exec(message)?.[1] ??
+    /^Unable to download artifact\(s\): Artifact not found for name: ([\w.-]+)$/u.exec(
+      message.split(/\r?\n/u, 1)[0],
+    )?.[1];
+  if (errors.length !== 1 || !artifact?.endsWith(`-${run.databaseId}-${run.runAttempt}`)) {
+    return false;
+  }
+  const inventory = z
+    .object({
+      total_count: z.number().int(),
+      artifacts: z.array(z.object({ name: z.string().min(1) })),
+    })
+    .parse(read(`actions/runs/${run.databaseId}/artifacts?per_page=100`));
+  if (
+    inventory.total_count !== inventory.artifacts.length ||
+    inventory.artifacts.some((a) => a.name === artifact)
+  ) {
+    return false;
+  }
+  const path = run.file.path;
+  const blob = z.object({
+    type: z.literal("file"),
+    path: z.literal(path),
+    sha: z.string().regex(/^[\da-f]{40}$/u),
+  });
+  const workflow = (ref: string) => blob.parse(read(`contents/${path}?ref=${ref}`)).sha;
+  return pr.headRefOid !== undefined && workflow(pr.baseRefOid) === workflow(pr.headRefOid);
+}
+
 function readPrRollup(
   args: ReturnType<typeof parseArgs>,
   attachment: NonNullable<ReturnType<typeof findRun>>,
@@ -682,10 +836,22 @@ function readPrRollup(
       if (pendingEvidence.size > 0) {
         console.log(`STATUS evidence=PENDING deferred-checks=${pendingEvidence.size}`);
       }
-      return {
-        pr,
-        result: classifyRollup(pr.statusCheckRollup, reconciled, replacement, pendingEvidence),
-      };
+      const result = classifyRollup(
+        pr.statusCheckRollup,
+        reconciled,
+        replacement,
+        pendingEvidence,
+        args.admission
+          ? (check) =>
+              unavailableReport(check, pr, run.id, (path) =>
+                execGhJson(
+                  ["api", `repos/${args.repo}/${path}`, "-H", "Cache-Control: max-age=0"],
+                  ghReadOptions(deadline),
+                ),
+              )
+          : undefined,
+      );
+      return { pr, result };
     }
   }
 }
@@ -760,6 +926,7 @@ async function main(argv = process.argv.slice(2)) {
     args.repo,
     (deadline) => readPr(args.pr, readMetadata, deadline),
     ghReadOptions,
+    args.admission,
   );
   const attachDeadline = Date.now() + args.attachTimeout * 1000;
   const attachment = await pollUntilDeadline({
