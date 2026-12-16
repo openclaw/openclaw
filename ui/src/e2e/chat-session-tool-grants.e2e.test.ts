@@ -218,6 +218,8 @@ suite.define(() => {
               ).length,
           )
           .toBe(1);
+        const [ordinary] = await gateway.getRequests("session.members.revokeToolGrant");
+        expect(ordinary?.params).not.toHaveProperty("coveredByRole");
       },
     );
   });
@@ -245,8 +247,18 @@ suite.define(() => {
           (request) => request.params,
         ),
       ).toEqual([
-        expect.objectContaining({ sessionKey, identityId: carol.id, tool: "browser" }),
-        expect.objectContaining({ sessionKey, identityId: carol.id, tool: "write" }),
+        expect.objectContaining({
+          sessionKey,
+          identityId: carol.id,
+          tool: "browser",
+          coveredByRole: true,
+        }),
+        expect.objectContaining({
+          sessionKey,
+          identityId: carol.id,
+          tool: "write",
+          coveredByRole: true,
+        }),
       ]);
       const [patch] = await gateway.getRequests("config.patch");
       assert(isRecord(patch?.params) && typeof patch.params.raw === "string");
@@ -341,6 +353,14 @@ suite.define(() => {
       await expect
         .poll(async () => (await gateway.getRequests("session.members.revokeToolGrant")).length)
         .toBe(before + 2);
+      expect(
+        (await gateway.getRequests("session.members.revokeToolGrant"))
+          .slice(before)
+          .map((request) => request.params),
+      ).toEqual([
+        expect.objectContaining({ tool: "browser", coveredByRole: true }),
+        expect.objectContaining({ tool: "write", coveredByRole: true }),
+      ]);
       expect((await gateway.getRequests("config.patch")).length).toBe(1);
       await expect.poll(() => dialog.count()).toBe(0);
     });

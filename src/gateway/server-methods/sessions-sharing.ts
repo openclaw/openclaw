@@ -795,6 +795,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           target,
           person,
           tool,
+          stopRunningWork: params.coveredByRole !== true,
           assertCurrent: access.assertCurrent,
         });
       });

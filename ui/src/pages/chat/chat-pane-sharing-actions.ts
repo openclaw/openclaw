@@ -204,7 +204,11 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
         ? {
             onClear: async (identityId: string, tools: readonly string[]) => {
               for (const tool of tools) {
-                const outcome = await onRevoke(identityId, tool);
+                const outcome = await this.mutateSessionSharing(row, {
+                  identityId,
+                  tool,
+                  coveredByRole: true,
+                });
                 if (outcome.status !== "success" && outcome.status !== "unchanged") {
                   return false;
                 }
@@ -520,7 +524,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       | { visibility: SessionVisibility }
       | { identityId: string; member: boolean }
       | { identityId: string; access: SessionMemberPermissionLevel }
-      | { identityId: string; tool: string },
+      | { identityId: string; tool: string; coveredByRole?: true },
   ): Promise<ChatSessionSharingOutcome> {
     const scope = this.captureConnectionScope();
     const currentRow = scope ? this.currentSessionSharingRow(scope, row) : null;
@@ -550,6 +554,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
             identityId: change.identityId,
             ...("access" in change ? { access: change.access } : {}),
             ...("tool" in change ? { tool: change.tool } : {}),
+            ...("coveredByRole" in change ? { coveredByRole: change.coveredByRole } : {}),
           }),
       ...(agentId ? { agentId } : {}),
     };

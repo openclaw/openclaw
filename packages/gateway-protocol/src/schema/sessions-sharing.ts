@@ -149,6 +149,7 @@ export const SessionMemberToolGrantRevokeParamsSchema = closedObject({
   ...SessionSharingTargetParamsSchema,
   identityId: NonEmptyString,
   tool: NonEmptyString,
+  coveredByRole: Type.Optional(Type.Literal(true)),
 });
 
 export const SessionMemberToolGrantRevokeResultSchema = closedObject({

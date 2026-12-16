@@ -612,9 +612,9 @@ every other setting and gains only the tools in that person's grant rows, added
 to its explicit `sessions.invitedTools` list, or to `sessions.invitedAlsoAllow`
 when the role uses the default tools. After the role is saved, the dialog
 removes that person's session grants for those tools with
-`session.members.revokeToolGrant`. Like any revoke, this stops their running work
-that was admitted with those tools; their next message has the tools through the
-role. If the copy is created but the assignment
+`session.members.revokeToolGrant` with `coveredByRole: true`. Because the role
+now lists the tools, this does not stop their running work, unlike an ordinary
+revoke. If the copy is created but the assignment
 fails, the dialog says so and retries only the assignment. If the grants can't
 be removed after the role is saved, the dialog reports that the role was updated
 and retries only the removal; the grants stay listed and can still be revoked.

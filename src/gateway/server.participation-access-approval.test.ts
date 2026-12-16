@@ -687,18 +687,26 @@ it("allows a participant's tool for the session from their next message", async 
       );
       const covered = await sender.request(
         "session.members.revokeToolGrant",
-        { ...target, identityId: carol.id, tool: "write" },
+        { ...target, identityId: carol.id, tool: "write", coveredByRole: true },
         { signal },
       );
-      expect(covered).toMatchObject({
-        ok: true,
-        revoked: true,
-        tool: "write",
-        workStop: "stopped",
+      expect(covered).toMatchObject({ ok: true, revoked: true, tool: "write" });
+      expect(covered).not.toHaveProperty("workStop");
+      writeOpenAiResponsesText(coveredResponse, {
+        text: "Done.",
+        messageId: "covered-reply",
+        responseId: "covered-response",
       });
-      await expect(wait("grant-covered-running")).resolves.not.toMatchObject({ status: "ok" });
-      coveredResponse.destroy();
+      await expect(wait("grant-covered-running")).resolves.toMatchObject({ status: "ok" });
       expect(await listGrants()).toEqual([]);
+      const requestsBeforeRole = requests.length;
+      script = [
+        (response) =>
+          writeToolCall(response, "write", { path: file("through-role.txt"), content: "ROLE" }),
+      ];
+      await expect(participantTurn("grant-through-role")).resolves.toMatchObject({ status: "ok" });
+      expect(await fs.readFile(file("through-role.txt"), "utf8")).toBe("ROLE");
+      expect(requests).toHaveLength(requestsBeforeRole);
     },
     {
       maxInvitedAccess: "send",
