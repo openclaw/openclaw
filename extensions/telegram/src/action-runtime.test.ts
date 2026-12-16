@@ -349,9 +349,10 @@ describe("Telegram registered action authority and input contracts", () => {
     for (const [action, threadId, method, expected] of [
       ["thread-close", 77, "closeForumTopic", { closed: true }],
       ["thread-reopen", 77, "reopenForumTopic", { closed: false }],
+      ["thread-unhide", 1, "unhideGeneralForumTopic", { closed: true, hidden: false }],
       ["thread-close", 1, "closeGeneralForumTopic", { closed: true }],
       ["thread-hide", 1, "hideGeneralForumTopic", { closed: true, hidden: true }],
-      ["thread-unhide", 1, "unhideGeneralForumTopic", { hidden: false }],
+      ["thread-unhide", 1, "unhideGeneralForumTopic", { closed: true, hidden: false }],
       ["thread-hide", 1, "hideGeneralForumTopic", { hidden: true }],
       ["thread-reopen", 1, "reopenGeneralForumTopic", { closed: false, hidden: false }],
     ] as const) {
@@ -367,9 +368,6 @@ describe("Telegram registered action authority and input contracts", () => {
       });
       resetTelegramTopicNameCacheForTest();
       expect(await getTopicMetadata("-1001", threadId, scope)).toMatchObject(expected);
-      if (action === "thread-unhide") {
-        expect((await getTopicMetadata("-1001", threadId, scope))?.closed).toBe(true);
-      }
     }
     rejections.push("Bad Request: not enough rights");
     await expect(invoke("thread-close", { to: "-1001:topic:77" }, trusted)).rejects.toThrow(

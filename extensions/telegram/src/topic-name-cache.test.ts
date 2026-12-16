@@ -113,6 +113,8 @@ describe("topic-name-cache", () => {
     const chat = { id: -1001, type: "supergroup" as const, title: "Build" };
     const params = { threadId: 1, scope: "general" };
     for (const [event, expected] of [
+      [{ forum_topic_reopened: {} }, { hidden: false, closed: false }],
+      [{ general_forum_topic_unhidden: {} }, { hidden: false, closed: true }],
       [{ general_forum_topic_hidden: {} }, { hidden: true, closed: true }],
       [{ general_forum_topic_unhidden: {} }, { hidden: false, closed: true }],
       [{ forum_topic_reopened: {} }, { hidden: false, closed: false }],

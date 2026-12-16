@@ -212,7 +212,7 @@ export const topicControlMetadata = {
   "thread-close": { closed: true },
   "thread-reopen": { closed: false, hidden: false },
   "thread-hide": { closed: true, hidden: true },
-  "thread-unhide": { hidden: false },
+  "thread-unhide": { closed: true, hidden: false },
 } as const satisfies Record<TelegramThreadControl, Partial<Pick<TopicEntry, "closed" | "hidden">>>;
 
 export async function recordTopicCreation(
