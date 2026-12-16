@@ -609,6 +609,9 @@ without blocking the rest of the page.
 - Sessions CSV and JSON exports include selected sessions that match the
   filters, or all matching sessions when nothing is selected. Exports require
   complete usage data; otherwise they show an error instead of partial totals.
+- Selecting a session loads its full system-prompt breakdown; the `has:context`
+  filter works before you open details. **By type** shows only categorized
+  tokens.
 
 ## Related
 

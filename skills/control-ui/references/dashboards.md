@@ -104,9 +104,9 @@ preference is server-side session state.
 - Dedicated dashboards appear as the intended pinned session row; a tab name
   alone is not sidebar proof.
 
-Source documentation:
+Documentation:
 
-- `docs/web/dashboards.md`
-- `docs/web/dashboard-architecture.md`
-- `docs/tools/screen.md`
-- `docs/tools/show-widget.md`
+- https://docs.openclaw.ai/web/dashboards
+- https://docs.openclaw.ai/web/dashboard-architecture
+- https://docs.openclaw.ai/tools/screen
+- https://docs.openclaw.ai/tools/show-widget

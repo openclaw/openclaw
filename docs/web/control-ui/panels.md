@@ -402,3 +402,6 @@ comparisons use local Git objects only: in a partial clone, fetch the
 repository history and retry if statistics or **Create PR** are missing.
 Session-start baselines skip SQLite databases (with their WAL, SHM, and journal
 files) and hardlinked files, so those always appear in checkout diffs.
+Nested repositories stay separate from the parent checkout. If the checkout uses
+an external `core.excludesFile`, editing that ignore file refreshes which files
+appear.
