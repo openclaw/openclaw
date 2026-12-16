@@ -18,6 +18,8 @@ import {
 } from "../../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../../agents/agent-tool-metadata.js";
 import * as agentTools from "../../agents/agent-tools.async.js";
+import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { projectRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { isRecordedModelFallbackStop } from "../../agents/model-fallback-stop.js";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
@@ -27,10 +29,12 @@ import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
 } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
 import {
   CORE_WORKER_LAUNCH_TOOL_NAMES,
   resolveCoreToolExecutionLocation,
 } from "../../agents/tool-catalog.js";
+import { RUN_GRANTED_TOOLS_HEADING } from "../../agents/tool-search-directory.js";
 import {
   patchSessionEntryCore,
   replaceSessionEntry,
@@ -238,6 +242,62 @@ describe("worker turn execution", () => {
       authorize.mockRestore();
       input.preparedRunAdmission.close();
     }
+  });
+
+  it("measures and sends unchanged snapshots when launch fitting drops their only carrier", async () => {
+    await seedActivePlacement();
+    const input = turn("worker-snapshots");
+    onTestFinished(() => input.preparedRunAdmission.close());
+    const snapshots = [
+      {
+        kind: "runtime-instruction" as const,
+        text: `${RUN_GRANTED_TOOLS_HEADING}\n- skill_library (core): Manage skills`,
+      },
+      { kind: "conversation-data" as const, text: "## Active Subagents\nnone" },
+    ];
+    const manager = await openSessionManager();
+    await manager.appendMessageAsync(makeAgentUserMessage({ content: "Earlier request" }));
+    await manager.appendMessageAsync(
+      buildRuntimeContextCustomMessage(projectRuntimeContextFragments(snapshots), snapshots)!,
+    );
+    await manager.appendMessageAsync(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Done" }] }),
+    );
+    await manager.appendMessageAsync(makeAgentUserMessage({ content: "Recent request" }));
+    const measureLaunchTurn = vi.fn<NonNullable<WorkerTunnelHandle["measureLaunchTurn"]>>(
+      ({ assignment }) =>
+        assignment.initialMessages.some((message) => message.role === "custom") ? Infinity : 1,
+    );
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = turnProvider({
+      acquireTurnCredential: async () => credential(),
+      startTunnel: async () => unusedTunnel({ measureLaunchTurn, launchTurn }),
+      createGatewayTools: async () => [
+        createStubTool("sessions_spawn"),
+        { ...createStubTool("skill_library"), description: "Manage skills" },
+      ],
+    });
+    await expect(
+      execute(provider, {
+        ...input,
+        config: {
+          ...input.config,
+          tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
+        },
+      }),
+    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+    const first = measureLaunchTurn.mock.calls[0]![0].assignment;
+    expect(first.initialMessages.some((message) => message.role === "custom")).toBe(true);
+    expect(first.runtimeContext).not.toContainEqual(snapshots[0]);
+    expect(first.runtimeContext).not.toContainEqual(snapshots[1]);
+    const { assignment } = launchTurn.mock.calls[0]![0].plan;
+    expect(assignment.initialMessages).toHaveLength(1);
+    expect(assignment.runtimeContext).toEqual(expect.arrayContaining(snapshots));
+    expect(measureLaunchTurn.mock.calls.at(-1)![0].assignment.runtimeContext).toEqual(
+      assignment.runtimeContext,
+    );
   });
 
   it("withholds the worker prompt when the scheduled notice handoff fails", async () => {

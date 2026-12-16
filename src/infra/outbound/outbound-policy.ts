@@ -101,8 +101,7 @@ const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
 ]);
 // These act through the base chat target and the conversation their thread names, so both must be
 // current: Telegram renames the topic a thread id names and posts a sticker into it, ahead of the
-// target's topic, while Discord sends a sticker to its target alone. Other actions' thread ids are
-// ignored by their channels (#213048).
+// target's topic. Other actions' thread ids are ignored by their channels (#213048).
 const THREAD_TARGET_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "topic-edit",
   "sticker",
@@ -287,7 +286,12 @@ function resolveJudgedTargets(
   requestedTarget: string | undefined,
   currentTarget: string,
 ): string[] {
-  const delivers = THREAD_DELIVERY_ACTIONS.has(params.action);
+  const threading = getChannelPlugin(params.channel)?.threading;
+  const delivers =
+    THREAD_DELIVERY_ACTIONS.has(params.action) ||
+    // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
+    // side-band topic channels resolve sticker topics from provider-specific params.
+    (params.action === "sticker" && Boolean(threading?.isThreadAddressedByTarget));
   if (!requestedTarget && !delivers) {
     return [];
   }
@@ -301,8 +305,7 @@ function resolveJudgedTargets(
     return [requestedTarget];
   }
   // Some transports address a thread as a separate conversation.
-  const resolveCurrentChannelId = getChannelPlugin(params.channel)?.threading
-    ?.resolveCurrentChannelId;
+  const resolveCurrentChannelId = threading?.resolveCurrentChannelId;
   const to = requestedTarget ?? currentTarget;
   const threadId = resolveCurrentChannelId ? resolveDeliveryThread(params, to).threadId : undefined;
   const threadedTarget = threadId
@@ -332,8 +335,7 @@ function resolveJudgedTargets(
     : [];
   // A thread is not authority for an effect outside it: other actions must also request the
   // current conversation, and a thread they carry can only narrow that. A thread the channel
-  // resolves to another conversation replaces the target, which only a delivery follows: Discord
-  // sends a sticker to its target whatever thread it names.
+  // resolves to another conversation replaces the target, which only a delivery follows.
   const narrowsTarget =
     delivers ||
     !requestedTarget ||

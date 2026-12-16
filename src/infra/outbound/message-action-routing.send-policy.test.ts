@@ -815,38 +815,47 @@ describe("runMessageAction core send routing", () => {
     await expect(send).resolves.toMatchObject({ kind: "send", channel: "feishu" });
   });
 
-  // Discord sends a sticker to its target channel and ignores a thread id.
+  // Discord sends a sticker into the thread a thread id names, otherwise to its target channel.
   it.each([
-    { name: "its own channel with an unused thread id", target: "channel:111", denied: false },
-    { name: "another channel", target: "channel:999", denied: true },
-  ])("judges a restricted Discord channel turn's sticker to $name", async ({ target, denied }) => {
-    const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-      pluginId: "discord",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "discord", plugin: discordPlugin, source: "test" }]),
-    );
-    const sticker = runMessageAction({
-      cfg: {
-        channels: { discord: { token: "test" } },
-        tools: { message: { crossContext: { allowWithinProvider: false } } },
-      },
-      action: "sticker",
-      params: { channel: "discord", target, stickerId: ["123"], threadId: "222" },
-      toolContext: {
-        currentChannelProvider: "discord",
-        currentChannelId: "channel:111",
-        currentChatType: "channel",
-      },
-      dryRun: true,
-    });
-    if (denied) {
-      await expect(sticker).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
-      return;
-    }
-    await expect(sticker).resolves.toMatchObject({ channel: "discord" });
-  });
+    { name: "its own channel", target: "channel:111", threadId: undefined, denied: false },
+    { name: "a thread of its own channel", target: "channel:111", threadId: "222", denied: true },
+    { name: "another channel", target: "channel:999", threadId: "222", denied: true },
+  ])(
+    "judges a restricted Discord channel turn's sticker to $name",
+    async ({ target, threadId, denied }) => {
+      const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+        pluginId: "discord",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "discord", plugin: discordPlugin, source: "test" }]),
+      );
+      const sticker = runMessageAction({
+        cfg: {
+          channels: { discord: { token: "test" } },
+          tools: { message: { crossContext: { allowWithinProvider: false } } },
+        },
+        action: "sticker",
+        params: {
+          channel: "discord",
+          target,
+          stickerId: ["123"],
+          ...(threadId ? { threadId } : {}),
+        },
+        toolContext: {
+          currentChannelProvider: "discord",
+          currentChannelId: "channel:111",
+          currentChatType: "channel",
+        },
+        dryRun: true,
+      });
+      if (denied) {
+        await expect(sticker).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
+        return;
+      }
+      await expect(sticker).resolves.toMatchObject({ channel: "discord" });
+    },
+  );
 
   // Without a restriction that judges the thread, a canonical `threadId: null` keeps the send at the
   // top level beside a legacy `thread_id`, which is dropped; with one, the pair is refused.

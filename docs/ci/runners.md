@@ -79,7 +79,7 @@ Use the 32-class only for a named command with measured memory need, a verified
 smaller-runner OOM, or a controlled comparison showing lower total billed cost.
 Record the evidence before allocation. The explicit full-suite Testbox PR gate
 retains this exception; ordinary remote commands and changed gates use 16-class.
-See [remote proof](/reference/test/remote-proof#testbox-runner-sizing) for selection.
+See [remote proof](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#testbox-runner-sizing) for selection.
 A failed test, queue delay, or generic timeout does not justify promotion.
 
 General proof defaults to 60 minutes including hydration. The existing
