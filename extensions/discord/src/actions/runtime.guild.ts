@@ -175,7 +175,7 @@ async function resolveGuildAdminActionPermissions(
     ) &&
     !isLockedThreadChannel(channel);
   return onlyReopen
-    ? [PermissionFlagsBits.ManageThreads, PermissionFlagsBits.SendMessages]
+    ? [PermissionFlagsBits.ManageThreads, PermissionFlagsBits.SendMessagesInThreads]
     : [PermissionFlagsBits.ManageThreads];
 }
 
@@ -218,7 +218,7 @@ async function verifySenderGuildAdminPermission(params: GuildActionParams) {
       );
   const requiresCurrentThreadAccess =
     params.action === "channelEdit" &&
-    requiredPermissions.includes(PermissionFlagsBits.SendMessages);
+    requiredPermissions.includes(PermissionFlagsBits.SendMessagesInThreads);
   if (
     !hasPermission ||
     (requiresCurrentThreadAccess &&

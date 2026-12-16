@@ -10,7 +10,7 @@ const { ViewChannel, SendMessages, SendMessagesInThreads } = PermissionFlagsBits
 
 const defaultScenario = {
   denyView: false,
-  guildPermissions: ViewChannel | SendMessages,
+  guildPermissions: ViewChannel | SendMessagesInThreads,
   locked: false,
   privateMember: true,
   type: ChannelType.GuildPublicThread as
@@ -99,7 +99,7 @@ describe("registered Discord channel-edit thread permissions", () => {
   });
 
   it.each([
-    ["SendMessagesInThreads alone", { guildPermissions: ViewChannel | SendMessagesInThreads }, {}],
+    ["SendMessages without SendMessagesInThreads", { guildPermissions: ViewChannel | SendMessages }, {}],
     [
       "private-thread nonmember",
       { type: ChannelType.GuildPrivateThread, privateMember: false },
