@@ -51,6 +51,7 @@ type SharedMatrixClientLeaseState = {
 type SharedMatrixClientState = {
   client: MatrixClient;
   key: string;
+  accountId: string;
   storageOwnerKey: string | null;
   started: boolean;
   startPromise: Promise<void> | null;
@@ -121,6 +122,7 @@ async function createSharedMatrixClient(params: {
   return {
     client,
     key: buildSharedClientKey(params.auth),
+    accountId: params.auth.accountId,
     storageOwnerKey: params.preparedStorage.storagePaths?.idbSnapshotPath ?? null,
     started: false,
     startPromise: null,
@@ -500,6 +502,21 @@ function createSharedMatrixClientLease(
       return leaseState.releasePromise;
     },
   };
+}
+
+export function findStartedSharedMatrixClient(accountId: string): MatrixClient | null {
+  const ownerSignal = getMatrixRuntimeLifecycle()?.signal;
+  for (const state of sharedClientStates.values()) {
+    if (
+      state.accountId === accountId &&
+      state.phase === "open" &&
+      state.started &&
+      state.ownerSignal === ownerSignal
+    ) {
+      return state.client;
+    }
+  }
+  return null;
 }
 
 export async function acquireSharedMatrixClient(

@@ -1,0 +1,2 @@
+12
+# Matrix explicit room delivery (#122625): per-user DM scope claims a room session only when its synced joined members rule out a DM, with a two-member control.

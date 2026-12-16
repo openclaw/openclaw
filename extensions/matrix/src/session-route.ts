@@ -4,6 +4,7 @@ import {
   buildThreadAwareOutboundSessionRoute,
   type ChannelOutboundSessionRouteParams,
 } from "openclaw/plugin-sdk/channel-core";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveMatrixAccountConfig } from "./matrix/account-config.js";
@@ -14,6 +15,14 @@ import {
   isMatrixRoomId,
   resolveMatrixTargetIdentity,
 } from "./matrix/target-ids.js";
+
+const loadMatrixSharedClient = createLazyRuntimeModule(() => import("./matrix/client/shared.js"));
+
+async function hasMoreThanTwoJoinedMembers(accountId: string, roomId: string): Promise<boolean> {
+  const { findStartedSharedMatrixClient } = await loadMatrixSharedClient();
+  const joined = findStartedSharedMatrixClient(accountId)?.getSyncedJoinedMemberCount(roomId);
+  return (joined ?? 0) > 2;
+}
 
 export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
   const target =
@@ -73,6 +82,12 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
   const from = target.kind === "user" ? `matrix:${target.id}` : `matrix:channel:${target.id}`;
   const to = `room:${roomScopedDmId ?? target.id}`;
 
+  const roomSessionExact =
+    target.kind === "room" &&
+    isMatrixRoomId(target.id) &&
+    (dmSessionScope === "per-room" ||
+      (await hasMoreThanTwoJoinedMembers(effectiveAccountId, target.id)));
+
   const baseRoute = buildChannelOutboundSessionRoute({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -80,7 +95,7 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     accountId: effectiveAccountId,
     recipientSessionExact:
       target.kind === "room"
-        ? dmSessionScope === "per-room" && isMatrixRoomId(target.id)
+        ? roomSessionExact
         : dmSessionScope === "per-user"
           ? isMatrixQualifiedUserId(target.id)
           : roomScopedDmId !== undefined,
