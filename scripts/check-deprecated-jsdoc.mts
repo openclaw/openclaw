@@ -9,7 +9,7 @@ import { toLine } from "./lib/ts-guard-utils.mts";
 const repoRoot = resolveRepoRoot(import.meta.url);
 const SCAN_ROOTS = ["src", "extensions", "packages"];
 const SOURCE_FILE_RE = /\.(?:ts|tsx)$/;
-const SOURCE_BATCH_SIZE = 256;
+const SOURCE_BATCH_SIZE = 4096;
 const SKIP_PATH_RE =
   /(?:^|\/)(?:node_modules|dist|build|protocol-generated)(?:\/|$)|(?:\.test|\.spec|\.e2e|\.generated)\.tsx?$/;
 const DEPRECATED_SURFACE_COMMENT_RE =

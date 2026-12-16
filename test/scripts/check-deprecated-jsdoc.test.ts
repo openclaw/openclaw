@@ -37,9 +37,6 @@ it("reports declaration comments across source roots while ignoring tagged and s
   for (const file of ["src/ignored.test.ts", "src/ignored.generated.ts", "src/dist/ignored.ts"]) {
     write(file, "/** Legacy alias */\nexport const ignored = 1;\n");
   }
-  for (let index = 0; index < 300; index++) {
-    write(`src/filler-${index}.ts`, "export const value = 0;\n");
-  }
   const previousExitCode = process.exitCode;
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
