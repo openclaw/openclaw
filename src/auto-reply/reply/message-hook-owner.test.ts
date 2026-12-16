@@ -1,33 +1,72 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { FinalizedMsgContext } from "../templating.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { resolveInboundHookSenderIsOwner } from "./message-hook-owner.js";
 
-function makeCtx(overrides: Partial<FinalizedMsgContext> = {}): FinalizedMsgContext {
-  return {
-    Provider: "telegram",
-    Surface: "telegram",
-    OriginatingChannel: "telegram",
-    AccountId: "acct-alpha",
-    SenderId: "100001",
-    ...overrides,
-  } as FinalizedMsgContext;
-}
-
 describe("resolveInboundHookSenderIsOwner", () => {
-  it("returns undefined when commands.ownerAllowFrom is unconfigured, even if channel allowFrom lists the sender", () => {
+  it("distinguishes configured command owners from non-owners on Telegram", () => {
     const cfg: OpenClawConfig = {
-      channels: { telegram: { allowFrom: ["100001"] } },
+      commands: { ownerAllowFrom: ["telegram:1001"] },
     };
-    expect(resolveInboundHookSenderIsOwner(makeCtx(), cfg)).toBeUndefined();
+    expect(
+      resolveInboundHookSenderIsOwner(
+        { Provider: "telegram", Surface: "telegram", SenderId: "1001" },
+        cfg,
+      ),
+    ).toBe(true);
+    expect(
+      resolveInboundHookSenderIsOwner(
+        { Provider: "telegram", Surface: "telegram", SenderId: "2002", CommandAuthorized: true },
+        cfg,
+      ),
+    ).toBe(false);
   });
 
-  it("matches explicit commands.ownerAllowFrom and rejects wildcards or non-owner senders", () => {
-    const cfg: OpenClawConfig = {
-      commands: { ownerAllowFrom: ["telegram:100001", "*"] },
-      channels: { telegram: { allowFrom: ["100001", "200002"] } },
-    };
-    expect(resolveInboundHookSenderIsOwner(makeCtx({ SenderId: "100001" }), cfg)).toBe(true);
-    expect(resolveInboundHookSenderIsOwner(makeCtx({ SenderId: "200002" }), cfg)).toBe(false);
+  it("returns undefined when no owners or Gateway admission inputs exist", () => {
+    expect(
+      resolveInboundHookSenderIsOwner(
+        { Provider: "telegram", Surface: "telegram", SenderId: "1001" },
+        {},
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveInboundHookSenderIsOwner(
+        { Provider: "webchat", Surface: "webchat", SenderId: "operator" },
+        {},
+      ),
+    ).toBeUndefined();
+  });
+
+  it("reuses Gateway admission for operator.admin TurnGrant and GatewayClientScopes", () => {
+    expect(
+      resolveInboundHookSenderIsOwner(
+        {
+          Provider: "webchat",
+          Surface: "webchat",
+          TurnGrant: decideTurnGrant(["operator.admin"]),
+        },
+        {},
+      ),
+    ).toBe(true);
+    expect(
+      resolveInboundHookSenderIsOwner(
+        {
+          Provider: "webchat",
+          Surface: "webchat",
+          GatewayClientScopes: ["operator.admin"],
+        },
+        {},
+      ),
+    ).toBe(true);
+    expect(
+      resolveInboundHookSenderIsOwner(
+        {
+          Provider: "webchat",
+          Surface: "webchat",
+          GatewayClientScopes: ["operator.read"],
+        },
+        {},
+      ),
+    ).toBe(false);
   });
 });

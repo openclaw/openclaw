@@ -27,6 +27,7 @@ export function emitTelegramLiveLocationMessageHook(params: {
   }
   const msg = params.msg;
   const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
+  const chatType = msg.chat.type === "channel" ? "channel" : isGroup ? "group" : "direct";
   const threadSpec = resolveTelegramMessageThreadSpec(msg, params.isForum);
   const originatingTo = buildTelegramInboundOriginTarget(msg.chat.id, threadSpec);
   const from = isGroup
@@ -38,6 +39,9 @@ export function emitTelegramLiveLocationMessageHook(params: {
   const canonical = deriveInboundMessageHookContext({
     From: from,
     To: originatingTo,
+    ChatId: String(msg.chat.id),
+    ChatType: chatType,
+    IsForum: params.isForum,
     OriginatingChannel: "telegram",
     OriginatingTo: originatingTo,
     Provider: "telegram",

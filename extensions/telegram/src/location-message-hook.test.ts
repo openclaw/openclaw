@@ -95,3 +95,36 @@ it("does not wait for plugin observers on the Telegram inbound path", () => {
   expect(emitLocation()).toBeUndefined();
   expect(hookRunner.runMessageReceived).toHaveBeenCalledTimes(1);
 });
+
+it("classifies edited live locations from untitled groups as isGroup=true", () => {
+  emitTelegramLiveLocationMessageHook({
+    accountId: "main",
+    updateId: 9003,
+    updateKind: "edited_message",
+    isForum: true,
+    msg: {
+      chat: { id: -100123456, type: "supergroup" },
+      message_id: 457,
+      message_thread_id: 42,
+      date: 1_786_094_460,
+      edit_date: 1_786_094_520,
+      from: { id: 789, is_bot: false, first_name: "Pat" },
+      location: { ...coordinates, live_period: 900, horizontal_accuracy: 12 },
+    } as Message,
+  });
+
+  expect(hookRunner.runMessageReceived).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chatId: "-100123456",
+      chatType: "group",
+      isGroup: true,
+      isForum: true,
+      threadId: 42,
+    }),
+    expect.objectContaining({
+      channelId: "telegram",
+      accountId: "main",
+      messageId: "457",
+    }),
+  );
+});
