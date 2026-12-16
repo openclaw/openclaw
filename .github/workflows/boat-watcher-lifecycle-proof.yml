@@ -1,0 +1,46 @@
+name: Boat watcher lifecycle proof
+on:
+  push:
+    branches: [ci/boat-release-watchers-20261216]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+jobs:
+  checks:
+    name: Provision Boat decision watcher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      label: ${{ steps.identity.outputs.label }}
+    env:
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+          install-deps: "false"
+      - name: Install script-free runner tooling
+        run: pnpm install --filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts
+      - name: Setup Boat
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Check watcher contracts
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs test/scripts/full-release-state-watcher.test.ts test/scripts/full-release-validation-nightly.test.ts --maxWorkers=1
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.scripts.json --incremental --pretty false
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental --pretty false
+          pnpm exec oxfmt --check .github/workflows/full-release-state-watcher.yml test/scripts/full-release-state-watcher.test.ts docs/ci/runners.md
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json test/scripts/full-release-state-watcher.test.ts
+          pnpm check:workflows
+          node scripts/docs-list.js >/dev/null
+          git diff --check
+          echo BOAT_WATCHER_CHECKS_PASSED
+      - id: identity
+        run: echo "label=boat-offline-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
