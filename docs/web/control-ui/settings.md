@@ -414,9 +414,9 @@ On iOS the group is **This iPhone** or **This iPad**, with appearance, notificat
 
 Enabled plugins can add native pages, widgets, actions, and view replacements. Native UI runs in the Control UI origin with each viewer's Gateway authority and is not sandboxed, so install only plugins you trust. See [Feature plugins](/plugins/feature-plugins).
 
-| Key                                            | Default | Effect                                                                                                                                        |
-| ---------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gateway.controlUi.experimental.customPlugins` | `true`  | `false` blocks user-installed native UI. Hot-applies; reload tabs to clear running code. Bundled views, widgets, and MCP Apps are unaffected. |
+| Key                                            | Default | Effect                                                                                                                                                                    |
+| ---------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway.controlUi.experimental.customPlugins` | `true`  | `false` blocks user-installed native UI. Hot-applies; reload tabs to clear running code. Enabled bundled views, sandboxed dashboard widgets, and MCP Apps are unaffected. |
 
 Native UI needs HTTPS or a browser-trusted loopback URL.
 
@@ -451,12 +451,14 @@ Credential-bearing URLs are redacted. See [MCP](/cli/mcp).
 
 ## Activity tab
 
-**Activity** (`/activity`) lists chat sessions, people, and a run inspector.
+**Activity** (`/activity`) lists chat sessions, people, and a run inspector. Old `?view=live` links open the session list.
 
 - **Sessions**: **Running** (up to 100) and **Recent**, filtered by person and **Last 7 / 15 / 30 / 90 days** (default 7). Newest input first. Automations, subagents, and system sessions are excluded; use **Sessions** for the full list.
 - **People**: presence, local time, **Manage access** for admins, and a **Usage** token curve (default 30 days) for sessions they started.
 - **Recaps**: one to three sentences per session from the agent's [utility model](/gateway/config-agents/models#agents-defaults-model), refreshed after a run ends. **Retry recap** retries after a cooldown. Read-only viewers see cached recaps only. Incognito and subagent sessions get none. Without a Gateway credential for the utility model, the Gateway logs “recap unavailable: no Gateway model credential”.
 - **Branch PRs**: sessions with a GitHub checkout show PRs and line counts, or the branch diff before a PR exists.
+
+The people filter uses the Gateway's full session associations: `sessions.list` accepts `involvingProfileId` and `includePeople`, and reports `peopleIncomplete` when participant history is incomplete.
 
 Recaps follow the model policy of the session's human owner or authenticated creator. To stop recaps for an agent, set `utilityModel: ""`, which disables its other utility routing too. See [operator model policy](/gateway/operator-scopes#named-operator-roles).
 
@@ -464,7 +466,7 @@ To find an archived conversation, choose **Last 90 days** and **All sessions**, 
 
 ### Run inspector
 
-Open `/activity?view=run&run=<percent-encoded-run-id>`, or `execution=<percent-encoded-execution-id>` for one execution. It needs `operator.read` and a Gateway that advertises `audit.run.inspect`.
+Open `/activity?view=run&run=<percent-encoded-run-id>`, or `/activity?view=run&execution=<percent-encoded-execution-id>` for one execution. When a run correlates more than one execution, choose a returned candidate; the UI does not guess. It needs `operator.read` and a Gateway that advertises `audit.run.inspect`.
 
 Collection is off by default: enable `logging.audit.executionIdentity`, restart, and record a new run. Records are kept up to 30 days and 100,000 rows.
 
