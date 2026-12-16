@@ -126,12 +126,10 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       error: `sessions_spawn outputSchema requires a tool-capable target model; "${resolvedModel}" declares compat.supportsTools=false.`,
     };
   }
-  const modelOrigin =
-    modelOverrideSource === "user" ||
-    params.inheritedModel ||
-    resolveSubagentConfiguredModelSelection({ cfg: params.cfg, agentId: params.targetAgentId })
-      ? choice.ref
-      : undefined;
+  const hasAutoOrigin =
+    modelOverrideSource === "auto" &&
+    (params.inheritedModel ||
+      resolveSubagentConfiguredModelSelection({ cfg: params.cfg, agentId: params.targetAgentId }));
 
   return {
     status: "ok" as const,
@@ -146,10 +144,10 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       providerOverride: choice.ref.provider,
       modelOverrideRouteResolution: "resolved" as const,
       modelOverrideSource,
-      ...(modelOrigin
+      ...(hasAutoOrigin
         ? {
-            modelOverrideFallbackOriginProvider: modelOrigin.provider,
-            modelOverrideFallbackOriginModel: modelOrigin.model,
+            modelOverrideFallbackOriginProvider: choice.ref.provider,
+            modelOverrideFallbackOriginModel: choice.ref.model,
           }
         : {}),
       ...(authProfileId
