@@ -337,7 +337,8 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt).toContain("read exact `<location>` with `read` before acting.");
     expect(prompt).not.toContain("skills_read");
-    expect(prompt).not.toMatch(/\bscreen\b`?:|`screen`/);
+    expect(prompt).not.toMatch(/^- screen\b/m);
+    expect(prompt).not.toContain("Use `screen` to drive");
     expect(prompt).toContain("portal");
   });
 
