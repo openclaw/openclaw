@@ -22,7 +22,7 @@ export const waitClockFixture = {
   trailingNarration: "Waiting quietly for the review session to finish before replying again.",
 };
 
-export type WaitClockUpdateVia = "reply" | "message-tool";
+type WaitClockUpdateVia = "reply" | "message-tool";
 
 export async function createWaitClockInstance(
   port: number,

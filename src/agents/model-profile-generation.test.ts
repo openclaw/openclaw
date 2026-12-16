@@ -83,6 +83,19 @@ describe("profile generation defaults", () => {
   it("preserves the order of rejected bindings in selection diagnostics", () => {
     const { resolved } = resolveBuiltInModelProfile({ ...context, canonicalModelId: "unknown" });
     const ids = resolved.diagnostics.map(({ profileId }) => profileId);
+    const sample = [
+      "openclaw/gpt-5",
+      "openclaw/openai-gpt-5",
+      "openclaw/openai",
+      "openclaw/google-gemini-3-5-flash",
+      "openclaw/moonshot-kimi-k3",
+      "openclaw/particle-1",
+      "openclaw/kimi-k3",
+      "openclaw/openrouter-deepseek-v4",
+      "openclaw/deepseek-v4-flash",
+    ];
+    expect(ids.filter((id) => sample.includes(id))).toEqual(sample);
+    expect(ids.filter((id) => id === "openclaw/meta-muse-spark-standard")).toHaveLength(4);
     const qwen = ids.indexOf("openclaw/qwen-4-max");
     expect(qwen).toBeGreaterThanOrEqual(0);
     expect(ids.indexOf("openclaw/meta-muse-spark-1-3")).toBeGreaterThan(qwen);

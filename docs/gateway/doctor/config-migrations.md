@@ -1485,9 +1485,11 @@ against the current SQLite owners before the import can rename profiles.
     | `plugins.entries.voice-call.config.streaming.openaiApiKey`/`sttModel`/`silenceDurationMs`/`vadThreshold` | `plugins.entries.voice-call.config.streaming.providers.openai.*`             |
     | `models.providers.*.api: "openai"`                                                               | `"openai-completions"` (gateway startup also skips providers whose `api` is a future/unknown enum value rather than refusing to start) |
     | `mcp.servers.*.type`, `nodeHost.mcp.servers.*.type` (CLI-native aliases)                           | corresponding `transport` field                                            |
-    | `mcp.servers.*.disabled`                                                                         | inverse `mcp.servers.*.enabled`                                              |
+    | `disabled` in `mcp.servers.*` and `nodeHost.mcp.servers.*` | Invert the boolean to set `enabled`. An existing `enabled` boolean wins. |
     | MCP timeout aliases `connectTimeout`/`connect_timeout`/`timeout`                                 | `connectionTimeoutMs`/`requestTimeoutMs`                                    |
-    | MCP snake-case server fields                                                                     | camelCase MCP server fields                                                   |
+    | `workingDirectory` in either MCP server map | `cwd` |
+    | `supports_parallel_tool_calls`, `ssl_verify`, `client_cert` and `client_key` in either MCP server map | `supportsParallelToolCalls`, `sslVerify`, `clientCert` and `clientKey` |
+    | `codex.default_tools_approval_mode` in either MCP server map | `codex.defaultToolsApprovalMode` |
     | `tools.media.image/audio/video.models`                                                           | capability-tagged `tools.media.models`                                        |
     | `tools.media.asyncCompletion`                                                                    | removed                                                                       |
     | `tools.message.allowCrossContextSend`                                                            | `tools.message.crossContext`                                                  |
@@ -1529,6 +1531,8 @@ against the current SQLite owners before the import can rename profiles.
     | `skills.workshop` (`autonomous.mode`, `autonomous.channelNotices`, `maxSkillBytes`)                 | `plugins.entries.skill-workshop.config`; existing plugin settings win |
 
     Doctor renames `gateway.controlUi.experimental.claws` to `templates`, preserving the boolean. If both keys exist, `templates` wins and `claws` is removed. Candidate update admission previews this repair without changing the config; the update-time Doctor pass persists it with the normal backup. External deployments that only run `openclaw config validate` must run the candidate's `openclaw doctor --fix` through their maintenance workflow before validation.
+
+    In `mcp.servers` and `nodeHost.mcp.servers`, Doctor keeps existing, correctly typed options when it removes their old spellings. For example, `cwd` wins over `workingDirectory` and `codex.defaultToolsApprovalMode` wins over `codex.default_tools_approval_mode`.
 
     Doctor migrates MCP `type: "http"` to `transport: "streamable-http"` and `type: "sse"` to `transport: "sse"` in both server maps. An existing `transport` wins. For command-based servers, Doctor removes `type: "stdio"`; the command still selects stdio. The update-time Doctor pass uses the same backed-up config repair. Plugin bundle files keep their external `type` format: bundle loading translates recognized types, and CLI exports use the destination's required format. An unknown bundle HTTP transport is rejected instead of being treated as SSE; its original `type` remains available to the destination CLI.
 

@@ -222,7 +222,7 @@ current attempt. Generic refusal text, other policy categories, cancellation, an
 attempts with committed side effects do not qualify. The selected account must advertise
 Blue for this model and runtime on its current route; an unknown or missing grant does
 not authorize a request. A turn already using Blue or Red is never retried or downgraded.
-Model names and retiring aliases are not evidence of entitlement.
+Model names and deprecated aliases are not evidence of entitlement.
 
 The embedded Responses transport recognizes structured cyber refusals from HTTP error
 bodies, streamed `error` events, and `response.failed` events. Native Codex uses its
@@ -255,9 +255,8 @@ To disable automatic Access escalation:
 
 The retired `cyberFailover.model` setting is removed by `openclaw doctor --fix`,
 which preserves `mode` and `cooloffMs`. Ordinary configured cross-model fallback remains
-separate and unchanged. The Blue/Red model aliases retire on October 28, 2026; choose an
-actual available model and let Access select the program rather than inventing an alias
-successor.
+separate and unchanged. For [deprecated Blue and Red aliases](/providers/openai/models#daybreak-alias-retirement),
+choose a specific model and Access program available to your account.
 
 ## Selection source policy
 

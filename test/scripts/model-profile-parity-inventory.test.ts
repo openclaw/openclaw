@@ -16,6 +16,7 @@ it("keeps task routes separate from aliases, discovery, auth and media registrat
             { id: "chat" },
             {
               id: "both",
+              compat: { thinkingRequired: true, supportsReasoningEffort: false },
               api: "override",
               baseUrl: "https://example.org/v2",
               inference: { chat: true, decision: { protocol: "typed" } },
@@ -75,6 +76,12 @@ it("keeps task routes separate from aliases, discovery, auth and media registrat
   ]);
   expect(data.modelTaskRows[0]?.facts.defaultThinkingLevel).toBeUndefined();
   expect(data.modelTaskRows[0]?.facts.thinkingLevelMap).toBeUndefined();
+  expect(data.modelTaskRows[0]?.facts.thinkingRequired).toBeUndefined();
+  expect(data.modelTaskRows[0]?.facts.reasoningEffortMap).toBeUndefined();
+  expect(data.modelTaskRows[1]?.facts).toMatchObject({
+    thinkingRequired: true,
+    supportsReasoningEffort: false,
+  });
   expect(data.providerRows).toMatchObject([
     { provider: "host", registered: true, catalog: { modelCount: 3 }, discoveryOnly: false },
     { provider: "dynamic", discovery: "runtime", discoveryOnly: true, configuredEndpoint: true },
@@ -99,6 +106,22 @@ it("keeps declared decision reasoning and token limits separate from chat", () =
               compat: {
                 defaultThinkingLevel: "off",
                 thinkingLevels: ["off", "high"],
+                thinkingRequired: false,
+                adaptiveThinking: true,
+                thinkingLevelLabels: { high: "on", headers: "fixture-private" },
+                thinkingFormat: "openai",
+                supportsReasoningEffort: true,
+                requiresReasoningContentOnAssistantMessages: true,
+                codeMode: "capable",
+                supportsPromptCacheKey: true,
+                supportsLongCacheRetention: false,
+                reasoningEffortMap: {
+                  off: "none",
+                  none: "none",
+                  adaptive: "default",
+                  high: "medium",
+                  headers: "fixture-private",
+                },
                 supportedReasoningEfforts: ["high"],
                 headers: "fixture-private",
               },
@@ -164,6 +187,21 @@ it("keeps declared decision reasoning and token limits separate from chat", () =
     defaultThinkingLevel: "off",
     thinkingLevels: ["off", "high"],
     supportedReasoningEfforts: ["high"],
+    thinkingRequired: false,
+    adaptiveThinking: true,
+    thinkingFormat: "openai",
+    supportsReasoningEffort: true,
+    requiresReasoningContentOnAssistantMessages: true,
+    codeMode: "capable",
+    supportsPromptCacheKey: true,
+    supportsLongCacheRetention: false,
+  });
+  expect(chat.facts.thinkingLevelLabels).toStrictEqual({ high: "on" });
+  expect(chat.facts.reasoningEffortMap).toStrictEqual({
+    off: "none",
+    none: "none",
+    adaptive: "default",
+    high: "medium",
   });
   expect(chat.facts.thinkingLevelMap).toStrictEqual({ off: null, high: "high" });
   expect(chat.facts.maxQuestions).toBeUndefined();
@@ -177,6 +215,20 @@ it("keeps declared decision reasoning and token limits separate from chat", () =
   expect(dual.facts.defaultThinkingLevel).toBeUndefined();
   expect(dual.facts.thinkingLevelMap).toBeUndefined();
   expect(dual.facts.thinkingLevels).toBeUndefined();
+  for (const field of [
+    "thinkingRequired",
+    "adaptiveThinking",
+    "thinkingLevelLabels",
+    "thinkingFormat",
+    "supportsReasoningEffort",
+    "requiresReasoningContentOnAssistantMessages",
+    "reasoningEffortMap",
+    "codeMode",
+    "supportsPromptCacheKey",
+    "supportsLongCacheRetention",
+  ]) {
+    expect(dual.facts).not.toHaveProperty(field);
+  }
   expect(dual.facts.supportedReasoningEfforts).toBeUndefined();
   expect(dual.facts).toMatchObject({
     maxQuestions: 8,
