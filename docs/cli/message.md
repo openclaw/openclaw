@@ -283,7 +283,7 @@ openclaw message poll --channel msteams \
 Telegram supports topic creation and replies in forum groups and private chats with topics enabled.
 To [find known topics](/channels/telegram/threads-and-sessions#find-a-topic), run
 `openclaw message thread list --channel telegram --account work --target=-1001`.
-Use `--page-token` to continue a listing. Discord keeps its `--guild-id` and archive filters.
+Use `--page-token` with the same `--target` to continue a known thread listing. Discord guild listings use `--guild-id`. To page through archived guild threads, use `--include-archived` with `--channel-id` and `--before`.
 Create a topic with the parent chat ID. Use the returned topic ID in the reply target.
 For example, if Telegram returns topic ID `23`, run the second command as shown.
 
