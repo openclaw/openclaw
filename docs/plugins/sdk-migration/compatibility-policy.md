@@ -125,8 +125,9 @@ Unbound `AgentHarnessSessionDeletionMutation` callbacks are deprecated. During
 Gateway operation, OpenClaw commits file-backed session deletion in its worker before
 calling the opaque `commit` callback. It does not invoke the opaque `rollback`
 callback when that database transaction fails, because the companion has not
-been changed. Legacy use emits one deprecation warning per plugin and callback
-family. Removing the unbound callback contract requires an announced stable-release window.
+been changed. Each hook warns once per plugin per process. Adapting an unbound
+callback for worker settlement emits a separate warning. Removing the unbound
+callback contract requires an announced stable-release window.
 
 Wrap best-effort external cleanup in `createNativeSessionCommitFinalizer` from
 `openclaw/plugin-sdk/agent-harness-session-runtime`. A failed legacy callback is
