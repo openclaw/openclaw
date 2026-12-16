@@ -157,3 +157,26 @@ it.each([
     expect(reload).not.toHaveBeenCalled();
   },
 );
+
+it("keeps a queued provider poll behind the focus gate while fetching the first report", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  policy = new UsageRefreshPolicy({
+    isSessionLoading: () => loading,
+    isProviderLoading: () => false,
+    reload,
+    hasUsableReport: () => false,
+  });
+  policy.markSessionsLoaded(null);
+  policy.markProviderLoaded(null);
+  await policy.request("poll");
+  expect(reload).not.toHaveBeenCalled();
+
+  await policy.request("publication");
+  expect(reload).toHaveBeenCalledExactlyOnceWith({ sessions: true, provider: false });
+
+  policy.beginSessionsLoad();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await policy.flushPending();
+  expect(reload).toHaveBeenCalledTimes(2);
+  expect(reload).toHaveBeenLastCalledWith({ sessions: false, provider: true });
+});
