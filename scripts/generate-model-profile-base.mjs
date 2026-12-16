@@ -135,6 +135,7 @@ const profileSources = /** @type {const} */ ([
     "extensions/microsoft/model-profiles/speech.yml",
     { provider: "microsoft", task: "speech-synthesis" },
   ],
+  ["MINIMAX_M3", "extensions/minimax/model-profiles/m3.yml"],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "DEEPINFRA_ANTHROPIC",

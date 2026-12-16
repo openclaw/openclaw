@@ -350,11 +350,28 @@ describe("OpenClaw model profiles", () => {
       { ...context, providerId: "minimax-portal" },
       { ...context, runtime: "codex" },
       { ...context, canonicalModelId: "MiniMax-M3.1-Flash-Preview" },
-      { ...context, canonicalModelId: "MiniMax-M3" },
+      { ...context, canonicalModelId: "MiniMax-M3-preview" },
       { ...context, canonicalModelId: "minimax-m3.1-flash" },
     ]) {
       expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
     }
+  });
+
+  it("binds the direct MiniMax M3 even when its wire identity is shared with Flash", () => {
+    const { resolved } = resolveBuiltInModelProfile({
+      ...selectedContext,
+      providerId: "minimax",
+      canonicalModelId: "MiniMax-M3",
+      wireModelId: "proxy/selected-flash",
+    });
+    expect(resolved.profileId).toBe("openclaw/minimax-m3");
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "adaptive" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId: "openclaw/minimax-m3",
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
   });
 
   it.each(["flash", "max"])(
