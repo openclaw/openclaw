@@ -617,6 +617,40 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(reopened.entries.map((entry) => entry.id)).toEqual(["-1001:topic:11", "-1001:topic:22"]);
   });
 
+  it("scopes topic backfill to the stores without repeating the operator notice", async () => {
+    const input = { agentId: "main", accountId: "default", parent: "456", assertCurrent: () => {} };
+    const view = { operatorId: "operator-a" };
+    const stores = ["first", "second"].map((name) => ({
+      ...cfg,
+      session: { store: path.join(state.stateDir, name, "{agentId}", "sessions.json") },
+    }));
+    for (const [index, config] of stores.entries()) {
+      const scope = resolveTelegramAccountTopicCacheScope(
+        resolveStorePath(config.session.store, { agentId: input.agentId }),
+        input.accountId,
+      );
+      await updateTopicMetadata("456", 77 + index, { name: "Prior DM" }, scope);
+    }
+    for (const [index, config] of stores.entries()) {
+      resetTelegramTopicNameCacheForTest();
+      const request = { ...input, cfg: config };
+      const page = await prepareTelegramThreadListing(request);
+      expect(page.entries.map(({ id }) => id)).toEqual([`456:topic:${77 + index}`]);
+      await page.onRegistered?.();
+      if (index === 0) {
+        expect(await page.notice?.(view)).toContain("known Telegram topics");
+        await acknowledgeTelegramThreadNotice({ ...request, ...view });
+      } else {
+        expect(await page.notice?.(view)).toBeUndefined();
+      }
+    }
+    for (const config of stores) {
+      const page = await prepareTelegramThreadListing({ ...input, cfg: config });
+      expect(page.entries).toEqual([]);
+      expect(await page.notice?.(view)).toBeUndefined();
+    }
+  });
+
   it("retains skipped private topics until they are eligible for backfill", async () => {
     const scope = resolveTelegramAccountTopicCacheScope(
       resolveStorePath(cfg.session?.store, { agentId: "main" }),
