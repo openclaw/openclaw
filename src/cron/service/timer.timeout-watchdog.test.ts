@@ -11,6 +11,7 @@ import {
   markCronJobActive,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
+import { resolveCronRecoveryFailureDetail } from "../isolated-agent/run-finalize.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
@@ -190,6 +191,171 @@ it("keeps a saved one-shot reminder when its outbound delivery times out", async
     await drain(timer, runner.result.promise);
   }
 });
+
+it.each(["announce", "webhook"] as const)(
+  "states a confirmed scheduler deadline only on human alerts after a started run hangs (%s)",
+  async (mode) => {
+    const initial = agentJob("hung-after-start-" + mode, 1);
+    const job = {
+      ...initial,
+      schedule: { kind: "every", everyMs: 10_000, anchorMs: SCHEDULED_AT - 10_000 } as const,
+      failureAlert:
+        mode === "webhook"
+          ? { mode, to: "https://example.invalid/alerts", after: 1 }
+          : { mode, channel: "matrix", to: "!confirmed-deadline:matrix-qa.test", after: 1 },
+    };
+    const runner = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" }),
+    );
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => {},
+    );
+    const { state, advance, jobState } = await fixture(job, {
+      runIsolatedAgentJob: runner.run,
+      sendCronFailureAlert,
+    });
+    const timer = onTimer(state);
+    try {
+      const signal = await runner.started.promise;
+      await advance(999);
+      expect(signal?.aborted).toBe(false);
+      await advance(11);
+      await timer;
+      expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+      expect(jobState().lastErrorReason).toBe("timeout");
+      expect(requireJob(state, job.id).enabled).toBe(true);
+      expect(jobState().nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+      const text = sendCronFailureAlert.mock.calls[0]?.[0].payload.text;
+      if (mode === "webhook") {
+        expect(text).toContain("Cause: timeout");
+        expect(text).toContain(jobState().lastError);
+        expect(text).not.toContain("The automation ran out of time.");
+        expect(text).not.toContain("Check automation history");
+      } else {
+        expect(text).toContain(
+          "The automation ran out of time.\nCheck automation history to see where it stopped.",
+        );
+        expect(text).not.toMatch(/retry|run it again/i);
+      }
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer, runner.result.promise);
+    }
+  },
+);
+
+it.each([
+  { first: "proxy", latest: "scheduler", mode: "announce" },
+  { first: "scheduler", latest: "proxy", mode: "announce" },
+  { first: "proxy", latest: "scheduler", mode: "webhook" },
+  { first: "scheduler", latest: "proxy", mode: "webhook" },
+  { first: "proxy", latest: "agent", mode: "announce" },
+  { first: "agent", latest: "proxy", mode: "announce" },
+] as const)(
+  "describes only the latest result in a timeout streak ($first → $latest, $mode)",
+  async ({ first, latest, mode }) => {
+    const job = agentJob("timeout-streak-" + first + "-" + latest + "-" + mode, 1);
+    job.schedule = { kind: "every", everyMs: 10_000, anchorMs: SCHEDULED_AT - 10_000 };
+    job.failureAlert =
+      mode === "webhook"
+        ? { mode, to: "https://example.invalid/alerts", after: 2 }
+        : { mode, channel: "matrix", to: "!timeout-streak:matrix-qa.test", after: 2 };
+    const pending = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" }),
+    );
+    const run = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>();
+    const runs = latest === "scheduler" ? [first, latest] : [first, latest, latest, latest];
+    for (const kind of runs) {
+      run.mockImplementationOnce(async (args) => {
+        if (kind === "scheduler") {
+          return await pending.run(args);
+        }
+        args.onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" });
+        return {
+          status: "error",
+          executionStarted: true,
+          error:
+            kind === "proxy"
+              ? "Proxy notice: Status: Internal Server Error; code:500"
+              : "execution_deadline",
+          errorClassification: { kind: "reason", reason: "timeout" },
+          ...(kind === "agent"
+            ? { failureNotificationDetail: resolveCronRecoveryFailureDetail("execution_deadline") }
+            : {}),
+        };
+      });
+    }
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => {},
+    );
+    const { state, advance, jobState } = await fixture(job, {
+      runIsolatedAgentJob: run,
+      sendCronFailureAlert,
+    });
+    const running: Promise<void>[] = [];
+    try {
+      for (const [index, kind] of runs.entries()) {
+        const round = onTimer(state);
+        running.push(round);
+        if (kind === "scheduler") {
+          const signal = await Promise.race([
+            pending.started.promise,
+            round.then(() => {
+              throw new Error("Watchdog run never began");
+            }),
+          ]);
+          await advance(1_010);
+          expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+        }
+        await round;
+        if (kind === "scheduler") {
+          pending.result.resolve(done);
+          await drain(pending.result.promise);
+        }
+        expect(run).toHaveBeenCalledTimes(index + 1);
+        expect(jobState()).toMatchObject({
+          lastErrorReason: "timeout",
+          consecutiveErrors: index + 1,
+        });
+        if (index < runs.length - 1) {
+          expect(sendCronFailureAlert).not.toHaveBeenCalled();
+          const next = jobState().nextRunAtMs;
+          expect(next).toBeGreaterThan(state.deps.nowMs());
+          await advance(next! - state.deps.nowMs());
+        }
+      }
+      expect(requireJob(state, job.id).enabled).toBe(true);
+      expect(jobState().nextRunAtMs).toBeGreaterThan(state.deps.nowMs());
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+      const alert = sendCronFailureAlert.mock.calls[0]?.[0];
+      const headline = 'Automation "' + job.name + '" failed ' + runs.length + " times in a row";
+      if (mode === "webhook") {
+        expect(alert?.payload.text).toBe(
+          [headline, "Cause: timeout", "Last error: " + jobState().lastError].join("\n"),
+        );
+      } else {
+        const cause =
+          latest === "proxy"
+            ? "The run was interrupted before it finished."
+            : "The automation ran out of time.";
+        expect(alert?.payload.text).toContain(
+          [
+            headline,
+            "Latest run: " + cause,
+            "Check automation history to see where it stopped.",
+          ].join("\n"),
+        );
+        expect(alert?.payload.text).not.toMatch(/retry|run it again/i);
+      }
+    } finally {
+      stop(state);
+      pending.result.resolve(done);
+      await drain(...running, pending.result.promise);
+    }
+  },
+);
 
 it("keeps timed-out cron runs from being overwritten by late cancellation", async () => {
   resetActiveCronTaskRunsForTests();
@@ -624,6 +790,8 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   });
   expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
-  expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain("Cause: timeout");
+  expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
+    "The run was interrupted before it finished.",
+  );
   expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
 });

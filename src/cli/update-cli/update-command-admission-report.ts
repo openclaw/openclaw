@@ -107,6 +107,12 @@ function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false
   }
 }
 
+export function resolveReleasePackageTag(tag: string | null) {
+  const requested = tag ?? "";
+  const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+  return spec === `openclaw@${requested}` ? (tag ?? undefined) : spec;
+}
+
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
   prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
@@ -193,9 +199,7 @@ export async function tryRunReleaseUpdateCommand(
         prepared.requestedChannel === "stable" ||
         prepared.requestedChannel === "beta")
     ) {
-      const requested = tagOverride ?? "";
-      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
-      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
+      tag = resolveReleasePackageTag(tagOverride);
     } else if (!switching) {
       const { resolveGitReleaseTag } = await import("../../update/target.js");
       gitTag = resolveGitReleaseTag(opts);

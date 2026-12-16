@@ -172,7 +172,10 @@ export function enforceCrossContextPolicy(params: {
   const threadId = normalizeOptionalString(params.args.threadId);
   if (
     threadId &&
-    (params.action === "send" || params.action === "poll" || params.action === "thread-reply")
+    (params.action === "send" ||
+      params.action === "upload-file" ||
+      params.action === "poll" ||
+      params.action === "thread-reply")
   ) {
     target =
       getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({

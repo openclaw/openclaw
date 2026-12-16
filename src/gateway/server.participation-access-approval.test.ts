@@ -1,0 +1,402 @@
+import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+
+const timing = vi.hoisted(() => ({ approvalTimeoutMs: 120_000 }));
+
+vi.mock("../infra/plugin-approvals.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/plugin-approvals.js")>();
+  return {
+    ...actual,
+    get DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS() {
+      return timing.approvalTimeoutMs;
+    },
+  };
+});
+
+type GatewayEvent = { event?: string; payload?: unknown };
+
+const RELEASED_ANDROID_PLUGIN_PRESENTATION_KEYS = new Set([
+  "kind",
+  "title",
+  "description",
+  "detail",
+  "severity",
+  "pluginId",
+  "toolName",
+  "agentId",
+  "scope",
+  "allowedDecisions",
+  "externalResolution",
+]);
+
+type Requested = { id: string; canDecide?: boolean; request: Record<string, unknown> };
+
+function writeToolCalls(response: ServerResponse, calls: [string, Record<string, unknown>][]) {
+  const items = calls.map(([name, args], index) => ({
+    type: "function_call",
+    id: `fc_parallel_${index}`,
+    call_id: `call_parallel_${index}`,
+    name,
+    arguments: JSON.stringify(args),
+    status: "completed",
+  }));
+  writeOpenAiResponsesSse(response, [
+    ...items.flatMap((item, index) => [
+      {
+        type: "response.output_item.added",
+        output_index: index,
+        item: { ...item, status: "in_progress", arguments: "" },
+      },
+      {
+        type: "response.function_call_arguments.done",
+        item_id: item.id,
+        output_index: index,
+        arguments: item.arguments,
+      },
+      { type: "response.output_item.done", output_index: index, item },
+    ]),
+    {
+      type: "response.completed",
+      response: {
+        id: "resp_parallel",
+        status: "completed",
+        output: items,
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+      },
+    },
+  ]);
+}
+
+it("holds a participant's call outside their access for the session creator", async ({
+  signal,
+}) => {
+  const requests: Requested[] = [];
+  const outputsSeen: string[] = [];
+  const resolved: string[] = [];
+  let notifyRequested: (() => void) | undefined;
+  const nextRequest = async (count: number, terminal: Promise<unknown>) => {
+    while (requests.length < count) {
+      const raised = new Promise<void>((resolve) => {
+        notifyRequested = resolve;
+      });
+      await awaitGateBeforeSettlement(
+        raised,
+        terminal.then((value) => {
+          throw new Error(
+            `Run ended before access request ${count}: ${JSON.stringify(value)} ${JSON.stringify(outputsSeen)}`,
+          );
+        }),
+        `Run ended before access request ${count}`,
+      );
+    }
+    return requests[count - 1]!;
+  };
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const { sender, invited, gateway, carol, providerReplies, state, events } = fixture;
+      const updatedEvents: GatewayEvent[] = [];
+      const updated = await fixture.connectCreator(
+        "creator-updated-device",
+        [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE],
+        (event) => updatedEvents.push(event),
+      );
+      const { key } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Access requests", visibility: "shared", permissionMode: "full" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: key };
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: carol.id, access: "send" },
+        { signal },
+      );
+      const outputs: string[] = [];
+      let script: ((response: ServerResponse) => void)[] = [];
+      providerReplies.reply = (body, response) => {
+        const input = (JSON.parse(body) as { input: { type?: string; output?: string }[] }).input;
+        for (const { type, output } of input) {
+          if (type === "function_call_output" && output && !outputs.includes(output)) {
+            outputs.push(output);
+            outputsSeen.push(output);
+          }
+        }
+        const next = body.includes("Generate a concise session title") ? undefined : script.shift();
+        if (next) {
+          next(response);
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId: "access-reply",
+          responseId: "access-response",
+        });
+      };
+      const participantTurn = async (runId: string) => {
+        await invited.request(
+          "chat.send",
+          { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
+          { signal },
+        );
+        return sender.request<{ status?: string }>("agent.wait", { runId }, { signal });
+      };
+      const fileA = path.join(state.workspaceDir, "allowed-once.txt");
+      const fileB = path.join(state.workspaceDir, "denied.txt");
+      const longContent = `ALLOWED_ONCE\u2066a\u202Eb${"x".repeat(20_000)}\u202E`;
+
+      script = [
+        (response) => writeToolCall(response, "write", { path: fileA, content: longContent }),
+        (response) => writeToolCall(response, "write", { path: fileB, content: "DENIED" }),
+      ];
+      const first = participantTurn("access-allow-then-deny");
+      const allowCard = await nextRequest(1, first);
+      expect(allowCard).toMatchObject({
+        canDecide: true,
+        request: { toolName: "write", turnActor: { id: carol.id } },
+      });
+      const detail = String(allowCard.request.detail);
+      expect(detail).toContain("ALLOWED_ONCE\\u{2066}a\\u{202E}b");
+      expect(detail).not.toMatch(/[\u2066\u202E]/u);
+      expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
+      expect(detail.endsWith("…[truncated]")).toBe(true);
+      expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(allowCard.request).not.toHaveProperty("hasReviewEvidence");
+      const updatedCard = await vi.waitFor(() =>
+        expectDefined(
+          updatedEvents.find(
+            (event) =>
+              event.event === "plugin.approval.requested" &&
+              isRecord(event.payload) &&
+              event.payload.id === allowCard.id,
+          ),
+          "updated creator card",
+        ),
+      );
+      expect(updatedCard.payload).toMatchObject({
+        canDecide: true,
+        request: { detail, hasReviewEvidence: true, allowedDecisions: ["allow-once", "deny"] },
+      });
+      type Listed = { id: string; request: Record<string, unknown> }[];
+      const releasedList = await sender.request<Listed>("plugin.approval.list", {}, { signal });
+      const updatedList = await updated.request<Listed>("plugin.approval.list", {}, { signal });
+      expect(releasedList.find(({ id }) => id === allowCard.id)?.request).not.toHaveProperty(
+        "hasReviewEvidence",
+      );
+      expect(updatedList.find(({ id }) => id === allowCard.id)?.request).toMatchObject({
+        hasReviewEvidence: true,
+      });
+      const released = await sender.request<{
+        approval: { presentation: Record<string, unknown> };
+      }>("approval.get", { id: allowCard.id }, { signal });
+      expect(Object.keys(released)).toEqual(["approval"]);
+      expect(
+        Object.keys(released.approval.presentation).filter(
+          (field) => !RELEASED_ANDROID_PLUGIN_PRESENTATION_KEYS.has(field),
+        ),
+      ).toEqual([]);
+      expect(released.approval.presentation).toMatchObject({
+        detail,
+        allowedDecisions: ["allow-once", "deny"],
+      });
+      type Replay = {
+        approvalReplay?: { approvals: { id: string; presentation: Record<string, unknown> }[] };
+      };
+      const replayed = async (client: typeof sender) =>
+        (
+          await client.request<Replay>(
+            "sessions.messages.subscribe",
+            { key, includeApprovals: true },
+            { signal },
+          )
+        ).approvalReplay?.approvals.find(({ id }) => id === allowCard.id)?.presentation;
+      const releasedReplay = await replayed(sender);
+      expect(releasedReplay).toMatchObject({ detail });
+      expect(releasedReplay).not.toHaveProperty("hasReviewEvidence");
+      expect(await replayed(updated)).toMatchObject({ detail, hasReviewEvidence: true });
+      expect(events.invited.some((event) => event.event === "plugin.approval.requested")).toBe(
+        false,
+      );
+      for (const client of [invited, gateway.client]) {
+        for (const [method, params] of [
+          ["plugin.approval.resolve", { id: allowCard.id, decision: "allow-once" }],
+          ["approval.resolve", { id: allowCard.id, decision: "allow-once" }],
+        ] as const) {
+          await expect(client.request(method, params, { signal })).rejects.toThrow();
+        }
+      }
+      await expect(fs.access(fileA)).rejects.toThrow();
+      type Read = {
+        approval: { presentation: { detail?: string; hasReviewEvidence?: boolean } };
+        reviewEvidence?: string;
+      };
+      const pending = await sender.request<Read & { canDecide?: boolean }>(
+        "approval.get",
+        { id: allowCard.id, includeReviewEvidence: true, includeParticipation: true },
+        { signal },
+      );
+      expect(pending.approval.presentation).toMatchObject({ detail, hasReviewEvidence: true });
+      expect(pending.canDecide).toBe(true);
+      const shown = JSON.parse(expectDefined(pending.reviewEvidence, "full arguments")) as {
+        content: string;
+      };
+      expect(shown).toEqual({ path: fileA, content: longContent });
+      const other = await invited.request<Read>(
+        "approval.get",
+        { id: allowCard.id, includeReviewEvidence: true, includeParticipation: true },
+        { signal },
+      );
+      expect(other.approval.presentation.detail).toBe(
+        "Only the session creator can see the arguments of this call.",
+      );
+      expect(other).not.toHaveProperty("reviewEvidence");
+      expect(other.approval.presentation).not.toHaveProperty("hasReviewEvidence");
+      expect(other).toMatchObject({ canDecide: false });
+      expect(JSON.stringify(other)).not.toContain("ALLOWED_ONCE");
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: allowCard.id, decision: "allow-once" },
+        { signal },
+      );
+      const denyCard = await nextRequest(2, first);
+      expect(denyCard.id).not.toBe(allowCard.id);
+      expect(await fs.readFile(fileA, "utf8")).toBe(shown.content);
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: denyCard.id, decision: "deny" },
+        { signal },
+      );
+      await expect(first).resolves.toMatchObject({ status: "ok" });
+      await expect(fs.access(fileB)).rejects.toThrow();
+      expect(outputs.at(-1)).toMatch(/session creator denied this call to write/);
+
+      const fileC = path.join(state.workspaceDir, "exec-once.txt");
+      script = [
+        (response) =>
+          writeToolCall(response, "exec", {
+            command: `touch ${fileC}`,
+          }),
+      ];
+      const execTurn = participantTurn("access-exec");
+      const execCard = await nextRequest(3, execTurn);
+      expect(execCard.request.toolName).toBe("exec");
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: execCard.id, decision: "allow-once" },
+        { signal },
+      );
+      const execApproval = await vi.waitFor(
+        () => {
+          const event = events.sender.find((item) => item.event === "exec.approval.requested");
+          if (!event || !isRecord(event.payload) || typeof event.payload.id !== "string") {
+            throw new Error("exec approval not requested");
+          }
+          return event.payload.id;
+        },
+        { timeout: 30_000 },
+      );
+      await sender.request(
+        "exec.approval.resolve",
+        { id: execApproval, decision: "allow-once" },
+        { signal },
+      );
+      await expect(execTurn).resolves.toMatchObject({ status: "ok" });
+      expect(requests).toHaveLength(3);
+      await fs.access(fileC);
+
+      script = [(response) => writeToolCall(response, "openclaw", { message: "Restart." })];
+      await expect(participantTurn("access-not-grantable")).resolves.toMatchObject({
+        status: "ok",
+      });
+      expect(outputs.at(-1)).toMatch(/^openclaw is outside the tools this run allows/);
+      expect(requests).toHaveLength(3);
+
+      script = [
+        (response) =>
+          writeToolCalls(response, [
+            ["ls", { path: state.workspaceDir }],
+            ["ls", { path: state.workspaceDir }],
+          ]),
+      ];
+      const coalesced = participantTurn("access-coalesced");
+      const lsCard = await nextRequest(4, coalesced);
+      expect(lsCard.request.toolName).toBe("ls");
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: lsCard.id, decision: "deny" },
+        { signal },
+      );
+      await expect(coalesced).resolves.toMatchObject({ status: "ok" });
+      expect(requests).toHaveLength(4);
+      const lsOutputs = outputs.slice(-2).join("\n");
+      expect(lsOutputs).toMatch(/already asked the session creator for access to ls/);
+      expect(lsOutputs).toMatch(/releases only that earlier call; it grants no access/);
+
+      script = [
+        (response) => writeToolCall(response, "write", { path: fileB, content: "STOPPED" }),
+      ];
+      const stopped = participantTurn("access-stopped");
+      const stopCard = await nextRequest(5, stopped);
+      await sender.request("chat.abort", { ...target, runId: "access-stopped" }, { signal });
+      await stopped;
+      await expect.poll(() => resolved.includes(stopCard.id), { timeout: 10_000 }).toBe(true);
+      await expect(
+        sender.request(
+          "plugin.approval.resolve",
+          { id: stopCard.id, decision: "allow-once" },
+          {
+            signal,
+          },
+        ),
+      ).rejects.toThrow();
+      await expect(fs.access(fileB)).rejects.toThrow();
+
+      timing.approvalTimeoutMs = 1_500;
+      script = [(response) => writeToolCall(response, "write", { path: fileB, content: "LATE" })];
+      const timedOut = participantTurn("access-timeout");
+      const timeoutCard = await nextRequest(6, timedOut);
+      await expect(timedOut).resolves.toMatchObject({ status: "ok" });
+      expect(outputs.at(-1)).toMatch(/there was no response, so the call did not run/);
+      await expect(
+        sender.request(
+          "plugin.approval.resolve",
+          { id: timeoutCard.id, decision: "allow-once" },
+          { signal },
+        ),
+      ).rejects.toThrow();
+      await expect(fs.access(fileB)).rejects.toThrow();
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedTools: ["read"],
+      tools: {
+        allow: ["read", "write", "ls", "exec", "openclaw"],
+        codeMode: { enabled: false },
+        toolSearch: false,
+      },
+      onSenderEvent: (event) => {
+        if (!isRecord(event.payload) || typeof event.payload.id !== "string") {
+          return;
+        }
+        if (event.event === "plugin.approval.requested") {
+          requests.push(event.payload as Requested);
+          notifyRequested?.();
+        } else if (event.event === "plugin.approval.resolved") {
+          resolved.push(event.payload.id);
+        }
+      },
+    },
+  );
+});

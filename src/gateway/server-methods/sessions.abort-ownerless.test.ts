@@ -9,6 +9,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import type * as RunStopped from "../../sessions/session-run-stopped.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
@@ -53,21 +54,17 @@ async function sharedSession() {
   return { alice, carol, context: createDirectChatContext({ getRuntimeConfig: () => cfg }) };
 }
 
-async function stop(
+function stop(
   client: Parameters<typeof handleGatewayRequest>[0]["client"],
   context: Parameters<typeof handleGatewayRequest>[0]["context"],
   params: Record<string, unknown> = {},
 ) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: { type: "req", id: "stop", method: "chat.abort", params: { sessionKey, ...params } },
-    client,
-    context,
-    respond,
-    isWebchatConnect: () => false,
-    extraHandlers: { "chat.abort": handleChatAbortRequest },
-  });
-  return respond;
+  return dispatchAuthorizationRequest(
+    "chat.abort",
+    { sessionKey, ...params },
+    { client, context, extraHandlers: { "chat.abort": handleChatAbortRequest } },
+    "stop",
+  );
 }
 
 it("refuses a member's Stop on a bare reply operation, visibly and without announcing it", async () => {

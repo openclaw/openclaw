@@ -52,12 +52,7 @@
   },
   "ui/src/styles/chat/details-desktop.css": {
     "982c2dcae5df68b3abf945196c743e1625c0b8333fd322bf223f320399990989": 1,
-    "9fa18c9485df55b8e6b1424f616afc1277baf2dec6f5a649b83d72a2b97e1c98": 1,
-    "b16396dbea0d83ff720a3e6463315b7a04b5b4de61c87e6aba33acd53fb2bd3b": 1
-  },
-  "ui/src/styles/chat/details-mobile-root.css": {
-    "84bdab8a5d725819fc392ef415a18dba760f9eac8497019b75525bda494b5c87": 1,
-    "d2d35d6a76f1df96bf9887fab0db3d5dc734421bb3c7a8fe3b3bf34a212fe96d": 1
+    "9fa18c9485df55b8e6b1424f616afc1277baf2dec6f5a649b83d72a2b97e1c98": 1
   },
   "ui/src/styles/chat/grouped.css": {
     "1a2b0a9e9ae474e5e79122b587b51dc9293f3080a98209a620caa6c2af644292": 1,
@@ -96,7 +91,6 @@
     "aa6e5e9244db56f4c5f8b4727f59d65b4b5fcc1b9acb178b07287821e019cb2f": 1
   },
   "ui/src/styles/chat/sidebar-panels.css": {
-    "3b53f16430d776bd70e6040fa1b02e9b3d9836194cbc5ed66aa28f6fc4190b5a": 1,
     "4531385cc266561d505c192cb00cf50300a6577bd7573812f6e7f36fd4fa5f46": 1,
     "73989266b81356d12396c45a75795fee48808425c2cfc1ef27460edca8b68b3c": 1
   },

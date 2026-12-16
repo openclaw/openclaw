@@ -174,7 +174,8 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: "qwen3.8-flash", level: undefined, requested: undefined },
     { owner: "qwen", modelId: "qwen3.8-max", level: "xhigh", requested: "xhigh" },
     { owner: "qwen", modelId: " QWEN3.8-MAX ", level: "low", requested: "low" },
-    { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: "low" },
+    { owner: TOKEN_PLAN, modelId: "QWEN3.8-FLASH", level: "low", requested: undefined },
     { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: undefined },
   ] as const)("keeps $owner/$modelId default ownership", ({ owner, modelId, level, requested }) => {
     const resolve = getProvider(owner).resolveThinkingProfile;
@@ -207,30 +208,27 @@ describe("qwen provider plugin", () => {
   );
 
   it.each([GLOBAL_URL, CN_URL, "https://example.test/v1", undefined])(
-    "keeps the Token Plan GLM ladder while forwarding profile defaults on %s",
+    "keeps Token Plan ladders while forwarding profile defaults on %s",
     (baseUrl) => {
       const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
       assert(resolve, "Missing Token Plan thinking policy");
-      const route = {
-        provider: TOKEN_PLAN,
-        modelId: "glm-5",
-        api: "openai-completions",
-        baseUrl,
-      };
-      const fallback = {
-        levels: ["off", "minimal", "low", "medium", "high", "xhigh"].map((id) => ({ id })),
-        defaultLevel: "high",
-      };
-      expect(resolve(route)).toStrictEqual(fallback);
-      for (const level of ["high", "low", "off"] as const) {
-        expect(resolve({ ...route, modelProfileDefaultThinkingLevel: level })).toStrictEqual({
-          ...fallback,
-          requestedDefaultLevel: level,
-        });
+      for (const [modelId, defaultLevel, levels] of [
+        ["glm-5", "high", ["off", "minimal", "low", "medium", "high", "xhigh"]],
+        ["qwen3.8-flash", "xhigh", ["off", "low", "medium", "xhigh"]],
+      ] as const) {
+        const route = { provider: TOKEN_PLAN, modelId, api: "openai-completions", baseUrl };
+        const fallback = { levels: levels.map((id) => ({ id })), defaultLevel };
+        expect(resolve(route)).toStrictEqual(fallback);
+        for (const level of [defaultLevel, "low", "off"] as const) {
+          expect(resolve({ ...route, modelProfileDefaultThinkingLevel: level })).toStrictEqual({
+            ...fallback,
+            requestedDefaultLevel: level,
+          });
+        }
+        expect(
+          resolve({ ...route, api: "anthropic-messages", modelProfileDefaultThinkingLevel: "low" }),
+        ).toStrictEqual(fallback);
       }
-      expect(
-        resolve({ ...route, api: "anthropic-messages", modelProfileDefaultThinkingLevel: "low" }),
-      ).toStrictEqual(fallback);
     },
   );
 
@@ -247,6 +245,67 @@ describe("qwen provider plugin", () => {
         resolve(route),
       );
     }
+  });
+
+  describe("Token Plan DeepSeek V4 Pro profile admission", () => {
+    const nativeProfile = {
+      levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+      defaultLevel: "high",
+    };
+    const route = {
+      provider: TOKEN_PLAN,
+      modelId: "deepseek-v4-pro",
+      api: "openai-completions",
+      agentRuntime: "openclaw",
+    };
+
+    it.each([GLOBAL_URL, CN_URL, "https://proxy.example/v1", undefined])(
+      "preserves the native ladder while forwarding exact profile intent on %s",
+      (baseUrl) => {
+        const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+        assert(resolve, "Missing Token Plan thinking policy");
+        expect(resolve({ ...route, baseUrl })).toStrictEqual(nativeProfile);
+        for (const level of ["high", "low", "off", "max"] as const) {
+          const input = Object.freeze({
+            ...route,
+            baseUrl,
+            modelProfileDefaultThinkingLevel: level,
+          });
+          expect(resolve(input)).toStrictEqual({ ...nativeProfile, requestedDefaultLevel: level });
+          expect(input.modelProfileDefaultThinkingLevel).toBe(level);
+        }
+        expect(
+          resolve({ ...route, api: undefined, modelProfileDefaultThinkingLevel: "low" }),
+        ).toStrictEqual({ ...nativeProfile, requestedDefaultLevel: "low" });
+      },
+    );
+
+    it.each([
+      { provider: "qwen" },
+      { provider: LEGACY },
+      { agentRuntime: undefined },
+      { agentRuntime: "claude-cli" },
+      { api: "anthropic-messages" },
+      { api: "openai-responses" },
+      { modelId: "DEEPSEEK-V4-PRO" },
+      { modelId: " deepseek-v4-pro " },
+      { modelId: "deepseek-v4-pro-preview" },
+      { modelId: "deepseek-v4-flash" },
+    ])("keeps unprofiled defaults for %j", (override) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+      assert(resolve, "Missing Token Plan thinking policy");
+      expect(
+        resolve({ ...route, ...override, modelProfileDefaultThinkingLevel: "low" }),
+      ).toStrictEqual(nativeProfile);
+    });
+
+    it("keeps standard Qwen and the legacy custom route outside the new default", () => {
+      const input = { ...route, modelProfileDefaultThinkingLevel: "low" as const };
+      expect(
+        getProvider().resolveThinkingProfile?.({ ...input, provider: "qwen" }),
+      ).toBeUndefined();
+      expect(getProvider(LEGACY).resolveThinkingProfile).toBeUndefined();
+    });
   });
 
   it("switches Token Plan regions without replacing custom catalog rows", async () => {
