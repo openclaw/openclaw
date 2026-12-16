@@ -1969,18 +1969,6 @@
         {
           "group": "測試與 CI",
           "pages": [
-            "zh-TW/reference/test",
-            {
-              "group": "測試",
-              "pages": [
-                "zh-TW/reference/test/local",
-                "zh-TW/reference/test/lanes",
-                "zh-TW/reference/test/docker",
-                "zh-TW/reference/test/performance",
-                "zh-TW/reference/test/runner-internals",
-                "zh-TW/reference/test/remote-proof"
-              ]
-            },
             "zh-TW/ci",
             {
               "group": "CI",

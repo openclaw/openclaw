@@ -375,7 +375,12 @@ const profileSources = /** @type {const} */ ([
   [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    {
+      provider: "zai",
+      canonicalModelId: "glm-5.2",
+      defaultThinkingLevels: ["off", "low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "BASETEN_DEEPSEEK_V41_FLASH",

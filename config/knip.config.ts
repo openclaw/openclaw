@@ -276,9 +276,9 @@ const repositoryScriptEntries = [
   "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
   // The source header documents this opt-in transcript assertion benchmark.
   "scripts/perf/session-source-assertion-measure.ts!",
-  // docs/reference/test/performance.md invokes the Decision transport comparison driver.
+  // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
-  // docs/reference/test/performance.md invokes the frozen-revision benchmark builder.
+  // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
   "scripts/build-decision-transport-bench.mts!",
   // scripts/perf/README.md invokes this shared-writer benchmark by path.
   "scripts/bench-channel-ingress-writer.ts!",
@@ -900,7 +900,7 @@ const rootEntries = [
   "scripts/bench-agent-concurrency-worker.ts!",
   "scripts/bench-sqlite-reliability.ts!",
   "scripts/bench-cron-session-reaper.ts!",
-  // docs/reference/test/performance.md invokes this standalone comparison harness.
+  // contributing/reference/test/performance.md invokes this standalone comparison harness.
   "scripts/bench-workspace-computation.ts!",
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.
   "scripts/bench-worker-runtime.ts!",
