@@ -145,6 +145,53 @@ it("preserves a replacement during late release and stale readiness cleanup", as
   }
 });
 
+it("removes interrupted staging directories when reclaiming a dead lock", async () => {
+  const dir = await prefix();
+  const stale = await seedDeadLock(dir);
+  const staging = await allocateStaging({ id: "interrupted" }, dir);
+  await fs.writeFile(path.join(staging.path, "partial.bin"), "x");
+  const keptRelease = path.join(dir, "releases", "published-release");
+  await fs.mkdir(keptRelease, { recursive: true });
+
+  await retireDeadUpdateLock(stale, dir);
+
+  await expect(fs.stat(staging.path)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.stat(keptRelease)).resolves.toBeDefined();
+});
+
+it("removes the dead run's staging when the next update reclaims its lock", async () => {
+  const dir = await prefix();
+  await seedDeadLock(dir);
+  const staging = await allocateStaging({ id: "dead-run" }, dir);
+
+  const next = await acquireUpdateLock({ runId: "next", deadlineMs: 60_000 }, dir);
+  if (!next.acquired) {
+    throw new Error("The next preparation did not acquire custody");
+  }
+  try {
+    expect(next.reclaimedRunId).toBe("dead-pid");
+    await expect(fs.stat(staging.path)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await next.release();
+  }
+});
+
+it("keeps a live updater's staging directory when a stale lock retires", async () => {
+  const dir = await prefix();
+  const stale = await seedDeadLock(dir);
+  const live = await acquireUpdateLock({ runId: "live", deadlineMs: 60_000 }, dir);
+  if (!live.acquired) {
+    throw new Error("The live preparation did not acquire custody");
+  }
+  const staging = await allocateStaging({ id: "in-progress" }, dir);
+  try {
+    await retireDeadUpdateLock(stale, dir);
+    await expect(fs.stat(staging.path)).resolves.toBeDefined();
+  } finally {
+    await live.release();
+  }
+});
+
 it.each(["runId", "pid", "startedAt", "deadlineMs", "starttime"] as const)(
   "preserves a dead successor with different %s custody metadata",
   async (field) => {

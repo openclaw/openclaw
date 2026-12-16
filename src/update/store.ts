@@ -16,7 +16,10 @@ import {
 } from "../infra/package-release-slot.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+
+const log = createSubsystemLogger("update/store");
 
 export type Trial = {
   v: 2;
@@ -191,7 +194,13 @@ export async function acquireUpdateLock(
   input: Pick<UpdateLock, "runId" | "deadlineMs">,
   prefix = resolvePrefix(),
 ): Promise<UpdateLockAcquisition> {
-  return takeUpdateLock(input, prefix);
+  const acquired = await takeUpdateLock(input, prefix);
+  if (acquired.acquired && acquired.reclaimedRunId) {
+    // The previous owner is dead and we now hold the lock, so any staging tree
+    // it left behind (`.staging-<id>`, up to hundreds of MB) can never publish.
+    await removeOrphanedStagingDirs(prefix);
+  }
+  return acquired;
 }
 
 type UpdateLockAcquisition =
@@ -257,7 +266,29 @@ export async function retireDeadUpdateLock(
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
   const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {
-    await held.release();
+    try {
+      // While holding the lock no other updater can be staging, so leftovers
+      // from the dead run (or earlier interrupted runs) are safe to remove.
+      await removeOrphanedStagingDirs(prefix);
+    } finally {
+      await held.release();
+    }
+  }
+}
+
+async function removeOrphanedStagingDirs(prefix: string): Promise<void> {
+  const releasesDir = path.join(prefix, "releases");
+  const entries = await fs.readdir(releasesDir).catch(ignoreMissingPath);
+  for (const name of entries ?? []) {
+    if (!name.startsWith(".staging-")) {
+      continue;
+    }
+    const dir = path.join(releasesDir, name);
+    try {
+      await fs.rm(dir, { recursive: true, force: true });
+    } catch (error) {
+      log.warn(`Could not remove interrupted staging directory ${dir}: ${String(error)}`);
+    }
   }
 }
 
