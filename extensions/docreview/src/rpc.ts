@@ -95,6 +95,13 @@ export function registerDocReviewMethods(
   read("docreview.document.read", async (params) =>
     service().readDocument(stringParam(params, "documentId")),
   );
+  read("docreview.document.page", async (params) =>
+    service().renderPage({
+      documentId: stringParam(params, "documentId"),
+      page: Number(params.page),
+      ...(params.width === undefined ? {} : { width: Number(params.width) }),
+    }),
+  );
   read("docreview.annotations.list", async (params) => {
     const documentId = stringParam(params, "documentId");
     return { documentId, annotations: await service().listAnnotations(documentId) };

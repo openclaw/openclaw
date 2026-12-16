@@ -36,6 +36,7 @@ export const REVIEW_PAGE_SCRIPT = String.raw`
       const review = await request("/api/review?documentId=" + encodeURIComponent(id));
       return review;
     },
+    page: ({documentId, page, width}) => request("/api/page?documentId=" + encodeURIComponent(documentId) + "&page=" + page + "&width=" + width),
     ingest: path => request("/api/ingest", {path}),
     annotate: input => request("/api/annotations", input),
     triage: input => request("/api/triage", input),

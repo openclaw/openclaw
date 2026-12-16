@@ -39,9 +39,9 @@ import {
   type SpeechSegment,
 } from "./domain/speech.js";
 import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
-import { DocReviewError } from "./errors.js";
+import { DocReviewError, docReviewErrorMessage } from "./errors.js";
 import { applyDocxAnnotations, DOCX_DOCUMENT_PART, extractDocxText } from "./formats/docx.js";
-import { annotatePdf } from "./formats/pdf.js";
+import { annotatePdf, readPdf, renderPdfPage, type PdfPageSize } from "./formats/pdf.js";
 import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
 import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
@@ -341,20 +341,47 @@ export class DocReviewService {
     sha256: string;
     text?: string;
     bytes: number;
+    /** PDF only: the pages the rendered view lays out. */
+    pages?: PdfPageSize[];
+    /** PDF only: why its pages and text can't be shown; the review stays available. */
+    previewError?: string;
   }> {
     const document = await this.store.getDocument(documentId);
     const bytes = await this.store.readOriginalBytes(document, document.originSha256);
+    const read = { document, sha256: document.originSha256, bytes: bytes.byteLength };
+    if (document.format === "pdf") {
+      try {
+        return { ...read, ...(await readPdf(bytes, document.originSha256)) };
+      } catch (error) {
+        return { ...read, previewError: docReviewErrorMessage(error) };
+      }
+    }
     const text = TEXT_FORMATS.has(document.format)
       ? decodeText(bytes)
-      : document.format === "docx"
-        ? (await extractDocxText(bytes)).text
-        : undefined;
-    return {
-      document,
-      sha256: document.originSha256,
-      bytes: bytes.byteLength,
-      ...(text === undefined ? {} : { text }),
-    };
+      : (await extractDocxText(bytes)).text;
+    return { ...read, text };
+  }
+
+  /** One page of a stored PDF original as a PNG for the rendered view. */
+  async renderPage(input: { documentId: string; page: number; width?: number }): Promise<{
+    page: number;
+    mimeType: "image/png";
+    data: string;
+  }> {
+    if (!Number.isInteger(input.page) || input.page < 1) {
+      throw new DocReviewError("invalid-input", "page must be a whole number from 1");
+    }
+    const document = await this.store.getDocument(input.documentId);
+    if (document.format !== "pdf") {
+      throw new DocReviewError("unsupported-format", "only PDF documents have page images");
+    }
+    const bytes = await this.store.readOriginalBytes(document, document.originSha256);
+    const png = await renderPdfPage(
+      bytes,
+      input.page,
+      Number.isFinite(input.width) ? input.width : undefined,
+    );
+    return { page: input.page, mimeType: "image/png", data: Buffer.from(png).toString("base64") };
   }
 
   async listAnnotations(documentId: string): Promise<Annotation[]> {

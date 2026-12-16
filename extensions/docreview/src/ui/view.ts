@@ -356,6 +356,59 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   overflow-wrap: anywhere;
 }
 .doc-text[hidden] { display: none; }
+.view-switch { display: flex; flex: none; gap: var(--space-1); }
+.view-switch button { padding: 3px 10px; font-size: var(--text-sm); color: var(--muted-strong); }
+.view-switch button[aria-pressed="true"] {
+  font-weight: 500;
+  color: var(--accent-text);
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+.doc-pages {
+  flex: 1;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.pdf-page {
+  position: relative;
+  flex: none;
+  width: 100%;
+  max-width: 900px;
+  margin: 0;
+  background: var(--elevated);
+  border: 1px solid var(--border);
+}
+.pdf-page img { display: block; width: 100%; height: 100%; user-select: none; }
+.pdf-page-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--muted);
+  text-align: center;
+}
+.pdf-page[data-state="error"] .pdf-page-note { color: var(--danger); }
+.pdf-page[data-state="ready"] .pdf-page-note { display: none; }
+.pdf-page-note button { padding: 3px 8px; font-size: var(--text-sm); }
+.pdf-rect {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.pdf-rect.mark-highlight { background: color-mix(in srgb, var(--warn) 32%, transparent); box-shadow: none; }
 .mark { border-radius: 2px; color: inherit; background: transparent; }
 .mark-highlight { background: color-mix(in srgb, var(--warn) 24%, transparent); }
 .mark-underline { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-color: var(--info); }
@@ -671,7 +724,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   .pane-editor,
   .pane-remarks { border-top: 1px solid var(--border); }
   .doc-list { max-height: 220px; overflow: auto; }
-  .doc-text { max-height: 55vh; }
+  .doc-text,
+  .doc-pages { max-height: 55vh; }
   .pane-remarks { flex-direction: column; gap: var(--space-4); }
   .composer-fields { grid-template-columns: minmax(0, 1fr); }
 }
@@ -734,6 +788,10 @@ export function renderReviewBody(): string {
               <span class="mono" data-slot="document-revision" title="Current revision"></span>
             </p>
           </div>
+          <div class="view-switch" role="group" aria-label="Document view" data-slot="view-switch" hidden>
+            <button type="button" data-view="pages" aria-pressed="true">Pages</button>
+            <button type="button" data-view="text" aria-pressed="false">Text</button>
+          </div>
         </div>
         <div class="live-bar" id="live-bar" role="group" aria-label="Speech" data-mode="manual" data-phase="idle">
           <button type="button" id="live-toggle" class="live-toggle" data-speech aria-pressed="false"><span class="rec-dot" aria-hidden="true"></span><span data-slot="live-toggle-label">Start live review</span></button>
@@ -746,6 +804,7 @@ export function renderReviewBody(): string {
         </div>
         <div class="toolbar" role="toolbar" aria-label="Annotation tools">${tools}</div>
         <div class="editor">
+          <div class="doc-pages" id="pages" tabindex="0" aria-label="Document pages" hidden></div>
           <div class="doc-text" id="doc" tabindex="0" aria-label="Document text"></div>
           <p class="region-note" data-slot="no-text" hidden>No text preview for this file format. Remarks and the review record stay available.</p>
         </div>

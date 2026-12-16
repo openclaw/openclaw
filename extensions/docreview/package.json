@@ -30,6 +30,7 @@
     }
   },
   "dependencies": {
+    "clawpdf": "0.3.2",
     "jszip": "3.10.2",
     "pdf-lib": "1.17.1"
   }

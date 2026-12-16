@@ -52,7 +52,7 @@ export function createDocReviewTools(service: () => DocReviewService): AnyAgentT
     name: "docreview_read",
     label: "OpenReview",
     description:
-      "Read one review document: identity, hashes, and the plain text for text-like formats.",
+      "Read one review document: identity, hashes, its plain text (extracted for Word and PDF) and, for a PDF, each page's size in points.",
     parameters: parameters({
       type: "object",
       properties: { documentId: { type: "string", minLength: 1 } },

@@ -197,11 +197,21 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       if (route === "/api/review" && method === "GET") {
         const documentId = url.searchParams.get("documentId") ?? "";
         const snapshot = await service().snapshot(documentId);
-        const read = await service().readDocument(documentId);
-        sendJson(res, 200, {
-          ...snapshot,
-          ...(read.text === undefined ? {} : { text: read.text }),
-        });
+        const { text, pages, previewError } = await service().readDocument(documentId);
+        sendJson(res, 200, { ...snapshot, text, pages, previewError });
+        return;
+      }
+      if (route === "/api/page" && method === "GET") {
+        const width = url.searchParams.get("width");
+        sendJson(
+          res,
+          200,
+          await service().renderPage({
+            documentId: url.searchParams.get("documentId") ?? "",
+            page: Number(url.searchParams.get("page")),
+            ...(width === null ? {} : { width: Number(width) }),
+          }),
+        );
         return;
       }
       if (route === "/api/annotations" && method === "POST") {

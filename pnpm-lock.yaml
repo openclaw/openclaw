@@ -1291,6 +1291,9 @@ importers:
 
   extensions/docreview:
     dependencies:
+      clawpdf:
+        specifier: 0.3.2
+        version: 0.3.2
       jszip:
         specifier: 3.10.2
         version: 3.10.2

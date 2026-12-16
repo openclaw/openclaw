@@ -60,7 +60,40 @@ Live speech: the recording bar (Live review, Mark & speak), browser microphone c
 the Gateway's configured transcription, speech bound to the passage it was captured for,
 general notes, and edits that keep speech saved meanwhile. See [Speech](#speech).
 
-Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a rendered PDF view.
+Rendered PDF view: a PDF opens on its pages, scanned pages included. See [PDF view](#pdf-view).
+
+Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, drawing page rectangles
+on the rendered pages.
+
+## PDF view
+
+A PDF review opens on **Pages**: each page of the stored original is rendered on the Gateway
+with PDFium (`clawpdf`, the reader the document extractor uses) and shown as an image, so
+documents imported before this view need no new ingest. Pages render as they scroll into view,
+two at a time, at one width per document; the page boxes keep their shape before the image
+arrives. Remarks with a page rectangle (`pdf-rect`, for example from agent pre-annotation) are
+drawn on their page, measured from where the page's visible (crop) box starts. On a rotated page,
+or one whose visible box the two PDF readers don't agree on, the rectangle isn't drawn and its
+remark says which page it belongs to.
+
+**Text** shows the PDF's text layer, page by page. Select a passage there to add a remark,
+exactly like a text document; the remark keeps the quote and its offsets in that text. A scanned
+PDF has no text layer, so **Text** is unavailable and remarks can't point at a passage (OCR is
+still open). Write-back draws only page rectangles into the annotated copy and reports text
+remarks as skipped.
+
+Bounds: PDFs up to 64 MB are previewed; a page image stays within about 4 megapixels and
+8,000 pixels a side; PDF work runs one call at a time on the Gateway. The text and page sizes
+of the eight most recently read originals are kept in memory, keyed by the original's hash. A
+PDF that can't be read (damaged, password protected, too large) keeps its review: the page
+area names the reason, and remarks, verdict and export stay available.
+
+The Gateway method is `docreview.document.page` (`operator.read`) with `documentId`, `page`
+(from 1) and an optional `width` in pixels; it answers `{ page, mimeType, data }` with base64
+PNG data. The standalone page uses `GET <basePath>/api/page` with the same parameters.
+`docreview.document.read` carries the PDF's `text`, its `pages` (width and height in points,
+rotation applied, the rotation, and `x`/`y` where the visible box starts in user space when
+known), or `previewError`.
 
 ## Deep links
 

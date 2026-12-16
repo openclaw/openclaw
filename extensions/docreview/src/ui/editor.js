@@ -65,10 +65,15 @@ export function mountReviewEditor(
     documents: [],
     tool: "highlight",
     review: null,
+    // A PDF opens on its rendered pages; its text view selects passages for remarks.
+    view: "pages",
     verdictChoice: null,
     editingId: null,
     statusTimer: null,
   };
+  // The rendered pages of the open PDF. Images load as pages scroll into view and
+  // never outlive the document they were requested for.
+  let pdfPages = null;
   const SPEECH_VIA = { live: "session-audio", mark: "dictation" };
   const live = {
     mode: "manual",
@@ -362,6 +367,9 @@ export function mountReviewEditor(
     stopSpeech();
     state.documentId = id;
     state.review = null;
+    state.view = "pages";
+    disposePages();
+    el("pages").replaceChildren();
     state.verdictChoice = null;
     state.editingId = null;
     selection = null;
@@ -461,6 +469,21 @@ export function mountReviewEditor(
     host.textContent = "";
     const text = typeof review.text === "string" ? review.text : "";
     const noText = slot("no-text");
+    const pdf = review.document && review.document.format === "pdf";
+    show(slot("view-switch"), pdf && !review.previewError);
+    each(root.querySelectorAll("[data-view]"), function (button) {
+      button.setAttribute("aria-pressed", button.dataset.view === state.view ? "true" : "false");
+    });
+    const textView = root.querySelector('[data-view="text"]');
+    textView.disabled = !text;
+    textView.title = text ? "" : "This PDF has no selectable text (scanned pages).";
+    show(el("pages"), pdf && state.view === "pages");
+    if (pdf && state.view === "pages") {
+      show(host, false);
+      show(noText, false);
+      renderPages();
+      return;
+    }
     if (text.length === 0) {
       show(host, false);
       show(noText, true);
@@ -473,8 +496,176 @@ export function mountReviewEditor(
     decorateLive();
   }
 
+  // Builds the page boxes once per document (select() clears them); a refresh only
+  // redraws the remark marks.
+  function renderPages() {
+    const host = el("pages");
+    const review = state.review;
+    if (!pdfPages) {
+      pdfPages = {
+        documentId: state.documentId,
+        width: 0,
+        figures: [],
+        urls: [],
+        queue: new Set(),
+        loading: 0,
+        observer: null,
+      };
+      const sizes = Array.isArray(review.pages) ? review.pages : [];
+      if (review.previewError || sizes.length === 0) {
+        const note = document.createElement("p");
+        note.className = "region-note";
+        note.textContent = review.previewError
+          ? "This PDF's pages can't be shown: " +
+            review.previewError +
+            ". Remarks and the review record stay available."
+          : "This PDF has no pages to show.";
+        host.appendChild(note);
+        return;
+      }
+      const view = pdfPages;
+      view.observer = new window.IntersectionObserver(
+        function (entries) {
+          entries.forEach(function (entry) {
+            const page = Number(entry.target.dataset.page);
+            if (entry.isIntersecting && !entry.target.dataset.state) {
+              view.queue.add(page);
+            } else {
+              view.queue.delete(page);
+            }
+          });
+          pumpPages(view);
+        },
+        { root: host, rootMargin: "100% 0px" },
+      );
+      sizes.forEach(function (size, index) {
+        const figure = document.createElement("figure");
+        figure.className = "pdf-page";
+        figure.dataset.page = String(index + 1);
+        // The box keeps the page's shape before its image arrives, so nothing shifts.
+        figure.style.aspectRatio = size.width + " / " + size.height;
+        const note = document.createElement("figcaption");
+        note.className = "pdf-page-note";
+        note.textContent = "Page " + (index + 1);
+        figure.appendChild(note);
+        host.appendChild(figure);
+        view.figures.push(figure);
+        view.observer.observe(figure);
+      });
+    }
+    drawPageMarks();
+    decorateLive();
+  }
+
+  // Two pages render at a time; a page scrolled away before its turn waits until it returns.
+  function pumpPages(view) {
+    for (const page of view.queue) {
+      if (view.loading >= 2) {
+        return;
+      }
+      view.queue.delete(page);
+      void loadPage(view, page);
+    }
+  }
+
+  async function loadPage(view, page) {
+    const figure = view.figures[page - 1];
+    const note = figure.querySelector(".pdf-page-note");
+    figure.dataset.state = "loading";
+    note.textContent = "Loading page " + page + "…";
+    view.loading += 1;
+    // One width per document, measured once a page is on screen, keeps page requests
+    // alike; the images scale with the pane.
+    view.width ||= Math.min(
+      1600,
+      Math.ceil(((figure.clientWidth || 800) * (window.devicePixelRatio || 1)) / 200) * 200,
+    );
+    try {
+      const result = await client.page({ documentId: view.documentId, page, width: view.width });
+      if (pdfPages !== view || !active()) {
+        return;
+      }
+      const bytes = Uint8Array.from(window.atob(result.data), (char) => char.charCodeAt(0));
+      const url = window.URL.createObjectURL(new window.Blob([bytes], { type: result.mimeType }));
+      view.urls.push(url);
+      const image = document.createElement("img");
+      image.alt = "Page " + page + " of " + view.figures.length;
+      image.draggable = false;
+      image.src = url;
+      figure.prepend(image);
+      figure.dataset.state = "ready";
+      view.observer.unobserve(figure);
+    } catch (error) {
+      if (pdfPages !== view || !active()) {
+        return;
+      }
+      figure.dataset.state = "error";
+      note.textContent = "Page " + page + " couldn't be shown: " + message(error);
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.dataset.pageRetry = "";
+      retry.textContent = "Retry";
+      retry.addEventListener("click", function () {
+        delete figure.dataset.state;
+        view.queue.add(page);
+        pumpPages(view);
+      });
+      note.appendChild(retry);
+    } finally {
+      view.loading -= 1;
+      if (pdfPages === view && active()) {
+        pumpPages(view);
+      }
+    }
+  }
+
+  function disposePages() {
+    if (!pdfPages) {
+      return;
+    }
+    pdfPages.observer?.disconnect();
+    pdfPages.urls.forEach((url) => window.URL.revokeObjectURL(url));
+    pdfPages = null;
+  }
+
+  // Where a page rectangle sits on its rendered page, in percent of the page box. Page
+  // rectangles are user space from the bottom left and the page shows its visible box from
+  // that box's origin. A rotated page, or one whose box origin is unknown, gets no mark;
+  // its remark names the page instead.
+  function pagePlacement(anchor) {
+    const pages = (state.review && state.review.pages) || [];
+    const size = anchor && anchor.kind === "pdf-rect" ? pages[anchor.page - 1] : null;
+    if (!size || size.rotation || typeof size.x !== "number" || typeof size.y !== "number") {
+      return null;
+    }
+    const { x, y, width, height } = anchor.rect;
+    return {
+      left: ((x - size.x) / size.width) * 100 + "%",
+      top: ((size.y + size.height - y - height) / size.height) * 100 + "%",
+      width: (width / size.width) * 100 + "%",
+      height: (height / size.height) * 100 + "%",
+    };
+  }
+
+  function drawPageMarks() {
+    each(el("pages").querySelectorAll("mark.pdf-rect"), (mark) => mark.remove());
+    (state.review.annotations || []).forEach(function (annotation) {
+      const placement = pagePlacement(annotation.anchor);
+      const figure = placement && pdfPages.figures[annotation.anchor.page - 1];
+      if (!figure) {
+        return;
+      }
+      const mark = document.createElement("mark");
+      mark.className = "mark mark-" + annotation.tool + " pdf-rect";
+      mark.dataset.annotationId = annotation.id;
+      mark.title = markTitle(annotation);
+      Object.assign(mark.style, placement);
+      figure.appendChild(mark);
+    });
+  }
+
   // Marks only where the anchors are reliable: text ranges over the extracted
-  // text. Office XML offsets and PDF rectangles stay in the remark list.
+  // text. Office XML offsets stay in the remark list; PDF rectangles mark the pages.
   function buildTextNodes(text, annotations) {
     const ranges = [];
     annotations.forEach(function (annotation) {
@@ -590,6 +781,15 @@ export function mountReviewEditor(
       if (occurrence) {
         line.textContent += " (" + occurrence.index + " of " + occurrence.count + ")";
       }
+      card.appendChild(line);
+    }
+    if (annotation.anchor && annotation.anchor.kind === "pdf-rect") {
+      const line = document.createElement("p");
+      line.className = "remark-quote";
+      line.textContent =
+        "Area on page " +
+        annotation.anchor.page +
+        (pagePlacement(annotation.anchor) ? "" : " (can't be drawn on the page view)");
       card.appendChild(line);
     }
 
@@ -1019,8 +1219,13 @@ export function mountReviewEditor(
     if (!selection) captureSelection();
     const anchor = selection;
     if (!anchor) {
-      error.textContent = "Select text in the document first.";
-      el("doc").focus();
+      const paged = !el("pages").hidden;
+      error.textContent = !paged
+        ? "Select text in the document first."
+        : state.review.text
+          ? "Switch to Text to select a passage for a remark."
+          : "This PDF has no selectable text, so a remark can't point at a passage.";
+      el(paged ? "pages" : "doc").focus();
       return;
     }
     const tool = state.tool;
@@ -1429,7 +1634,7 @@ export function mountReviewEditor(
     el("ingest-submit").disabled = disabled;
     el("ingest-path").disabled = disabled;
     for (const control of root.querySelectorAll(
-      ".pane-editor button:not([data-info],[data-action],[data-speech]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input, .pane-remarks input, textarea, select",
+      ".pane-editor button:not([data-info],[data-action],[data-speech],[data-view],[data-page-retry]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input, .pane-remarks input, textarea, select",
     )) {
       control.disabled =
         disabled ||
@@ -1509,6 +1714,17 @@ export function mountReviewEditor(
         each(root.querySelectorAll("[data-tool]"), function (other) {
           other.setAttribute("aria-pressed", other === button ? "true" : "false");
         });
+      });
+    });
+    each(root.querySelectorAll("[data-view]"), function (button) {
+      on(button, "click", function () {
+        if (!state.review || state.view === button.dataset.view) {
+          return;
+        }
+        state.view = button.dataset.view;
+        selection = null;
+        show(slot("selection"), false);
+        renderDocText();
       });
     });
     let settle = null;
@@ -1604,6 +1820,7 @@ export function mountReviewEditor(
     },
     dispose() {
       speech?.dispose();
+      disposePages();
       listeners.abort();
       window.clearTimeout(state.statusTimer);
       root.replaceChildren();

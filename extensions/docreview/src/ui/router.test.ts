@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DocReviewService } from "../service.js";
 import { createReviewHttpHandler } from "./router.js";
@@ -185,6 +186,68 @@ describe("OpenReview standalone route", () => {
       }
     },
   );
+
+  it("serves a PDF's text, page sizes and page images to the standalone page", async () => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    pdf.addPage([300, 400]).drawText("Laufzeit bis Mai.", { x: 30, y: 350, size: 12, font });
+    const pdfId = (await service.ingestBytes({ name: "vertrag.pdf", bytes: await pdf.save() }))
+      .document.id;
+    const review = (await call("GET", BASE + "/api/review?documentId=" + pdfId)).json();
+    expect(review).toMatchObject({
+      text: "Laufzeit bis Mai.",
+      pages: [{ width: 300, height: 400, rotation: 0 }],
+    });
+    const page = await call("GET", BASE + "/api/page?documentId=" + pdfId + "&page=1&width=400");
+    const image = page.json() as { mimeType: string; data: string };
+    expect(image.mimeType).toBe("image/png");
+    expect(Buffer.from(image.data, "base64").subarray(1, 4).toString()).toBe("PNG");
+    const zero = await call("GET", BASE + "/api/page?documentId=" + pdfId + "&page=0");
+    expect((zero.json() as { error: string }).error).toBe("page must be a whole number from 1");
+    const text = await call("GET", BASE + "/api/page?documentId=" + documentId + "&page=1");
+    expect((text.json() as { error: string }).error).toBe("only PDF documents have page images");
+
+    // The inline page script asks for each page over the same route.
+    const { JSDOM } = await import("jsdom");
+    const html = (await call("GET", BASE + "/?documentId=" + pdfId)).body();
+    const requested: string[] = [];
+    const dom = new JSDOM(html, {
+      url: "http://127.0.0.1" + BASE + "/?documentId=" + pdfId,
+      runScripts: "dangerously",
+      beforeParse(window) {
+        Object.assign(window.URL, { createObjectURL: () => "blob:page", revokeObjectURL() {} });
+        Object.assign(window, {
+          IntersectionObserver: class {
+            constructor(private readonly run: IntersectionObserverCallback) {}
+            observe(target: Element) {
+              this.run(
+                [{ target, isIntersecting: true } as IntersectionObserverEntry],
+                this as never,
+              );
+            }
+            unobserve() {}
+            disconnect() {}
+          },
+          fetch: async (input: unknown) => {
+            const url = String(input);
+            requested.push(url);
+            const response = await call("GET", url);
+            return Response.json(response.json(), { status: response.status() });
+          },
+        });
+      },
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(dom.window.document.querySelector(".pdf-page img")?.getAttribute("src")).toBe(
+          "blob:page",
+        ),
+      );
+      expect(requested).toContain(BASE + "/api/page?documentId=" + pdfId + "&page=1&width=800");
+    } finally {
+      dom.window.close();
+    }
+  });
 
   it("lists documents with status counts and reads one review", async () => {
     const list = await call("GET", BASE + "/api/documents");

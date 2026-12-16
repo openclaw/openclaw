@@ -44,12 +44,17 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
     },
     async review(documentId: string) {
       const params = { documentId };
-      const [snapshot, read] = await Promise.all([
+      const [snapshot, { text, pages, previewError }] = await Promise.all([
         host.request<ReviewSnapshot>("docreview.review.snapshot", params),
-        host.request<{ text?: string }>("docreview.document.read", params),
+        host.request<Result<"readDocument">>("docreview.document.read", params),
       ]);
       signal.throwIfAborted();
-      return { ...snapshot, text: read.text };
+      return { ...snapshot, text, pages, previewError };
+    },
+    async page(input: Input<"renderPage">) {
+      const page = await host.request<Result<"renderPage">>("docreview.document.page", input);
+      signal.throwIfAborted();
+      return page;
     },
     async ingest(path: string) {
       const { document, revision } = await write<Result<"ingestFromPath">>(
