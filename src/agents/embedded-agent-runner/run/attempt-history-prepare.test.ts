@@ -26,13 +26,17 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { withContextHandoff } from "../../harness/context-handoff.js";
 import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { buildInitialContext } from "../../sessions/session-manager-codec.js";
-import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
+import {
+  sessionManagerReadInitialContext,
+  sessionManagerReadWarmHandoff,
+} from "../../sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { resolveTranscriptPolicy } from "../../transcript-policy.js";
@@ -333,6 +337,90 @@ it("declares the history rewrite only on the turn a cold return opens an idle vi
     expect.objectContaining({ sessionId: "parent-session", reason: "compaction" }),
   );
 });
+
+it.each([false, true])(
+  "applies the foreground window exactly once to a warm handoff (limited: %s)",
+  async (limited) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const now = Date.now() - 1000;
+    const ask = (content: string, at: number): AgentMessage => ({
+      role: "user",
+      content,
+      timestamp: now + at,
+    });
+    const answer = (at: number, foreign = true) => {
+      const result = createAssistantOutput(foreign ? anthropicModel : model);
+      result.timestamp = now + at;
+      result.content = [{ type: "text", text: `reply ${at}` }];
+      result.stopReason = "stop";
+      result.usage.cacheWrite5m = 100;
+      return result;
+    };
+    const summary: AgentMessage = {
+      role: "compactionSummary",
+      summary: "held decisions",
+      tokensBefore: 12000,
+      timestamp: now,
+    };
+    const goal = ask("older goal", 1);
+    const marked = withContextHandoff(answer(13, false), {
+      omitted: 30,
+      anchor: { goalEntryIds: ["goal"], total: 40 },
+    });
+    const source = [
+      summary,
+      ...Array.from({ length: 4 }, (_, index) => [
+        ask(`prior ${index}`, index * 2 + 4),
+        answer(index * 2 + 5),
+      ]).flat(),
+      ask("switch", 12),
+      marked,
+      ask("intervening", 14),
+      answer(15),
+    ];
+    const ids = new WeakMap<AgentMessage, string>(
+      source.map((message, i) => [message, `row-${i}`]),
+    );
+    ids.set(goal, "goal");
+    const recover = vi.fn(async () => ({
+      messages: [summary, goal, ...source.slice(3)],
+      entryIds: ids,
+    }));
+    fixture.messages.splice(0, fixture.messages.length, ...source);
+    Object.assign(fixture.input.attempt, {
+      model,
+      provider: model.provider,
+      modelId: model.id,
+      contextTokenBudget: 32_000,
+      sessionKey: "agent:main:telegram:direct:42",
+      chatType: "direct",
+      config: {
+        ...fixture.input.attempt.config,
+        channels: { telegram: { dmHistoryLimit: limited ? 3 : undefined } },
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: {
+        getSessionTarget: () => undefined,
+        getBranch: () =>
+          source.map((message) => ({ type: "message", message, id: ids.get(message) })),
+        [sessionManagerReadWarmHandoff]: recover,
+      },
+      transport: { effectiveExtraParams: {} },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(),
+      replayAllowedToolNames: new Set(),
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const sent = fixture.agent.state.messages;
+    expect(recover).toHaveBeenCalledTimes(1);
+    expect(sent.filter((message) => message.role === "compactionSummary")).toEqual([summary]);
+    expect(sent.includes(goal)).toBe(!limited);
+    expect(sent.slice(-6)).toEqual(source.slice(-6));
+  },
+);
 
 it("rebuilds the switch view for a cache-read fork under its source session", async () => {
   const run = async (

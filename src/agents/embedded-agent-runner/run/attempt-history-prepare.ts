@@ -336,6 +336,25 @@ export async function prepareEmbeddedAttemptHistory(
       !sourceCopiedFork &&
       (!activeContextEngine || activeContextEngine.info.id === "legacy");
     const route = `${attempt.provider}/${attempt.modelId}`;
+    const channelWindow = (rows: AgentMessage[]) =>
+      limitHistoryTurns(
+        rows,
+        getHistoryLimitFromSessionKey(
+          attempt.sandboxSessionKey ?? attempt.sessionKey,
+          attempt.config,
+          {
+            accountId: attempt.agentAccountId,
+            peerId: attempt.conversationRoutePeerId,
+            chatType: attempt.chatType,
+          },
+        ),
+        {
+          groupConsecutiveUserTurns:
+            transcriptPolicy.validateAnthropicTurns &&
+            shouldMergeConsecutiveTurns(attempt.model.api),
+        },
+      );
+    let beforeWindow = validated;
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
@@ -353,23 +372,8 @@ export async function prepareEmbeddedAttemptHistory(
       if (start < heartbeatFiltered.length) {
         activeTurn = heartbeatFiltered.slice(start);
       }
-      limited = limitHistoryTurns(
-        activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
-        getHistoryLimitFromSessionKey(
-          attempt.sandboxSessionKey ?? attempt.sessionKey,
-          attempt.config,
-          {
-            accountId: attempt.agentAccountId,
-            peerId: attempt.conversationRoutePeerId,
-            chatType: attempt.chatType,
-          },
-        ),
-        {
-          groupConsecutiveUserTurns:
-            transcriptPolicy.validateAnthropicTurns &&
-            shouldMergeConsecutiveTurns(attempt.model.api),
-        },
-      );
+      beforeWindow = activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered;
+      limited = channelWindow(beforeWindow);
     }
     if (viewSessionKey && switchViewEligible) {
       const sessionKey = viewSessionKey;
@@ -518,7 +522,10 @@ export async function prepareEmbeddedAttemptHistory(
             recovered.messages.map((message) => [recovered.entryIds.get(message), message]),
           );
           const group = requested.goalIds.flatMap((id) => byId.get(id) ?? []);
-          const start = limited.findIndex((message) => {
+          const start = beforeWindow.findIndex((message) => {
+            if (message.role === "compactionSummary") {
+              return false;
+            }
             const id = viewParams.entryId(message);
             return id !== undefined && byId.has(id) && !requested.goalIds.includes(id);
           });
@@ -543,18 +550,27 @@ export async function prepareEmbeddedAttemptHistory(
               const ids = new Map(
                 prefix.map((message, index) => [message, requested.goalIds[index]!]),
               );
-              const leading = limited[0]?.role === "compactionSummary" ? [limited[0]] : [];
-              const next = [...leading, ...prefix, ...limited.slice(start)];
-              view =
-                selectSwitchView({
-                  ...viewParams,
-                  onWarmHandoff: undefined,
-                  messages: [...next, ...(activeTurn ?? [])],
-                  pendingStart: activeTurn
-                    ? next.length
-                    : historyLengthBeforeUser(next, admission?.idempotencyKey),
-                  entryId: (message) => ids.get(message) ?? viewParams.entryId(message),
-                }) ?? view;
+              const leading =
+                beforeWindow[0]?.role === "compactionSummary" ? [beforeWindow[0]] : [];
+              const next = channelWindow(
+                filterHeartbeatTranscriptArtifacts([
+                  ...leading,
+                  ...prefix,
+                  ...beforeWindow.slice(start),
+                ]),
+              );
+              if (prefix.every((message) => next.includes(message))) {
+                view =
+                  selectSwitchView({
+                    ...viewParams,
+                    onWarmHandoff: undefined,
+                    messages: [...next, ...(activeTurn ?? [])],
+                    pendingStart: activeTurn
+                      ? next.length
+                      : historyLengthBeforeUser(next, admission?.idempotencyKey),
+                    entryId: (message) => ids.get(message) ?? viewParams.entryId(message),
+                  }) ?? view;
+              }
             }
           }
         }
