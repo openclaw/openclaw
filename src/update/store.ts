@@ -67,9 +67,9 @@ export async function allocateStaging(
   { id = randomUUID() }: { id?: string } = {},
   prefix = resolvePrefix(),
 ): Promise<Staging> {
-  const staging = path.join(prefix, "releases", `.staging-${id}`);
-  await fs.rm(staging, { recursive: true, force: true });
-  await fs.mkdir(staging, { recursive: true });
+  const staging = path.join(prefix, "releases", `.staging-${randomUUID()}`);
+  await fs.mkdir(path.dirname(staging), { recursive: true });
+  await fs.mkdir(staging);
   return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
 }
 
