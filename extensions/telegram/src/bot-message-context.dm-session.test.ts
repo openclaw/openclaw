@@ -429,7 +429,10 @@ describe("Telegram recorded session destinations", () => {
         reply_to_message: { ...topicReply("New Thread", 77), chat },
       });
       expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("New Thread");
-      expect(entry(privateTopicKey)).toMatchObject({ topicName: "New Thread", topicNameSource: "quoted" });
+      expect(entry(privateTopicKey)).toMatchObject({
+        topicName: "New Thread",
+        topicNameSource: "quoted",
+      });
     }
     expect(label).not.toHaveBeenCalled();
     expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);

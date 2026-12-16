@@ -337,7 +337,9 @@ export const dispatchTelegramMessage = async (
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
         const incoming = dispatchContext.topicNameSource;
         const intent =
-          (!incoming || incoming === "quoted") && entry?.topicName && entry.topicName === topicNameBeforeLabel
+          (!incoming || incoming === "quoted") &&
+          entry?.topicName &&
+          entry.topicName === topicNameBeforeLabel
             ? entry.topicNameSource
             : incoming;
         shouldLabelDmTopic =
@@ -345,7 +347,8 @@ export const dispatchTelegramMessage = async (
           entry?.topicNameSource !== "explicit" &&
           (intent === "automatic" ||
             (!intent &&
-              (topicNameBeforeLabel === "New Thread" || (!topicNameBeforeLabel && !entry?.systemSent))));
+              (topicNameBeforeLabel === "New Thread" ||
+                (!topicNameBeforeLabel && !entry?.systemSent))));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
