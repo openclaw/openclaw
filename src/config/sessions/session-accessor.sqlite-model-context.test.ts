@@ -5,12 +5,12 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
-import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import * as admission from "../../infra/sqlite-database-admission.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
@@ -375,11 +375,10 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
     };
 
     const small = await seedTurns("fixed-sql-small", 3);
+    const medium = await seedTurns("fixed-sql-medium", 4);
     const large = await seedTurns("fixed-sql-large", 6);
     const db = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptScope(small))).db;
-    if ("prepare" in db) {
-      enableNodeSqliteKyselyStatementCache(db);
-    }
+    enableNodeSqliteKyselyStatementCache(requireNativeSqliteDatabase(db));
 
     const extractToolTexts = (events: unknown[]) =>
       events.flatMap((event) => {
@@ -405,32 +404,36 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
           Boolean((event as { message?: { providerReplay?: unknown } }).message?.providerReplay),
       );
 
-    const preparedBatchSql: string[] = [];
-    const originalPrepare = requireNodeSqlite().DatabaseSync.prototype.prepare;
-    const prepareSpy = vi
-      .spyOn(requireNodeSqlite().DatabaseSync.prototype, "prepare")
-      .mockImplementation(function (this: unknown, sqlText: string) {
-        if (
-          sqlText.includes('from "transcript_events"') &&
-          sqlText.includes('"seq" in (SELECT value FROM json_each(?))')
-        ) {
-          preparedBatchSql.push(sqlText);
-        }
-        return originalPrepare.call(this, sqlText);
-      });
     const sql = observeHostDataSql();
+    const countPreparedBatchSql = () =>
+      sql.prepare.mock.calls.filter(
+        ([sqlText]) =>
+          typeof sqlText === "string" &&
+          sqlText.includes('from "transcript_events"') &&
+          sqlText.includes('"seq" in (SELECT value FROM json_each(?))'),
+      ).length;
     try {
+      // Two reads warm the two-hit prepared-statement cache across distinct batch shapes.
       const smallContext = readSessionTranscriptModelContext(small, undefined, {
         maxBytes: 4200,
         maxEvents: 30,
         toolResultOverflow: "omit",
       });
-      const smallPreparedCount = preparedBatchSql.length;
+      const mediumContext = readSessionTranscriptModelContext(medium, undefined, {
+        maxBytes: 5200,
+        maxEvents: 30,
+        toolResultOverflow: "omit",
+      });
+      const warmedPreparedCount = countPreparedBatchSql();
       const smallTools = extractToolTexts(smallContext.events);
-      expect(smallPreparedCount).toBeGreaterThan(0);
+      const mediumTools = extractToolTexts(mediumContext.events);
+      expect(warmedPreparedCount).toBeGreaterThan(0);
       expect(hasProviderReplay(smallContext.events)).toBe(false);
+      expect(hasProviderReplay(mediumContext.events)).toBe(false);
       expect(smallTools.some(([, text]) => text.includes("omitted"))).toBe(true);
+      expect(mediumTools.some(([, text]) => text.includes("omitted"))).toBe(true);
       expect(smallTools.at(-1)?.[1]).toContain("marker-2-");
+      expect(mediumTools.at(-1)?.[1]).toContain("marker-3-");
 
       const largeContext = readSessionTranscriptModelContext(large, undefined, {
         maxBytes: 6800,
@@ -444,12 +447,11 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
       );
       expect(largeTools.at(-1)?.[1]).toContain("marker-5-");
 
-      // Second session with a different batch size and more omissions reuses the already-prepared batch statements.
-      expect(preparedBatchSql.length).toBe(smallPreparedCount);
+      // Third session with a different batch size and more omissions reuses the cached statements.
+      expect(countPreparedBatchSql()).toBe(warmedPreparedCount);
       expect(sql.queries.some((query) => query.includes("CASE seq WHEN"))).toBe(false);
       expect(sql.queries.some((query) => query.includes("json_extract("))).toBe(true);
     } finally {
-      prepareSpy.mockRestore();
       sql.restore();
     }
   }));

@@ -105,7 +105,7 @@ export function jsonObjectTextLookup(
       string | null
     >`(${objectJson}::jsonb ->> (${key})::text)`;
   }
-  return jsonPathValue<string | null>(
+  return jsonPathValue(
     db,
     sql.val(objectJson),
     /* kysely-allow-raw: Quote integer key for SQLite JSON1 path lookup. */ sql<string>`'$."' || ${key} || '"'`,

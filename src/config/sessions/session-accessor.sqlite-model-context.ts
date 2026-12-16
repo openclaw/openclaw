@@ -17,7 +17,6 @@ import {
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import {
-  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,
@@ -239,7 +238,6 @@ function modelContextBatchSql(
   requests: readonly ModelContextRequest[],
   seq: Expression<number>,
 ) {
-  const bySeq = new Map(requests.map(({ entry }) => [entry.seq, entry]));
   const omitted = requests.flatMap(({ entry, omitCheckpoint }) =>
     omitCheckpoint ? [entry.seq] : [],
   );
@@ -252,7 +250,7 @@ function modelContextBatchSql(
   const omission = omissionEntries.length
     ? jsonObjectTextLookup(db, JSON.stringify(Object.fromEntries(omissionEntries)), seq)
     : undefined;
-  return { bySeq, omitCheckpoint, omission };
+  return { omitCheckpoint, omission };
 }
 
 export function readSessionTranscriptModelContext(
@@ -475,7 +473,7 @@ function withTranscriptContextSnapshot<T>(
                 entries.filter((entry) => entry.type === "message"),
                 MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
-                for (const row of executeSqliteQuerySync(
+                for (const row of iterateSqliteQuerySync(
                   database.db,
                   base
                     .select(["seq", native.as("native")])
@@ -486,7 +484,7 @@ function withTranscriptContextSnapshot<T>(
                         eb.not(native),
                       ]),
                     ),
-                ).rows) {
+                )) {
                   const entry = bySeq.get(row.seq);
                   if (entry?.type === "message") {
                     const full = row.native
@@ -515,13 +513,13 @@ function withTranscriptContextSnapshot<T>(
               entries.filter((entry) => entry.type === "branch_summary"),
               MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
             )) {
-              for (const row of executeSqliteQuerySync(
+              for (const row of iterateSqliteQuerySync(
                 database.db,
                 base
                   .select(["seq", native.as("native")])
                   .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                   .where((eb) => eb.or([eb(summary, "!=", ""), eb.not(native)])),
-              ).rows) {
+              )) {
                 const entry = batch.find((candidate) => candidate.seq === row.seq)!;
                 const full = row.native
                   ? undefined
@@ -645,7 +643,7 @@ function withTranscriptContextSnapshot<T>(
                     ];
                   })
                   .where("seq", "in", sqliteNumberSet([...bySeq.keys()]));
-                for (const row of executeSqliteQuerySync(database.db, query).rows) {
+                for (const row of iterateSqliteQuerySync(database.db, query)) {
                   sizes.set(bySeq.get(row.seq)!, row.bytes);
                 }
               }
@@ -695,7 +693,7 @@ function withTranscriptContextSnapshot<T>(
                     ];
                   })
                   .where("seq", "in", sqliteNumberSet([...bySeq.keys()]));
-                for (const row of executeSqliteQuerySync(database.db, query).rows) {
+                for (const row of iterateSqliteQuerySync(database.db, query)) {
                   hydrate(bySeq.get(row.seq)!, row.event_json);
                 }
               }

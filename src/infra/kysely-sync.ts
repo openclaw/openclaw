@@ -18,7 +18,6 @@ import {
 } from "kysely";
 import { isNodeVersionAtLeast, parseNodeReleaseVersion } from "../../node-version.mjs";
 import {
-  disposeSqliteStatement,
   executeWithCachedStatement,
   installStatementInvalidation,
   kyselyByDatabase,
@@ -349,14 +348,27 @@ export function iterateSqliteQuerySync<Row>(
   const owner = captureSqliteReaderOwner();
   return (function* () {
     const compiledQuery = query.compile();
-    let statement: ReturnType<DatabaseSync["prepare"]> | undefined;
+    const parameters = compiledQuery.parameters as SQLInputValue[];
+    let releaseStatement: (() => void) | undefined;
     try {
-      statement = db.prepare(compiledQuery.sql);
-      if (!SelectQueryNode.is(compiledQuery.query) && statement.columns().length === 0) {
+      installStatementInvalidation(db);
+      const iterator = executeWithCachedStatement(
+        db,
+        compiledQuery.sql,
+        parameters,
+        (statement) => {
+          if (!SelectQueryNode.is(compiledQuery.query) && statement.columns().length === 0) {
+            return undefined;
+          }
+          return statement.iterate(...parameters);
+        },
+        (release) => {
+          releaseStatement = release;
+        },
+      );
+      if (!iterator) {
         return;
       }
-      const parameters = compiledQuery.parameters as SQLInputValue[];
-      const iterator = statement.iterate(...parameters);
       const reader = retainSqliteReader(db, "kysely iterator", owner);
       let failed = false;
       try {
@@ -374,9 +386,7 @@ export function iterateSqliteQuerySync<Row>(
       reportNodeSqliteKyselyQueryError(db, error);
       throw error;
     } finally {
-      if (statement) {
-        disposeSqliteStatement(statement);
-      }
+      releaseStatement?.();
     }
   })();
 }
