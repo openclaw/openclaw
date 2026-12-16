@@ -29,42 +29,67 @@ describe("sdk-loader", () => {
     rmSync(stateDir, { recursive: true, force: true });
   });
 
-  it("uses the installed SDK for both the client and the tool bridge when primary resolution fails", async () => {
-    mkdirSync(fallbackPath, { recursive: true });
-    writeFileSync(
-      path.join(fallbackPath, "package.json"),
-      JSON.stringify({ name: "@microsoft/copilot-sdk", main: "./index.cjs" }),
-    );
-    writeFileSync(
-      path.join(fallbackPath, "index.cjs"),
-      `
-      exports.CopilotClient = class {};
-      exports.convertMcpCallToolResult = function({content}) {
-        return {textResultForLlm: "fallback: " + content[0].text, resultType: "success"};
-      }
-    `,
-    );
-    const { loadCopilotSdkWithIdentity } = await import("./sdk-loader.js");
-    const { sdk, identity } = await loadCopilotSdkWithIdentity();
-    expect(identity.entryPath).toBe(realpathSync(path.join(fallbackPath, "index.cjs")));
-    expect(sdk.CopilotClient).toBeDefined();
-    const { createOwnerBackedContractTool, textToolResult } =
-      await import("openclaw/plugin-sdk/agent-runtime-test-contracts");
-    const { convertOpenClawToolToSdkToolForTest, runSdkTool } =
-      await import("./tool-bridge.test-support.js");
-    const tool = await convertOpenClawToolToSdkToolForTest(
-      createOwnerBackedContractTool({
+  it.each(["present", "missing"])(
+    "uses the fallback client with its tool converter %s",
+    async (converter) => {
+      mkdirSync(fallbackPath, { recursive: true });
+      writeFileSync(
+        path.join(fallbackPath, "package.json"),
+        JSON.stringify({ name: "@microsoft/copilot-sdk", main: "./index.cjs" }),
+      );
+      const convert =
+        converter === "present"
+          ? `exports.convertMcpCallToolResult = function({content}) {
+            return {textResultForLlm: "fallback: " + content[0].text, resultType: "success"};
+          };`
+          : "";
+      writeFileSync(
+        path.join(fallbackPath, "index.cjs"),
+        `exports.CopilotClient = class {};\n${convert}`,
+      );
+      const { loadCopilotSdkWithIdentity } = await import("./sdk-loader.js");
+      const { sdk, identity } = await loadCopilotSdkWithIdentity();
+      expect(identity.entryPath).toBe(realpathSync(path.join(fallbackPath, "index.cjs")));
+      expect(sdk.CopilotClient).toBeDefined();
+      const { createOwnerBackedContractTool, createContractToolTerminalObserver, textToolResult } =
+        await import("openclaw/plugin-sdk/agent-runtime-test-contracts");
+      const { convertOpenClawToolToSdkToolForTest, runSdkTool } =
+        await import("./tool-bridge.test-support.js");
+      const source = createOwnerBackedContractTool({
         pluginId: "fixture",
         name: "tool-a",
         result: textToolResult("ready"),
-      }),
-      {},
-    );
-    await expect(runSdkTool(tool, {})).resolves.toMatchObject({
-      textResultForLlm: "fallback: ready",
-      resultType: "success",
-    });
-  });
+      });
+      const observeToolTerminal = vi.fn(createContractToolTerminalObserver("fallback"));
+      const onToolCompleted = vi.fn();
+      const tool = await convertOpenClawToolToSdkToolForTest(source, {
+        observeToolTerminal,
+        onToolCompleted,
+      });
+      const result = await runSdkTool(tool, {});
+      if (converter === "missing") {
+        expect(source.execute).not.toHaveBeenCalled();
+        expect(result).toMatchObject({
+          resultType: "failure",
+          error: expect.stringContaining("convertMcpCallToolResult"),
+        });
+        expect(observeToolTerminal).toHaveBeenCalledWith(
+          expect.objectContaining({ executionStarted: false, outcome: "failure" }),
+        );
+        expect(onToolCompleted).toHaveBeenCalledWith(
+          expect.objectContaining({ isError: true, toolCallId: "call-1" }),
+        );
+      } else {
+        expect(source.execute).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({
+          textResultForLlm: "fallback: ready",
+          resultType: "success",
+        });
+      }
+      expect(observeToolTerminal).toHaveBeenCalledTimes(1);
+      expect(onToolCompleted).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("resolves and imports the installed SDK entry from OPENCLAW_STATE_DIR", async () => {
     mkdirSync(fallbackPath, { recursive: true });

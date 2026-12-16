@@ -418,7 +418,24 @@ function convertOpenClawToolToSdkTool(
     const startedAt = Date.now();
     // The client may use the SDK installed under the state directory. Resolve its
     // converter before tool side effects and recheck cancellation after the load.
-    const { convertMcpCallToolResult } = await loadCopilotSdk();
+    let sdk;
+    try {
+      sdk = await loadCopilotSdk();
+      if (typeof sdk.convertMcpCallToolResult !== "function") {
+        throw new Error(
+          "@microsoft/copilot-sdk is missing convertMcpCallToolResult. Reinstall @openclaw/copilot.",
+        );
+      }
+    } catch (error) {
+      return failureResult(
+        args,
+        invocation,
+        startedAt,
+        toCopilotToolError(error).message,
+        error,
+        false,
+      );
+    }
     if (input.attemptParams.abortSignal?.aborted) {
       const error = new Error("[copilot-tool-bridge] aborted before execution");
       return failureResult(args, invocation, startedAt, error.message, error, false);
@@ -464,7 +481,7 @@ function convertOpenClawToolToSdkTool(
     );
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
-    const sdkResult = convertMcpCallToolResult({
+    const sdkResult = sdk.convertMcpCallToolResult({
       content: result.content,
       isError: resultIsError,
     });
