@@ -33,6 +33,40 @@ private func thinkingContent(_ thinking: String) -> OpenClawChatMessageContent {
 
 @Suite("ChatMessageVisibleText")
 struct ChatMessageVisibleTextTests {
+    @Test func `inline assistant previews keep their identity and only accept complete matching replies`() {
+        var preview = OpenClawChatMessage(
+            role: "assistant", content: [textContent("SQLite wo\n...(truncated)...")], timestamp: 42,
+            transcriptMessageID: "reply", isTruncated: true)
+        #expect(preview.inlinePreview().content.first?.text == "SQLite wo")
+        #expect(preview.expandingPreview(with: preview) == nil)
+        var full = OpenClawChatMessage(
+            role: "assistant", content: [textContent("SQLite workers")], timestamp: nil, transcriptMessageID: "reply")
+        let expanded = preview.expandingPreview(with: full)
+        #expect(expanded?.id == preview.id)
+        #expect(expanded?.content.first?.text == "SQLite workers")
+        #expect(expanded?.isTruncated == false)
+        full.transcriptMessageID = "other"
+        #expect(preview.expandingPreview(with: full) == nil)
+        preview.role = "user"
+        #expect(preview.inlinePreviewID == nil)
+        preview.role = "assistant"
+        preview.transcriptMessageID = nil
+        #expect(preview.inlinePreviewID == nil)
+    }
+
+    @Test func `only the truncated part of a split reply expands`() throws {
+        let preview = OpenClawChatMessage(
+            role: "assistant", content: [toolCallContent(name: "read"), textContent("SQLite wo\n...(truncated)...")],
+            timestamp: nil, transcriptMessageID: "reply", isTruncated: true)
+        let parts = preview.workPresentationParts
+        #expect(parts.first?.inlinePreviewID == nil)
+        let answer = try #require(parts.last)
+        var full = preview
+        full.isTruncated = false
+        full.content[1] = textContent("SQLite workers")
+        #expect(answer.expandingPreview(with: full)?.content == [textContent("SQLite workers")])
+    }
+
     @Test func `assistant citation controls`() {
         let marker = "\u{E200}cite\u{E202}turn1view0\u{E202}turn1view1\u{E201}"
         let link = "[Source](https://example.org/guide)"

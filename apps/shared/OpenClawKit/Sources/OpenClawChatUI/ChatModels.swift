@@ -1136,6 +1136,44 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     private static let streamErrorFallbackText = "[assistant turn failed before producing content]"
     private static let transcriptTruncationMarker = "\n...(truncated)..."
 
+    var inlinePreviewID: String? {
+        guard self.isTruncated, self.role.lowercased() == "assistant" else { return nil }
+        if self.presentationBlockIndex != nil,
+           !self.content.contains(where: { $0.text?.hasSuffix(Self.transcriptTruncationMarker) == true })
+        { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.transcriptMessageID)
+    }
+
+    func inlinePreview() -> Self {
+        var preview = self
+        for index in preview.content.indices {
+            if let text = preview.content[index].text, text.hasSuffix(Self.transcriptTruncationMarker) {
+                preview.content[index].text = String(text.dropLast(Self.transcriptTruncationMarker.count))
+            }
+        }
+        return preview
+    }
+
+    func expandingPreview(with full: Self) -> Self? {
+        guard let id = self.inlinePreviewID, full.role.lowercased() == "assistant", !full.isTruncated,
+              full.transcriptMessageID == nil || full.transcriptMessageID == id else { return nil }
+        let part: Self
+        if let index = self.presentationBlockIndex {
+            guard let match = full.workPresentationParts.first(where: { $0.presentationBlockIndex == index }) else {
+                return nil
+            }
+            part = match
+        } else {
+            part = full
+        }
+        guard !ChatMessageVisibleText.visibleText(in: part).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        var expanded = self
+        expanded.content = part.content
+        expanded.isTruncated = false
+        return expanded
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.role, forKey: .role)
