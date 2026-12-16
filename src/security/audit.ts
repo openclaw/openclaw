@@ -1045,7 +1045,6 @@ export async function runSecurityAuditCore(
     }),
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
-  findings.push(...collectElevatedFindings(cfg));
   findings.push(...collectGlobalAndAgentToolsBySenderFindings(cfg));
   findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
@@ -1130,9 +1129,8 @@ export async function runSecurityAuditCore(
         })
       ).length > 0;
   }
-  if (shouldAuditChannelSecurity) {
-    const channelPlugins =
-      context.plugins ??
+  const channelPlugins = shouldAuditChannelSecurity
+    ? (context.plugins ??
       (await (
         await import("../channels/plugins/read-only.js")
       ).listReadOnlyChannelPluginsForConfigAsync(cfg, {
@@ -1142,7 +1140,16 @@ export async function runSecurityAuditCore(
         stateDir,
         includePersistedAuthState: true,
         includeSetupFallbackPlugins: true,
-      }));
+      })))
+    : [];
+  findings.push(
+    ...(await collectElevatedFindings({
+      cfg,
+      plugins: channelPlugins,
+      setupEnv: context.plugins === undefined ? env : undefined,
+    })),
+  );
+  if (shouldAuditChannelSecurity) {
     const { collectChannelSecurityFindings } = await import("./audit-channel.collect.runtime.js");
     findings.push(
       ...(await collectChannelSecurityFindings({
