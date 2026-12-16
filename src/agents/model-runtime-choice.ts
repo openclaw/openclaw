@@ -384,11 +384,12 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!published) {
     return { kind: "unavailable", message: unavailable };
   }
-  const nativeLoginMissing =
+  const subscriptionLoginMissing =
+    params.sessionEntry?.subscriptionOnly &&
     params.runtimeId &&
     published.metadataSnapshot.owners.cliBackends.has(params.runtimeId) &&
     !materializePreparedModelCatalogOwner(published).authModes[params.runtimeId];
-  await published.recheckNativeLogin?.(nativeLoginMissing ? { force: true } : undefined);
+  await published.recheckNativeLogin?.(subscriptionLoginMissing ? { force: true } : undefined);
   let nativeCatalog: ModelCatalogSnapshot | undefined;
   if (params.prepareNativeCatalog) {
     const configuredEntry = findModelInCatalog(

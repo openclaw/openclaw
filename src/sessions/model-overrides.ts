@@ -91,6 +91,15 @@ export function applyModelOverrideToSessionEntry(params: {
       : clearDefinedFields(entry, "modelOverrideSource");
     selectionUpdated =
       clearDefinedFields(entry, "providerOverride", "modelOverride") || selectionUpdated;
+    if (entry.subscriptionOnly && (!selection.provider || selection.resetToDefault)) {
+      selectionUpdated =
+        clearDefinedFields(
+          entry,
+          "agentRuntimeOverride",
+          "agentRuntimeOverrideSource",
+          "nativeRuntimeConsent",
+        ) || selectionUpdated;
+    }
     updated = clearDefinedFields(entry, "modelOverrideRouteResolution") || selectionUpdated;
   } else {
     selectionUpdated = setField(entry, "providerOverride", selection.provider);

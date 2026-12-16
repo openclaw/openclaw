@@ -792,6 +792,7 @@ describe("gateway sessions patch", () => {
       modelOverrideSource: "user",
       agentRuntimeOverride: "claude-cli",
       agentRuntimeOverrideSource: "user",
+      nativeRuntimeConsent: "claude-cli",
       subscriptionOnly: true,
     });
     const params = {
@@ -809,6 +810,9 @@ describe("gateway sessions patch", () => {
     expect(reset.modelOverrideSource).toBe("default");
     expect(reset.modelOverride).toBeUndefined();
     expect(reset.subscriptionOnly).toBeUndefined();
+    expect(reset.agentRuntimeOverride).toBeUndefined();
+    expect(reset.agentRuntimeOverrideSource).toBeUndefined();
+    expect(reset.nativeRuntimeConsent).toBeUndefined();
   });
 
   test("snapshots prior selection atomically and retains it across consecutive agent patches", async () => {

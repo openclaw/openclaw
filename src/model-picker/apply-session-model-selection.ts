@@ -219,6 +219,7 @@ export async function applySessionModelSelectionInternal(
     agentId: params.agentId,
     workspaceDir: startingEntry.spawnedWorkspaceDir,
     sessionEntry: startingEntry,
+    resetToDefault: request.resetToDefault,
     profileOverride: request.profileOverride,
     provider: request.provider,
     previousProvider: startingEntry.agentRuntimeOverride

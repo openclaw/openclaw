@@ -384,7 +384,7 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
   }
 });
 
-it("reports signed-out Claude CLI and admits an explicit selection immediately after login", async () => {
+it("keeps ordinary Claude selections throttled and refreshes after subscription setup", async () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "");
   cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
   const entry: ModelCatalogEntry = {
@@ -422,14 +422,18 @@ it("reports signed-out Claude CLI and admits an explicit selection immediately a
       }
     },
   });
+  const explicit = {
+    cfg,
+    agentId: "main",
+    provider: entry.provider,
+    model: entry.id,
+    runtimeId: "claude-cli",
+  };
+  await expect(preparePublishedModelRuntimeChoice(explicit)).resolves.toMatchObject({
+    kind: "unavailable",
+  });
   await expect(
-    preparePublishedModelRuntimeChoice({
-      cfg,
-      agentId: "main",
-      provider: entry.provider,
-      model: entry.id,
-      runtimeId: "claude-cli",
-    }),
+    preparePublishedModelRuntimeChoice({ ...explicit, sessionEntry: { subscriptionOnly: true } }),
   ).resolves.toMatchObject({ kind: "ready", runtimeId: "claude-cli" });
 });
 

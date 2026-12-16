@@ -583,6 +583,9 @@ export async function resolveSessionAuthSelection(params: {
   isNewSession: boolean;
   requesterProfileId?: string;
 }): Promise<SessionAuthSelection | undefined> {
+  if (params.sessionEntry?.subscriptionOnly) {
+    return undefined;
+  }
   const modelId = splitTrailingAuthProfile(params.modelId).model;
   const cfg = resolveModelProviderAuthConfig({
     config: params.cfg,

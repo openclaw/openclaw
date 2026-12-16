@@ -199,6 +199,7 @@ export async function handleDirectiveOnly(
         model: modelSelection.model,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,
+        resetToDefault: modelSelection.resetToDefault,
         sessionEntry,
         profileOverride,
       })

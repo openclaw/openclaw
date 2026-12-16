@@ -671,6 +671,8 @@ describe("/model chat UX", () => {
     expect(result).not.toMatchObject({ preRunRejection: "model-selection-rejected" });
     expect(sessionEntry.modelOverrideSource).toBe("default");
     expect(sessionEntry.subscriptionOnly).toBeUndefined();
+    expect(sessionEntry.agentRuntimeOverride).toBeUndefined();
+    expect(sessionEntry.nativeRuntimeConsent).toBeUndefined();
   });
 
   const selectGpt = (runtime: "openclaw" | "codex", sessionEntry: SessionEntry) => {

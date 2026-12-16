@@ -336,6 +336,7 @@ describe("applyResetModelOverride", () => {
       modelOverride: "claude-opus-4-6",
       modelOverrideSource: "user",
       agentRuntimeOverride: "claude-cli",
+      nativeRuntimeConsent: "claude-cli",
       subscriptionOnly: true,
     });
     const { storePath } = await persist(fixture, {});
@@ -348,6 +349,8 @@ describe("applyResetModelOverride", () => {
     const stored = loadSessionEntry({ sessionKey, storePath });
     expect(stored?.modelOverrideSource).toBe("default");
     expect(stored?.subscriptionOnly).toBeUndefined();
+    expect(stored?.agentRuntimeOverride).toBeUndefined();
+    expect(stored?.nativeRuntimeConsent).toBeUndefined();
   });
 
   it("leaves /new default as prompt text when no default model is configured", async () => {
