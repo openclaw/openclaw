@@ -10,7 +10,6 @@ import {
   resolveTerminalAssistantTranscriptRunId,
 } from "../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
-import { isAcpDeliveryRepostCandidate } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { OpenClawStateWorkerErrorPayload } from "../../state/openclaw-state-worker-error.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
 import type { TranscriptMessageAppendResult } from "./session-accessor.types.js";
@@ -26,6 +25,7 @@ import { isReadableSessionMessage } from "./session-entry-codec.js";
 import {
   isDroppedAssistantHistoryMessage,
   isVisibleHistoryNonMessageEvent,
+  needsTranscriptActivityPredecessor,
 } from "./session-history-visibility.js";
 import type {
   InitialSessionEntryCommit,
@@ -380,7 +380,7 @@ export function createSessionActorMemoryTranscript(options: {
             if (
               opts.touchSessionEntry &&
               !activityPredecessorRead &&
-              isAcpDeliveryRepostCandidate(message)
+              needsTranscriptActivityPredecessor(message)
             ) {
               activityPredecessorRead = true;
               const history = tree();

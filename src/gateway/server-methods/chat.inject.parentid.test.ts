@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../../auto-reply/heartbeat.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -157,60 +158,59 @@ it.each([
   ["counts a display-only attachment as unread activity", undefined],
   ["keeps a prepared heartbeat out of unread activity", "NO_REPLY\nHEARTBEAT_OK\nNO_REPLY"],
   ["hides a timestamped heartbeat", "[Tue 2026-12-15 10:00 UTC] HEARTBEAT_OK ack"],
-])("%s", (_label, heartbeat) =>
-  withOpenClawTestState(
-    {
-      label: heartbeat ? "chat-inject-heartbeat" : "chat-inject-attachment",
-      scenario: "minimal",
-    },
-    async (state) => {
-      const fixture = {
-        dir: state.stateDir,
-        agentId: "main",
-        sessionKey: "main",
-        sessionId: "inject-session",
-        storePath: state.statePath("sessions.json"),
-      };
-      setRuntimeConfigSnapshot({});
-      const settled = Date.now() - 60_000;
-      await replaceSessionEntry(fixture, {
-        sessionId: fixture.sessionId,
-        updatedAt: settled,
-        lastActivityAt: settled,
-      });
-      const content = heartbeat
-        ? [{ type: "text", text: heartbeat }]
-        : await createManagedOutgoingMediaBlocks({
-            sessionKey: fixture.sessionKey,
-            agentId: fixture.agentId,
-            stateDir: fixture.dir,
-            items: [
-              {
-                url: `data:image/png;base64,${createSolidPngBuffer(1, 1, { r: 7, g: 8, b: 9 }).toString("base64")}`,
-                trustedLocal: false,
-              },
-            ],
-          });
-      const appended = await appendInjectedAssistantMessageToTranscript({
-        ...fixture,
-        message: heartbeat ?? "",
-        content,
-        config: {},
-        idempotencyKey: `${fixture.sessionId}:activity`,
-      });
-      expect(appended).toMatchObject({ ok: true });
-      const entry = loadSessionEntry({ ...fixture, readConsistency: "latest" });
-      expect(entry?.updatedAt).toBeGreaterThan(settled);
-      if (heartbeat) {
-        expect(entry?.lastActivityAt).toBe(settled);
-        expect(
-          projectChatDisplayMessages([{ ...appended.message, openclawDisplayContent: content }]),
-        ).toEqual([]);
-      } else {
-        expect(entry?.lastActivityAt).toBeGreaterThan(settled);
-      }
-    },
-  ),
+  ["hides a truncated heartbeat after a heartbeat-only prompt", "no_r", true],
+  ["keeps the same text visible without a heartbeat prompt", "no_r", false],
+])("%s", (_label, heartbeat, afterHeartbeat) =>
+  withOpenClawTestState({ label: "chat-inject-activity", scenario: "minimal" }, async (state) => {
+    const fixture = {
+      dir: state.stateDir,
+      agentId: "main",
+      sessionKey: "main",
+      sessionId: "inject-session",
+      storePath: state.statePath("sessions.json"),
+    };
+    setRuntimeConfigSnapshot({});
+    const settled = Date.now() - 60_000;
+    await replaceSessionEntry(fixture, {
+      sessionId: fixture.sessionId,
+      updatedAt: settled,
+      lastActivityAt: settled,
+    });
+    const prompt = { role: "user", content: INTERNAL_WAKE_TRANSCRIPT_PROMPTS.heartbeat };
+    if (afterHeartbeat) {
+      await appendTranscriptMessage(fixture, { message: prompt });
+    }
+    const content = heartbeat
+      ? [{ type: "text", text: heartbeat }]
+      : await createManagedOutgoingMediaBlocks({
+          sessionKey: fixture.sessionKey,
+          agentId: fixture.agentId,
+          stateDir: fixture.dir,
+          items: [
+            {
+              url: `data:image/png;base64,${createSolidPngBuffer(1, 1, { r: 7, g: 8, b: 9 }).toString("base64")}`,
+              trustedLocal: false,
+            },
+          ],
+        });
+    const appended = await appendInjectedAssistantMessageToTranscript({
+      ...fixture,
+      message: heartbeat ?? "",
+      content,
+      config: {},
+    });
+    expect(appended).toMatchObject({ ok: true });
+    const entry = loadSessionEntry({ ...fixture, readConsistency: "latest" });
+    expect(entry?.updatedAt).toBeGreaterThan(settled);
+    const hidden = Boolean(heartbeat && afterHeartbeat !== false);
+    expect(entry?.lastActivityAt === settled).toBe(hidden);
+    expect(
+      projectChatDisplayMessages([
+        ...(afterHeartbeat ? [prompt] : []),
+        { ...appended.message, openclawDisplayContent: content },
+      ]),
+    ).toHaveLength(hidden ? 0 : 1);
+  }),
 );
 it.each([
   {

@@ -7,6 +7,7 @@ import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { mapChatDisplayMessages } from "../chat/display-map.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
+import { isHeartbeatHistoryReply } from "../config/sessions/session-history-visibility.js";
 import {
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
@@ -33,7 +34,6 @@ import {
   isProjectedForwardedMessage,
   isForwardedUserMessage,
   isCronRunMessage,
-  isDisplayHeartbeatAcknowledgement,
   isHiddenChatMessage,
   isSubagentAnnounceInterSessionUserMessage,
   userMessageStartsDisplayTurn,
@@ -469,19 +469,7 @@ export function filterVisibleProjectedHistoryMessages(
       currentRoleContent && isHeartbeatUserMessage(currentRoleContent, HEARTBEAT_PROMPT),
     );
     const next = heartbeatUser ? messages[i + 1] : undefined;
-    const nextRoleContent = next ? asRoleContentMessage(next) : null;
-    if (
-      next &&
-      nextRoleContent &&
-      isDisplayHeartbeatAcknowledgement(
-        nextRoleContent,
-        Boolean(
-          currentRoleContent &&
-          isHeartbeatUserMessage(currentRoleContent, HEARTBEAT_PROMPT, { heartbeatOnly: true }),
-        ),
-      ) &&
-      !isProjectedForwardedMessage(next)
-    ) {
+    if (next && isHeartbeatHistoryReply(currentRoleContent, next)) {
       changed = true;
       pendingTurnBoundary = true;
       i++;

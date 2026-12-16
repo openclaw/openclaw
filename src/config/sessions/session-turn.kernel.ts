@@ -2,7 +2,6 @@ import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
-import { isAcpDeliveryRepostCandidate } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import {
@@ -37,6 +36,7 @@ import type {
 } from "./session-accessor.types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { needsTranscriptActivityPredecessor } from "./session-history-visibility.js";
 import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
 import type { SessionMentionInvitationCommit } from "./session-sharing-authority.types.js";
 import {
@@ -134,7 +134,7 @@ export function createSessionTranscriptTurnKernel(
           );
         let activityPredecessorRead =
           options.touchSessionEntry === true &&
-          messages.some((append) => isAcpDeliveryRepostCandidate(append.message));
+          messages.some((append) => needsTranscriptActivityPredecessor(append.message));
         let previousMessageForActivity = activityPredecessorRead
           ? readActivityPredecessor()
           : undefined;
@@ -205,7 +205,10 @@ export function createSessionTranscriptTurnKernel(
                 ? {
                     prepareMessageAfterIdempotencyCheck(message: unknown) {
                       const prepared = prepare(message);
-                      if (!activityPredecessorRead && isAcpDeliveryRepostCandidate(prepared)) {
+                      if (
+                        !activityPredecessorRead &&
+                        needsTranscriptActivityPredecessor(prepared)
+                      ) {
                         previousMessageForActivity = readActivityPredecessor();
                         activityPredecessorRead = true;
                       }

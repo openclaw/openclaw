@@ -5,10 +5,17 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isOpenClawRuntimeContextCustomMessage } from "../agents/internal-runtime-context.js";
-import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
+import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/reply-payload.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
+import {
+  asRoleContentMessage,
+  hasAssistantNonTextContent,
+  isAssistantInternalReasoningContentType,
+  isDisplayHeartbeatAcknowledgement,
+  isProjectedForwardedMessage,
+} from "../config/sessions/session-history-visibility.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import {
@@ -33,12 +40,15 @@ import {
   isContractToolResultBlock,
 } from "../shared/tool-block-contract.js";
 
-export { isAssistantTextContentType };
-
-export type RoleContentMessage = {
-  role: string;
-  content?: unknown;
+export {
+  asRoleContentMessage,
+  hasAssistantNonTextContent,
+  isAssistantInternalReasoningContentType,
+  isProjectedForwardedMessage,
+  isDisplayHeartbeatAcknowledgement,
+  isAssistantTextContentType,
 };
+export type { RoleContentMessage } from "../config/sessions/session-history-visibility.js";
 
 export const DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS = 8_000;
 
@@ -232,25 +242,6 @@ export function extractAssistantTextForSilentCheck(message: unknown): string | u
   return texts.length > 0 ? texts.join("\n") : undefined;
 }
 
-export function isAssistantInternalReasoningContentType(type: unknown): boolean {
-  return type === "thinking" || type === "reasoning" || type === "redacted_thinking";
-}
-
-export function hasAssistantNonTextContent(message: unknown, includeReasoning = true): boolean {
-  const content = readObjectRecord(message)?.content;
-  return (
-    Array.isArray(content) &&
-    content.some((block) => {
-      const entry = readObjectRecord(block);
-      return (
-        entry &&
-        !isAssistantTextContentType(entry.type) &&
-        (includeReasoning || !isAssistantInternalReasoningContentType(entry.type))
-      );
-    })
-  );
-}
-
 export function hasAssistantDisplayableNonTextContent(message: unknown): boolean {
   return hasAssistantNonTextContent(message, false);
 }
@@ -260,22 +251,6 @@ export function shouldPreserveAssistantControlReplyText(message: Record<string, 
     return true;
   }
   return hasAssistantDisplayableNonTextContent(message);
-}
-
-export function asRoleContentMessage(message: Record<string, unknown>): RoleContentMessage | null {
-  const role = typeof message.role === "string" ? message.role.toLowerCase() : "";
-  if (!role) {
-    return null;
-  }
-  return {
-    ...message,
-    role,
-    ...(message.content !== undefined
-      ? { content: message.content }
-      : message.text !== undefined
-        ? { content: message.text }
-        : {}),
-  };
 }
 
 function isEmptyTextOnlyContent(content: unknown): boolean {
@@ -347,10 +322,6 @@ export function userMessageStartsDisplayTurn(message: Record<string, unknown>): 
         const type = readRecord(block)?.type;
         return isToolCallContentType(type) || isToolResultContentType(type);
       });
-}
-
-export function isProjectedForwardedMessage(message: Record<string, unknown>): boolean {
-  return message.role === "assistant" && hasForwardedMessageProvenance(message);
 }
 
 function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
@@ -435,16 +406,6 @@ function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): bool
     return true;
   }
   return isOpenClawRuntimeContextCustomMessage(message);
-}
-
-export function isDisplayHeartbeatAcknowledgement(
-  message: RoleContentMessage,
-  allowTruncated = false,
-): boolean {
-  return (
-    (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
-    isHeartbeatOkResponse(message, undefined, allowTruncated)
-  );
 }
 
 export function isHiddenChatMessage(

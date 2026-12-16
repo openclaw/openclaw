@@ -11,7 +11,9 @@ import {
   isAcpDeliveryRepostCandidate,
 } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
+  asRoleContentMessage,
   isDroppedAssistantHistoryMessage,
+  isHeartbeatHistoryReply,
   prepareTranscriptHistoryDisplay,
 } from "./session-history-visibility.js";
 import type {
@@ -113,6 +115,16 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
       if (isDroppedAssistantHistoryMessage(message)) {
         // History hides these assistant rows; they must neither become the duplicate
         // baseline nor count as visible activity.
+        continue;
+      }
+      if (
+        previousTranscriptMessage?.role === "user" &&
+        isHeartbeatHistoryReply(
+          asRoleContentMessage(prepareTranscriptHistoryDisplay(previousTranscriptMessage)),
+          prepareTranscriptHistoryDisplay(message),
+        )
+      ) {
+        previousTranscriptMessage = message;
         continue;
       }
       if (

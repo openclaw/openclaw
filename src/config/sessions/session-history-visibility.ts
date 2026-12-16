@@ -4,6 +4,11 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentRunReplyText } from "../../agents/agent-run-terminal-reply.js";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../../agents/internal-runtime-context.js";
+import {
+  isHeartbeatOkResponse,
+  isHeartbeatUserMessage,
+} from "../../auto-reply/heartbeat-filter.js";
+import { HEARTBEAT_PROMPT } from "../../auto-reply/heartbeat.js";
 import { readTaggedReplyControl } from "../../auto-reply/reply/tagged-reply-control.js";
 import { stripEnvelopeFromMessage } from "../../chat/display-envelope.js";
 import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
@@ -14,15 +19,18 @@ import {
   projectAssistantDisplayContent,
 } from "../../shared/assistant-display-content.js";
 import {
+  extractAssistantPhaseText,
   isAssistantTextContentBlockType,
   isSilentAssistantTranscriptMessage,
   readAssistantTextBlocksForPhase,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../../shared/chat-message-content.js";
-import { isOpenClawMessageToolMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  isAcpDeliveryRepostCandidate,
+  isOpenClawMessageToolMirrorAssistantMessage,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 
-const INTERNAL_REASONING_TYPES = new Set(["thinking", "reasoning", "redacted_thinking"]);
 // Mirrors STREAM_ERROR_FALLBACK_TEXT from @openclaw/ai; this layer cannot import the agent runtime.
 const STREAM_ERROR_FALLBACK_TEXT = "[assistant turn failed before producing content]";
 
@@ -58,7 +66,7 @@ function hasAssistantMixedToolVisibleText(message: unknown): boolean {
   return hasToolHistoryBlock && hasText;
 }
 
-function isProjectedForwardedMessage(message: Record<string, unknown>): boolean {
+export function isProjectedForwardedMessage(message: Record<string, unknown>): boolean {
   if (message.role !== "assistant") {
     return false;
   }
@@ -156,7 +164,7 @@ function hasAssistantHistoryDisplayMaterial(message: Record<string, unknown>): b
       return (
         entry !== undefined &&
         !isAssistantTextContentBlockType(entry.type) &&
-        !INTERNAL_REASONING_TYPES.has(entry.type as string)
+        !isAssistantInternalReasoningContentType(entry.type)
       );
     })
   ) {
@@ -170,7 +178,7 @@ function hasAssistantHistoryDisplayMaterial(message: Record<string, unknown>): b
       const entry = asOptionalRecord(block);
       return (
         entry !== undefined &&
-        INTERNAL_REASONING_TYPES.has(entry.type as string) &&
+        isAssistantInternalReasoningContentType(entry.type) &&
         [entry.thinking, entry.text].some(
           (value) => typeof value === "string" && value.trim().length > 0,
         )
@@ -238,5 +246,88 @@ export function isDroppedAssistantHistoryMessage(message: Record<string, unknown
   return (
     shouldDropAssistantHistoryMessage(prepared) ||
     isDroppedCompletedAssistantHistoryMessage(prepared)
+  );
+}
+
+export type RoleContentMessage = {
+  role: string;
+  content?: unknown;
+};
+
+export function isAssistantInternalReasoningContentType(type: unknown): boolean {
+  return type === "thinking" || type === "reasoning" || type === "redacted_thinking";
+}
+
+export function hasAssistantNonTextContent(message: unknown, includeReasoning = true): boolean {
+  const content = readObjectRecord(message)?.content;
+  return (
+    Array.isArray(content) &&
+    content.some((block) => {
+      const entry = readObjectRecord(block);
+      return (
+        entry &&
+        !isAssistantTextContentBlockType(entry.type) &&
+        (includeReasoning || !isAssistantInternalReasoningContentType(entry.type))
+      );
+    })
+  );
+}
+
+export function asRoleContentMessage(message: Record<string, unknown>): RoleContentMessage | null {
+  const role = typeof message.role === "string" ? message.role.toLowerCase() : "";
+  if (!role) {
+    return null;
+  }
+  return {
+    ...message,
+    role,
+    ...(message.content !== undefined
+      ? { content: message.content }
+      : message.text !== undefined
+        ? { content: message.text }
+        : {}),
+  };
+}
+
+export function isDisplayHeartbeatAcknowledgement(
+  message: RoleContentMessage,
+  allowTruncated = false,
+): boolean {
+  return (
+    (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
+    isHeartbeatOkResponse(message, undefined, allowTruncated)
+  );
+}
+
+export function isHeartbeatHistoryReply(
+  prompt: RoleContentMessage | null,
+  reply: Record<string, unknown>,
+): boolean {
+  const roleContent = asRoleContentMessage(reply);
+  return Boolean(
+    prompt &&
+    roleContent &&
+    isHeartbeatUserMessage(prompt, HEARTBEAT_PROMPT) &&
+    !isProjectedForwardedMessage(reply) &&
+    isDisplayHeartbeatAcknowledgement(
+      roleContent,
+      isHeartbeatUserMessage(prompt, HEARTBEAT_PROMPT, { heartbeatOnly: true }),
+    ),
+  );
+}
+
+export function needsTranscriptActivityPredecessor(value: unknown): boolean {
+  if (isAcpDeliveryRepostCandidate(value)) {
+    return true;
+  }
+  const message = readObjectRecord(value);
+  if (message?.role !== "assistant" || message.display === false) {
+    return false;
+  }
+  const prepared = asRoleContentMessage(prepareTranscriptHistoryDisplay(message));
+  return Boolean(
+    prepared &&
+    isDisplayHeartbeatAcknowledgement(prepared, true) &&
+    !isDisplayHeartbeatAcknowledgement(prepared),
   );
 }
