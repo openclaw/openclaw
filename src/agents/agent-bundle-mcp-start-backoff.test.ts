@@ -504,6 +504,7 @@ it("holds connected catalog refreshes during a shared cooldown without blocking 
     transports[index]!.onmessage?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
   listRateLimit = "30";
   notify(0);
+  await vi.advanceTimersByTimeAsync(0);
   await discover(first);
   await vi.advanceTimersByTimeAsync(0);
   expect((await first.getCatalog()).diagnostics?.[0]?.message).toContain("HTTP 429");
@@ -513,6 +514,7 @@ it("holds connected catalog refreshes during a shared cooldown without blocking 
   remoteToolName = "replacement";
   notify(0);
   notify(1);
+  await vi.advanceTimersByTimeAsync(0);
   expect(toolNames((await discover(first)).catalog)).toEqual(["probe"]);
   expect(toolNames((await discover(sibling)).catalog)).toEqual(["probe"]);
   await vi.advanceTimersByTimeAsync(0);
