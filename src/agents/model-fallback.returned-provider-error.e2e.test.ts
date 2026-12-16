@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/config.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type {
   EmbeddedRunAttemptParams,
@@ -6,11 +7,13 @@ import type {
 } from "./embedded-agent-runner/run/types.js";
 import { resetFallbackSkipCacheForTest } from "./fallback-skip-cache.test-support.js";
 import type { ModelFallbackStepFields } from "./model-fallback-observation.js";
+import { resetStickySessionFallbacksForTest } from "./model-fallback-sticky.test-support.js";
 import { createFallbackE2eMocks } from "./model-fallback.e2e.test-support.js";
 import { createModelFallbackAttemptMocks } from "./model-fallback.run-embedded.attempts.test-support.js";
 import {
   createEmbeddedFallbackEntryRunner,
   type EmbeddedAttemptParams,
+  makeModelFallbackConfig,
   withModelFallbackWorkspace,
 } from "./model-fallback.run-embedded.e2e.test-support.js";
 import {
@@ -42,6 +45,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   resetFallbackSkipCacheForTest();
+  resetStickySessionFallbacksForTest();
   runEmbeddedAttemptMock.mockReset();
   fallbackMocks.clear();
 });
@@ -51,7 +55,13 @@ const { mockPrimaryFailureThenFallbackSuccess, mockPrimaryErrorThenFallbackSucce
 
 async function runCommand(
   name: string,
-  options: { delivered?: boolean; fallbacksOverride?: string[] } = {},
+  options: {
+    delivered?: boolean;
+    fallbacksOverride?: string[];
+    runId?: string;
+    sessionId?: string;
+    config?: OpenClawConfig;
+  } = {},
 ) {
   const steps: ModelFallbackStepFields[] = [];
   const run = await withModelFallbackWorkspace(async (workspace) => {
@@ -64,6 +74,9 @@ async function runCommand(
             hasCommittedSideEffect: () => options.delivered === true,
           },
           fallbacksOverride: options.fallbacksOverride,
+          runId: options.runId,
+          sessionId: options.sessionId,
+          config: options.config,
           onFallbackStep: (step) => steps.push(step),
         }),
       );
@@ -171,4 +184,83 @@ it("keeps the failed candidate's reply when no fallback model is configured", as
   expect(texts.length).toBeGreaterThan(0);
   expect(texts.every((text) => text.trim().length > 0)).toBe(true);
   expect(texts).not.toContain("fallback ok");
+});
+
+function safetyRefusal(category: string) {
+  return (params: EmbeddedAttemptParams) =>
+    makeEmbeddedRunnerAttempt({
+      lastAssistant: buildEmbeddedRunnerAssistant({
+        provider: params.provider,
+        model: params.modelId,
+        stopReason: "error",
+        errorMessage: `Anthropic refusal (category: ${category}).`,
+        diagnostics: [
+          {
+            type: "provider_refusal",
+            timestamp: 1,
+            details: { provider: params.provider, category, explanation: null },
+          },
+        ],
+      }),
+    });
+}
+
+function refusalRecoveryOff(): OpenClawConfig {
+  const cfg = makeModelFallbackConfig();
+  return {
+    ...cfg,
+    agents: {
+      ...cfg.agents,
+      defaults: { ...cfg.agents?.defaults, embeddedAgent: { cyberFailover: { mode: "off" } } },
+    },
+  };
+}
+
+it("answers a safety-classifier refusal with the next model and keeps the session there", async () => {
+  mockPrimaryFailureThenFallbackSuccess(safetyRefusal("bio"));
+
+  const { run } = await runCommand("refusal-sticky", {
+    runId: "run:refusal-1",
+    sessionId: "session:refusal",
+  });
+
+  expect(providedBy()).toEqual(["openai", "groq"]);
+  expect(payloadTexts(run)).toEqual(["fallback ok"]);
+
+  runEmbeddedAttemptMock.mockClear();
+  const next = await runCommand("refusal-sticky", {
+    runId: "run:refusal-2",
+    sessionId: "session:refusal",
+  });
+
+  expect(providedBy()).toEqual(["groq"]);
+  expect(payloadTexts(next.run)).toEqual(["fallback ok"]);
+});
+
+it.each([
+  { label: "reasoning_extraction", category: "reasoning_extraction", options: {} },
+  { label: "a delivered partial reply", category: "bio", options: { delivered: true } },
+  {
+    label: "refusal recovery turned off",
+    category: "bio",
+    options: { config: refusalRecoveryOff() },
+  },
+])("keeps the refusal for $label", async ({ category, options }) => {
+  mockPrimaryFailureThenFallbackSuccess(safetyRefusal(category));
+
+  await runCommand(`refusal-kept-${category}`, options);
+
+  expect(providedBy()).toEqual(["openai"]);
+});
+
+it("shows the refusal when every model refuses", async () => {
+  runEmbeddedAttemptMock.mockImplementation(async (params) =>
+    safetyRefusal("bio")(params as EmbeddedAttemptParams),
+  );
+
+  const { run } = await runCommand("refusal-exhausted");
+
+  expect(providedBy()).toEqual(["openai", "groq"]);
+  expect(payloadTexts(run).join("\n")).toContain("category: bio");
+  expect(payloadTexts(run)).not.toContain("fallback ok");
 });

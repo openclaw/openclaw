@@ -68,7 +68,7 @@ import {
 } from "./model-fallback-observation.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
-import { takeStickyRateLimitFallback } from "./model-fallback-sticky.js";
+import { takeStickySessionFallback } from "./model-fallback-sticky.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
@@ -142,7 +142,7 @@ async function runWithModelFallbackInternal<T>(
   if (operatorModelPolicy && candidates.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
-  const stickyFallback = takeStickyRateLimitFallback(params, candidates);
+  const stickyFallback = takeStickySessionFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
   await params.prepareCandidateChain?.(candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;

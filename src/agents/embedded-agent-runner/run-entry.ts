@@ -28,9 +28,11 @@ import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
-import type {
-  FallbackAttempt,
-  ModelFallbackResultClassification,
+import {
+  PROVIDER_REFUSAL_FAILOVER_CODE,
+  PROVIDER_REFUSAL_FAILOVER_LABEL,
+  type FallbackAttempt,
+  type ModelFallbackResultClassification,
 } from "../model-fallback.types.js";
 import { isOperatorAccessProgramAllowed } from "../operator-access-program.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
@@ -302,6 +304,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     let capturedCyberRefusal:
       | { provider: string; model: string; authProfileId?: string }
       | undefined;
+    const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
+    let refusedModel: string | undefined;
     const runFallbackSearch = async (
       selection: EmbeddedAgentRunEntryParams<T>["selection"],
       runOptions: {
@@ -319,7 +323,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...selection,
         ...params.identity,
         operatorAuthority,
-        stickyRateLimitFallback:
+        stickySessionFallback:
           params.behavior.kind !== "maintenance" &&
           !hookOwnsFallbacks &&
           (!hookSelection ||
@@ -424,6 +428,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 ? hookSelection
                 : undefined;
           candidateIndex += 1;
+          const priorRefusedModel = refusedModel;
           let contextEngineTurnCandidate: ContextEngineTurnAttemptFacts | undefined;
           let classified:
             | { result: EmbeddedAgentRunResult; value: ModelFallbackResultClassification }
@@ -455,10 +460,20 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       model: agentMeta?.model ?? model,
                       ...readChannelDeliveryEvidence?.(),
                     });
+              const refusalFailover =
+                classification &&
+                "code" in classification &&
+                classification.code === PROVIDER_REFUSAL_FAILOVER_CODE;
+              const allowedClassification =
+                refusalFailover && cyberFailover.mode === "off" ? undefined : classification;
+              refusedModel =
+                refusalFailover && allowedClassification
+                  ? modelKey(agentMeta?.provider ?? provider, agentMeta?.model ?? model)
+                  : undefined;
               const effectiveClassification =
                 params.behavior.kind === "followup-delivery"
-                  ? preserveFollowupResultForDelivery(classification)
-                  : classification;
+                  ? preserveFollowupResultForDelivery(allowedClassification)
+                  : allowedClassification;
               const cyberRefusal =
                 effectiveClassification &&
                 "code" in effectiveClassification &&
@@ -621,6 +636,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       to: actual,
                       backup,
                       reason: route.fallbackReason,
+                      ...(from === priorRefusedModel
+                        ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
+                        : {}),
                       position: ++transition,
                       requestedFastMode: attempted.requestedFastMode,
                     },
@@ -644,7 +662,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const originalErrorTranscript = assistantErrorTranscript.snapshot();
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
-    const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
     const target =
       capturedCyberRefusal && cyberFailover.mode === "auto" ? capturedCyberRefusal : null;
     const authProfileId =

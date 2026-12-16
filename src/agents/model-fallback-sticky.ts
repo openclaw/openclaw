@@ -3,6 +3,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
+  PROVIDER_REFUSAL_FAILOVER_CODE,
   type FallbackAttempt,
   type ModelCandidate,
   type ModelFallbackCandidate,
@@ -15,6 +16,7 @@ const MAX_STICKY_SESSIONS = 1024;
 const log = createSubsystemLogger("model-fallback");
 
 type StickyEntry = {
+  cause: "rate_limit" | "refusal";
   requested: ModelCandidate;
   fallback: ModelCandidate;
   stuckAtMs: number;
@@ -22,16 +24,16 @@ type StickyEntry = {
 };
 
 const stickyFallbacks = resolveGlobalMap<string, StickyEntry>(
-  Symbol.for("openclaw.stickyRateLimitFallbacks"),
+  Symbol.for("openclaw.stickySessionFallbacks"),
   "close-and-restart",
 );
 
-export function takeStickyRateLimitFallback(
-  params: { sessionId?: string; stickyRateLimitFallback?: boolean },
+export function takeStickySessionFallback(
+  params: { sessionId?: string; stickySessionFallback?: boolean },
   candidates: ModelFallbackCandidate[],
 ) {
   const sessionId = params.sessionId;
-  if (params.stickyRateLimitFallback !== true || !sessionId) {
+  if (params.stickySessionFallback !== true || !sessionId) {
     return undefined;
   }
   const entry = stickyFallbacks.get(sessionId);
@@ -42,8 +44,8 @@ export function takeStickyRateLimitFallback(
   const stickyIndex =
     entry &&
     requestedKey === modelKey(entry.requested.provider, entry.requested.model) &&
-    now - entry.lastUsedAtMs <= IDLE_WINDOW_MS &&
-    now - entry.stuckAtMs <= HARD_CAP_MS
+    (entry.cause === "refusal" ||
+      (now - entry.lastUsedAtMs <= IDLE_WINDOW_MS && now - entry.stuckAtMs <= HARD_CAP_MS))
       ? candidates.findIndex(
           (candidate) =>
             modelKey(candidate.provider, candidate.model) ===
@@ -53,12 +55,13 @@ export function takeStickyRateLimitFallback(
   const stickyCandidate = stickyIndex > 0 ? candidates[stickyIndex] : undefined;
   let orderedCandidates = candidates;
   let skippedAttempt: FallbackAttempt | undefined;
-  if (stickyCandidate && requested) {
+  if (stickyCandidate && requested && entry) {
+    const refusal = entry.cause === "refusal";
     skippedAttempt = {
       provider: requested.provider,
       model: requested.model,
-      error: `Trying ${modelKey(stickyCandidate.provider, stickyCandidate.model)} first after a recent rate limit in this session`,
-      reason: "rate_limit",
+      error: `Trying ${modelKey(stickyCandidate.provider, stickyCandidate.model)} first after ${refusal ? "the provider safety filter declined this session" : "a recent rate limit in this session"}`,
+      reason: refusal ? "unknown" : "rate_limit",
       code: MODEL_FALLBACK_SKIPPED_CODE,
     };
     orderedCandidates = [
@@ -67,7 +70,7 @@ export function takeStickyRateLimitFallback(
       ...candidates.slice(stickyIndex + 1),
     ];
     log.info(
-      `Session ${sessionId}: trying sticky rate-limit fallback ${modelKey(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
+      `Session ${sessionId}: trying sticky ${entry.cause} fallback ${modelKey(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
     );
   }
   return {
@@ -80,20 +83,26 @@ export function takeStickyRateLimitFallback(
       }
       const reuseSticky =
         stickyCandidate && winnerKey === modelKey(stickyCandidate.provider, stickyCandidate.model);
-      if (
-        !reuseSticky &&
-        !attempts.some(
-          (attempt) =>
-            attempt !== skippedAttempt &&
-            attempt.reason === "rate_limit" &&
-            modelKey(attempt.provider, attempt.model) === requestedKey,
-        )
-      ) {
+      const requestedFailures = attempts.filter(
+        (attempt) =>
+          attempt !== skippedAttempt && modelKey(attempt.provider, attempt.model) === requestedKey,
+      );
+      const cause = requestedFailures.some(
+        (attempt) => attempt.code === PROVIDER_REFUSAL_FAILOVER_CODE,
+      )
+        ? "refusal"
+        : requestedFailures.some((attempt) => attempt.reason === "rate_limit")
+          ? "rate_limit"
+          : reuseSticky
+            ? entry?.cause
+            : undefined;
+      if (!cause) {
         return;
       }
       const usedAtMs = Date.now();
       stickyFallbacks.delete(sessionId);
       stickyFallbacks.set(sessionId, {
+        cause,
         requested: { provider: requested.provider, model: requested.model },
         fallback: { provider: winner.provider, model: winner.model },
         stuckAtMs: reuseSticky && entry ? entry.stuckAtMs : usedAtMs,

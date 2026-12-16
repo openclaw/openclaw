@@ -28,17 +28,34 @@ export function resolveEmbeddedCyberFailoverConfig(
   };
 }
 
+const NON_FAILOVER_REFUSAL_CATEGORIES = new Set([
+  "misalignment",
+  "reasoning_extraction",
+  "refusal",
+]);
+
+function readReplaySafeEmbeddedRefusal(result: EmbeddedAgentRunResult) {
+  return result.meta.agentMeta?.agentHarnessId === "openclaw" && result.meta.replayInvalid !== true
+    ? result.meta.agentMeta.providerRefusal
+    : undefined;
+}
+
 export function isReplaySafeEmbeddedOpenAiCyberRefusal(params: {
   provider: string;
   result: EmbeddedAgentRunResult;
 }): boolean {
-  const refusal = params.result.meta.agentMeta?.providerRefusal;
+  const refusal = readReplaySafeEmbeddedRefusal(params.result);
   return (
-    params.provider === "openai" &&
-    params.result.meta.agentMeta?.agentHarnessId === "openclaw" &&
-    params.result.meta.replayInvalid !== true &&
-    refusal?.provider === "openai" &&
-    refusal.category === "cyber"
+    params.provider === "openai" && refusal?.provider === "openai" && refusal.category === "cyber"
+  );
+}
+
+export function isReplaySafeEmbeddedProviderRefusal(result: EmbeddedAgentRunResult): boolean {
+  const refusal = readReplaySafeEmbeddedRefusal(result);
+  return (
+    refusal !== undefined &&
+    !NON_FAILOVER_REFUSAL_CATEGORIES.has(refusal.category ?? "") &&
+    !(refusal.provider === "openai" && refusal.category === "cyber")
   );
 }
 

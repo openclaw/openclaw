@@ -94,6 +94,7 @@ export async function persistModelFallbackTranscriptNotice(
     to: string;
     backup?: string;
     reason?: FailoverReason;
+    reasonLabel?: string;
     position: number;
     requestedFastMode?: ModelFallbackNotice["requestedFastMode"];
     ultrafastFallback?: UltrafastFallback;
@@ -147,7 +148,7 @@ export async function persistModelFallbackTranscriptNotice(
           ? formatUltrafastFallbackNotice(ultrafastFallback, toModel)
           : backup
             ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
-            : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
+            : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${notice.reasonLabel ?? reason})` : ""}.`,
         deliveryMirror:
           ultrafastFallback || backup
             ? {

@@ -4,6 +4,8 @@ import type { RateLimitAccountResets } from "./auth-profiles/usage-state.js";
 import type { FailoverReason } from "./failover/signal.js";
 
 export const MODEL_FALLBACK_SKIPPED_CODE = "MODEL_FALLBACK_SKIPPED";
+export const PROVIDER_REFUSAL_FAILOVER_CODE = "PROVIDER_REFUSAL";
+export const PROVIDER_REFUSAL_FAILOVER_LABEL = "provider safety filter declined";
 
 export type ModelCandidate = ProviderModelRef;
 

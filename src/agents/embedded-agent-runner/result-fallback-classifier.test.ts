@@ -212,6 +212,53 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   );
 
+  const safetyRefusalResult = (refusal: { provider?: string; category?: string }) => {
+    const result = cyberRefusalResult();
+    result.payloads[0].text =
+      "The provider refused this request (category: bio). Revise the request and try again.";
+    Object.assign(result.meta.agentMeta, {
+      provider: "claude-proxy",
+      model: "claude-opus",
+      providerRefusal: refusal,
+    });
+    return result;
+  };
+
+  it.each([
+    { label: "a categorized", refusal: { provider: "claude-proxy", category: "bio" } },
+    { label: "an uncategorized", refusal: { provider: "claude-proxy" } },
+  ])("sends $label replay-safe safety refusal to the next model", ({ refusal }) => {
+    expect(
+      classifyEmbeddedAgentRunResultForModelFallback({
+        provider: "claude-proxy",
+        model: "claude-opus",
+        result: safetyRefusalResult(refusal),
+      }),
+    ).toMatchObject({
+      reason: "unknown",
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+  });
+
+  it.each([
+    { label: "reasoning_extraction", category: "reasoning_extraction", harness: "openclaw" },
+    { label: "a model-authored refusal", category: "refusal", harness: "openclaw" },
+    { label: "another harness", category: "bio", harness: "codex" },
+    { label: "replay-unsafe work", category: "bio", harness: "openclaw", replayInvalid: true },
+  ])("keeps $label out of safety refusal failover", ({ category, harness, replayInvalid }) => {
+    const result = safetyRefusalResult({ provider: "claude-proxy", category });
+    result.meta.agentMeta.agentHarnessId = harness;
+    Object.assign(result.meta, replayInvalid ? { replayInvalid: true } : {});
+    expect(
+      classifyEmbeddedAgentRunResultForModelFallback({
+        provider: "claude-proxy",
+        model: "claude-opus",
+        result,
+      }),
+    ).toBeNull();
+  });
+
   it("does not fallback when sessions_spawn accepted a child session", () => {
     expect(
       classifyEmbeddedAgentRunResultForModelFallback({

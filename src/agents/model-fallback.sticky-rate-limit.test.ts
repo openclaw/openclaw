@@ -17,7 +17,7 @@ const minute = 60_000;
 function runTurn(
   sessionId: string,
   run: Parameters<typeof runWithModelFallback<string>>[0]["run"],
-  stickyRateLimitFallback?: boolean,
+  stickySessionFallback?: boolean,
 ) {
   return runWithModelFallback({
     cfg: { plugins: { enabled: false } },
@@ -27,7 +27,7 @@ function runTurn(
     manifestPlugins: [],
     skipAuthProfileRuntime: true,
     sessionId,
-    stickyRateLimitFallback,
+    stickySessionFallback,
     run,
   });
 }

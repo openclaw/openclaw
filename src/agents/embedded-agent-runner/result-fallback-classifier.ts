@@ -4,7 +4,10 @@ import { readAgentTerminalPayloadSnapshot } from "../agent-terminal-snapshot.js"
 import { classifyFailoverReason, isProviderRequestSizeCeilingError } from "../failover/classify.js";
 import type { FailoverReason } from "../failover/signal.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
-import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
+import {
+  PROVIDER_REFUSAL_FAILOVER_CODE,
+  type ModelFallbackResultClassification,
+} from "../model-fallback.types.js";
 import { resolveReplyExpectation } from "../reply-completion.js";
 import {
   hasCommittedOutboundDeliveryEvidence,
@@ -13,6 +16,7 @@ import {
 import {
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isReplaySafeEmbeddedOpenAiCyberRefusal,
+  isReplaySafeEmbeddedProviderRefusal,
 } from "./embedded-cyber-failover.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
@@ -177,6 +181,16 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       message: `${params.provider}/${params.model} was refused by OpenAI cyber policy`,
       reason: "unknown",
       code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
+      preserveResultOnExhaustion: true,
+      preserveResultPriority: 100,
+    };
+  }
+  if (isReplaySafeEmbeddedProviderRefusal(params.result)) {
+    const category = params.result.meta.agentMeta?.providerRefusal?.category;
+    return {
+      message: `${params.provider}/${params.model} was refused by the provider safety filter${category ? ` (category: ${category})` : ""}`,
+      reason: "unknown",
+      code: PROVIDER_REFUSAL_FAILOVER_CODE,
       preserveResultOnExhaustion: true,
       preserveResultPriority: 100,
     };

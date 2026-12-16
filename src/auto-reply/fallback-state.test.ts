@@ -181,3 +181,20 @@ it.each([
     nextState: { selectedModel: selected, activeModel: activeModelRef },
   });
 });
+
+it("says the selected model's safety filter declined instead of an unknown reason", () => {
+  expect(
+    buildFallbackNotice({
+      ...pair("primary", "a", "fallback", "b"),
+      attempts: [
+        {
+          provider: "primary",
+          model: "a",
+          error: "primary/a was refused by the provider safety filter (category: bio)",
+          reason: "unknown",
+          code: "PROVIDER_REFUSAL",
+        },
+      ],
+    }),
+  ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; provider safety filter declined)");
+});

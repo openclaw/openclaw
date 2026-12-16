@@ -156,7 +156,7 @@ policy. OpenClaw does not retry them with thinking disabled.
   </Step>
 </Steps>
 
-Fallback execution does not change the session's selected model. Most fallbacks apply only to the current turn; eligible rate-limit fallbacks can stay first for later turns through in-memory [session stickiness](#rate-limit-fallback-stickiness). The reply runner persists only fallback notice state so `/status` and transition notices can distinguish the selected model from the model that answered. It does not persist the fallback as the next turn's model selection.
+Fallback execution does not change the session's selected model. Most fallbacks apply only to the current turn; eligible rate-limit and safety-refusal fallbacks can stay first for later turns through in-memory [session stickiness](#session-fallback-stickiness). The reply runner persists only fallback notice state so `/status` and transition notices can distinguish the selected model from the model that answered. It does not persist the fallback as the next turn's model selection.
 
 A fallback that only relays a completed task result cannot start new delegated work.
 A verified requester continuation after its child tasks settle is different: on
@@ -462,9 +462,11 @@ State is stored in the per-agent SQLite auth state under `usageStats`:
 }
 ```
 
-### Rate-limit fallback stickiness
+<a id="rate-limit-fallback-stickiness" />
 
-Switching models mid-session discards the provider prompt cache, so bouncing between the selected model and its fallback on every turn re-sends the whole prompt uncached each time. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first. Each successful use extends a 10-minute idle window, up to a 30-minute cap from the first fallback; after that, turns start from the selected model again. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
+### Session fallback stickiness
+
+Switching models mid-session discards the provider prompt cache, so bouncing between the selected model and its fallback on every turn re-sends the whole prompt uncached each time. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first. Each successful use extends a 10-minute idle window, up to a 30-minute cap from the first fallback; after that, turns start from the selected model again. After a [safety refusal failover](#safety-refusal-failover), the session tries the model that answered first without an idle window or cap, because the declined content stays in the conversation. `/new` or `/reset` starts from the selected model again. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
 
 This preference is per session and in memory. Restarting, a fallback failure, changing the selected model, or removing the fallback from the allowed chain clears it. It never applies to strict selections with no fallbacks, turns whose model a `before_model_resolve` hook rerouted, or other sessions, and it adds no auth-profile cooldown. Compaction and other internal model calls keep turn-local fallback. Sticky turns are still fallback turns: `/status` shows the active fallback, and completion reports on them follow the fallback delegation rule above.
 
@@ -577,6 +579,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - model context overflow after active-model compaction and oversized-tool-result recovery cannot make the request fit, including a single message that compaction cannot shrink. The turn must still be safe to replay. Existing model locks, explicit empty fallback overrides, and operator restrictions continue to apply
     - `LiveSessionModelSwitchError` for a stale current or earlier candidate. Later configured targets redirect directly, while targets outside the chain return to the bounded session-model retry owner
     - a provider request-size ceiling reaching the fallback boundary, which happens when a transport-owning plugin harness bypasses embedded recovery. The ceiling belongs to the refusing provider's quota rather than to any model's context window, so a differently provisioned candidate may still admit the request
+    - a replay-safe safety-classifier refusal (for example Anthropic `stop_reason: "refusal"` with category `bio`), described in [safety refusal failover](#safety-refusal-failover)
     - other unrecognized errors when there are still remaining candidates
 
   </Tab>
@@ -586,14 +589,29 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - context overflow after committed tool effects or delivered replies that cannot safely be replayed
     - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting. Chat shows how many tokens the request needs and how many the provider allows. In an established chat, `/new` or `/reset` clears the accumulated conversation from the next request. If the first turn already exceeds the limit, choose a model or provider with a higher limit instead
     - a final unknown error when there are no candidates left
-    - final provider refusals. Eligible Anthropic direct API-key requests handle refusal fallback within the provider request instead (see [Anthropic](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5))
+    - provider refusals that are not replay-safe or are excluded from [safety refusal failover](#safety-refusal-failover): `reasoning_extraction`, misalignment precautions, a refusal the model wrote itself, and OpenAI cyber-policy refusals, which use [Access escalation](#automatic-cyber-policy-escalation) instead
 
   </Tab>
 </Tabs>
 
 Successful context-overflow fallback records the answering model and the overflow reason in fallback diagnostics and emits a visible warning. If no candidate succeeds, the original overflow guidance is preserved.
 
-A final provider refusal ends the current turn. OpenClaw surfaces it without automatic recovery turns, compaction retries, or switching to an unrelated model. Except for a misalignment precaution, a queued or later user message still starts its own turn.
+### Safety refusal failover
+
+A provider safety classifier can decline a benign request, for example pharmaceutical work tripping an Anthropic `bio` refusal. The declined content stays in the conversation, so retrying the same model declines again. Anthropic's [refusals and fallback guide](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback) recommends retrying on another model and staying there for the conversation.
+
+When a provider reports a structured safety refusal, OpenClaw tries the next configured fallback model in the same turn. This applies to any provider whose transport records the refusal category, including Anthropic Messages through proxies and Bedrock. The turn must be replay-safe: it ran on the OpenClaw runtime, made no non-replayable tool call, and delivered no reply or partial output. The user sees the fallback's reply with a notice such as `↪️ Model Fallback: openai/gpt-5.5 (selected anthropic/claude-opus-5-5; provider safety filter declined)` in private chats. The transcript records the same switch.
+
+The session then keeps starting on the model that answered (see [session stickiness](#session-fallback-stickiness)). If every fallback declines, or none is configured, the refusal is shown as before. These do not fail over:
+
+- `reasoning_extraction`, which needs a different prompt rather than a different model
+- misalignment precautions (see below)
+- a refusal the model wrote itself, such as an OpenAI Responses `refusal` part
+- OpenAI cyber-policy refusals, which use [Access escalation](#automatic-cyber-policy-escalation)
+
+`agents.defaults.embeddedAgent.cyberFailover.mode: "off"` keeps every provider refusal terminal. For Anthropic direct API-key requests, Anthropic first tries its own [in-request refusal fallback](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5). A refusal that remains after that step continues to the configured chain.
+
+A final provider refusal ends the current turn without automatic recovery turns or compaction retries. Except for a misalignment precaution, a queued or later user message still starts its own turn.
 
 ### Misalignment precautions
 
