@@ -192,6 +192,32 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
+  it("delivers the numeric thread selected by policy instead of inheriting the current thread", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", sendText },
+      {
+        threading: {
+          resolveAutoThreadId: () => "99",
+          resolveCurrentChannelId: ({ threadId }) => String(threadId),
+        },
+      },
+    );
+    await runMessageAction({
+      cfg: {
+        channels: { testchat: { enabled: true } },
+        tools: { message: { crossContext: { allowWithinProvider: false } } },
+      } as OpenClawConfig,
+      params: { target: "channel:C1", message: "threaded", threadId: 77 },
+      toolContext: {
+        currentChannelProvider: "testchat",
+        currentChannelId: "77",
+        currentThreadTs: "99",
+      },
+    });
+    expect(mockFirstRecordArg(sendText, "send text").threadId).toBe("77");
+  });
+
   it("preserves an explicit provider reply target with its canonical thread root", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
     registerTestChatPlugin(
