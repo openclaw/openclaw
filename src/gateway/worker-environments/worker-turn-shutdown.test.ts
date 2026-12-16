@@ -13,15 +13,12 @@ import * as fixture from "./worker-turn-launcher.test-support.js";
 const unexpected = (): never => {
   throw new Error("Unexpected shutdown recovery operation");
 };
-function shutdownEnvironments(
-  tunnel: WorkerTurnTunnelHandle,
-  environment = fixture.attachedEnvironment,
-) {
+function shutdownEnvironments(tunnel: WorkerTurnTunnelHandle) {
   return fixture.workerTurnEnvironments(tunnel, {
-    get: environment,
+    get: fixture.attachedEnvironment,
     acknowledgeCredentialDelivery: async () => true,
     stopTunnel: vi.fn(async () => {}),
-    destroy: vi.fn(async () => environment()),
+    destroy: vi.fn(async () => fixture.attachedEnvironment()),
   });
 }
 

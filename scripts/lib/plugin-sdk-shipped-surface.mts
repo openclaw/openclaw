@@ -106,7 +106,7 @@ export function evaluatePluginSdkShippedSurface(
     records
       .filter(
         (record) =>
-          ["deprecated", "removal-pending", "removed"].includes(record.status) &&
+          (record.status === "deprecated" || record.status === "removed") &&
           record.removeAfter !== undefined &&
           isUtcDate(record.removeAfter) &&
           record.removeAfter < now,
@@ -148,6 +148,6 @@ export function formatPluginSdkShippedSurfaceFailures(
         `openclaw/plugin-sdk/${subpath}: ${missingSubpath ? "missing typed subpath; " : ""}${names.length} unauthorized missing names` +
         (names.length ? ` (${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""})` : ""),
     ),
-    "Restore the shipped surface, or add/extend a qualified compat record with a reached removeAfter (strictly before the current UTC date). Budgets do not authorize removal.",
+    "Restore the shipped surface or cover it with a deprecated or removed record whose removeAfter is before today (UTC). Pending reviews and budgets do not authorize removal.",
   ];
 }

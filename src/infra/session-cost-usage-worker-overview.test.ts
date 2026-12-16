@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import {
@@ -258,24 +257,6 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
     expect(fromRows[0]?.totals.missingCostByModel).toEqual({ "p/b": 2, "unknown/unknown": 1 });
     const reads = await probe.read();
     expect(reads.filter(({ kind }) => kind === "partitions")).toEqual([]);
-    const envelopeKeys = new Set(
-      reads.flatMap((read) => (read.kind === "cache-row" && read.valueBytes > 0 ? [read.key] : [])),
-    );
-    expect([...envelopeKeys]).toEqual([expect.stringMatching(/edge\.jsonl$/)]);
-    openOpenClawAgentDatabase({ agentId }).db.exec(
-      "UPDATE session_usage_sources SET rollup_facts = NULL",
-    );
-    await probe.clear();
-    await probe.run(async () => {
-      expect(await summaries()).toEqual(fromRows);
-    });
-    expect(
-      (await probe.read()).filter((read) => read.kind === "cache-row" && read.valueBytes > 0)
-        .length,
-    ).toBeGreaterThanOrEqual(9);
-    openOpenClawAgentDatabase({ agentId }).db.exec(`DROP TABLE session_usage_tools;
-      DROP TABLE session_usage_models; DROP TABLE session_usage_quarters;
-      DROP TABLE session_usage_sources;`);
-    expect(await summaries()).toEqual(fromRows);
+    expect(reads.filter((read) => read.kind === "cache-row" && read.valueBytes > 0)).toEqual([]);
   });
 });

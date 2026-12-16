@@ -4,6 +4,7 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import {
   ACTIVE_WINDOW_LOOKAHEAD_MS,
   canCronScheduleReachActiveHours,
+  firstActiveCronRunAtMs,
   firstActiveIntervalRunAtMs,
   firstCronActiveTimeInRange,
   isCronWithinActiveHours,
@@ -159,8 +160,9 @@ function resolveActivePickup(
       ? resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule))
       : 0,
     userTimezone,
+    hookAction,
   );
-  if (reachable !== "unknown" || hookAction !== "wake") {
+  if (reachable !== "unknown") {
     return reachable ? runAt : undefined;
   }
   if (schedule.kind === "every") {
@@ -168,23 +170,14 @@ function resolveActivePickup(
     const first = runAt + Math.ceil((pending - runAt) / step) * step;
     return firstActiveIntervalRunAtMs(activeHours, first, step, userTimezone);
   }
-  let through = pending + ACTIVE_WINDOW_LOOKAHEAD_MS;
-  let cursor = pending;
-  while (cursor <= through) {
-    const opening = firstCronActiveTimeInRange(activeHours, cursor, through, userTimezone);
-    const later = opening === undefined ? undefined : computeJobNextRunAtMs(job, opening - 1);
-    if (later === undefined) {
-      break;
-    }
-    if (isCronWithinActiveHours(activeHours, later, userTimezone)) {
-      return later;
-    }
-    if (cursor === pending) {
-      through = Math.max(through, later + 86_400_000);
-    }
-    cursor = later + 1;
-  }
-  return undefined;
+  const pickup = firstActiveCronRunAtMs(
+    activeHours,
+    pending,
+    (afterMs) => computeJobNextRunAtMs(job, afterMs),
+    userTimezone,
+    hookAction,
+  );
+  return pickup === undefined || hookAction === "wake" ? pickup : runAt;
 }
 
 export async function rescheduleDeferredNotices(
