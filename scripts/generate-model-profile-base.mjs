@@ -73,6 +73,16 @@ const profileSources = /** @type {const} */ ([
     "extensions/xai/model-profiles/speech.yml",
     { provider: "xai", task: "speech-synthesis" },
   ],
+  [
+    "XAI_REALTIME_TRANSCRIPTION",
+    "extensions/xai/model-profiles/realtime-transcription.yml",
+    {
+      provider: "xai",
+      task: "transcription",
+      classId: "openclaw:xai-realtime-transcription",
+      segmentation: "endpointing",
+    },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   [
     "VYDRA_SPEECH",

@@ -1,0 +1,22 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: xai-realtime-transcription
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/1e8419b910825621b4e041d4ecbf78eb74a0ff26/extensions/xai/realtime-transcription-provider-factory.ts#L67
+      revision: 1e8419b910825621b4e041d4ecbf78eb74a0ff26
+extends: openclaw/base
+appliesTo:
+  providers: [xai]
+  runtimes: [embedded]
+  tasks: [transcription]
+  classes: ["openclaw:xai-realtime-transcription"]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: streaming
+        segmentation:
+          mode: endpointing
+          endpointingMs: 800
