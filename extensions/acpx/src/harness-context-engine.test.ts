@@ -809,6 +809,81 @@ describe("ACP harness context-engine lifecycle", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("checks the :contained Antigravity resource for restricted tool surfaces instead of the resumed unrestricted session", async () => {
+    const unrestrictedKey = harnessSessionKey("main", "acp-antigravity", "sess-1");
+    const containedKey = `${unrestrictedKey}:contained`;
+    const sessionState: { containedOrigin?: "new" | "resume" } = {};
+    const findSession = vi.fn(async ({ sessionKey }: { sessionKey: string }) => {
+      if (sessionKey === unrestrictedKey) {
+        return { sessionKey, acpxRecordId: "rec-unrestricted" };
+      }
+      if (sessionKey === containedKey && sessionState.containedOrigin) {
+        return { sessionKey, acpxRecordId: "rec-contained" };
+      }
+      return undefined;
+    });
+    const getStatus = vi.fn(async ({ handle }: { handle: { sessionKey: string } }) => ({
+      backendSessionId:
+        handle.sessionKey === containedKey ? "native-contained" : "native-unrestricted",
+      sessionOrigin: handle.sessionKey === containedKey ? sessionState.containedOrigin : "resume",
+    }));
+    const runtime = {
+      findSession,
+      getStatus,
+    } as unknown as CompleteAcpRuntime;
+    const harness = createAcpAgentHarness({
+      agent: "antigravity",
+      label: "Google Antigravity",
+      isEnabled: () => true,
+      shutdown: () => {},
+      api: {
+        config: {},
+        pluginConfig: {},
+        logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+        runtime: { state: { resolveStateDir: () => "/tmp/test-state" } },
+      } as unknown as Parameters<typeof createAcpAgentHarness>[0]["api"],
+      getRuntime: async () => runtime,
+    });
+
+    await expect(
+      harness.resolveSessionContextOwner?.({
+        agentId: "main",
+        sessionId: "sess-1",
+        sessionKey: "agent:main:sess-1",
+        nativeToolSurface: "unrestricted",
+      }),
+    ).resolves.toBe("native");
+    expect(findSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionKey: unrestrictedKey }),
+    );
+
+    await expect(
+      harness.resolveSessionContextOwner?.({
+        agentId: "main",
+        sessionId: "sess-1",
+        sessionKey: "agent:main:sess-1",
+        nativeToolSurface: "host-isolated",
+      }),
+    ).resolves.toBeUndefined();
+    expect(findSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionKey: containedKey }),
+    );
+
+    sessionState.containedOrigin = "new";
+    await expect(
+      harness.resolveSessionContextOwner?.({
+        agentId: "main",
+        sessionId: "sess-1",
+        sessionKey: "agent:main:sess-1",
+        nativeToolSurface: "unrestricted",
+        pluginHarnessToolPolicySafeDeniedTools: ["exec"],
+      }),
+    ).resolves.toBe("context-engine");
+    expect(findSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionKey: containedKey }),
+    );
+  });
+
   it("durably invalidates warm projection bindings on spontaneous compaction even when the turn fails", async () => {
     const agentId = "main";
     const sessionId = "sess-spontaneous-compact-fail";

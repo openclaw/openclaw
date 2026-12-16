@@ -395,6 +395,15 @@ export function createAcpAgentHarness(params: {
       }
     }
   };
+  const sessionVariantsForToolSurface = (input: {
+    nativeToolSurface?: "unrestricted" | "host-isolated";
+    pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
+  }) =>
+    contained &&
+    (input.nativeToolSurface === "host-isolated" ||
+      Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+      ? [":contained"]
+      : [""];
   const sharedProvider = params.agent === "vibe" ? "mistral" : undefined;
   return {
     id,
@@ -427,7 +436,7 @@ export function createAcpAgentHarness(params: {
           sessionKey: input.sessionKey,
           workspaceDir: input.workspaceDir,
         },
-        [""],
+        sessionVariantsForToolSurface(input),
         assertCurrent,
       );
       if (!handle) {
@@ -636,11 +645,7 @@ export function createAcpAgentHarness(params: {
         handles: [handle],
       } = await findOwnedSessions(
         { ...input, agentId: input.agentId, sessionKey: input.sessionKey },
-        contained &&
-          (input.nativeToolSurface === "host-isolated" ||
-            Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
-          ? [":contained"]
-          : [""],
+        sessionVariantsForToolSurface(input),
         assertActive,
       );
       if (!handle) {

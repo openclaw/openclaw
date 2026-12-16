@@ -509,6 +509,8 @@ type AgentHarnessContract<
     sessionId: string;
     sessionKey?: string;
     workspaceDir?: string;
+    nativeToolSurface?: "unrestricted" | "host-isolated";
+    pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
     abortSignal?: AbortSignal;
     assertCurrent?: () => void;
   }): Promise<AgentHarnessSessionContextOwner | undefined>;
