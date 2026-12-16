@@ -24,7 +24,9 @@ cache writes, and every completed model call in the side thread's native tool
 loop; replayed response IDs are counted once. The visible reply still contains
 only the last answer, and the main session's usage and context snapshot stay unchanged.
 
-Read-only session forks reuse the parent's prepared thread and turn settings.
+Read-only session forks reuse the parent's prepared model, instructions and turn
+settings, but disable native tools, hooks and MCP servers in the child before startup
+and omit its native execution environments. The parent remains unchanged.
 On managed inference routes, they replay the last model request's exact
 instructions, tool schemas, and input prefix, followed by the completed parent
 response and the side question. Further fork continuations retain their tool-denial

@@ -499,7 +499,7 @@ export function buildCodexRuntimeThreadConfigForRun(
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||
         params.requireWorkspaceOnly === true
-        ? buildRestrictedToolConfigPatch(
+        ? buildCodexRestrictedToolConfigPatch(
             restrictedToolSurfaceMcpServerNames,
             Boolean(params.scheduledRuntimeAuthority) &&
               !isCodexResponsesOAuthRun(params) &&
@@ -537,12 +537,12 @@ export function buildCodexRingZeroThreadConfigPatch(
     return undefined;
   }
   return {
-    ...buildRestrictedToolConfigPatch(inheritedMcpServerNames),
+    ...buildCodexRestrictedToolConfigPatch(inheritedMcpServerNames),
     ...CODEX_NO_PROJECT_DOCS_CONFIG,
   };
 }
 
-function buildRestrictedToolConfigPatch(
+export function buildCodexRestrictedToolConfigPatch(
   inheritedMcpServerNames: readonly string[],
   scheduledAppAuthorityActive = false,
 ): JsonObject {
