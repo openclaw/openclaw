@@ -37,6 +37,7 @@ import {
 } from "./group-history-window.js";
 import { isTelegramHistoryNodeAllowed, readTelegramHistoryWindow } from "./history-policy.js";
 import {
+  normalizeMessageNode,
   resolveProviderObservedTelegramThreadSpec,
   type TelegramCachedMessageNode,
   type TelegramReplyChainEntry,
@@ -52,7 +53,7 @@ import {
 } from "./message-cache.js";
 import { resolveCompleteTelegramPromptContextProjectionIds } from "./prompt-context-projection.js";
 
-export type TelegramPromptContextMessageSelection = ReadonlyMap<string, "include" | "exclude">;
+export type TelegramPromptContextMessageSelection = ReadonlyMap<string, Message | "exclude">;
 
 export type ResolveTelegramSessionStateParams = {
   chatId: number | string;
@@ -459,6 +460,7 @@ export function createTelegramMessageContextRuntime({
       .toSorted((left, right) => Number(left.node.messageId) - Number(right.node.messageId))
       .map(({ node, isReplyTarget }) => {
         const media = node.messageId ? mediaByMessageId?.get(node.messageId) : undefined;
+        const selected = node.messageId ? selectedMessageIds?.get(node.messageId) : undefined;
         return {
           node,
           message: {
@@ -468,7 +470,10 @@ export function createTelegramMessageContextRuntime({
             sender_id: node.senderId,
             sender_username: node.senderUsername,
             timestamp_ms: node.timestamp,
-            body: node.body,
+            body:
+              selected && selected !== "exclude"
+                ? normalizeMessageNode(selected, {}).body
+                : node.body,
             media_type: media?.contentType ?? media?.kind ?? node.mediaType,
             media_path: media?.path,
             media_ref: media?.path ? undefined : node.mediaRef,

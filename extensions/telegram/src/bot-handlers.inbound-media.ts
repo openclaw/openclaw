@@ -402,7 +402,7 @@ export function createTelegramInboundMedia({
         return;
       }
       const allMedia: TelegramMediaRef[] = [];
-      const selection = new Map<string, "include" | "exclude">();
+      const selection = new Map<string, Message | "exclude">();
       const mediaRuntime = resolveMediaRuntime(
         ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
       );
@@ -438,7 +438,7 @@ export function createTelegramInboundMedia({
             stickerMetadata: media.stickerMetadata,
             sourceMessageId,
           });
-          selection.set(sourceMessageId, "include");
+          selection.set(sourceMessageId, msg);
         } else {
           allMedia.push({
             kind: nativeKind,

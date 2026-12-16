@@ -430,13 +430,17 @@ describe("Telegram durable ingress coalescing", () => {
     "album",
     "native skill caption",
     "text directives disabled",
+    "group text directives disabled",
     "slash path",
     "leading slash path",
     "shortened fragment",
   ] as const)(
     "refreshes pre-flush edits for $0 without dispatching late edits",
     async (kind, { signal, onTestFinished }) => {
-      if (kind === "text directives disabled") {
+      const textCommandsDisabled =
+        kind === "text directives disabled" || kind === "group text directives disabled";
+      const group = kind === "group" || kind === "group text directives disabled";
+      if (textCommandsDisabled) {
         const previous = getActivePluginRegistry();
         setActivePluginRegistry(
           createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
@@ -454,9 +458,12 @@ describe("Telegram durable ingress coalescing", () => {
         config: {
           ...(kind === "native skill caption"
             ? { commands: { native: true, nativeSkills: true } }
-            : kind === "text directives disabled"
+            : textCommandsDisabled
               ? { commands: { text: false } }
               : {}),
+          ...(kind === "group text directives disabled"
+            ? { agents: { entries: { main: { groupChat: { mentionPatterns: ["RoboClaw"] } } } } }
+            : {}),
           messages: { groupChat: { visibleReplies: "automatic" } },
           channels: {
             telegram: {
@@ -480,13 +487,15 @@ describe("Telegram durable ingress coalescing", () => {
           ? "Check the config in /etc/openclaw"
           : kind === "leading slash path"
             ? "/tmp is the working directory"
-            : kind === "text directives disabled"
-              ? "/etc/openclaw /think high"
-              : kind === "forwarded command"
-                ? "/think high"
-                : kind === "native skill caption"
-                  ? "/buffer_skill"
-                  : "Monday";
+            : kind === "group text directives disabled"
+              ? "RoboClaw /think high"
+              : kind === "text directives disabled"
+                ? "/etc/openclaw /think high"
+                : kind === "forwarded command"
+                  ? "/think high"
+                  : kind === "native skill caption"
+                    ? "/buffer_skill"
+                    : "Monday";
       const original = photo
         ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
         : forwarded
@@ -494,7 +503,7 @@ describe("Telegram durable ingress coalescing", () => {
           : textUpdate({ updateId: 701, messageId: 1, text: originalText });
       const message = {
         ...original.message,
-        ...(kind === "group"
+        ...(group
           ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
           : {}),
       };
@@ -526,7 +535,7 @@ describe("Telegram durable ingress coalescing", () => {
       try {
         await monitor.admit({ ...original, message });
         await monitor.waitForIdle();
-        if (kind !== "single DM" && kind !== "group" && kind !== "leading slash path") {
+        if (kind !== "single DM" && !group && kind !== "leading slash path") {
           const second = photo
             ? photoUpdate({ updateId: 702, messageId: 2, caption: "Keep this" })
             : forwarded
@@ -545,7 +554,7 @@ describe("Telegram durable ingress coalescing", () => {
         const turn = await withinTest(dispatched, signal);
         await monitor.waitForDeferredClaims();
         expect(turn.RawBody).toBe(
-          kind === "single DM" || kind === "group" || kind === "leading slash path"
+          kind === "single DM" || group || kind === "leading slash path"
             ? editedText
             : fragment
               ? `${"x".repeat(3993)}**fix**ture`
@@ -867,6 +876,17 @@ describe("Telegram durable ingress coalescing", () => {
         expect(turn.media).toHaveLength(2);
       }
       expect(turn.RawBody).toBe(testCase.expected);
+      if (testCase.kind === "album directive") {
+        expect(turn.ChannelStructuredContext).toContainEqual(
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              messages: expect.arrayContaining([
+                expect.objectContaining({ message_id: "2", body: "Please review" }),
+              ]),
+            }),
+          }),
+        );
+      }
       expect(runtimeErrors).toEqual([]);
     } finally {
       await monitor.stop();

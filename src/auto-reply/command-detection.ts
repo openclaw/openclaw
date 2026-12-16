@@ -98,15 +98,14 @@ export async function hasExecutableCommand(
         )
       : raw;
     const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
-    if (
-      isAbortRequestText(body, options) ||
-      isBangCommandInput(body) ||
-      hasControlCommand(prepared, cfg, options)
-    ) {
+    if (isAbortRequestText(body, options) || isBangCommandInput(body)) {
       return true;
     }
     if (!body.startsWith("/") || !shouldHandleTextCommands({ cfg, surface: options.channel })) {
       continue;
+    }
+    if (hasControlCommand(prepared, cfg, options)) {
+      return true;
     }
     const [plugins, directives, inline, aliases, skills] = await Promise.all([
       import("../plugins/plugin-command-runtime.js"),
