@@ -674,6 +674,54 @@ async function evaluateSegments(
   return result;
 }
 
+// Segment resolution and mutable script bindings still use the request directory.
+// Reuse them only for commands whose executable lookup does not depend on it.
+function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlistContext): boolean {
+  const execution = resolveExecutionTargetResolution(segment.resolution);
+  const independent = (token: string | undefined, resolved = execution) => {
+    if (!token || token.startsWith("~")) {
+      return false;
+    }
+    if (path.isAbsolute(token)) {
+      return true;
+    }
+    const search = context.env?.PATH ?? process.env.PATH;
+    if (token.includes("/") || search === undefined) {
+      return false;
+    }
+    // PATH entries after the selected executable cannot influence its lookup.
+    for (const dir of search.split(":")) {
+      if (!path.isAbsolute(dir)) {
+        return false;
+      }
+      if (resolved?.rawExecutable === token && resolved.resolvedPath === path.join(dir, token)) {
+        return true;
+      }
+    }
+    return true;
+  };
+  const argv = segment.resolution?.effectiveArgv ?? segment.argv;
+  const target = resolvePolicyTargetResolution(segment.resolution);
+  return (
+    independent(segment.argv[0]) &&
+    independent(argv[0]) &&
+    (!target || independent(target.rawExecutable, target)) &&
+    !isShellWrapperSegment(segment) &&
+    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+  );
+}
+
+function changesShellDirectory(segment: ExecCommandSegment): boolean {
+  const [head, ...args] = segment.argv;
+  const command =
+    head === "command" || head === "builtin" ? args.find((arg) => !arg.startsWith("-")) : head;
+  return command === "cd" || command === "pushd" || command === "popd";
+}
+
+export function hasUncertainShellCwd(segments: readonly ExecCommandSegment[]): boolean {
+  return segments.some((segment, i) => i + 1 < segments.length && changesShellDirectory(segment));
+}
+
 async function evaluateAuthorizationPlan(params: {
   plan: Extract<ExecAuthorizationPlan, { ok: true }>;
   context: ExecAllowlistContext;
@@ -688,25 +736,47 @@ async function evaluateAuthorizationPlan(params: {
   const skillBins = params.context.skillBins ?? [];
   const allowSkills = params.context.autoAllowSkills === true && skillBins.length > 0;
   const skillBinTrust = buildSkillBinTrustIndex(skillBins);
+  // Never infer shell control flow or consult the local filesystem for a
+  // remote destination. Once cwd may change, the request cwd is no proof.
+  let directoryChanged = false;
   for (const group of params.plan.groups) {
     for (const candidate of group.candidates) {
       let match: ExecAllowlistEntry | null = null;
       let satisfiedBy: ExecSegmentSatisfiedBy = null;
-      if (candidate.trustMode !== "prompt-only") {
+      const segment = candidate.sourceSegment;
+      const context = directoryChanged ? { ...params.context, cwd: undefined } : params.context;
+      if (directoryChanged) {
+        result.uncertainCwd = true;
+      }
+      if (
+        candidate.trustMode !== "prompt-only" &&
+        (!directoryChanged || hasIndependentLookup(segment, context))
+      ) {
         const evaluation = await resolveSegmentAllowlistMatch({
           segment: candidate.sourceSegment,
-          context: params.context,
+          context,
         });
         match = evaluation.match;
         satisfiedBy = await resolveSegmentSatisfaction({
           match,
           segment: candidate.sourceSegment,
           effectiveArgv: evaluation.effectiveArgv,
-          context: params.context,
+          context,
           allowSkills,
           skillBinTrust,
         });
+      } else if (
+        candidate.trustMode !== "prompt-only" &&
+        context.allowShellBuiltins &&
+        isSafeBuiltinSegment({ segment, platform: context.platform })
+      ) {
+        // Do not silently substitute a builtin for an explicit executable.
+        const explicit = await resolveSegmentAllowlistMatch({ segment, context });
+        if (!explicit.match) {
+          satisfiedBy = "safeBuiltins";
+        }
       }
+      directoryChanged ||= changesShellDirectory(segment);
       if (match) {
         result.allowlistMatches.push(match);
       }
@@ -747,6 +817,7 @@ export async function evaluateExecAllowlist(
 }
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
+  uncertainCwd?: boolean;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
   authorizationPlan?: ExecAuthorizationPlan;
