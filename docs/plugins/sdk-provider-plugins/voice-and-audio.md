@@ -82,6 +82,11 @@ Register each capability inside `register(api)` alongside your existing
     Providers that only check saved keys for explicit selections can show setup
     guidance until the user selects them and the Gateway checks that route.
 
+    Talk can check dictation and realtime voice readiness at the same time,
+    even when one plugin provides both. Do not rely on either check running
+    first. If both checks initialize the same client, share the in-flight
+    initialization promise so they do not start it twice.
+
     Prefer `createRealtimeTranscriptionWebSocketSession(...)` - the shared
     helper handles proxy capture, reconnect backoff, close flushing, ready
     handshakes, audio queueing, and close-event diagnostics. Your plugin
