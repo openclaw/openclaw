@@ -8,7 +8,8 @@ import {
   reserveSession,
 } from "./realtime-quicksilver.test-helpers.js";
 
-vi.mock("./model-profiles/gpt-live-subscription.generated.js", () => ({
+vi.mock("./model-profiles/gpt-live-subscription.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./model-profiles/gpt-live-subscription.generated.js")>()),
   OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS: { voice: "spruce" },
 }));
 
