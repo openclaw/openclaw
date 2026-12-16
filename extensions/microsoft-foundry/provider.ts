@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import { apiKeyAuthMethod, entraIdAuthMethod } from "./auth.js";
+import { resolveModelProfileClasses } from "./provider-policy-api.js";
 import { prepareFoundryRuntimeAuth } from "./runtime.js";
 import {
   PROVIDER_ID,
@@ -174,6 +175,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
       }
       providers[PROVIDER_ID] = nextProviderConfig;
     },
+    resolveModelProfileClasses,
     resolveThinkingProfile: ({ modelId, params }) => {
       const modelName =
         typeof params?.canonicalModelId === "string" ? params.canonicalModelId : undefined;
