@@ -439,9 +439,10 @@ export function createSessionRosterObservations(
       rows: readonly GatewaySessionRow[],
       revision: number,
       agentId?: string | null,
+      archived?: boolean | "all",
     ) => {
       for (const row of rows) {
-        observeReadRow(row, revision, agentId);
+        observeReadRow(row, revision, agentId, archived);
       }
     },
     stageRunTerminal(

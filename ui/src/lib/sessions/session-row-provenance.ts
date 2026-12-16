@@ -22,6 +22,7 @@ const enrichmentFields = [
 export function createSessionRowProvenance() {
   type Observation = {
     revision: number;
+    archived?: boolean | "all";
     agentId: string | null;
     identity?: string | null;
     cleared?: ReadonlySet<string>;
@@ -51,8 +52,17 @@ export function createSessionRowProvenance() {
     return key;
   };
   const rowRevision = (row: GatewaySessionRow) => observations.get(row)?.revision ?? 0;
-  const observeReadRow = (row: GatewaySessionRow, revision: number, agentId?: string | null) => {
-    observations.set(row, { revision, agentId: owner(row, agentId) });
+  const observeReadRow = (
+    row: GatewaySessionRow,
+    revision: number,
+    agentId?: string | null,
+    archived?: boolean | "all",
+  ) => {
+    observations.set(row, {
+      revision,
+      agentId: owner(row, agentId),
+      archived: archived ?? observations.get(row)?.archived,
+    });
   };
   return {
     owner,
@@ -135,6 +145,16 @@ export function createSessionRowProvenance() {
           Object.assign(next, { [field]: olderValues[field] });
         }
       }
+      const scope = observations.get(current)?.archived;
+      const source = observations.get(offered)?.archived;
+      const differentScope = scope !== undefined && source !== undefined && scope !== source;
+      if (differentScope) {
+        if (current.childSessions === undefined) {
+          delete next.childSessions;
+        } else {
+          next.childSessions = current.childSessions;
+        }
+      }
       if (next.swarm && older.swarm) {
         next.swarm = {
           ...next.swarm,
@@ -155,7 +175,10 @@ export function createSessionRowProvenance() {
           : next;
       const observation = observations.get(newer);
       if (observation) {
-        observations.set(result, observation);
+        observations.set(
+          result,
+          differentScope ? { ...observation, archived: scope } : observation,
+        );
       }
       return result;
     },

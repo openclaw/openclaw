@@ -66,7 +66,7 @@ export function createSessionRosterProjection(
       let current = row;
       const primary = primaryRows.get(key);
       if (primary && (!state.resultCached || rowRevision(primary) > 0)) {
-        current = mergeRow(primary, current, agentId);
+        current = mergeRow(current, primary, agentId);
       }
       for (const offered of observedRows.get(key) ?? []) {
         current = mergeRow(current, offered, agentId);
