@@ -925,8 +925,13 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, skipRepairAfterPost, noticeOnlyKey, ...eventOpts } =
-      opts ?? {};
+    const noticeKey = opts?.noticeOnlyKey;
+    if (noticeKey) {
+      return import("./proactive-upgrade-notice.js").then(({ postProactiveUpgradeNotice }) =>
+        postProactiveUpgradeNotice({ agentId, sessionKey, text, key: noticeKey, env }),
+      );
+    }
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       return Promise.resolve({
         ok: false,
@@ -958,7 +963,7 @@ export function createGatewayCronTargetResolver(
               lifecycleRevision: lifecycleRevision ?? null,
             },
             notice: { type: "system-notice", text, data: {} },
-            idempotencyKey: noticeOnlyKey ?? `cron-notice:${randomUUID()}`,
+            idempotencyKey: `cron-notice:${randomUUID()}`,
             ...(eventOpts.deliver !== false && expectedTarget.deliver !== false
               ? { deliver: {} }
               : {}),
@@ -972,16 +977,13 @@ export function createGatewayCronTargetResolver(
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
           }
-          if (skipRepairAfterPost || noticeOnlyKey) {
+          if (skipRepairAfterPost) {
             return { ok: true as const };
           }
           posted = true;
         } catch (error) {
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
-      }
-      if (noticeOnlyKey) {
-        return { ok: false as const, error: "No owner conversation available for this notice." };
       }
       const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,

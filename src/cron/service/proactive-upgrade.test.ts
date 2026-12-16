@@ -16,6 +16,8 @@ it("pauses only the provisioned check before catch-up and preserves a later opt-
   const now = Date.now();
   const job = createDefaultProactiveJob({}, "main", now - 3_600_000);
   await saveProactiveJobsForTest(storePath, [job]);
+  job.agentId = undefined;
+  job.name = "Customized check";
   const manual = { ...job, id: "manual-check" };
   await saveCronJobsStore(storePath, { version: 1, jobs: [job, manual] });
   const enqueueSessionEvent = vi
@@ -37,7 +39,7 @@ it("pauses only the provisioned check before catch-up and preserves a later opt-
   expect(jobs[1]?.enabled).toBe(true);
   expect(enqueueSessionEvent).toHaveBeenCalledWith(
     expect.stringContaining(`openclaw automations enable ${job.id}`),
-    expect.objectContaining({ agentId: "main", skipRepairAfterPost: true }),
+    expect.objectContaining({ agentId: "main", noticeOnlyKey: `cron-proactive-opt-in:${job.id}` }),
   );
   await saveCronJobsStore(storePath, { version: 1, jobs: [job, manual] });
   expect((await restart())[0]?.enabled).toBe(true);

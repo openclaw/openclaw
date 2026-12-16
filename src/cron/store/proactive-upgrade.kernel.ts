@@ -3,7 +3,7 @@ import { writeConfigMachineStateInDatabase } from "../../state/config-machine-st
 import { readConfigMachineStateRowInDatabase } from "../../state/config-machine-state.js";
 import {
   proactiveOptInKey,
-  readDefaultProactiveJobReceiptInDatabase,
+  defaultProactiveChecksInDatabase,
 } from "../proactive-job-receipt.kernel.js";
 import type { CronJob } from "../types.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
@@ -16,16 +16,9 @@ export function migrateProactiveChecks(
 ) {
   const notices: { jobId: string; key: string; agentId: string }[] = [];
   const byId = new Map(jobs.map((job) => [job.id, job]));
-  for (const agentId of new Set(jobs.map((job) => job.agentId))) {
-    if (!agentId) {
-      continue;
-    }
-    const receipt = readDefaultProactiveJobReceiptInDatabase(db, storeKey, agentId);
-    if (receipt?.phase !== "complete") {
-      continue;
-    }
-    const job = byId.get(receipt.jobId);
-    if (!job || job.agentId !== agentId) {
+  for (const { agentId, jobId } of defaultProactiveChecksInDatabase(db, storeKey)) {
+    const job = byId.get(jobId);
+    if (!job) {
       continue;
     }
     const key = proactiveOptInKey(storeKey, job.id);

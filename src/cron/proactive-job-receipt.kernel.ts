@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import type { ConfigMachineStateDatabase } from "../state/config-machine-state-row.js";
 import { updateConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
 import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state.js";
 import type { DefaultProactiveJobReceipt } from "./proactive-job-receipt.types.js";
@@ -115,4 +117,23 @@ export function recordConvertedProactiveJobInDatabase(
     }),
     Date.now(),
   );
+}
+
+export function* defaultProactiveChecksInDatabase(db: EngineConnection, storeKey: string) {
+  const prefix = `automation-default:${storeKey}:`;
+  const query = getNodeSqliteKysely<ConfigMachineStateDatabase>(db)
+    .selectFrom("config_machine_state")
+    .select(["state_key", "value_json"])
+    .where("state_key", ">=", prefix)
+    .where("state_key", "<", `automation-default:${storeKey};`);
+  for (const row of executeSqliteQuerySync(db, query).rows) {
+    const agentId = row.state_key.slice(prefix.length);
+    if (!agentId || agentId.includes(":")) {
+      continue;
+    }
+    const receipt = decodeDefaultProactiveJobReceipt(JSON.parse(row.value_json));
+    if (receipt?.phase === "complete") {
+      yield { agentId, jobId: receipt.jobId };
+    }
+  }
 }

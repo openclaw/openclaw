@@ -30,7 +30,6 @@ export async function recoverCronRuns(state: CronServiceState): Promise<Set<stri
         jobId,
         agentId,
         noticeOnlyKey: `cron-proactive-opt-in:${jobId}`,
-        skipRepairAfterPost: true,
       });
       if (!posted?.ok) {
         throw new Error(posted?.error ?? "Owner notice unavailable");
