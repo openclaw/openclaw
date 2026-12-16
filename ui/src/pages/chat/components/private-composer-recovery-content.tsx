@@ -1,10 +1,10 @@
 import { For, createSignal } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import type { PrivateComposerDraft } from "../../../lib/chat/private-composer-recovery-types.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { downloadBlobFile } from "../../../lib/download.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { getChatAttachmentBlob } from "../attachment-payload-store.ts";
-import type { PrivateComposerDraft } from "./private-composer-recovery-dialog.tsx";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
