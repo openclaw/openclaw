@@ -373,6 +373,16 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
   ],
   [
+    "ZAI_GLM_BINARY",
+    "extensions/zai/model-profiles/glm-binary.yml",
+    {
+      provider: "zai",
+      canonicalModelId: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"],
+      defaultThinkingLevels: ["off", "low"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
     {
@@ -441,6 +451,16 @@ const profileSources = /** @type {const} */ ([
     "MISTRAL_ZAI_GLM_53",
     "extensions/mistral/model-profiles/zai-glm-5-3.yml",
     { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+  ],
+  [
+    "MISTRAL_API_REASONING",
+    "extensions/mistral/model-profiles/api-reasoning.yml",
+    {
+      provider: "mistral",
+      canonicalModelId: ["zai-glm-5-4", "deepseek-v4-1-flash-1017"],
+      defaultThinkingLevels: ["low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "VOLCENGINE_SPEECH",
