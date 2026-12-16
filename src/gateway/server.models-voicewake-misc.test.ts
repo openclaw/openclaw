@@ -12,6 +12,7 @@ import {
   getRuntimeConfig,
 } from "../config/config.js";
 import { closeSkillsWatchers, refreshSkillsDiscovery } from "../skills/runtime/refresh.js";
+import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { publishConfiguredModelRuntimeSnapshots } from "./server-startup-model-runtime.js";
 import {
@@ -74,7 +75,7 @@ const voicewakeChanged = (socket: WebSocket) =>
     (event) => event.type === "event" && event.event === "voicewake.changed",
   );
 
-test("persists normalized voicewake triggers and broadcasts to operators and nodes", async () => {
+test("broadcasts normalized Voice Wake triggers without changing saved routes", async () => {
   const { ws, port } = gateway;
   const nodeWs = new WebSocket(`ws://127.0.0.1:${port}`);
   trackConnectChallengeNonce(nodeWs);
@@ -92,6 +93,15 @@ test("persists normalized voicewake triggers and broadcasts to operators and nod
     });
     const defaults = ["openclaw", "claude", "computer"];
     expect((await firstEventP).payload?.triggers).toEqual(defaults);
+    const routing = {
+      version: 1,
+      defaultTarget: { mode: "current" },
+      routes: [{ trigger: "computer", target: { sessionKey: "agent:main:voice" } }],
+      updatedAtMs: 1_730_000_000_000,
+    };
+    await writeConfigMachineStateAsync("voicewake.routing", routing);
+    const expectedRouting = { ok: true, payload: { config: routing } };
+    expect(await rpcReq(ws, "voicewake.routing.get")).toMatchObject(expectedRouting);
     const updates = [ws, nodeWs].map(voicewakeChanged);
     const set = await rpcReq(ws, "voicewake.set", { triggers: ["  hi  ", "", "there"] });
     expect(set).toMatchObject({ ok: true, payload: { triggers: ["hi", "there"] } });
@@ -103,6 +113,7 @@ test("persists normalized voicewake triggers and broadcasts to operators and nod
     }
     const after = await rpcReq<{ triggers: string[] }>(ws, "voicewake.get");
     expect(after).toMatchObject({ ok: true, payload: { triggers: ["hi", "there"] } });
+    expect(await rpcReq(ws, "voicewake.routing.get")).toMatchObject(expectedRouting);
   } finally {
     nodeWs.close();
   }

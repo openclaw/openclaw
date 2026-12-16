@@ -94,12 +94,12 @@ openclaw-session-discussion {
 .sidebar-file-view__action {
   flex: 0 0 auto;
   color: var(--muted);
-}
 
-.sidebar-file-view__action:hover,
-.sidebar-file-view__action:focus-visible,
-.sidebar-file-view__action.copied {
-  color: var(--accent);
+  &:hover,
+  &:focus-visible,
+  &.copied {
+    color: var(--accent);
+  }
 }
 
 .sidebar-file-view__editor {
@@ -145,11 +145,11 @@ openclaw-session-discussion {
   color: var(--text);
   font: inherit;
   font-size: var(--control-ui-text-sm);
-}
 
-.file-view__search input:focus-visible {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  &:focus-visible {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
 }
 
 .file-view__search-counter {
@@ -584,11 +584,11 @@ button.sidebar-image-view__image {
   text-align: left;
   text-transform: uppercase;
   cursor: var(--cursor-action);
-}
 
-.session-diff__section-title:hover,
-.session-diff__section-title:focus-visible {
-  color: var(--text);
+  &:hover,
+  &:focus-visible {
+    color: var(--text);
+  }
 }
 
 .session-diff__section-title svg,
@@ -607,12 +607,12 @@ button.sidebar-image-view__image {
 .session-diff__file {
   border-block: 1px solid transparent;
   overflow: hidden;
-}
 
-.session-diff__file:focus-within,
-.session-diff__file:hover {
-  border-color: color-mix(in srgb, var(--border) 68%, transparent);
-  background: color-mix(in srgb, var(--secondary) 42%, transparent);
+  &:focus-within,
+  &:hover {
+    border-color: color-mix(in srgb, var(--border) 68%, transparent);
+    background: color-mix(in srgb, var(--secondary) 42%, transparent);
+  }
 }
 
 .session-diff__file-header {
@@ -636,11 +636,11 @@ button.sidebar-image-view__image {
   font-size: var(--control-ui-text-sm);
   text-align: left;
   cursor: var(--cursor-action);
-}
 
-.session-diff__file-toggle:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  &:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
 }
 
 .session-diff__chevron {
@@ -881,12 +881,12 @@ button.sidebar-image-view__image {
   font-size: var(--control-ui-text-xs);
   text-align: left;
   cursor: var(--cursor-action);
-}
 
-.session-diff__footer:hover,
-.session-diff__footer:focus-visible {
-  background: color-mix(in srgb, var(--secondary) 62%, var(--panel));
-  color: var(--text);
+  &:hover,
+  &:focus-visible {
+    background: color-mix(in srgb, var(--secondary) 62%, var(--panel));
+    color: var(--text);
+  }
 }
 
 .session-diff-split {
@@ -923,10 +923,10 @@ button.sidebar-image-view__image {
 
 .session-diff-split__side--left {
   border-right: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-}
 
-.session-diff-split__side--left.session-diff-split__side--filled {
-  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  &.session-diff-split__side--filled {
+    background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  }
 }
 
 .session-diff-split__side--right.session-diff-split__side--filled {
@@ -1149,9 +1149,9 @@ openclaw-chat-files-panel,
 }
 .sidebar-file-view__document {
   flex-direction: column;
-}
-.sidebar-file-view__document[hidden] {
-  display: none;
+  &[hidden] {
+    display: none;
+  }
 }
 .sidebar-file-view__workspace-body {
   container-type: inline-size;
@@ -1425,12 +1425,12 @@ openclaw-session-diff:has(> .session-diff--desktop) {
     flex-basis 240ms ease,
     padding 240ms ease,
     border-width 240ms ease;
-}
-.session-diff__tree-sidebar[data-open="false"] {
-  flex-basis: 0;
-  padding-inline: 0;
-  border-right-width: 0;
-  overflow: hidden;
+  &[data-open="false"] {
+    flex-basis: 0;
+    padding-inline: 0;
+    border-right-width: 0;
+    overflow: hidden;
+  }
 }
 .session-diff__tree-sidebar[data-instant="true"],
 .session-diff--desktop[data-instant="true"] .session-diff__chevron {
@@ -1470,10 +1470,10 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   font-size: var(--control-ui-text-xs);
   text-align: left;
   cursor: var(--cursor-action);
-}
-.session-diff__tree-row:hover,
-.session-diff__tree-row.is-selected {
-  background: var(--bg-hover);
+  &:hover,
+  &.is-selected {
+    background: var(--bg-hover);
+  }
 }
 .session-diff__tree-name {
   display: flex;
