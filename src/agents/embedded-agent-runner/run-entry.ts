@@ -753,7 +753,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             recordedFallbackTarget !== selectedModel &&
             (await persistModelFallbackTranscriptNotice(
               params,
-              { from: recordedFallbackTarget, to: selectedModel, position: 0 },
+              {
+                from: recordedFallbackTarget,
+                to: selectedModel,
+                restored: true,
+                position: 0,
+                requestedFastMode: targetResult.meta.agentMeta?.requestedFastMode,
+              },
               assertCurrent,
             ))
           ) {

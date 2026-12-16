@@ -55,6 +55,7 @@ describe("run entry durable fallback notices", () => {
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
+      cyberReturn?: boolean;
       ultrafastFallback?: { current?: "fast" | "standard" };
       sessionKey?: string;
       onCandidate?: (provider: string, runId: string) => void;
@@ -77,7 +78,12 @@ describe("run entry durable fallback notices", () => {
     if (!options.missingSession) {
       await replaceSessionEntry(scope, entry);
     }
-    const cfg = { session: { store: files.storePath() } };
+    const cfg = {
+      session: { store: files.storePath() },
+      ...(options.cyberReturn
+        ? { agents: { defaults: { embeddedAgent: { cyberFailover: { mode: "auto" as const } } } } }
+        : {}),
+    };
     setRuntimeConfigSnapshot(cfg);
     const admission = prepareSystemAgentRunAdmission(
       cfg,
@@ -117,7 +123,7 @@ describe("run entry durable fallback notices", () => {
           steps.push(step);
           await options.onStep?.(step);
         },
-        runCandidate: async (provider, model) => {
+        runCandidate: async (provider, model, candidateOptions) => {
           if (!options.unadmittedPrimary || provider !== "openai") {
             await admission.admit("embedded");
           }
@@ -130,6 +136,26 @@ describe("run entry durable fallback notices", () => {
               status: 404,
               reason: "model_not_found",
             });
+          }
+          if (options.cyberReturn) {
+            const result = makeResult({ provider, model });
+            if (provider === "openai" && candidateOptions?.cyberAccessProgram !== "daybreak_blue") {
+              result.payloads = [{ text: "policy refusal", isError: true }];
+              result.meta.agentMeta = {
+                sessionId: identity.sessionId,
+                provider,
+                model,
+                agentHarnessId: "openclaw",
+                providerRefusal: { provider: "openai", category: "cyber" },
+              };
+            } else if (provider !== "openai") {
+              result.meta.error = {
+                kind: "incomplete_turn",
+                message: "backup failed",
+                fallbackSafe: true,
+              };
+            }
+            return result;
           }
           if (options.accessFallback) {
             return makeResult({
@@ -255,6 +281,27 @@ describe("run entry durable fallback notices", () => {
     expect(JSON.stringify(events)).not.toContain("synthetic-secret");
     expect(JSON.stringify(events)).not.toContain("policy-only");
     expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
+  });
+
+  it("records the Access retry's return to the selected model as one restoration", async () => {
+    using f = await fixture({ cyberReturn: true });
+    const result = await f.run();
+    expect(result.provider).toBe("openai");
+    expect(f.candidates).toEqual([primary, backup, primary]);
+    const notices = (await loadTranscriptEvents(f.scope))
+      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
+      .filter(Boolean);
+    expect(notices).toEqual([
+      expect.objectContaining({ fromModel: primary, toModel: backup }),
+      {
+        kind: "model-fallback",
+        phase: "restored",
+        runId: f.scope.runId,
+        fromModel: backup,
+        toModel: primary,
+      },
+    ]);
+    expect(result.result.meta.modelFallbackTranscriptToModel).toBe(primary);
   });
 
   it("keeps the fallback usable when notice storage and an observer fail", async () => {
