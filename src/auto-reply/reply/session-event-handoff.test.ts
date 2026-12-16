@@ -55,7 +55,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import { buildSessionEventContext } from "./session-event-context.js";
+import { prepareSessionEventContext } from "./session-event-context.js";
 import {
   assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,
@@ -229,7 +229,7 @@ describe("session event target custody", () => {
       skillLibrarySelections: skills,
     };
     for (const targetSessionId of ["", "existing-session"]) {
-      const ctx = buildSessionEventContext({
+      const ctx = await prepareSessionEventContext({
         cfg,
         ...eventScope,
         text: "Check the report",
