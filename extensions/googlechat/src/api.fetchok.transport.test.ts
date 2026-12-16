@@ -2,7 +2,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
-import { deleteGoogleChatMessage, GoogleChatApiError } from "./api.js";
+import { deleteGoogleChatMessage, GoogleChatApiError, sendGoogleChatMessage } from "./api.js";
 
 const proofToken = "googlechat-transport-test-token";
 
@@ -153,7 +153,30 @@ describe("Google Chat real guarded transport", () => {
     });
   });
 
-  it("delivers task-list fallback at the default chunk limit through the SDK", async () => {
+  it("reports a missing Google Chat thread without posting to the space", async () => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      request.resume();
+      response.writeHead(404, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Thread not found" } }));
+    });
+    await withTransportServer(server, async () => {
+      await expect(
+        sendGoogleChatMessage({
+          account,
+          space: "spaces/AAA",
+          text: "reply",
+          thread: "spaces/AAA/threads/missing",
+        }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(requests).toEqual(["POST /v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL"]);
+    });
+  });
+
+  it.each([undefined, "spaces/AAA/threads/root"])("delivers every task-list chunk through the SDK to the selected destination (%s)", async (threadId) => {
+    const thread = threadId ? { thread: { name: threadId } } : {};
+    const path = threadId ? "/v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL" : "/v1/spaces/AAA/messages";
     const { withDurableGoogleChatTransport } = await import("./durable-transport.test-support.js");
     await withDurableGoogleChatTransport(
       "googlechat-markdown-delivery",
@@ -176,7 +199,7 @@ describe("Google Chat real guarded transport", () => {
               JSON.stringify(
                 request.method === "GET" && request.url === "/v1/spaces/AAA"
                   ? { name: "spaces/AAA", spaceType: "SPACE" }
-                  : { name: `spaces/AAA/messages/${requests.length}` },
+                  : { name: `spaces/AAA/messages/${requests.length}`, ...thread },
               ),
             );
           });
@@ -198,6 +221,7 @@ describe("Google Chat real guarded transport", () => {
             channel: "googlechat",
             accountId: "default",
             to: "spaces/AAA",
+            threadId,
             payloads: [{ text: `**${paragraph}**\n\n- [x] done` }],
           });
           expect(result).toMatchObject({
@@ -205,17 +229,18 @@ describe("Google Chat real guarded transport", () => {
             deliveryIntent: { queuePolicy: "required" },
             receipt: {
               platformMessageIds: ["spaces/AAA/messages/1", "spaces/AAA/messages/2"],
+              ...(threadId ? { threadId } : {}),
             },
           });
           expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
-            { method: "POST", path: "/v1/spaces/AAA/messages" },
-            { method: "POST", path: "/v1/spaces/AAA/messages" },
+            { method: "POST", path },
+            { method: "POST", path },
             { method: "GET", path: "/v1/spaces/AAA" },
           ]);
           const messages: Array<{ text: string }> = requests
             .filter(({ method }) => method === "POST")
             .map(({ body }) => JSON.parse(body));
-          expect(messages).toEqual([{ text: `*${paragraph}*` }, { text: "\n\n[x] done" }]);
+          expect(messages).toEqual([{ text: `*${paragraph}*`, ...thread }, { text: "\n\n[x] done", ...thread }]);
           expect(messages.every(({ text }) => Buffer.byteLength(text, "utf8") <= 32_000)).toBe(
             true,
           );
