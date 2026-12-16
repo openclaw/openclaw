@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
+import { projectSessionModelContext } from "../../config/sessions/session-model-context-read.js";
+import type { ContextEntry } from "../../config/sessions/session-model-context-window.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -121,6 +125,78 @@ it("keeps one bounded, byte-stable prefix on the switched model's later turns", 
   expect(later.switched).toBe(false);
   expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(later.messages.slice(first.messages.length)).toEqual(next.slice(history.length));
+});
+
+it("keeps the same handoff when a bounded branch reload moves past the pinned goal", () => {
+  const goal = userTurn("original goal");
+  const entries: ContextEntry[] = [];
+  const push = (message: AgentMessage) => {
+    const seq = entries.length;
+    entries.push({
+      type: "message",
+      seq,
+      id: `id-${Reflect.get(message, "timestamp")}`,
+      parentId: entries.at(-1)?.id ?? null,
+      timestamp: new Date(clock).toISOString(),
+      message,
+    });
+  };
+  push(goal);
+  entries.push({
+    type: "custom_message",
+    seq: 1,
+    id: "attached",
+    parentId: entries[0]!.id,
+    timestamp: new Date(clock++).toISOString(),
+    customType: "openclaw.runtime-context",
+    content: "original context",
+    display: false,
+  });
+  for (let i = 0; i < 30; i++) {
+    exchange(A, i).forEach(push);
+  }
+  const reload = (branch: ContextEntry[]) => {
+    const context = projectSessionModelContext(
+      {
+        header: { type: "session", id: "handoff", version: 4 },
+        entries: structuredClone(branch),
+        version: { generation: null, rawSeq: branch.length, updatedAt: clock },
+        readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
+        readModelEntrySizes: (requests) => new Map(requests.map(({ entry }) => [entry, 100])),
+      },
+      { maxBytes: 6400, maxEvents: 100 },
+    );
+    return context.events
+      .filter(isIndexedSessionEntry)
+      .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
+  };
+  const original = viewOf(reload(entries), B)!;
+  expect(JSON.stringify(original.messages[1])).toContain("original goal");
+  expect(JSON.stringify(original.messages[2])).toContain("original context");
+  push(userTurn("switch"));
+  push(withContextHandoff(reply(B, "answer"), original.record!));
+  for (let i = 0; i < 10; i++) {
+    exchange(B, i).forEach(push);
+    const replay = viewOf(reload(entries), B)!;
+    expect(replay.messages.slice(0, original.messages.length)).toEqual(original.messages);
+  }
+  const rewind = entries.slice();
+  const firstKept = entries.at(-2)!;
+  entries.push({
+    type: "compaction",
+    seq: entries.length,
+    id: "compact",
+    parentId: entries.at(-1)!.id,
+    timestamp: new Date(clock++).toISOString(),
+    summary: "current summary",
+    tokensBefore: 10000,
+    firstKeptEntryId: firstKept.id,
+  });
+  expect(reload(entries)).not.toContainEqual(goal);
+  expect(viewOf(reload(rewind), B)!.messages.slice(0, original.messages.length)).toEqual(
+    original.messages,
+  );
+  expect(reload(rewind.slice(2))).not.toContainEqual(goal);
 });
 
 it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {

@@ -7,6 +7,7 @@ import {
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
+import { readHandoffAnchor } from "../../shared/context-handoff-anchor.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type {
   SessionModelContextLimits,
@@ -51,6 +52,85 @@ export function collectSessionPendingBackgroundResultRequests(
   return [...pending.values()];
 }
 
+function missingHandoffGoal(
+  requests: readonly ModelContextRequest[],
+  selected: readonly ModelContextRequest[],
+  payloads: ReadonlyMap<ContextEntry, SessionTreeEntry>,
+): { group: ModelContextRequest[]; marker: number } | undefined {
+  let route: string | undefined;
+  for (let index = selected.length - 1; index >= 0; index--) {
+    const row = payloads.get(selected[index]!.entry);
+    if (row?.type === "reset" || row?.type === "compaction") {
+      break;
+    }
+    if (
+      row?.type !== "message" ||
+      row.message.role !== "assistant" ||
+      isTranscriptArtifactProvider(row.message.provider)
+    ) {
+      continue;
+    }
+    const message = row.message;
+    const current = `${message.provider}/${message.model}`;
+    if (route && current !== route) {
+      break;
+    }
+    route = current;
+    const anchor = readHandoffAnchor(message);
+    if (!anchor) {
+      continue;
+    }
+    const start = requests.findIndex(({ entry }) => entry.id === anchor.goalEntryId);
+    const goal = requests[start];
+    if (
+      !goal ||
+      goal.entry.type !== "message" ||
+      goal.entry.message.role !== "user" ||
+      payloads.has(goal.entry) ||
+      goal.entry.seq >= selected[index]!.entry.seq
+    ) {
+      break;
+    }
+    const group = [goal];
+    for (let next = start + 1; next < requests.length; next++) {
+      const candidate = requests[next]!;
+      if (
+        candidate.entry.type !== "custom_message" ||
+        candidate.entry.customType !== "openclaw.runtime-context"
+      ) {
+        break;
+      }
+      if (payloads.has(candidate.entry)) {
+        return undefined;
+      }
+      group.push(candidate);
+    }
+    return { group, marker: index };
+  }
+  return undefined;
+}
+
+function reserveHandoffGoal(
+  selected: ModelContextRequest[],
+  { group, marker }: { group: ModelContextRequest[]; marker: number },
+  readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
+  limits: SessionModelContextLimits,
+) {
+  const sizes = readSizes([...selected, ...group]);
+  const bytes = (rows: ModelContextRequest[]) =>
+    rows.reduce((sum, { entry }) => sum + sizes.get(entry)!, 0);
+  const maxBytes = limits.maxBytes - bytes(group);
+  const maxEvents = limits.maxEvents - group.length;
+  if (selected.length <= maxEvents && bytes(selected) <= maxBytes) {
+    return selected;
+  }
+  if (selected.length - marker > maxEvents || bytes(selected.slice(marker)) > maxBytes) {
+    return undefined;
+  }
+  const retained = selectBoundedModelRequests(selected, readSizes, { maxBytes, maxEvents });
+  return retained.includes(selected[marker]!) ? retained : undefined;
+}
+
 export function projectSessionModelContext(
   {
     header,
@@ -80,7 +160,7 @@ export function projectSessionModelContext(
   if (limits && pendingBytes > limits.maxBytes) {
     throw new RangeError("Required background result payload exceeds the model-context limit");
   }
-  const selected = limits
+  let selected = limits
     ? selectBoundedModelRequests(
         requests,
         readModelEntrySizes,
@@ -89,6 +169,27 @@ export function projectSessionModelContext(
       )
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  if (limits && !limits.toolResultOverflow && selected.length < requests.length) {
+    const pin = missingHandoffGoal(requests, selected, payloads);
+    if (pin) {
+      const retained = reserveHandoffGoal(selected, pin, readModelEntrySizes, {
+        ...limits,
+        maxBytes: limits.maxBytes - pendingBytes,
+      });
+      if (retained) {
+        const keep = new Set(retained);
+        for (const request of selected) {
+          if (!keep.has(request)) {
+            payloads.delete(request.entry);
+          }
+        }
+        selected = [...pin.group, ...retained];
+        for (const [entry, payload] of readModelEntries(pin.group)) {
+          payloads.set(entry, payload);
+        }
+      }
+    }
+  }
   if (!limits) {
     for (const entry of entries.toReversed()) {
       if (entry.type === "reset") {

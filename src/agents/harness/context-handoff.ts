@@ -11,6 +11,7 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
+import { readHandoffAnchor, type HandoffAnchor } from "../../shared/context-handoff-anchor.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
@@ -25,6 +26,7 @@ const MAX_POINTER_IDS = 8;
 
 /** What a request served a switch view records on its replies, as `__openclaw.contextHandoff`. */
 export type ContextHandoffRecord = {
+  anchor?: HandoffAnchor;
   /** `provider/model` of the last answer before the view. */
   previousModel?: string;
   /** History messages the view left out. */
@@ -409,10 +411,17 @@ function selectHandoff<T>(input: {
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
-}): { values: T[]; pointer?: string; omitted: number } {
+  anchor?: HandoffAnchor;
+}): { values: T[]; pointer?: string; omitted: number; anchor?: HandoffAnchor } {
   const { items, summary, pointer } = input;
   const countOf = (item: HandoffItem<T>) => item.count ?? 1;
-  const total = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
+  const goal = items.findIndex((item) => item.role === "user");
+  const goalEntryId = items[goal]?.ids?.[0];
+  const available = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
+  const total =
+    input.anchor && input.anchor.goalEntryId === goalEntryId
+      ? Math.max(input.anchor.total, available)
+      : available;
   const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
   // The widest pointer: nothing included (the count widened to any included number), newest
   // ids listed. An allowance it does not fit gets the pointer without ids, and an allowance
@@ -444,7 +453,7 @@ function selectHandoff<T>(input: {
       : take(summary));
   const selected = new Set<number>();
   const pins = [
-    items.findIndex((item) => item.role === "user"),
+    goal,
     items.findLastIndex((item) => item.role === "user"),
     items.findLastIndex((item) => item.role === "assistant"),
   ];
@@ -474,6 +483,7 @@ function selectHandoff<T>(input: {
   return {
     values,
     omitted,
+    ...(goalEntryId && selected.has(goal) ? { anchor: { goalEntryId, total } } : {}),
     pointer: !fitsPointer
       ? undefined
       : renderPointer(
@@ -899,6 +909,16 @@ export function selectSwitchView(params: {
   }
   const anchor = idle ? turns.length : anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
+  const opening = turns[anchor];
+  const openingReply =
+    opening &&
+    turnReplies(opening).find(
+      (message) => messageRoute(message) === route && recordsContextHandoff(message),
+    );
+  const activeAnchor =
+    openingReply && openingReply.role === "assistant" && openingReply.timestamp > compactedAt
+      ? readHandoffAnchor(openingReply)
+      : undefined;
   // A route that has read this context from its start, or a small history, replays it whole.
   if (
     anchor === 0 ||
@@ -982,6 +1002,7 @@ export function selectSwitchView(params: {
       pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,
       pointer: { ...pointerFacts, historyTool, elided, previousModel },
+      anchor: activeAnchor,
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.
     return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
@@ -1007,6 +1028,7 @@ export function selectSwitchView(params: {
           record: {
             ...(previousModel ? { previousModel } : {}),
             omitted: selection.omitted,
+            ...(!idle && selection.anchor ? { anchor: selection.anchor } : {}),
             ...(idle ? { idle: true as const } : {}),
           },
         }
