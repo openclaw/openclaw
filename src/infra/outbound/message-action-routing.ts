@@ -5,10 +5,12 @@ import {
 import { readToolStringParam } from "../../agents/tools/common.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
+import { listAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import {
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { isCliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -200,6 +202,12 @@ export async function prepareMessageRoute(params: {
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
     channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
+  const directOperator = input.conversationReadOrigin === "direct-operator" && !input.toolContext && !input.messageActionAuthorization;
+  if (input.threadImport && (!delegatesActionToGateway ||
+      action !== "thread-list" || !channelPlugin.directory?.prepareThreadListing ||
+      !channelPlugin.actions?.handleAction || !directOperator)) {
+    throw new Error("Import requires a Gateway, a supported thread directory and a direct operator request.");
+  }
   if (
     !accountId &&
     action === "send" &&
@@ -224,6 +232,23 @@ export async function prepareMessageRoute(params: {
     actionParams.accountId = accountId;
   }
   const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
+  if (dryRun && (isCliThreadAction(action) || action === "topic-create")) {
+    if (!channelPlugin.actions?.handleAction) {
+      throw new Error(`Message action ${action} not supported for channel ${channel}.`);
+    }
+    const available = await listAccountMessageActions(channelPlugin, {
+      cfg, accountId, channel, agentId,
+      currentChannelId: input.toolContext?.currentChannelId,
+      currentThreadTs: input.toolContext?.currentThreadTs,
+      chatType: input.toolContext?.currentChatType,
+      currentMessageId: input.toolContext?.currentMessageId,
+      sessionKey: input.sessionKey, sessionId: input.sessionId, requesterSenderId:input.requesterSenderId,
+      senderIsOwner: input.senderIsOwner,
+    }, directOperator);
+    if (!available.includes(action)) {
+      throw new Error(`Message action ${action} is unavailable on this ${channel} account. Check channels capabilities.`);
+    }
+  }
   const currentProvider = input.toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {
     enforceCrossContextPolicy({
