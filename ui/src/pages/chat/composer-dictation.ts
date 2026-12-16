@@ -316,16 +316,18 @@ export class ComposerDictationOwner extends EventTarget {
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
-      const ready =
+      const [ready, dictation] = await Promise.all([
         this.options.prepareSession || !this.options.readDictationReady
           ? true
-          : await this.options.readDictationReady();
+          : this.options.readDictationReady(),
+        retryControlUiImport(() => import("./composer-dictation-session.ts")),
+      ]);
       const {
         ComposerDictationSession,
         ComposerDictationCommits,
         describeDictationStartError,
         showDictationUnavailable,
-      } = await retryControlUiImport(() => import("./composer-dictation-session.ts"));
+      } = dictation;
       if (
         this.captureStart !== captureStart ||
         this.disposed ||

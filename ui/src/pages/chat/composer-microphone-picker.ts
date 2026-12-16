@@ -120,7 +120,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       this.apiKeyProviders = {};
       this.splitTalkMissing = undefined;
     }
-    if ((idleTalk || this.open) && !this.catalogRead) {
+    if ((idleTalk || this.open) && !this.stopFocus) {
       void this.loadCatalog();
     }
   }
