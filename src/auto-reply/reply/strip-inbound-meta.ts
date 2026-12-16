@@ -185,12 +185,14 @@ function stripActiveMemoryPromptPrefixBlocks(text: string): string {
   let header = findTextLine(text, ACTIVE_MEMORY_CONTEXT_HEADER);
   while (header) {
     const open = readTextLine(text, header.next);
-    const close =
-      open?.trimmed === ACTIVE_MEMORY_OPEN_TAG
-        ? findTextLine(text, ACTIVE_MEMORY_CLOSE_TAG, open.next)
-        : undefined;
-    const next = close ? skipEmptyLines(text, close.next) : header.next;
-    if (close) {
+    let next = header.next;
+    if (open?.trimmed === ACTIVE_MEMORY_OPEN_TAG) {
+      const close = findTextLine(text, ACTIVE_MEMORY_CLOSE_TAG, open.next);
+      // The search covered the whole tail, so no later block can close either.
+      if (!close) {
+        break;
+      }
+      next = skipEmptyLines(text, close.next);
       spans.push({ start: header.start, next });
     }
     header = findTextLine(text, ACTIVE_MEMORY_CONTEXT_HEADER, next);
@@ -240,10 +242,13 @@ export function stripInboundMetadata(text: string): string {
       spans.push({ start, next: line.next });
     }
   }
-  return removeLineSpans(source, spans)
-    .replace(/^(?:\r?\n)+/u, "")
-    .replace(/(?:\r?\n)+$/u, "")
-    .replace(LEADING_TIMESTAMP_PREFIX_RE, "");
+  const stripped = removeLineSpans(source, spans).replace(/^(?:\r?\n)+/u, "");
+  // Scan backwards: an end-anchored regex retries from every line break in a long run.
+  let end = stripped.length;
+  while (stripped[end - 1] === "\n") {
+    end -= stripped[end - 2] === "\r" ? 2 : 1;
+  }
+  return stripped.slice(0, end).replace(LEADING_TIMESTAMP_PREFIX_RE, "");
 }
 
 /** Returns the leading metadata boundary without rewriting any later content. */
