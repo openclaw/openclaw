@@ -333,7 +333,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "bounds content discovery without falling back to lazy-fetch packs",
+  "batches oversized path-scoped pickaxe searches only after a missing-blob request",
   () =>
     withTempDir("agent-git-blob-bound-", async (root) => {
       const { origin, file, git, reader } = await historyFixture(root, 2050, false);
@@ -359,6 +359,24 @@ it.skipIf(process.platform === "win32")(
         expect.soft(searched.stderr).toContain("git grep");
         expect.soft(searched.stderr).toContain("--since");
       }
+      const scoped = await reader();
+      const pickaxe = ["log", "--all", "-6", "--format=%h %s", "-S", "history line 0", "--", file];
+      const coldTrace = path.join(root, "cold-trace.jsonl");
+      const picked = await scoped.invoke(
+        ["-c", "promisor.quiet=true", ...pickaxe.slice(0, -1), path.basename(file)],
+        path.join(scoped.linked, path.dirname(file)),
+        { GIT_TRACE2_EVENT: coldTrace },
+      );
+      expect(picked.code, picked.stderr).toBe(0);
+      const expected = git(origin, pickaxe);
+      expect(expected).not.toBe("");
+      expect(picked.stdout).toBe(expected);
+      expect(await scoped.newPacks()).toHaveLength(1);
+      expect(new Set(await scoped.requests()).size).toBeGreaterThan(2048);
+      const coldEvents = await fs.readFile(coldTrace, "utf8");
+      expect(coldEvents.match(/"event":"start".*"--raw"/g)).toHaveLength(2);
+      expect(coldEvents.match(/"event":"start".*"fetch"/g)).toHaveLength(1);
+
       const narrowed = await reader();
       for (const args of [
         ["log", "-S", "history", "--since=2023-11-14T22:45:00Z", "--", file],
@@ -396,8 +414,18 @@ it.skipIf(process.platform === "win32")(
       );
       const before = await hydrated.newPacks();
       const hydratedArgs = ["log", "--oneline", "-S", "history", "--", file];
-      expect((await hydrated.invoke(hydratedArgs)).stdout).toBe(git(origin, hydratedArgs));
+      const warmTrace = path.join(root, "warm-trace.jsonl");
+      const warmed = await hydrated.invoke(hydratedArgs, hydrated.linked, {
+        GIT_TRACE2_EVENT: warmTrace,
+      });
+      expect(warmed.code, warmed.stderr).toBe(0);
+      expect(warmed.stdout).toBe(git(origin, hydratedArgs));
       expect(await hydrated.newPacks()).toEqual(before);
+      expect(await hydrated.requests()).toHaveLength(0);
+      const warmEvents = await fs.readFile(warmTrace, "utf8");
+      expect(warmEvents.match(/"event":"start".*"--raw"/g)).toHaveLength(1);
+      expect(warmEvents).not.toMatch(/"event":"start".*"--no-walk"/);
+      expect(warmEvents).not.toMatch(/"event":"start".*"fetch"/);
     }),
 );
 
