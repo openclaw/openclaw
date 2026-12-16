@@ -554,7 +554,7 @@ describe("Telegram registered action authority and input contracts", () => {
     const next = await prepareTelegramThreadListing(input);
     expect(next.entries).toEqual([]);
     expect(await next.notice?.(view)).toBeUndefined();
-    const interruptedDisplay = vi.spyOn(Date,"now").mockReturnValue(Date.now() + 61_000);
+    const interruptedDisplay = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
     try {
       expect(await next.notice?.(view)).toContain("known Telegram topics");
     } finally {

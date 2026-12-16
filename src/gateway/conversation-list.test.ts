@@ -343,9 +343,9 @@ describe("runGatewayConversationList", () => {
     });
     await expect(fixture.run(query)).rejects.toThrow(/directory changed/);
     expect(onRegistered).toHaveBeenCalledOnce();
-    current=config;
+    current = config;
     onRegistered.mockImplementationOnce(async () => {
-      current={};
+      current = {};
     });
     await expect(fixture.run(query)).rejects.toThrow(/directory changed/);
     expect(onRegistered).toHaveBeenCalledTimes(2);

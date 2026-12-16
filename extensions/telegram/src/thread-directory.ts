@@ -10,7 +10,7 @@ import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
-import {openTelegramTopicProgress} from "./topic-discovery-state.js";
+import { openTelegramTopicProgress } from "./topic-discovery-state.js";
 import {
   readTelegramTopicSnapshot,
   resolveTelegramTopicNameCacheScope,
@@ -115,13 +115,15 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         return undefined;
       }
       const store = openTelegramTopicProgress(assertCurrent);
-      const {value, comparison} = await store.observe(key);
+      const { value, comparison } = await store.observe(key);
       const now = Date.now();
       if (value === true || (value && value.displayUntil > now)) {
         return undefined;
       }
-      const claim = await store.compareAndApply(key,comparison,{
-        operation:"update", action:"set", value:{ displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
+      const claim = await store.compareAndApply(key, comparison, {
+        operation: "update",
+        action: "set",
+        value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
       });
       return claim.status === "applied"
         ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or add its ID to the chat configuration."
