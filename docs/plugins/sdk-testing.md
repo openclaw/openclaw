@@ -31,7 +31,7 @@ await assertMemorySearchContract(provider, {
 });
 ```
 
-The assertion compares a wide search and one-result pages. It follows cursors only for providers that advertise pagination. For plugins with native write tools, also exercise a caller who can save but cannot read. If your plugin supports corrections, check that a verified revision replaces the original across a fresh session and that a stale revision leaves the current record intact. [Knowledge's write-only tests](https://github.com/openclaw/openclaw/blob/main/extensions/knowledge/src/memory-prompt.test.ts) and [correction tests](https://github.com/openclaw/openclaw/blob/main/extensions/knowledge/src/lifecycle.test.ts) exercise these plugin-owned operations.
+The assertion compares a wide search and one-result pages. It follows cursors only for providers that advertise pagination. For plugins with native write tools, also exercise a caller who can save but cannot read. If your plugin supports corrections, check that a verified revision replaces the original across a fresh session and that a stale revision leaves the current record intact. [Knowledge's write-only prompt tests](https://github.com/openclaw/openclaw/blob/main/extensions/knowledge/src/memory-prompt.test.ts) and [correction tests](https://github.com/openclaw/openclaw/blob/main/extensions/knowledge/src/lifecycle.test.ts) show the prompt and persistence checks separately.
 
 ## Test utilities
 

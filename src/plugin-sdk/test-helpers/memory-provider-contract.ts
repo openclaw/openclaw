@@ -23,7 +23,8 @@ export async function assertMemorySearchContract(
     expected.slice(0, 1),
   );
   if (!provider.capabilities.pagination) {
-    assert.equal(page.nextCursor, undefined);
+    assert.equal(full.nextCursor, undefined, "provider returned a cursor without pagination");
+    assert.equal(page.nextCursor, undefined, "provider returned a cursor without pagination");
     return;
   }
   for (const reference of expected.slice(1)) {
