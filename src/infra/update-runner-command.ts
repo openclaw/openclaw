@@ -166,8 +166,25 @@ export async function runStep(opts: RunStepOptions): Promise<UpdateStepResult> {
     ...completion,
     cwd,
   };
+  if (!commandError) {
+    try {
+      await opts.classify?.(stepResult, result);
+    } catch (error) {
+      commandError = { cause: error };
+      delete stepResult.advisory;
+      stepResult.failureFacts = [
+        ...(stepResult.failureFacts ?? []),
+        createUpdateErrorFact(name, error, env),
+      ];
+    }
+  }
   opts.results?.push(stepResult);
-  await reportUpdateStepCompletion(progress, { ...stepInfo, ...completion }, commandError);
+  const { cwd: _cwd, ...classifiedCompletion } = stepResult;
+  await reportUpdateStepCompletion(
+    progress,
+    { ...stepInfo, ...classifiedCompletion },
+    commandError,
+  );
   if (commandError) {
     throw commandError.cause;
   }

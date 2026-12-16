@@ -13,7 +13,19 @@ export type CommandRunner = (
   options: CommandOptions,
 ) => Promise<
   Pick<SpawnResult, "stdout" | "stderr" | "code" | "outputLimitExceeded"> &
-    Partial<Pick<SpawnResult, "signal" | "killed" | "termination">>
+    Partial<
+      Pick<
+        SpawnResult,
+        | "pid"
+        | "signal"
+        | "killed"
+        | "termination"
+        | "cleanup"
+        | "killIssuedByAbort"
+        | "stdoutTruncatedBytes"
+        | "stderrTruncatedBytes"
+      >
+    >
 >;
 
 export type UpdateStepInfo = {
@@ -72,4 +84,8 @@ export type RunStepOptions = {
   stepIndex: number;
   totalSteps: number;
   results?: UpdateStepResult[];
+  classify?: (
+    step: UpdateStepResult,
+    result: Awaited<ReturnType<CommandRunner>>,
+  ) => void | Promise<void>;
 };

@@ -11,8 +11,10 @@ import {
   isIrohBuildCurrent,
 } from "../infra/iroh-native-build.js";
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
+import { isGitObservationControlError } from "../infra/update-git-metadata.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
+import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import {
   prepareCandidateCommandEnv,
   resolveGitUpdateCommandEnv,
@@ -123,9 +125,9 @@ export async function prepareGit(params: {
       onStepStart: async ({ name: stepName }) => {
         await params.onStep?.(stepName, "in_progress");
       },
-      onStepComplete: async ({ name: stepName, exitCode }) => {
-        if (exitCode === 0) {
-          await params.onStep?.(stepName, "completed");
+      onStepComplete: async (completedStep) => {
+        if (!isFailedUpdateStep(completedStep)) {
+          await params.onStep?.(completedStep.name, "completed");
         }
       },
     },
@@ -257,6 +259,9 @@ export async function prepareGit(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
+    if (isGitObservationControlError(error)) {
+      throw error;
+    }
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   } finally {
     try {

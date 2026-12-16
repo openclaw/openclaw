@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { CommandProcessCleanupError, readCommandProcessFailure } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { gitNullConfigPath } from "./git-exec.js";
 import { withGitTargetInspectionRoot } from "./update-runner-git-target.js";
@@ -61,8 +61,8 @@ it("rejects incomplete target inspection output even when Git exits zero", async
         onWarning: () => {},
       },
       async () => {},
-    ),
-  ).rejects.toThrow("Git target inspection for-each-ref failed");
+    ).catch(readCommandProcessFailure),
+  ).resolves.toMatchObject({ code: 0, termination: "signal" });
 });
 
 it.each([
@@ -253,18 +253,30 @@ it
       probeTimeoutMs: 15_000,
       step: step(cwd),
     });
-  let transfer = await prepare(source);
-  if (overflow || missingPack) {
+  const pendingTransfer = prepare(source);
+  if (overflow) {
+    await expect(pendingTransfer.catch(readCommandProcessFailure)).resolves.toMatchObject({
+      outputLimitExceeded: true,
+    });
+    expect(boundedExitObserved).toBe(true);
+    expectStep(results, {
+      name: "git-update-history",
+      exitCode: 1,
+      failureFacts: [expect.any(Object)],
+    });
+    expect(results.map(({ name }) => name)).not.toContain("git-pack-update");
+    expect(packBytes).toBe(0);
+    expect(await git(install, "rev-parse", "HEAD")).toBe(beforeSha);
+    return;
+  }
+  let transfer = await pendingTransfer;
+  if (missingPack) {
     expect(transfer).toBeUndefined();
-    if (overflow) {
-      expect(boundedExitObserved).toBe(true);
-    } else {
-      expectStep(results, {
-        exitCode: 1,
-        name: "git-update-pack-read",
-        stderrTail: expect.stringContaining("Cannot stage the Git update pack"),
-      });
-    }
+    expectStep(results, {
+      exitCode: 1,
+      name: "git-update-pack-read",
+      stderrTail: expect.stringContaining("Cannot stage the Git update pack"),
+    });
     expect(await git(install, "rev-parse", "HEAD")).toBe(beforeSha);
     return;
   }

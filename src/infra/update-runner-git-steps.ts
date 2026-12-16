@@ -3,8 +3,9 @@ import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { ignoreMissingPath } from "./errno.js";
 import { normalizeGitPathForFilesystem } from "./git-exec.js";
+import { assertCompleteGitResult, ignoreUnavailableGitObservation } from "./update-git-metadata.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
-import { reportUpdateStepCompletion, runStep } from "./update-runner-command.js";
+import { runStep } from "./update-runner-command.js";
 import {
   buildDevTargetRefResolutionCandidates,
   createGitStepFactory,
@@ -28,12 +29,12 @@ export function isInterruptedGitStep(step: UpdateStepResult): boolean {
 export async function abortGitPreflightRebase(
   options: RunStepOptions,
 ): Promise<UpdateStepResult | null> {
-  const state = await runStep({
+  const state = await runGitMetadataStep({
     ...options,
     name: "preflight-rebase-state",
     argv: ["git", "-C", options.cwd, "rev-parse", "--absolute-git-dir"],
   });
-  const gitDir = state.stdoutTail?.trim();
+  const gitDir = state.stdout.trim();
   if (isFailedUpdateStep(state) || !gitDir) {
     return state;
   }
@@ -68,11 +69,11 @@ export async function resolveExplicitGitPreflightTarget(params: {
     }
     const tagFetchRef = resolveTagFetchRef(candidate);
     if (tagFetchRef) {
-      const remoteStep = await runStep(step("git-remote", "remote"));
+      const remoteStep = await runGitMetadataStep(step("git-remote", "remote"));
       if (isFailedUpdateStep(remoteStep)) {
         return null;
       }
-      const remotes = normalizeStringEntries((remoteStep.stdoutTail ?? "").split("\n"));
+      const remotes = normalizeStringEntries(remoteStep.stdout.split("\n"));
       let fetchedTag = false;
       for (const remote of remotes) {
         const options = workStep(
@@ -111,8 +112,8 @@ export async function resolveExplicitGitPreflightTarget(params: {
         continue;
       }
     }
-    const shaStep = await runStep(step("git-resolve-target", "rev-parse", candidate));
-    const sha = shaStep.stdoutTail?.trim();
+    const shaStep = await runGitMetadataStep(step("git-resolve-target", "rev-parse", candidate));
+    const sha = shaStep.stdout.trim();
     if (!isFailedUpdateStep(shaStep) && sha) {
       return sha;
     }
@@ -124,34 +125,44 @@ export async function runClassifiedGitStep<T>(
   options: RunStepOptions,
   classify: (result: UpdateStepResult) => T,
 ): Promise<T> {
-  const result = await runStep({
+  let classified!: T;
+  await runStep({
     ...options,
-    progress: { ...options.progress, onStepComplete: undefined },
-  });
-  const classified = classify(result);
-  await reportUpdateStepCompletion(options.progress, {
-    ...result,
-    index: options.stepIndex,
-    total: options.totalSteps,
+    classify: async (result, raw) => {
+      await options.classify?.(result, raw);
+      classified = classify(result);
+    },
   });
   return classified;
 }
 
-export function runGitConfigReadStep(options: RunStepOptions) {
-  return runClassifiedGitStep(options, (result) => {
-    if (
-      result.exitCode === 1 &&
-      (!result.termination || result.termination === "exit") &&
-      !result.killed &&
-      !result.outputLimitExceeded &&
-      !result.stdoutTail?.trim() &&
-      !result.stderrTail?.trim()
-    ) {
-      result.exitCode = 0;
-      delete result.failureFacts;
-    }
-    return result;
+export async function runGitMetadataStep(options: RunStepOptions) {
+  let stdout = "";
+  const result = await runStep({
+    ...options,
+    classify: async (step, raw) => {
+      try {
+        await assertCompleteGitResult(raw, options.signal);
+      } catch (error) {
+        ignoreUnavailableGitObservation(error, options.signal);
+        await options.classify?.(step, raw);
+        return;
+      }
+      stdout = raw.stdout;
+      const commandIndex = options.argv[1] === "-C" ? 3 : 1;
+      const configRead =
+        options.argv[commandIndex] === "config" &&
+        options.argv
+          .slice(commandIndex + 1)
+          .some((arg) => ["--get", "--get-all", "--get-regexp"].includes(arg));
+      if (configRead && raw.code === 1 && raw.stdout === "" && raw.stderr === "") {
+        step.exitCode = 0;
+        delete step.failureFacts;
+      }
+      await options.classify?.(step, raw);
+    },
   });
+  return { ...result, stdout };
 }
 
 export function runGitCleanCheckStep(options: RunStepOptions) {

@@ -4,6 +4,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { assertCompleteGitResult, ignoreUnavailableGitObservation } from "./update-git-metadata.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
 type GitTargetSchemaMetadata =
@@ -22,14 +23,17 @@ export async function readGitTargetSchemaVersions(params: {
   root: string;
   revision: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<GitTargetSchemaMetadata> {
   let result: Awaited<ReturnType<CommandRunner>>;
   try {
     result = await params.runCommand(
       ["git", "-C", params.root, "show", `${params.revision}:package.json`],
-      { cwd: params.root, timeoutMs: params.timeoutMs },
+      { cwd: params.root, timeoutMs: params.timeoutMs, signal: params.signal },
     );
+    await assertCompleteGitResult(result, params.signal);
   } catch (error) {
+    ignoreUnavailableGitObservation(error, params.signal);
     return { status: "unreadable", reason: String(error) };
   }
   if (result.code !== 0) {
