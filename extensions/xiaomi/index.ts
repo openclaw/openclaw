@@ -42,12 +42,13 @@ const XIAOMI_WIZARD_GROUP = {
   groupLabel: "Xiaomi",
   groupHint: "Pay-as-you-go / Token Plan",
 };
-const MIMO_PROFILE_MODEL_IDS = new Set(["mimo-v2.5", "mimo-v2.6-flash", "mimo-v2.6-pro"]);
-const MIMO_REASONING_MODEL_IDS = new Set([
+const MIMO_PROFILE_MODEL_IDS = new Set([
+  "mimo-v2.5",
   "mimo-v2.5-pro",
-  ...MIMO_PROFILE_MODEL_IDS,
-  "mimo-v2.6-pro-ultraspeed",
+  "mimo-v2.6-flash",
+  "mimo-v2.6-pro",
 ]);
+const MIMO_REASONING_MODEL_IDS = new Set([...MIMO_PROFILE_MODEL_IDS, "mimo-v2.6-pro-ultraspeed"]);
 
 const MIMO_THINKING_PROFILE = {
   levels: (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((id) => ({

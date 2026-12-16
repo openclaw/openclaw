@@ -164,7 +164,7 @@ const profileSources = /** @type {const} */ ([
       provider: "anthropic",
       classId: "openclaw:anthropic-api-key-config",
       fallback: "cacheRetention",
-      configOnly: true,
+      pluginOnly: true,
     },
   ],
   [
@@ -225,12 +225,31 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "AMAZON_BEDROCK_ERGO",
+    "extensions/amazon-bedrock/model-profiles/ergo.yml",
+    {
+      provider: "amazon-bedrock",
+      classId: "openclaw:amazon-bedrock-ergo",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "AMAZON_BEDROCK_CLAUDE",
     "extensions/amazon-bedrock/model-profiles/claude.yml",
     {
       provider: "amazon-bedrock",
       classId: "openclaw:amazon-bedrock-claude-cache",
       fallback: "cacheRetention",
+    },
+  ],
+  [
+    "MANTLE_CLAUDE",
+    "extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml",
+    {
+      provider: "amazon-bedrock-mantle",
+      classId: "openclaw:mantle-claude-effort",
+      defaultThinkingLevels: ["low", "medium", "high"],
+      pluginOnly: true,
     },
   ],
   [
@@ -272,6 +291,15 @@ const profileSources = /** @type {const} */ ([
     "MOONSHOT_KIMI_K3_1_PRO",
     "extensions/moonshot/model-profiles/kimi-k3-1-pro.yml",
     { provider: "moonshot", model: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"], scope: "catalog" },
+  ],
+  [
+    "MOONSHOT_KIMI_K2_7_CODE",
+    "extensions/moonshot/model-profiles/kimi-k2-7-code.yml",
+    {
+      provider: "moonshot",
+      model: ["kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
+      scope: "catalog",
+    },
   ],
   [
     "PARTICLE_1",
@@ -323,6 +351,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "BASETEN_GLM_52",
+    "extensions/baseten/model-profiles/glm-5-2.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-glm-5-2",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
@@ -342,6 +379,11 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_LARGE_4",
+    "extensions/mistral/model-profiles/large-4.yml",
+    { provider: "mistral", model: ["mistral-large-4", "mistral-large-4-0"], scope: "catalog" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
@@ -359,7 +401,11 @@ const profileSources = /** @type {const} */ ([
   [
     "ZAI_GLM_53",
     "extensions/zai/model-profiles/glm-5-3.yml",
-    { selector: { canonicalModelId: "glm-5.3" } },
+    {
+      selector: {
+        canonicalModelId: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+      },
+    },
   ],
   [
     "ZAI_GLM_54",
@@ -453,6 +499,11 @@ const profileSources = /** @type {const} */ ([
     "XIAOMI_MIMO_2_5",
     "extensions/xiaomi/model-profiles/mimo-2-5.yml",
     { selector: { canonicalModelId: "mimo-v2.5" } },
+  ],
+  [
+    "XIAOMI_MIMO_2_5_PRO",
+    "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
+    { selector: { canonicalModelId: "mimo-v2.5-pro" } },
   ],
   [
     "QWEN_4_MAX",
@@ -1072,19 +1123,25 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
       const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
-      if ("defaultThinkingLevels" in manifestDefault) {
-        const { value } = chatFallback(resolved, "defaultThinkingLevel");
-        if (!manifestDefault.defaultThinkingLevels.some((level) => level === value)) {
-          throw new Error(`Unsupported default thinking level for ${resolved.profileId}: ${value}`);
-        }
-      } else {
+      const { suffix, value } = audio
+        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
+        : chatFallback(
+            resolved,
+            "fallback" in manifestDefault ? manifestDefault.fallback : "defaultThinkingLevel",
+          );
+      if (
+        "defaultThinkingLevels" in manifestDefault &&
+        !manifestDefault.defaultThinkingLevels.some((level) => level === value)
+      ) {
+        throw new Error(
+          `Unsupported default thinking level for ${resolved.profileId}: ${JSON.stringify(value)}`,
+        );
+      }
+      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly) {
         const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
         if (outputs.has(target)) {
           throw new Error(`Duplicate model profile output ${target} from ${source}`);
         }
-        const { suffix, value } = audio
-          ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
-          : chatFallback(resolved, manifestDefault.fallback);
         outputs.set(
           target,
           await formatDefaultTable(
@@ -1096,9 +1153,9 @@ export async function generateModelProfileModules(sources = profileSources) {
             ].join("\n"),
           ),
         );
-        // Config materialization and audio consumers run outside model selection.
+        // Config, transport and audio consumers run outside model selection.
         // Publishing their scalar as a selectable chat profile would change routing.
-        if (audio || manifestDefault.configOnly) {
+        if (audio || manifestDefault.pluginOnly) {
           continue;
         }
       }
