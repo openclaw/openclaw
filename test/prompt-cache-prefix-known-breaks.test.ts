@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { WireRequest } from "./helpers/fake-model-transports.js";
 import {
+  automationsGuidanceChange,
   historyChange,
   instructionChange,
   isSilentTurnMerge,
+  isAutomaticFixtureInput,
+  isHumanFixtureInput,
   prefixChange,
   webFetchDirectoryChange,
 } from "./prompt-cache-prefix-randomized.test-support.js";
@@ -50,15 +53,26 @@ describe("prefix changes", () => {
   });
 
   it.each([false, true])("accepts only the web_fetch directory and docs toggle (%s)", (remove) => {
-    const system = (listed: boolean, suffix = "unchanged instructions") =>
+    const system = (listed: boolean, suffix = "unchanged instructions", docsListed = listed) =>
       JSON.stringify([
         {
-          text: `rules\nDeferred tools: read${listed ? ", web_fetch" : ""}, write\nA missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check \`session_status\` with \`capabilities=true\`, then ${listed ? "the docs index https://docs.openclaw.ai/llms.txt" : "the local docs"}.\n${suffix}`,
+          text: `rules\nDeferred tools: read${listed ? ", web_fetch" : ""}, write\nA missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check \`session_status\` with \`capabilities=true\`, then ${docsListed ? "the docs index https://docs.openclaw.ai/llms.txt" : "the local docs"}.\n${suffix}`,
         },
       ]);
     const previous = { ...request(["u1", "a1"]), system: system(remove) };
     const changed = { ...request(["u1", "a1", "u2"]), system: system(!remove) };
     expect(webFetchDirectoryChange(previous, changed).change).toBeUndefined();
+    const unchangedDocs = {
+      ...changed,
+      system: system(!remove, "unchanged instructions", remove),
+    };
+    expect(webFetchDirectoryChange(previous, unchangedDocs).change).toBeUndefined();
+    expect(
+      webFetchDirectoryChange(previous, {
+        ...unchangedDocs,
+        system: system(!remove, "unrelated change", remove),
+      }).change,
+    ).toMatch(/^system /);
     expect(
       webFetchDirectoryChange(previous, {
         ...changed,
@@ -81,6 +95,137 @@ describe("prefix changes", () => {
       }).change,
     ).toMatch(/^message 0:/);
   });
+
+  it("distinguishes automatic fixture inputs from initial requests and tool results", () => {
+    const mixed = request([
+      JSON.stringify({
+        role: "user",
+        content: [
+          { type: "text", text: "child-done" },
+          { type: "text", text: "STEP-SPAWN 18" },
+        ],
+      }),
+    ]);
+    expect(isHumanFixtureInput(mixed, "STEP-SPAWN 18")).toBe(true);
+    expect(isAutomaticFixtureInput(mixed, "subagent")).toBe(true);
+    const image = { type: "image", source: { type: "base64", data: "fixture" } };
+    const coalesced = (text: string) =>
+      request([
+        JSON.stringify({
+          role: "user",
+          content: [
+            { type: "tool_result", content: "earlier child-done" },
+            { type: "text", text },
+            image,
+          ],
+        }),
+      ]);
+    expect(isHumanFixtureInput(coalesced("context\nSTEP-SPAWN 18"), "STEP-SPAWN 18")).toBe(true);
+    expect(isAutomaticFixtureInput(coalesced("context\nSTEP-SPAWN 18"), "subagent")).toBe(false);
+    expect(isAutomaticFixtureInput(coalesced("child-done"), "subagent")).toBe(true);
+    const resultOnly = request([
+      JSON.stringify({ role: "user", content: [{ type: "tool_result", content: "child-done" }] }),
+    ]);
+    expect(isAutomaticFixtureInput(resultOnly, "subagent")).toBe(false);
+    expect(isHumanFixtureInput(resultOnly, "child-done")).toBe(false);
+    const message = (role: string, content: unknown) => JSON.stringify({ role, content });
+    const continuation = message("user", "Continue the OpenClaw runtime event.");
+    expect(
+      isAutomaticFixtureInput(
+        request([
+          message("assistant", "previous reply"),
+          message("user", [{ type: "text", text: "child-done" }]),
+          continuation,
+        ]),
+        "subagent",
+      ),
+    ).toBe(true);
+    expect(
+      isAutomaticFixtureInput(
+        request([
+          message("user", "child-done"),
+          message("assistant", "previous reply"),
+          continuation,
+        ]),
+        "subagent",
+      ),
+    ).toBe(false);
+    expect(
+      isAutomaticFixtureInput(
+        request([
+          message("assistant", "previous reply"),
+          message("user", [{ type: "tool_result", content: "child-done" }]),
+          continuation,
+        ]),
+        "subagent",
+      ),
+    ).toBe(false);
+    expect(
+      isHumanFixtureInput(
+        request([JSON.stringify({ role: "tool", content: "STEP-SPAWN 18" })]),
+        "STEP-SPAWN 18",
+      ),
+    ).toBe(false);
+    for (const [kind, marker, initial] of [
+      ["execWake", "exec-finished", "STEP-EXEC 8"],
+      ["subagent", "child-done", "STEP-SPAWN 17"],
+      ["interSession", "INTER-SESSION ping", "forward a ping 19"],
+    ] as const) {
+      expect(isAutomaticFixtureInput(request([marker]), kind)).toBe(true);
+      expect(isAutomaticFixtureInput(request([initial]), kind)).toBe(false);
+      expect(
+        isAutomaticFixtureInput(request([JSON.stringify({ role: "tool", content: marker })]), kind),
+      ).toBe(false);
+      expect(isAutomaticFixtureInput(request([marker]), "user")).toBe(false);
+    }
+  });
+
+  it.each([false, true])(
+    "accepts only the paired automation guidance transition (%s)",
+    (remove) => {
+      const summary = "- automations: Schedule/wake automations (call it automations, never cron)";
+      const hint =
+        "If `automations` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.";
+      const system = (listed: boolean, suffix = "unchanged instructions") =>
+        JSON.stringify([{ text: `rules\n${listed ? `${summary}\n${hint}\n` : ""}${suffix}` }]);
+      const previous = { ...request(["u1", "a1"]), system: system(remove) };
+      const current = { ...request(["u1", "a1", "u2"]), system: system(!remove) };
+      const direction = remove ? "drop" : "restore";
+      expect(automationsGuidanceChange(previous, current, direction).change).toBeUndefined();
+      expect(
+        automationsGuidanceChange(previous, current, remove ? "restore" : "drop").change,
+      ).toMatch(/^system /);
+      expect(
+        automationsGuidanceChange(
+          previous,
+          { ...current, system: system(!remove, "unrelated") },
+          direction,
+        ).change,
+      ).toMatch(/^system /);
+      expect(
+        automationsGuidanceChange(
+          previous,
+          { ...current, tools: request([], ["write"]).tools },
+          direction,
+        ).change,
+      ).toMatch(/^tools /);
+      expect(
+        automationsGuidanceChange(
+          previous,
+          {
+            ...current,
+            messages: request(["rewritten", "a1"]).messages,
+          },
+          direction,
+        ).change,
+      ).toMatch(/^message 0:/);
+      const partial = {
+        ...current,
+        system: JSON.stringify([{ text: `rules\n${summary}\nunchanged instructions` }]),
+      };
+      expect(automationsGuidanceChange(previous, partial, direction).change).toMatch(/^system /);
+    },
+  );
 
   it("composes a validated instruction refresh with a silent-turn merge", () => {
     const message = (...text: string[]) =>

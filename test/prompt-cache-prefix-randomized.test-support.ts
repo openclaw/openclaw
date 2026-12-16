@@ -57,6 +57,67 @@ export function instructionChange(previous: WireRequest, current: WireRequest) {
   return { request, change: prefixChange(previous, request) };
 }
 
+const AUTOMATIONS_GUIDANCE = [
+  "- automations: Schedule/wake automations (call it automations, never cron)",
+  "If `automations` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.",
+].map((line) => JSON.stringify(`${line}\n`).slice(1, -1));
+
+function fixtureUserTexts(serialized: string | undefined): string[] {
+  const message: {
+    role?: string;
+    content?: string | Array<{ type?: string; text?: string }>;
+  } | null = JSON.parse(serialized || "null");
+  if (message?.role !== "user") {
+    return [];
+  }
+  return typeof message.content === "string"
+    ? [message.content]
+    : (message.content ?? []).flatMap((block) =>
+        block.type === "text" && typeof block.text === "string" ? [block.text] : [],
+      );
+}
+
+export function isHumanFixtureInput(request: WireRequest, message: string): boolean {
+  const input = fixtureUserTexts(request.messages.at(-1)).at(-1);
+  return input === message || (input?.endsWith(`\n${message}`) ?? false);
+}
+
+export function isAutomaticFixtureInput(request: WireRequest, kind: TurnKind): boolean {
+  const input = lastMessage(request).split("\n").flatMap(fixtureUserTexts).join("\n");
+  return (
+    (kind === "execWake" && input.includes("exec-finished")) ||
+    (kind === "subagent" && input.includes("child-done")) ||
+    (kind === "interSession" && input.includes("INTER-SESSION ping"))
+  );
+}
+
+export function automationsGuidanceChange(
+  previous: WireRequest,
+  current: WireRequest,
+  direction: "drop" | "restore",
+) {
+  const withoutGuidance = (system: string) => {
+    const counts = AUTOMATIONS_GUIDANCE.map((fragment) => system.split(fragment).length - 1);
+    if (counts[0] !== counts[1] || (counts[0] !== 0 && counts[0] !== 1)) {
+      return undefined;
+    }
+    return {
+      system: AUTOMATIONS_GUIDANCE.reduce((value, fragment) => value.replace(fragment, ""), system),
+      count: counts[0],
+    };
+  };
+  const before = withoutGuidance(previous.system);
+  const after = withoutGuidance(current.system);
+  const expectedBefore = direction === "drop" ? 1 : 0;
+  return before &&
+    after &&
+    before.count === expectedBefore &&
+    after.count === 1 - expectedBefore &&
+    before.system === after.system
+    ? instructionChange(previous, current)
+    : { request: current, change: prefixChange(previous, current) };
+}
+
 export function webFetchDirectoryChange(previous: WireRequest, current: WireRequest) {
   const withoutWebFetch = (system: string) => {
     const matches = [...system.matchAll(/Deferred tools: ([^\\"\r\n]+)/g)];
@@ -76,6 +137,7 @@ export function webFetchDirectoryChange(previous: WireRequest, current: WireRequ
     const documentationCheck =
       "A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check `session_status` with `capabilities=true`, then ";
     return {
+      directorySystem: normalized,
       system:
         count === 1
           ? normalized.replace(
@@ -88,7 +150,10 @@ export function webFetchDirectoryChange(previous: WireRequest, current: WireRequ
   };
   const before = withoutWebFetch(previous.system);
   const after = withoutWebFetch(current.system);
-  return before && after && before.count !== after.count && before.system === after.system
+  return before &&
+    after &&
+    before.count !== after.count &&
+    (before.directorySystem === after.directorySystem || before.system === after.system)
     ? instructionChange(previous, current)
     : { request: current, change: prefixChange(previous, current) };
 }
@@ -252,6 +317,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
     const SENDER = `agent:main:prefix-randomized-sender-${seed}`;
     const target: Array<{ step: number; kind: TurnKind; request: WireRequest; model: string }> = [];
     const systemRefreshes = new Set<WireRequest>();
+    const humanRequests = new Set<WireRequest>();
     let summaries = 0;
     let requestModel = "";
     const seen: string[] = [];
@@ -428,6 +494,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         return { drained, stable: count === seen.length, seenCount: seen.length };
       };
       const send = async (sessionKey: string, message: string, attachments?: unknown[]) => {
+        const before = target.length;
         const started = await (chatClient ?? client).request<{ runId?: string }>("chat.send", {
           sessionKey,
           message,
@@ -440,6 +507,13 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
           { runId: started.runId, timeoutMs: 60_000 },
           { timeoutMs: 65_000 },
         );
+        if (!toolSearch && sessionKey === TARGET) {
+          const human = target
+            .slice(before)
+            .find(({ request }) => isHumanFixtureInput(request, message));
+          expect(human, `step ${step} did not reach the provider as a human input`).toBeDefined();
+          humanRequests.add(human!.request);
+        }
         seen.push(
           `send ${sessionKey} ${message}: ${JSON.stringify(started)} ${JSON.stringify(waited)}`,
         );
@@ -628,15 +702,29 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
           const previous = target[index - 1]!;
           const current = target[index]!;
           const firstOfStep = target.findIndex((entry) => entry.step === current.step) === index;
+          const automaticInput =
+            !toolSearch &&
+            !humanRequests.has(current.request) &&
+            isAutomaticFixtureInput(current.request, current.kind);
+          const humanRestoration =
+            humanRequests.has(current.request) &&
+            !humanRequests.has(previous.request) &&
+            isAutomaticFixtureInput(previous.request, previous.kind);
           const comparison =
             toolSearch && current.kind === "toolsChanged" && firstOfStep
               ? webFetchDirectoryChange(previous.request, current.request)
               : systemRefreshes.has(current.request)
                 ? instructionChange(previous.request, current.request)
-                : {
-                    request: current.request,
-                    change: prefixChange(previous.request, current.request),
-                  };
+                : !toolSearch && (automaticInput || humanRestoration)
+                  ? automationsGuidanceChange(
+                      previous.request,
+                      current.request,
+                      automaticInput ? "drop" : "restore",
+                    )
+                  : {
+                      request: current.request,
+                      change: prefixChange(previous.request, current.request),
+                    };
           const change =
             !toolSearch && current.kind === "toolsChanged" && firstOfStep
               ? historyChange(previous.request, current.request)
