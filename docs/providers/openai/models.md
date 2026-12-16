@@ -67,7 +67,7 @@ account.
 
 <a id="retired-subscription-model-references" />
 
-GPT-5.4 and GPT-5.4 Mini are retired on the ChatGPT-account Codex route (the API-key route is unaffected). Run [`openclaw doctor --fix`](/cli/doctor/running) to move saved subscription references to `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`, then restart the Gateway.
+GPT-5.4 and GPT-5.4 Mini are retired on the ChatGPT-account Codex route (the API-key route is unaffected). Run [`openclaw doctor --fix`](/cli/doctor/running) to move saved subscription references to `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`. Review the repair output (Doctor keeps pinned or policy-blocked references and reports why), restart the Gateway, and re-enable any automation disabled after repeated failures.
 
 ## Models your API key lists
 
