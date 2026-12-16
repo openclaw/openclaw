@@ -63,6 +63,13 @@ struct OpenClawIDConnectionIssueTests {
         #expect(!MacOpenClawIDDeviceStore.signInEnded(
             saved: Self.session(account: "acct_bob", expiresIn: 3600, refreshToken: nil), device: member,
             now: Self.now))
+        // The route needs more than a minute left; a renewable session in its last minute is an outage.
+        #expect(!MacOpenClawIDDeviceStore.signInEnded(
+            saved: Self.session(account: "acct_bob", expiresIn: 30, refreshToken: "rt"), device: member,
+            now: Self.now))
+        #expect(MacOpenClawIDDeviceStore.signInEnded(
+            saved: Self.session(account: "acct_bob", expiresIn: 30, refreshToken: nil), device: member,
+            now: Self.now))
         // `invalid_grant` deletes the session; one without a refresh token can't be renewed.
         #expect(MacOpenClawIDDeviceStore.signInEnded(saved: nil, device: member, now: Self.now))
         #expect(MacOpenClawIDDeviceStore.signInEnded(

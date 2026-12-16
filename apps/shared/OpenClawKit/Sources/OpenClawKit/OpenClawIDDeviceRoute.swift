@@ -21,6 +21,9 @@ public enum OpenClawIDDeviceRouteError: LocalizedError, Sendable, Equatable {
 }
 
 public enum OpenClawIDDeviceRoute {
+    /// A Discovery session with this many seconds or fewer left is not used to re-read the claw.
+    public static let minimumSessionLifetime: Int64 = 60
+
     /// Verifies the claw for this device. A node signs the descriptor read itself; otherwise
     /// `session` is asked for the person's Discovery session, which it may renew first. It throws
     /// when the session can't be had right now; nil means the sign-in ended.
@@ -55,7 +58,7 @@ public enum OpenClawIDDeviceRoute {
         }
         if response == nil {
             guard let session = try await session(),
-                  session.expiresAt > now() + 60 else { throw OpenClawIDDeviceRouteError.signInRequired }
+                  session.expiresAt > now() + Self.minimumSessionLifetime else { throw OpenClawIDDeviceRouteError.signInRequired }
             do {
                 response = try await OpenClawIDDiscoveryAccount(origin: discoveryOrigin, http: http, now: now)
                     .descriptorAndSnapshot(session, clawID: previous.clawID)
