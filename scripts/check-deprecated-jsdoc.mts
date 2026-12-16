@@ -9,7 +9,6 @@ import { toLine } from "./lib/ts-guard-utils.mts";
 const repoRoot = resolveRepoRoot(import.meta.url);
 const SCAN_ROOTS = ["src", "extensions", "packages"];
 const SOURCE_FILE_RE = /\.(?:ts|tsx)$/;
-const SOURCE_BATCH_SIZE = 4096;
 const SKIP_PATH_RE =
   /(?:^|\/)(?:node_modules|dist|build|protocol-generated)(?:\/|$)|(?:\.test|\.spec|\.e2e|\.generated)\.tsx?$/;
 const DEPRECATED_SURFACE_COMMENT_RE =
@@ -123,21 +122,12 @@ function collectViolations(filePath: string, sourceFile: ts.SourceFile) {
 function scanViolations() {
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const files = SCAN_ROOTS.flatMap((root) => walk(path.join(repoRoot, root)));
-  const violations: Violation[] = [];
-  for (let offset = 0; offset < files.length; offset += SOURCE_BATCH_SIZE) {
-    const sourceFiles = parser.parseSourceFiles(
-      files.slice(offset, offset + SOURCE_BATCH_SIZE).map((fileName) => ({
-        fileName,
-        text: fs.readFileSync(fileName, "utf8"),
-      })),
-    );
-    for (const sourceFile of sourceFiles) {
-      for (const violation of collectViolations(sourceFile.fileName, sourceFile)) {
-        violations.push(violation);
-      }
-    }
-  }
-  return violations;
+  const sourceFiles = parser.parseSourceFiles(
+    files
+      .map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") }))
+      .filter(({ text }) => text.includes("//") || text.includes("/*")),
+  );
+  return sourceFiles.flatMap((sourceFile) => collectViolations(sourceFile.fileName, sourceFile));
 }
 
 const violations = scanViolations();

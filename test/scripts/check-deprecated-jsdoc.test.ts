@@ -29,6 +29,8 @@ it("reports declaration comments across source roots while ignoring tagged and s
     ].join("\r\n"),
   );
   write("src/view.tsx", "// Deprecated alias\nexport const View = () => <span />;\n");
+  write("src/plain.ts", 'export const text = "// Legacy alias";\n');
+  write("src/escaped.ts", 'export const text = "\\u002f\\u002a Legacy alias";\n');
   write("extensions/demo/index.ts", "/** Back-compat alias */\nexport type Old = string;\n");
   write(
     "packages/demo/index.ts",
