@@ -71,6 +71,20 @@ export function replaceSessionOwnerInTransaction(
       ensureColumn(database.db, tableName, `${columnName} ${dataType}`);
     }
   }
+  const previousRow = getExactSessionEntryQueries(database.db).row(sessionKey);
+  const previousOwner =
+    (previousRow && readSqliteSessionOwner(previousRow)?.actor) ??
+    (previousRow?.created_actor_type
+      ? { type: previousRow.created_actor_type, id: previousRow.created_actor_id ?? undefined }
+      : undefined);
+  const nextOwner =
+    owner?.actor ??
+    (previousRow?.created_actor_type
+      ? { type: previousRow.created_actor_type, id: previousRow.created_actor_id ?? undefined }
+      : undefined);
+  const ownerChanged =
+    previousOwner?.type !== nextOwner?.type || previousOwner?.id !== nextOwner?.id;
+
   let updated: { current_session_id: string; metadata_json: string } | undefined;
   const writeGeneration = trackSessionEntryCacheWrite(database, () =>
     withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
@@ -95,6 +109,9 @@ export function replaceSessionOwnerInTransaction(
   );
   if (!updated) {
     return false;
+  }
+  if (ownerChanged) {
+    advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
   }
   const fields = scanJsonObjectFields(updated.metadata_json, ["lifecycleRevision"]);
   const lifecycleRevision = jsonScannedValue(fields.first.get("lifecycleRevision"));
@@ -155,18 +172,6 @@ export function assignSessionOwner(
       ) {
         throw new Error("session ownership changed before owner assignment");
       }
-      // The effective owner before this assignment: the recorded owner, else the
-      // creator, from their own columns (the canonical entry JSON never keeps an
-      // owner), so a cold entry's payload is not decoded and a corrupt participant
-      // identity cannot roll back the assignment.
-      const row = getExactSessionEntryQueries(database.db).row(resolved.sessionKey);
-      const previousOwner =
-        (row && readSqliteSessionOwner(row)?.actor) ??
-        (row?.created_actor_type
-          ? { type: row.created_actor_type, id: row.created_actor_id ?? undefined }
-          : undefined);
-      const ownerChanged =
-        previousOwner?.type !== owner.actor.type || previousOwner?.id !== owner.actor.id;
       const replaced = replaceSessionOwnerInTransaction(
         database,
         resolved.sessionKey,
@@ -176,9 +181,6 @@ export function assignSessionOwner(
       );
       if (!replaced && params.expectedSessionId !== undefined) {
         throw new Error("session changed before owner assignment");
-      }
-      if (replaced && ownerChanged) {
-        advanceSessionRecipientAuthorityInTransaction(database, resolved.sessionKey);
       }
       return replaced;
     },

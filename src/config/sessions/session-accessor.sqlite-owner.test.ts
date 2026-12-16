@@ -19,7 +19,9 @@ import {
   upsertSessionEntryCore,
 } from "./session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "./session-accessor.sqlite-entry-cache-publication-state.js";
+import { replaceSessionOwnerInTransaction } from "./session-accessor.sqlite-owner.js";
 import { assignSessionOwnerInWorker } from "./session-metadata-write.async.js";
+import { captureSessionRecipientAuthority } from "./session-sharing-store.async.js";
 
 afterEach(() => {
   closeOpenClawAgentDatabasesForTest();
@@ -213,6 +215,53 @@ describe("SQLite session owner assignment", () => {
           dflt_value: null,
         });
       }
+    });
+  });
+
+  it("rotates session_recipient_authority.epoch inside replaceSessionOwnerInTransaction whenever effective owner changes", async () => {
+    await withOpenClawTestState("openclaw-sqlite-owner-rotate-", async (state) => {
+      setRuntimeConfigSnapshot({});
+      const scope = { sessionKey: "agent:main:direct-replace-rotate", env: state.env };
+      await upsertSessionEntryCore(scope, {
+        sessionId: "sess-direct-replace",
+        updatedAt: 1000,
+      });
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: "owner-A" },
+        assignedBy: { type: "human", id: "owner-A" },
+        assignedAt: 1001,
+      });
+      const before = await captureSessionRecipientAuthority(scope);
+
+      // Direct call to replaceSessionOwnerInTransaction (changing owner A -> B) MUST rotate epoch
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          const replaced = replaceSessionOwnerInTransaction(database, scope.sessionKey, {
+            actor: { type: "human", id: "owner-B" },
+            assignedBy: { type: "human", id: "owner-A" },
+            assignedAt: 1002,
+          });
+          expect(replaced).toBe(true);
+        },
+        { agentId: "main", env: state.env },
+      );
+      const afterChange = await captureSessionRecipientAuthority(scope);
+      expect(afterChange.epoch).not.toBe(before.epoch);
+
+      // Rewriting the SAME owner B MUST NOT spuriously rotate epoch
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          const replaced = replaceSessionOwnerInTransaction(database, scope.sessionKey, {
+            actor: { type: "human", id: "owner-B" },
+            assignedBy: { type: "human", id: "owner-B" },
+            assignedAt: 1003,
+          });
+          expect(replaced).toBe(true);
+        },
+        { agentId: "main", env: state.env },
+      );
+      const afterSame = await captureSessionRecipientAuthority(scope);
+      expect(afterSame.epoch).toBe(afterChange.epoch);
     });
   });
 });
