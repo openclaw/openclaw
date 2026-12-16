@@ -115,7 +115,10 @@ it("delivers an idle requester's child completion to that requester while a peer
       }
     },
   });
-  const state = await createOpenClawTestState({ label: "subagent-announce-agent-owner" });
+  const state = await createOpenClawTestState({
+    label: "subagent-announce-agent-owner",
+    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined },
+  });
   const parentRunId = "announce-owner-research-parent";
   const gateway = await startGatewayWithClient({
     cfg: buildConfig(state.workspaceDir, `${server.baseUrl}/v1`),
