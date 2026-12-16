@@ -10,6 +10,7 @@ export function isOrdinaryTitleMessage(text: string): boolean {
 export function titleLookupText(
   text: string | undefined,
   attachments?: readonly { mimeType?: string; type?: string }[],
+  titleLinkChars?: number,
 ) {
   if (
     !text ||
@@ -21,7 +22,16 @@ export function titleLookupText(
   ) {
     return undefined;
   }
-  return text;
+  if (titleLinkChars === undefined) {
+    return text;
+  }
+  if (
+    !titleLinkChars ||
+    (titleLinkChars < text.length && !text.startsWith("\n\n", titleLinkChars))
+  ) {
+    return undefined;
+  }
+  return truncateUtf16Safe(text, titleLinkChars);
 }
 
 const githubSubject =

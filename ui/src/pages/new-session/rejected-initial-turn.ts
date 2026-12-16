@@ -17,6 +17,7 @@ export function retainRejectedInitialTurn(options: {
   sessionKey: string;
   sessionId?: string;
   widgetPrompt?: true;
+  titleLinkChars?: number;
   retryAfter?: Promise<boolean>;
 }): boolean {
   const gateway = options.context.gateway.snapshot;
@@ -24,6 +25,7 @@ export function retainRejectedInitialTurn(options: {
   const rejectedItem = {
     id: generateUUID(),
     text: options.message,
+    ...(options.titleLinkChars !== undefined ? { titleLinkChars: options.titleLinkChars } : {}),
     ...(options.mentions?.length ? { mentions: options.mentions } : {}),
     attachments: options.attachments,
     createdAt: Date.now(),

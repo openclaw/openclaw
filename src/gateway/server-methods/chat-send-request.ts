@@ -401,6 +401,7 @@ export function normalizeChatSendRequest(params: {
   const targetPrecondition = captureSessionWorkTarget(p);
   const requestInput = JSON.stringify([
     p.message,
+    ...(p.titleLinkChars !== undefined ? [{ titleLinkChars: p.titleLinkChars }] : []),
     ...(params.activeSteer
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
@@ -465,7 +466,7 @@ export function normalizeChatSendRequest(params: {
     !explicitOriginResult.value &&
     !controlUiReconnectResume.resumeRequested &&
     !params.trustedSystemInput
-      ? { titleLinkSource: titleLookupText(rawMessage, normalizedAttachments) }
+      ? { titleLinkSource: titleLookupText(rawMessage, normalizedAttachments, p.titleLinkChars) }
       : {}),
     ...(mentions.value ? { mentions: mentions.value } : {}),
     reconnectResumeRequested: controlUiReconnectResume.resumeRequested,

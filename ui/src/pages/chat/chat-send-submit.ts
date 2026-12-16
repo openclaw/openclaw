@@ -579,6 +579,14 @@ export async function handleSendChat(
       storageScope: outboxStorageScope(host),
       id: generateUUID(),
       text: intent ? quotedMessage : queuedText.text,
+      ...(draft.text !== rawMessage
+        ? {
+            titleLinkChars:
+              quotedMessage === message && message === submitted.text
+                ? Math.min(rawMessage.trim().length, 1000)
+                : 0,
+          }
+        : {}),
       ...(queuedText.mentions ? { mentions: queuedText.mentions } : {}),
       ...(workContext ? { workContext } : {}),
       ...(appContext ? { appContext } : {}),

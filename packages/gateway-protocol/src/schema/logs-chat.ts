@@ -455,6 +455,7 @@ export const ChatSendParamsSchema = closedObject({
   systemInputProvenance: Type.Optional(InputProvenanceSchema),
   systemProvenanceReceipt: Type.Optional(Type.String()),
   suppressCommandInterpretation: Type.Optional(Type.Boolean()),
+  titleLinkChars: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
   widgetPrompt: Type.Optional(Type.Literal(true)),
   expectedLeafEntryId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedSessionRoutingContract: Type.Optional(NonEmptyString),

@@ -87,6 +87,7 @@ export function buildSelectedSessionCreateParams(
       : {}),
     ...(displayName ? { displayName } : {}),
     ...(titleSource ? { titleSource } : {}),
+    ...(draft.titleLinkChars !== undefined ? { titleLinkChars: draft.titleLinkChars } : {}),
     ...(draft.visibility === "incognito" ? { incognito: true } : {}),
     ...(draft.visibility === "draft" ? { visibility: "draft" } : {}),
     ...(!draft.deferInitialTurn && draft.attachments?.length

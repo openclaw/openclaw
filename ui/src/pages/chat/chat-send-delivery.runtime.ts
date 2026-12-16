@@ -294,6 +294,7 @@ export async function sendPreparedChatQueueItem(
         }
         const ack = await requestChatSend(host, {
           message,
+          titleLinkChars: prepared.titleLinkChars,
           workContext: prepared.workContext,
           appContext: prepared.appContext,
           mentions: submitted.mentions,

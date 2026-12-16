@@ -506,6 +506,7 @@ export class DraftSubmissionFlow {
         startup?.params ??
         this.buildDraftSessionCreateParams({
           message: input.message,
+          titleLinkChars: input.titleLinkChars,
           mentions: input.mentions,
           displayName: preparedTitle,
           visibility: this.visibilityValue,

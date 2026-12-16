@@ -112,6 +112,7 @@ export async function advanceSessionPlacementDraft(params: {
       agentId: recovery.agentId,
       target: recovery.target,
       message: recovery.message,
+      titleLinkChars: recovery.titleLinkChars,
       mentions: recovery.mentions,
       attachments: recovery.attachments,
       messageId: recovery.messageId,

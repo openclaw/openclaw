@@ -25,6 +25,7 @@ type InitialTurn = {
   turn: Parameters<typeof buildInitialChatSubmission>[1] & {
     attachments: ChatAttachment[];
     widgetPrompt?: true;
+    titleLinkChars?: number;
   };
 };
 
@@ -39,6 +40,7 @@ function retainInitialSessionTurn(options: InitialTurn, retryAfter?: Promise<boo
       context,
       error: result.initialRun.error,
       message,
+      titleLinkChars: turn.titleLinkChars,
       mentions: turn.mentions,
       sessionKey: result.key,
       sessionId: typeof result.entry?.sessionId === "string" ? result.entry.sessionId : undefined,

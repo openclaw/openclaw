@@ -7,6 +7,7 @@ import type {
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isUiGlobalSessionKey,
@@ -41,6 +42,7 @@ export async function requestChatSend(
     sessionId?: string;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    titleLinkChars?: number;
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
@@ -107,6 +109,10 @@ export async function requestChatSend(
         ...(sessionId ? { sessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
+        ...(params.titleLinkChars !== undefined &&
+        isGatewayMethodAdvertised(state, "sessions.title.regenerate")
+          ? { titleLinkChars: params.titleLinkChars }
+          : {}),
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),

@@ -237,6 +237,7 @@ export async function startSessionPlacementInitialTurn(
     agentId: string;
     target: SessionPlacementTarget;
     message: string;
+    titleLinkChars?: number;
     mentions?: readonly HumanMention[];
     attachments?: unknown[];
     messageId?: string;
@@ -494,6 +495,7 @@ export async function startSessionPlacementInitialTurn(
         expectedLeafEntryId: null,
         agentId: params.agentId,
         message,
+        ...(params.titleLinkChars !== undefined ? { titleLinkChars: params.titleLinkChars } : {}),
         ...(mentions?.length ? { mentions } : {}),
         attachments: params.attachments,
         idempotencyKey: messageId,

@@ -64,7 +64,7 @@ export async function dispatchSessionCreateInitialTurn(
     };
     session: Pick<CreatedGatewaySession, "key" | "agentId" | "isNew">;
     initialTurn: NonNullable<ReturnType<typeof resolveSessionCreateInitialTurn>>;
-    request: Pick<SessionsCreateParams, "timeoutMs" | "mentions">;
+    request: Pick<SessionsCreateParams, "timeoutMs" | "mentions" | "titleLinkChars">;
     runId: string;
     assertCurrent: () => void;
     respond: GatewayRequestHandlerOptions["respond"];
@@ -94,6 +94,7 @@ export async function dispatchSessionCreateInitialTurn(
         sessionKey: session.key,
         agentId: session.agentId,
         message: initialTurn.message ?? "",
+        ...(request.titleLinkChars !== undefined ? { titleLinkChars: request.titleLinkChars } : {}),
         idempotencyKey: params.runId,
         ...opening.internalInput,
         ...(initialTurn.widgetPrompt ? { widgetPrompt: true } : {}),

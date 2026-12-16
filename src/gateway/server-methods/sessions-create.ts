@@ -268,7 +268,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const submittedTopic = hasInitialTurn ? message : p.titleSource;
     const titleLinkSource =
       !p.widgetPrompt && !toolRequester && sessionCreation.actor?.type !== "agent"
-        ? titleLookupText(submittedTopic, attachments)
+        ? titleLookupText(submittedTopic, attachments, p.titleLinkChars)
         : undefined;
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",

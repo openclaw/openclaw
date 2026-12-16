@@ -62,6 +62,7 @@ export class PendingSessionPlacementRecoveryState {
   sessionKey = "";
   messageId = "";
   message = "";
+  titleLinkChars?: number;
   mentions: readonly HumanMention[] | undefined;
   attachments: unknown[] | undefined;
   target: SessionPlacementTarget | null = null;
@@ -105,6 +106,7 @@ export class PendingSessionPlacementRecoveryState {
     this.sessionKey = "";
     this.messageId = "";
     this.message = "";
+    this.titleLinkChars = undefined;
     this.mentions = undefined;
     this.attachments = undefined;
     this.target = null;
@@ -163,6 +165,7 @@ export class PendingSessionPlacementRecoveryState {
       sessionKey,
       messageId: generateUUID(),
       message: params.message,
+      titleLinkChars: createParams.titleLinkChars,
       ...(params.mentions?.length ? { mentions: params.mentions } : {}),
       attachments: params.attachments,
       target: params.target,
@@ -212,6 +215,7 @@ export class PendingSessionPlacementRecoveryState {
       sessionKey,
       messageId: this.messageId,
       message: this.message,
+      titleLinkChars: this.titleLinkChars,
       ...(this.mentions?.length ? { mentions: this.mentions } : {}),
       attachments: this.attachments,
       target: this.target,
@@ -234,6 +238,7 @@ export class PendingSessionPlacementRecoveryState {
     this.sessionKey = recovery.sessionKey;
     this.messageId = recovery.messageId;
     this.message = recovery.message;
+    this.titleLinkChars = recovery.titleLinkChars;
     this.mentions = recovery.mentions;
     this.attachments = recovery.attachments;
     this.target = recovery.target;

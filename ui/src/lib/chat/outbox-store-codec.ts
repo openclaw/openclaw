@@ -72,6 +72,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.orderKey === right.orderKey &&
+    left.titleLinkChars === right.titleLinkChars &&
     left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
   );
@@ -245,6 +246,15 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const replyToId = normalizeOptionalString(entry.replyToId);
   if (replyToId) {
     item.replyToId = replyToId;
+  }
+  if (entry.titleLinkChars !== undefined) {
+    item.titleLinkChars =
+      typeof entry.titleLinkChars === "number" &&
+      Number.isInteger(entry.titleLinkChars) &&
+      entry.titleLinkChars >= 0 &&
+      entry.titleLinkChars <= 1000
+        ? entry.titleLinkChars
+        : 0;
   }
   if (entry.widgetPrompt === true) {
     item.widgetPrompt = true;

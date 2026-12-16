@@ -53,6 +53,7 @@ type SessionPlacementSubmission = {
   sessionId?: string;
   messageId: string;
   message: string;
+  titleLinkChars?: number;
   mentions?: readonly HumanMention[];
   attachments?: unknown[];
   target: SessionPlacementTarget;
@@ -76,6 +77,12 @@ export type SessionPlacementRecovery =
 
 const SESSION_PLACEMENT_ERROR_MAX_LENGTH = 4096;
 
+function validTitleLinkChars(value: unknown) {
+  return (
+    value === undefined ||
+    (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1000)
+  );
+}
 const PLACEMENT_CREATE_STRING_FIELDS = [
   "category",
   "displayName",
@@ -92,6 +99,7 @@ const PLACEMENT_CREATE_STRING_FIELDS = [
 ] as const;
 const PLACEMENT_CREATE_FIELDS = new Set<string>([
   "key",
+  "titleLinkChars",
   "agentId",
   "message",
   "worktree",
@@ -118,6 +126,7 @@ export function parseSessionPlacementCreateParams(
   const record = value;
   if (
     Object.keys(record).some((key) => !PLACEMENT_CREATE_FIELDS.has(key)) ||
+    !validTitleLinkChars(record.titleLinkChars) ||
     record.key !== sessionKey ||
     record.agentId !== agentId ||
     record.message !== "" ||
@@ -224,6 +233,7 @@ function validateSessionPlacementRecovery(
 ): SessionPlacementRecovery | null {
   const target = parseSessionPlacementTarget(value.target);
   if (
+    !validTitleLinkChars(value.titleLinkChars) ||
     value.createParams?.incognito === true ||
     !isNonEmptyString(value.sessionKey) ||
     (value.sessionId !== undefined && !isNonEmptyString(value.sessionId)) ||

@@ -3,6 +3,7 @@ import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { buildChatApiAttachments } from "../chat/attachment-api.ts";
@@ -113,8 +114,18 @@ export function prepareDraftSubmission(
       ? pending.createParams
       : buildSelectedSessionCreateParams(place, { message, visibility: draft.visibility }));
   const { hello, selfUser } = context.gateway.snapshot;
+  const titleLinkChars = startup
+    ? startup.params.titleLinkChars
+    : pendingPlacement
+      ? pending.titleLinkChars
+      : body.text !== quoted.text &&
+          isGatewayMethodAdvertised(context.gateway.snapshot, "sessions.title.regenerate")
+        ? Math.min(1000, draft.message.trim().length)
+        : undefined;
   return {
+    titleLinkChars,
     turn: {
+      titleLinkChars,
       text: message,
       mentions,
       attachments,

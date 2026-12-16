@@ -30,6 +30,24 @@ const pasteCard = (text: string): ChatAttachment => ({
 });
 const recipient = (profileId: string, start = 0) => ({ profileId, start, end: start + 5 });
 
+it.each(["Fix this", "", "Review https://github.com/example/project/issues/7"])(
+  "preserves the authored length before folding a pasted URL into %s",
+  async (typed) => {
+    const pasted = "https://github.com/example/pasted/issues/42 " + "x".repeat(1200);
+    const host = makeChatHost({
+      chatMessage: typed,
+      chatAttachments: [pasteCard(pasted)],
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    host.hello?.features?.methods?.push("sessions.title.regenerate");
+    await handleSendChat(host);
+    expect(findChatSendPayload(host)).toMatchObject({
+      message: typed ? `${typed}\n\n${pasted}` : pasted,
+      titleLinkChars: typed.length,
+    });
+  },
+);
+
 it("appends a pasted-text card after the draft without shifting recipients", async () => {
   const pasted = "  indented paste @Other\n".repeat(80);
   const host = makeChatHost({

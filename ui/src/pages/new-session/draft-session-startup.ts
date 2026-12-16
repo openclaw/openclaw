@@ -119,6 +119,7 @@ export class DraftSessionStartup {
           sessionKey: created.key,
           agentId: params.agentId,
           message: params.message ?? "",
+          ...(params.titleLinkChars !== undefined ? { titleLinkChars: params.titleLinkChars } : {}),
           mentions: params.mentions,
           attachments: params.attachments,
           idempotencyKey: runId,

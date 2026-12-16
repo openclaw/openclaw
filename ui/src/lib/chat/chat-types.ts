@@ -187,6 +187,7 @@ export type ChatQueueItem = {
   replyToId?: string;
   localCommandArgs?: string;
   localCommandName?: string;
+  titleLinkChars?: number;
   widgetPrompt?: true;
   pendingRunId?: string;
   sendAttempts?: number;

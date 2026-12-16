@@ -128,6 +128,31 @@ test.each(["widget", "command", "typed"])(
   },
 );
 
+test.each(["Fix this", "", "Review https://github.com/example/project/issues/7"])(
+  "keeps pasted links out of a deferred title lookup for %s",
+  async (typed) => {
+    const { storePath } = await createSessionStoreDir();
+    const pasted = "https://github.com/example/pasted/issues/42 " + "x".repeat(1200);
+    const titleSource = [typed, pasted].filter(Boolean).join("\n\n").slice(0, 1000);
+    resolveLinks.mockReset().mockResolvedValue(undefined);
+    titleMocks.generate.mockResolvedValue("Review issue");
+    const created = await request<{ key: string }>(
+      "sessions.create",
+      { agentId: "main", titleSource, titleLinkChars: typed.length },
+      controlUiClient,
+    );
+    await vi.waitFor(() =>
+      expect(readEntry(storePath, created.key)?.displayName).toBe("Review issue"),
+    );
+    expect(titleMocks.generate.mock.calls[0]?.[0].userMessage).toContain(
+      "example/pasted/issues/42",
+    );
+    expect(resolveLinks.mock.calls.map(([value]) => value)).toEqual(
+      typed.includes("https:") ? [typed] : [],
+    );
+  },
+);
+
 test("names a remote session without blocking placement drain", async ({ signal }) => {
   const naming = createDeferredCore<string>();
   const namingStarted = createDeferredCore();
