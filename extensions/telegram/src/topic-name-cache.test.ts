@@ -86,6 +86,29 @@ describe("topic-name-cache", () => {
     },
   );
 
+  it.each([
+    {chatId:42,messageId:8,implicit:false},
+    {chatId:42,messageId:8,implicit:true},
+    {chatId:43,messageId:7,implicit:false},
+  ])("ignores a foreign creation reply ($chatId, $messageId, implicit $implicit)",async ({chatId,messageId,implicit})=>{
+    const chat={id:42,type:"private" as const,first_name:"User"};
+    const scope="current";
+    await updateTopicMetadata(chat.id,7,{closed:true,iconCustomEmojiId:"456"},scope);
+    const result=await resolveTelegramForumTopicMetadata({
+      scope,threadId:7,
+      msg:{message_id:9,date:2,chat,text:"Continue",reply_to_message:{
+        message_id:messageId,date:1,chat:{...chat,id:chatId},from:{id:55,is_bot:false,first_name:"Other"},
+        forum_topic_created:{name:"Elsewhere",icon_color:7322096,icon_custom_emoji_id:"123",...(implicit?{is_name_implicit:true as const}:{})},
+      }}
+    });
+    expect(result).toEqual({topicName:undefined,nameSource:undefined,creatorUserId:undefined});
+    resetTelegramTopicNameCacheForTest();
+    const current=await getTopicMetadata(chat.id,7,scope);
+    expect(current).toMatchObject({closed:true,iconCustomEmojiId:"456"});
+    expect(current?.iconColor).toBeUndefined();
+    expect(current?.name).toBeUndefined();
+  });
+
   it("does not revive an old automatic DM name from a creation reply after eviction", async () => {
     const chat = { id: 42, type: "private" as const, first_name: "User" };
     const recovered = await resolveTelegramForumTopicMetadata({
