@@ -78,6 +78,7 @@ final class SessionDashboardEntryUITests: XCTestCase {
                 of: "+",
                 with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         submitGatewaySetupLink(in: self.app) { $0.typeText(code) }
+        XCTAssertTrue(self.app.staticTexts["Navigation home is ready."].waitForExistence(timeout: 60))
         XCTAssertTrue(self.show.wait(for: \.isHittable, toEqual: true, timeout: 30))
         self.tap(self.show)
         self.tap(self.app.buttons[self.a].firstMatch)
