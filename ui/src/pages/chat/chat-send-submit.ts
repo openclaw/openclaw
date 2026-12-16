@@ -36,8 +36,8 @@ import {
 } from "./chat-goals.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage, readQueuedMessageById } from "./chat-queue.ts";
 import {
@@ -52,7 +52,7 @@ import {
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
-import { deliverChatQueueItem } from "./chat-send-delivery.ts";
+import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
@@ -826,12 +826,20 @@ export async function handleSendChat(
           if (current.sendState === "waiting-reconnect") {
             return rejectRecording();
           }
-          void resumeStoredChatOutboxes(host);
         }
       }
       return sendResult !== "failed";
     } finally {
-      release?.();
+      if (release) {
+        release();
+        if (
+          recordingOwnerIsCurrent() &&
+          !hasDirectSessionRun(host) &&
+          host.chatQueue.some((row) => row.sendState === "waiting-idle")
+        ) {
+          void scheduleStoredChatOutboxDrain(host, admission.scope, chatOutboxDrainDependencies);
+        }
+      }
     }
   };
   const accepted = await withChatSubmitGuard(

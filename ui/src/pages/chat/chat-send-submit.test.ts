@@ -198,6 +198,24 @@ it.each(["supported", "unsupported", "quota"])(
   },
 );
 
+it.each(["error", "ok"])(
+  "resumes a waiting text successor after a terminal dictation acknowledgement: %s",
+  async (status) => {
+    const { host, item, send, release } = await holdDictationPreflight();
+    send.mockResolvedValueOnce({ status }).mockResolvedValue({ status: "ok" });
+    host.chatMessage = "Next message";
+    await handleSendChat(host);
+    expect(send).not.toHaveBeenCalled();
+    await release(true);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls.map(([p]) => [p.message, Boolean(p.dictationAudio)])).toEqual([
+      [item.text, true],
+      ["Next message", false],
+    ]);
+    expect(host.chatMessage).toBe(status === "error" ? item.text : "");
+  },
+);
+
 function movePeerAhead(host: ChatHost) {
   const item = expectDefined(host.chatQueue[0], "pending recording");
   const owner = chatOutboxOwner(host);
