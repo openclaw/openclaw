@@ -88,6 +88,7 @@ export type TelegramMessageContext = {
   threadSpec: ReturnType<typeof resolveTelegramThreadSpec>;
   replyThreadId?: number;
   isForum: boolean;
+  topicName?: string;
   topicNameSource?: TelegramTopicNameSource;
   historyKey?: string;
   historyLimit: BuildTelegramMessageContextParams["historyLimit"];
@@ -574,7 +575,8 @@ export const buildTelegramMessageContext = async ({
     threadSpec,
     replyThreadId,
     isForum,
-    topicNameSource: isGroup ? topicNameSource : ctxPayload.ThreadLabelSource,
+    topicName,
+    topicNameSource,
     historyKey: bodyResult.historyKey ?? "",
     historyLimit,
     route,

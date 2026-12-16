@@ -23,11 +23,13 @@ quotes, notification flags, account state, ingress inspection and payload
 encoding, lane keys, non-retryable predicates, optional supersede
 authorization, and platform-specific side effects.
 
-If a native parameter can override `threadId`, expose your transport's parser
-as `threading.readDeliveryThreadId(args)`. Core uses that selection when
-checking the destination of a send, poll, sticker, file upload, or thread
-reply. Return `undefined` when no explicit ID is present. Keep automatic
-replies in `threading.resolveAutoThreadId`.
+If a native parameter can override `threadId`, expose a parser for each
+affected action in `threading.deliveryThreadIds`. For example, register
+`{ send: readTopicId, sticker: readTopicId }` if both actions deliver to a
+topic. A sticker action that only uses the channel address should omit
+that entry. Each parser receives the action arguments and returns the ID
+or `undefined` when absent. Core uses the same destination for policy and
+delivery. Keep automatic replies in `threading.resolveAutoThreadId`.
 
 ## Durable ingress monitors
 

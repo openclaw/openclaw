@@ -223,6 +223,19 @@ function projectGroupSessionPatch(
   return patch;
 }
 
+function projectDeliveryChange(
+  existing: SessionMetaSource | undefined,
+  delivery: NonNullable<SessionEntry["delivery"]>,
+): Partial<SessionEntry> {
+  if (existing?.topicName && existing.topicNameRoute === undefined) {
+    const owner = sessionThreadTitleRoute(existing);
+    if (owner !== sessionThreadTitleRoute({ delivery })) {
+      return { delivery, topicNameRoute: owner ?? null };
+    }
+  }
+  return { delivery };
+}
+
 export function projectSessionMetaPatch(params: {
   prepared: PreparedSessionMetaPatch;
   sessionKey: string;
@@ -257,13 +270,19 @@ export function projectSessionMetaPatch(params: {
           ? { displayName: title.name }
           : {}),
         topicName: title.name,
-        topicNameRoute: title.name ? title.route : undefined,
+        topicNameRoute: title.name ? (title.route ?? null) : undefined,
         topicNameSource:
           title.source === "created"
             ? "explicit"
             : (title.source ??
               (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
       };
+    }
+    if (
+      title.matchExisting &&
+      title.route !== sessionThreadTitleRoute({ delivery: params.existing?.delivery })
+    ) {
+      return metadataPatch;
     }
   }
   if (!groupPatch && !origin) {
@@ -345,7 +364,7 @@ export function projectSessionMetaPatch(params: {
       Boolean(nextProvider) &&
       !freshRouteOwnsNextProvider &&
       hasExternalOriginChange(existingOrigin, origin);
-    patch.delivery = normalizeSessionDeliveryState({
+    const delivery = normalizeSessionDeliveryState({
       route: deliveryIdentityChanged ? undefined : sessionDeliveryRoute(params.existing),
       context: deliveryIdentityChanged
         ? {
@@ -357,6 +376,7 @@ export function projectSessionMetaPatch(params: {
         : deliveryContextFromSession(params.existing),
       origin: mergedOrigin,
     });
+    return { ...projectDeliveryChange(params.existing, delivery), ...patch };
   }
 
   return Object.keys(patch).length > 0 ? patch : null;
@@ -422,15 +442,14 @@ export function projectLastRoutePatch(params: {
     context: mergeDeliveryContext(mergedInput, fallbackContext),
     origin: fallbackOrigin,
   });
-  const nextEntry = { ...existing, delivery };
+  const basePatch = projectDeliveryChange(existing, delivery);
   const metaPatch = params.metadata
     ? projectSessionMetaPatch({
         prepared: params.metadata,
         sessionKey: params.sessionKey,
-        existing: nextEntry,
+        existing: { ...existing, ...basePatch },
         preserveExistingDeliveryRoute: routeContext != null,
       })
     : null;
-  const basePatch: Partial<SessionEntry> = { delivery };
   return metaPatch ? { ...basePatch, ...metaPatch } : basePatch;
 }

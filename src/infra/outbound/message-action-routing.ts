@@ -30,7 +30,7 @@ import {
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
-import { enforceCrossContextPolicy } from "./outbound-policy.js";
+import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
 import {
   invalidMessageActionTargetError,
   missingMessageActionTargetError,
@@ -185,7 +185,7 @@ export async function prepareMessageRoute(params: {
     args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
-    readDeliveryThreadId: channelPlugin.threading?.readDeliveryThreadId,
+    threading: channelPlugin.threading,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
@@ -195,7 +195,7 @@ export async function prepareMessageRoute(params: {
       agentId,
       channel,
       channelPlugin,
-      readTrimmedStringAlias(actionParams, ["to", "channelId"]),
+      resolveActionContextTarget(action, actionParams, channelPlugin.threading),
     );
   }
   const delegatesActionToGateway =
@@ -367,6 +367,7 @@ export async function resolveMessageTarget(params: {
 
   enforceCrossContextPolicy({
     channel: params.channel,
+    plugin: params.plugin,
     action: params.action,
     args: params.args,
     toolContext: params.toolContext,

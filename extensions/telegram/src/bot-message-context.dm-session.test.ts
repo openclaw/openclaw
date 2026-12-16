@@ -31,6 +31,7 @@ import {
   deleteSessionEntry,
   getSessionEntry,
   normalizeSessionDeliveryState,
+  recordSessionMetaFromInbound,
   upsertSessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
@@ -367,9 +368,11 @@ describe("Telegram recorded session destinations", () => {
     { title: "Family", replayed: "Draft title", retry: false },
     { title: "Family", replayed: "Family", retry: false },
     { title: "New Thread", replayed: "New Thread", retry: true },
+    { title: "New Thread", replayed: "Draft title", retry: true },
+    { title: "New Thread", replayed: "On call", implicit: false, retry: false },
   ])(
-    "keeps an upgraded $title separate from a delayed implicit $replayed",
-    async ({ title, replayed, retry }) => {
+    "keeps an upgraded $title separate from a delayed creation called $replayed",
+    async ({ title, replayed, retry, implicit = true }) => {
       cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
       const generate = vi
         .spyOn(replyRuntime, "generateConversationLabel")
@@ -382,7 +385,11 @@ describe("Telegram recorded session destinations", () => {
         bot,
         serviceMessage({
           ...topic,
-          forum_topic_created: { name: replayed, is_name_implicit: true, icon_color: 7322096 },
+          forum_topic_created: {
+            name: replayed,
+            ...(implicit ? { is_name_implicit: true as const } : {}),
+            icon_color: 7322096,
+          },
         }),
       );
       await receive(bot, { ...commandMessage("Continue"), chat, ...topic });
@@ -390,6 +397,8 @@ describe("Telegram recorded session destinations", () => {
       expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabelSource).toBeUndefined();
       if (retry) {
         await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+        await receive(bot, { ...commandMessage("One more"), chat, ...topic });
+        expect(entry(privateTopicKey)?.topicName).toBe("Invoice review");
       } else {
         await receive(bot, { ...commandMessage("One more"), chat, ...topic });
         expect(entry(privateTopicKey)?.topicName).toBe(title);
@@ -429,6 +438,39 @@ describe("Telegram recorded session destinations", () => {
     const serviceCalls = apiCalls.mock.calls.slice(callsBefore).map(([method]) => method);
     expect(serviceCalls).not.toContain("sendMessage");
     expect(serviceCalls).not.toContain("sendChatAction");
+  });
+
+  it("keeps delivery on the active account when a previous account renames its private topic", async () => {
+    const bot = await createBot(false, true, cfg, true);
+    await seedLegacyPrivateTitle("Original");
+    await recordSessionMetaFromInbound({
+      storePath,
+      sessionKey: privateTopicKey,
+      ctx: {
+        AccountId: "work",
+        Provider: "telegram",
+        From: "telegram:direct:42001",
+        To: "telegram:42001",
+        MessageThreadId: 77,
+      },
+    });
+    const moved = entry(privateTopicKey);
+    expect(moved?.delivery).toMatchObject({
+      context: { accountId: "work" },
+      origin: { accountId: "work" },
+    });
+    await receive(
+      bot,
+      serviceMessage({
+        message_thread_id: 77,
+        forum_topic_edited: { name: "Personal" },
+      }),
+    );
+    const updated = entry(privateTopicKey);
+    expect(updated?.topicName).toBe("Personal");
+    expect(updated?.delivery).toEqual(moved?.delivery);
+    expect(updated?.updatedAt).toBe(moved?.updatedAt);
+    expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
   it("does not create a private topic session from a title-only service update", async () => {

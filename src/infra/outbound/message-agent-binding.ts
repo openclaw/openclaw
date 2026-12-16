@@ -66,12 +66,18 @@ export function resolveMessageAgentBinding(
     addTargetCandidates(candidates, target, channel);
   }
   const [peerId, ...exactPeerIdAliases] = candidates;
+  const parentPeerId =
+    target && plugin.threading?.resolveCurrentChannelId
+      ? plugin.conversationBindings?.resolveConversationRef?.({ conversationId: target })
+          ?.parentConversationId
+      : undefined;
   return resolveFirstBoundAccountId({
     cfg,
     agentId,
     channelId: channel,
     peerId,
     exactPeerIdAliases,
+    parentPeerId,
     peerKind: target ? inferPeerKindForAccountBinding(channel, target, plugin) : undefined,
   });
 }
