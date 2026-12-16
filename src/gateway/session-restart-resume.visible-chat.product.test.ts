@@ -137,7 +137,7 @@ it(
       const pluginRoot = state.path("plugins");
       const coordinator = installInstanceBindingProbeCoordinator({ channels: true });
       coordinator.channelIds = [channelId];
-      const replies: string[] = [];
+      const expected: Array<{ role: string; text: string }> = [];
       const fixture = createChatFixture("channel-restart", {
         configure(cfg) {
           deleteTestEnvValue("OPENCLAW_SKIP_CHANNELS");
@@ -155,7 +155,7 @@ it(
           };
         },
         async respond() {
-          return replies.at(-1) ?? "Ready.";
+          return expected.at(-1)?.text ?? "Ready.";
         },
       });
       await runQaGatewayFixture(
@@ -181,6 +181,21 @@ it(
           const generation = await captureNodePairingGeneration(nodeId);
           expect(generation).not.toBeNull();
 
+          const checkHistory = async () => {
+            const { messages } = await fixture.client.request<{
+              messages: Array<{ role: string; content: unknown }>;
+            }>("chat.history", { sessionKey });
+            let previous = -1;
+            for (const { role, text } of expected) {
+              const index = messages.findIndex(
+                (message) =>
+                  message.role === role && JSON.stringify(message.content ?? "").includes(text),
+              );
+              expect(index, `history position for ${role}`).toBeGreaterThan(previous);
+              previous = index;
+            }
+          };
+
           for (const [phase, enabled, stopped] of [
             ["stock", undefined, [false]],
             ["disabled", false, [true]],
@@ -189,6 +204,7 @@ it(
           ] as const) {
             if (enabled !== undefined) {
               await fixture.restart({ [channelId]: { enabled } });
+              await vi.waitFor(checkHistory, { timeout: 10_000 });
             }
             const { client } = fixture;
             const describeNode = () => client.request("node.describe", { nodeId });
@@ -203,22 +219,16 @@ it(
               commands: [],
             });
             try {
-              replies.push(`Reply for ${phase}.`);
-              await sendChatAndWait(client, sessionKey, `Check ${phase}.`);
-              await vi.waitFor(
-                async () => {
-                  const history = await client.request<{ messages: unknown[] }>("chat.history", {
-                    sessionKey,
-                  });
-                  expect(coordinator.channelProof?.monitors.map((m) => m.stopped)).toEqual(stopped);
-                  const text = JSON.stringify(history.messages);
-                  expect(
-                    replies.every((reply) => text.includes(reply)),
-                    phase,
-                  ).toBe(true);
-                },
-                { timeout: 10_000 },
+              const prompt = `Check ${phase}.`;
+              expected.push(
+                { role: "user", text: prompt },
+                { role: "assistant", text: `Reply for ${phase}.` },
               );
+              await sendChatAndWait(client, sessionKey, prompt);
+              await vi.waitFor(checkHistory, { timeout: 10_000 });
+              await vi.waitFor(() => {
+                expect(coordinator.channelProof?.monitors.map((m) => m.stopped)).toEqual(stopped);
+              });
               expect(await describeNode()).toMatchObject({ nodeId, paired: true, connected: true });
               expect(await captureNodePairingGeneration(nodeId)).toEqual(generation);
             } finally {
