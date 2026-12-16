@@ -95,10 +95,9 @@ docs/concepts/user-model.md	106
 docs/gateway/audit.md	60
 docs/gateway/background-process.md	82
 docs/gateway/cli-backends.md	121
-docs/gateway/cloud-sessions.md	36
-docs/gateway/cloud-workers/native-inference.md	32
-docs/gateway/cloud-workers/session-lifecycle.md	99
-docs/gateway/cloud-workers/troubleshooting.md	58
+docs/gateway/cloud-workers/native-inference.md	31
+docs/gateway/cloud-workers/session-lifecycle.md	94
+docs/gateway/cloud-workers/troubleshooting.md	56
 docs/gateway/cloud-workers/warm-images.md	47
 docs/gateway/config-agents/models.md	34
 docs/gateway/config-browser-ui-desktop.md	35
@@ -106,7 +105,7 @@ docs/gateway/config-cloud-workers.md	36
 docs/gateway/config-extensions.md	32
 docs/gateway/config-gateway.md	77
 docs/gateway/config-hooks.md	38
-docs/gateway/config-tools/github-identity.md	92
+docs/gateway/config-tools/github-identity.md	90
 docs/gateway/configuration/hot-reload.md	51
 docs/gateway/diagnostics.md	110
 docs/gateway/doctor/config-migrations.md	142
@@ -149,7 +148,7 @@ docs/install/installer.md	70
 docs/install/standalone.md	59
 docs/install/update-troubleshooting.md	70
 docs/install/updating.md	224
-docs/install/updating/implementation-background.md	150
+docs/install/updating/implementation-background.md	148
 docs/install/updating/rollback-and-recovery.md	49
 docs/install/updating/update-methods.md	69
 docs/logging.md	127
@@ -197,7 +196,7 @@ docs/plugins/sdk-agent-harness/core-ownership.md	46
 docs/plugins/sdk-agent-harness/sessions-and-results.md	34
 docs/plugins/sdk-channel-outbound.md	48
 docs/plugins/sdk-channel-plugins.md	85
-docs/plugins/sdk-entrypoints.md	58
+docs/plugins/sdk-entrypoints.md	57
 docs/plugins/sdk-migration.md	33
 docs/plugins/sdk-migration/compatibility-policy.md	89
 docs/plugins/sdk-migration/how-to-migrate.md	122
@@ -236,7 +235,7 @@ docs/providers/xai.md	43
 docs/reference/database-engines.md	98
 docs/reference/database-schemas.md	61
 docs/reference/database-schemas/agent-schema-history.md	75
-docs/reference/database-schemas/integrity-and-recovery.md	180
+docs/reference/database-schemas/integrity-and-recovery.md	173
 docs/reference/database-schemas/layout.md	94
 docs/reference/database-schemas/state-schema-history.md	73
 docs/reference/database-schemas/storage-changes.md	336

@@ -171,7 +171,11 @@ function createNodeSandboxSession(params: {
     async runCommand({ remoteCommand, stdin, allowFailure, signal }) {
       signal?.throwIfAborted();
       const controller = new AbortController();
-      const output = { stdout: [] as Buffer[], stderr: [] as Buffer[], bytes: 0 };
+      const output: { stdout: Buffer[]; stderr: Buffer[]; bytes: number } = {
+        stdout: [],
+        stderr: [],
+        bytes: 0,
+      };
       let overflow = false;
       const process = await startNodeSandboxProcess(
         params.open,
