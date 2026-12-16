@@ -369,21 +369,19 @@ it("carries provider presentation from the admitted catalog into trigger and pic
 });
 
 it.each([false, true])(
-  "carries each model's maker icon from an unbranded proxy catalog (reversed: %s)",
+  "shows each model's maker icon behind an unbranded proxy without catalog families (reversed: %s)",
   async (reversed) => {
     const claude: ModelCatalogEntry = {
       provider: "cliproxy",
       id: "claude-opus-5-5",
       name: "Claude Opus 5.5",
       available: true,
-      family: "anthropic",
     };
     const gpt: ModelCatalogEntry = {
       provider: "cliproxy",
       id: "gpt-6.3-astra",
       name: "GPT-6.3 Astra",
       available: true,
-      family: "openai",
     };
     const container = await renderControls(
       sessionsFor(claude),

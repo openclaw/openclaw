@@ -33,8 +33,8 @@ it.each([false, true])(
   "shows each model's own maker icon behind an unbranded proxy (reversed catalog: %s)",
   (reversed) => {
     const rows = [
-      { provider: "cliproxy", id: "claude-opus-5-5", name: "Claude Opus 5.5", family: "anthropic" },
-      { provider: "cliproxy", id: "gpt-6.3-astra", name: "GPT-6.3 Astra", family: "openai" },
+      { provider: "cliproxy", id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { provider: "cliproxy", id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
       { provider: "cliproxy", id: "house-model", name: "House" },
     ];
     const notice = (from: string, to: string) => (

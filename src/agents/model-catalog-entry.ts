@@ -154,21 +154,6 @@ export function enrichHarnessRows(
   });
 }
 
-// The maker of a model a configured provider serves, read from well-known id prefixes. The provider's API type is no
-// evidence: many vendors speak anthropic-messages or OpenAI-compatible APIs. Unknown ids stay without a family.
-const MODEL_ID_FAMILIES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/^claude-/u, "anthropic"],
-  [/^(?:gpt-|o\d)/u, "openai"],
-  [/^gemini-/u, "google"],
-  [/^grok-/u, "xai"],
-  [/^muse-/u, "meta"],
-];
-
-export function inferModelFamilyFromId(id: string): string | undefined {
-  const normalized = id.trim().toLowerCase();
-  return MODEL_ID_FAMILIES.find(([pattern]) => pattern.test(normalized))?.[1];
-}
-
 export function configuredModelCatalogEntry(params: {
   provider: string;
   id: string;
@@ -182,7 +167,7 @@ export function configuredModelCatalogEntry(params: {
   const routed =
     accepted && modelTransportRoutesMatch(accepted, { api, baseUrl }) ? accepted : undefined;
   const parameterCount = model.parameterCount ?? routed?.parameterCount;
-  const family = model.family ?? routed?.family ?? inferModelFamilyFromId(id);
+  const family = model.family ?? routed?.family;
   const name = normalizeOptionalString(model?.name) || id;
   const contextWindow =
     typeof model?.contextWindow === "number" && model.contextWindow > 0
