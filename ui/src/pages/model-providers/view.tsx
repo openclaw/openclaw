@@ -342,7 +342,9 @@ function ProviderAccess(props: ModelProvidersViewProps) {
         <Show when={props.error}>
           {(error) => (
             <SettingsGroup>
-              {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
+              {props.providerReadDenied
+                ? renderProviderNoticeRow(error())
+                : renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
               {props.providerReadDenied ? undefined : (
                 <button
                   type="button"

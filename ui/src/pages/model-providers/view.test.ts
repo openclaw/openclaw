@@ -78,6 +78,9 @@ describe("renderModelProviders", () => {
     );
     expect(retry).toBeUndefined();
     expect(container.querySelector(".model-providers__refresh-button")).toBeNull();
+    const alert = container.querySelector('[role="alert"]')!;
+    expect(text(alert)).toContain("read access to model providers");
+    expect(text(alert)).not.toContain("Couldn’t load model settings. Refresh and try again.");
   });
   it("keeps access details in open model options and out of selected settings triggers", async () => {
     const onPrimaryChange = vi.fn();
