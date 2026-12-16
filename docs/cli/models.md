@@ -37,20 +37,20 @@ For `models status`, `OPENCLAW_AGENT_DIR` overrides the inspected auth directory
 
 Listing aliases, text fallbacks, or image fallbacks reads the local config without resolving model provider credentials. These commands still require valid config.
 
-`models set`, `models set-image`, `models aliases add`, `models fallbacks add`, and `models image-fallbacks add` require a known provider: an installed plugin declaration, a runtime provider alias, or a `models.providers` entry. An unknown provider exits nonzero without changing config. If the plugin inventory is unavailable, the commands save with a warning.
+`models set`, `models set-image`, `models aliases add`, `models fallbacks add`, and `models image-fallbacks add` require a known provider: an installed plugin declaration, a runtime provider alias, or a `models.providers` entry. An unknown provider exits nonzero without changing config. If the plugin inventory is unavailable or no runtime providers are loaded, the commands save with a warning.
 
 `models set` and `models set-image` also warn when a known provider's model is absent from the local catalog; new and self-hosted models may not be cataloged yet. Alias and fallback additions do not check the catalog. [`openclaw config set`](/cli/config#values) on `agents.defaults.model` rejects a model reference it cannot resolve instead of warning; it does not validate `agents.defaults.imageModel`. `openclaw doctor --json` reports configured unknown providers; add `--severity-min info` to also see active models that the local catalog cannot confirm.
 
 Default-model, alias, and fallback changes resolve provider-owned model aliases. Stored settings for entries that resolve to the selected model move to its full key; existing settings at that key take precedence. Adding an alias replaces the model's previous alias. If config changes while the command runs, it rejects the write; rerun it.
 
-An explicit `provider/model` that matches a configured provider model keeps its literal identity, even when another model has a colliding alias.
+An explicit `provider/model` that matches a configured provider model keeps its literal identity, even when another model has a colliding alias. Bare aliases and noncolliding `provider/alias` selections still resolve normally.
 
 ### Status
 
 Bare `openclaw models` is equivalent to `openclaw models status`.
 `openclaw models --json` returns the same object as `openclaw models status --json`.
 
-`openclaw models status` shows the resolved default/fallbacks plus an auth overview. Active profile cooldowns appear under **Unavailable auth profiles** with the stored reason and recovery action; JSON output exposes the same data in `auth.unusableProfiles`. For plugin-owned agent runtimes such as Codex, status also checks whether the owning plugin is enabled and passed startup payload verification. A route with valid credentials but an unavailable runtime reports `status: unavailable` instead of `usable`; JSON output includes separate `authStatus`, `runtimeStatus`, and bounded runtime diagnostics. The OAuth/API-key section also shows usage windows and quota snapshots for Anthropic, GitHub Copilot, MiniMax, OpenAI, SuperGrok via xAI OAuth, Xiaomi, and z.ai.
+`openclaw models status` shows the resolved default/fallbacks plus an auth overview. Active profile cooldowns appear under **Unavailable auth profiles** with the stored reason and recovery action; JSON output exposes the same data in `auth.unusableProfiles`. For plugin-owned agent runtimes such as Codex, status also checks whether the owning plugin is enabled and passed startup payload verification. A route with valid credentials but an unavailable runtime reports `status: unavailable` instead of `usable`; JSON output includes separate `authStatus`, `runtimeStatus`, and bounded runtime diagnostics. The OAuth/API-key section also shows usage windows and quota snapshots for Anthropic, GitHub Copilot, MiniMax, OpenAI, SuperGrok via xAI OAuth, Xiaomi, and z.ai when snapshots are available. Usage auth comes from provider hooks, or else matching OAuth/API-key credentials from auth profiles, env, or config.
 
 Use an explicit agent when diagnosing that agent's selection:
 
@@ -84,9 +84,9 @@ Automatically renewable OAuth accounts stay healthy even when their access token
 
 If refresh fails and requires a new sign-in, **OAuth/token status** tells you to sign in again. The JSON profile reports `refresh_failed` and omits the expiry time.
 
-A stored profile does not prove that its credential works now. A `file` or `exec` SecretRef can appear in the overview while its route is `indeterminate`: readiness could not be confirmed, not that the provider rejected it. Check the route diagnostic and secret source before replacing credentials.
+A stored profile or `static` health entry does not prove that its credential works now. A `file` or `exec` SecretRef can appear in the overview while its route is `indeterminate`: readiness could not be confirmed, not that the provider rejected it. Check the route diagnostic and secret source before replacing credentials.
 
-Status without `--probe` makes no model calls. Use `--probe` only when you intend to make live requests.
+Status without `--probe` makes no model calls, though it can resolve targeted config secrets and inspect provider-owned auth state. Use `--probe` only when you intend to make live requests.
 
 With `--check`, exit codes are:
 
@@ -119,7 +119,7 @@ Options:
 openclaw gateway call models.probe --params '{"agentId":"main","provider":"anthropic","profileId":"anthropic:work"}'
 ```
 
-This checks the configured model once, even during a temporary rate limit. Success clears the cooldown for that account and model only; failure leaves it. Shared limits, billing blocks, and disabled accounts are not retried early.
+This checks the configured model once, even during a temporary rate limit. Success clears the cooldown for that account and model only; failure leaves it. Shared limits, billing blocks, and disabled accounts are not retried early. A provider-wide check does not request early recovery.
 
 `--probe-timeout` requires a positive number; `--probe-concurrency` and `--probe-max-tokens` require positive integers. Omit `--probe-timeout` and `--probe-concurrency` to use their defaults (`8000` and `2`). Omit `--probe-max-tokens` to send no cap: reasoning models can spend a small cap on thinking and return no visible reply, which the check reports as `format`. Explicitly empty values are rejected.
 
@@ -164,8 +164,8 @@ For a newly listed model in local agent runs, run `openclaw models list --refres
 Diagnostics go to stderr in every output mode, so JSON and plain stdout stay machine-readable. Plain stdout is one model key per line.
 
 - **Refresh warning**: timeouts and other discovery failures. Chat model menus, the Control UI, and `models list` show it.
-- **Missing configured model**: Ollama, LM Studio, and OpenAI-compatible discovery can flag a configured model ID the server did not list. Pull or download the model on that server, or fix its configured name, then run `openclaw models list --refresh`. `models status` and Doctor's `core/doctor/model-references` check show the same warning from the running Gateway. These warnings do not change availability, config validity, or selection. Offline or undiscovered servers produce no warning; with the Gateway stopped, use `models list --refresh`.
-- **Catalog auth rejected**: names the provider and, when available, profile ID. Open **Models** in the Control UI to check sign-in, then run `openclaw models list --refresh`. This alone does not prove model requests will fail. Doctor reports rejected discovery as a warning and unavailable discovery as info.
+- **Missing configured model**: Ollama, LM Studio, and OpenAI-compatible discovery can flag a configured model ID the server did not list. Pull or download the model on that server, or fix its configured name, then run `openclaw models list --refresh`. `models status` and Doctor's `core/doctor/model-references` check show the same warning from the running Gateway. Editing configured model references recomputes these warnings on hot reload, without a restart or refresh. These warnings do not change availability, config validity, or selection. Offline or undiscovered servers produce no warning; with the Gateway stopped, use `models list --refresh`.
+- **Catalog auth rejected**: names the provider and, when available, profile ID. Open **Models** in the Control UI to check sign-in, then run `openclaw models list --refresh`. This alone does not prove model requests will fail. `models status` reports rejected or unavailable discovery on stderr; Doctor reports rejected discovery as a warning and unavailable discovery as info.
 - **Unavailable**: does not prove the server is stopped. Check the selected Gateway's provider credentials and base URL. Local-catalog diagnostics can name the configured endpoint, with URL credentials, query strings, and fragments removed.
 
 JSON output includes `providerOutcomes` when published: `provider`, optional `profileId`, and `status` (`ready`, `auth-rejected`, or `unavailable`). Successful outcomes may include advisory `unlistedConfiguredModelIds`. These cover the whole catalog, independent of `--provider` and `--local`, and never include provider error bodies or credentials.
@@ -176,10 +176,10 @@ Notes:
 - A provider-level `models.providers.<id>.baseUrl` outside the plugin’s declared native endpoints excludes its implicit catalog rows, including cached discovery. Add the models supported by your proxy to `models.providers.<id>.models`; explicitly authored rows, names, defaults, and aliases remain intact. A model-level URL override alone does not exclude the provider catalog.
 - Static catalog rows can remain visible without authentication. Listing them does not grant permission to select a restricted model or change `modelPolicy.allow`.
 - In merge mode, refreshing generated catalogs preserves manual root models.
-- For plugins with `activation.onStartup: false`, a provider contributes implicit catalog rows only with current profile, environment, or provider-config auth. Explicit model declarations remain visible.
+- For plugins with `activation.onStartup: false`, a provider contributes implicit catalog rows only with current profile, environment, or provider-config auth. Credentials kept only inside a generated catalog do not count. Explicit model declarations remain visible.
 - `Ctx` shows `contextTokens/contextWindow` when a runtime cap differs from the native context window. JSON retains `contextTokens` when provided.
 - `Input` and `Ctx` use the selected physical route plus explicit configured logical overrides. Unresolved route metadata stays unknown instead of borrowing another route's capabilities.
-- Configured model IDs keep case: `Reader` and `reader` are distinct.
+- Configured model IDs keep case: `Reader` and `reader` are distinct. Provider-owned aliases still apply, and configured aliases stay in table tags and JSON output.
 - `--provider` takes a provider ID, such as `moonshot`, rather than a picker label such as `Moonshot AI`.
 - Unknown provider IDs fail with a non-zero exit and name the rejected provider. Run `openclaw models list --all` to list models and their provider IDs.
 - Model refs split on the first `/`. Include the provider prefix when the model ID contains `/`, for example `openrouter/moonshotai/kimi-k2`.
@@ -300,7 +300,7 @@ If no person is identified, the command stops before provider sign-in and explai
 
 `login`, `use`, and `clear-default` need `operator.write`. `login` requires an interactive terminal and offers the same provider and sign-in methods as **Add account** in the Control UI. Omit the provider to choose from the Gateway's catalog; use `--method <id>` to select a method directly. The catalog includes only methods enabled for personal accounts by their provider plugin, not every system/agent setup method.
 
-Anthropic uses an API key for personal setup, not a Claude subscription token. OpenAI offers API key, Codex login (device code), and Sign in with ChatGPT methods; Grok (`xai`) offers API key and device sign-in. Credentials and authorization codes go into protected inputs, never command arguments or chat. Keep the command running until it reports a result; Ctrl-C cancels the sign-in attempt, and a closed connection needs a fresh attempt.
+Anthropic uses an API key for personal setup, not a Claude subscription token. OpenAI offers API key, Codex login (device code), and Sign in with ChatGPT methods; Grok (`xai`) offers API key and device sign-in. Credentials and authorization codes go into protected inputs, never command arguments or chat. Keep the command running until it reports a result; Ctrl-C cancels the sign-in attempt, and a closed connection needs a fresh attempt. Saving an account does not prove that a model request will succeed.
 
 `use` selects an already-saved account for new sessions without signing in again. `clear-default` removes only the personal default for that provider: it keeps saved credentials and existing session selections. Neither operation revokes provider access. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts) for collaborator, fork, and failover behavior.
 
@@ -335,17 +335,17 @@ openclaw models auth order clear --provider <id>
 
 `models auth add` is the interactive auth helper. It can launch a provider auth flow (OAuth/API key) or guide you into manual token paste, depending on the provider you choose.
 
-`models auth list` lists saved auth profiles for the selected agent without printing token, API-key, or OAuth secret material. Active cooldowns, disables, and subscription blocks show their reason and recovery action. Use `--provider <id>` to filter to one provider, such as `openai`, and `--json` for scripting.
+`models auth list` lists saved auth profiles for the selected agent without printing token, API-key, or OAuth secret material. Active cooldowns, disables, and subscription blocks show their reason and recovery action; subscription blocks also show source, expiry, and whether they cover the whole profile or one model. Legacy Gemini CLI OAuth cooldowns point to Gemini API key setup. Use `--provider <id>` to filter to one provider, such as `openai`, and `--json` for scripting.
 
 `models auth login` runs a provider plugin's auth flow (OAuth/API key). Use `openclaw plugins list` to see which providers are installed. `login` accepts `--profile-id <id>` for providers that support named profiles during login (use this to keep multiple logins for the same provider separate), `--method <id>` to pick a specific auth method, `--device-code` to pick the provider's device-code sign-in (method `device-code`, or the declared device-code sign-in such as OpenAI Codex login or xAI OAuth), `--set-default` to apply the provider's recommended default model, and `--force` to remove existing profiles for that provider first (use when a cached OAuth profile is stuck or you want to switch accounts).
 
-Saving credentials for a provider makes its models visible. When a model restriction (`modelPolicy.allow`) hides every model of that provider, OpenClaw adds `<provider>/*` to the restriction that governs the agent and reports "Added `<provider>/*` to allowed models." A restriction that already names some of the provider's models stays unchanged, as does a config with no restriction. Offline changes apply when the Gateway next starts.
+Saving credentials for a provider makes its models visible. When a model restriction (`modelPolicy.allow`) hides every model of that provider, OpenClaw adds `<provider>/*` to the restriction that governs the agent and reports "Added `<provider>/*` to allowed models." A restriction that already names some of the provider's models stays unchanged, as does a config with no restriction. `login`, `paste-api-key`, `paste-token`, private-chat login, and the Control UI follow the same rule; provider plugin setup defaults cannot change restrictions. Offline changes apply when the Gateway next starts.
 
-Without `--set-default`, login keeps the current default. For the main agent, `--force` clears the provider's shared credentials and main-agent overrides; for another agent it clears only that agent's profiles. If the auth store is busy, close other OpenClaw commands using the same state directory and retry.
+Without `--set-default`, login keeps the current default. For the main agent, `--force` clears the provider's shared credentials and main-agent overrides; for another agent it clears only that agent's profiles. If the auth store is busy, close other OpenClaw commands using the same state directory and retry; SQLite lock diagnostics can name the shared state database or an agent database.
 
 `models auth activate <profileId>` tests a saved sign-in and selects its verified model and account for the chosen agent. Use the exact command printed after unattended replacement setup, or find the saved id with `models auth list --json`. This command confirms activation without another prompt; a failed test leaves the current connection unchanged.
 
-`models auth logout <profileId>` removes one saved auth profile from the selected agent auth store. Use the profile id shown by `models auth list`. It also removes the profile from `auth.profiles`, every `auth.order` list (deleting an `auth.order.<provider>` entry that would become empty), and generated model catalog caches. It prompts on a TTY; pass `--yes` for scripts and agents. Model defaults and connection settings stay unchanged. Logout refuses when the profile is not in the store. If cleanup fails, logout restores the credential so you can rerun the same command.
+`models auth logout <profileId>` removes one saved auth profile from the selected agent auth store. Use the profile id shown by `models auth list`. It also removes the profile from `auth.profiles`, every `auth.order` list (deleting an `auth.order.<provider>` entry that would become empty), and generated model catalog caches. It prompts on a TTY; pass `--yes` for scripts and agents. Model defaults and connection settings stay unchanged. Logout refuses when the profile is not in the store. Catalog cleanup cannot find cached credentials of profiles an older version already removed. If cleanup fails, logout restores the credential and its config references so you can rerun the same command; the error says whether restoration completed.
 
 `models auth login-github-copilot` is a shortcut for `models auth login --provider github-copilot --method device` (GitHub device flow); it accepts `--yes` to overwrite an existing profile without prompting.
 
@@ -369,15 +369,15 @@ openclaw models auth logout openai:manual --yes
 
 ### Running Gateway
 
-`models auth paste-api-key`, `models auth login`, and `models auth login-github-copilot` work while the local Gateway runs: the CLI sends the request to that Gateway, which saves the credential and refreshes its model catalog without a restart. `login` renders the Gateway's wizard in your terminal, including browser URLs, device codes, and protected inputs. `--provider`, `--method`, `--device-code`, `--agent`, and (for `paste-api-key`) `--profile-id` work as offline. Omit the provider or method to choose from a menu that reads the local configuration, including `plugins.load.paths`, and honors plugin disablement and allowlists. Type to filter; if `--provider` and `--method` identify one flow, the menu is skipped.
+`models auth paste-api-key`, `models auth login`, and `models auth login-github-copilot` work while the local Gateway runs: the CLI sends the request to that Gateway, which saves the credential and refreshes its model catalog without a restart. `login` renders the Gateway's wizard in your terminal, including browser URLs, device codes, and protected inputs. `--provider`, `--method`, `--device-code`, `--agent`, and (for `paste-api-key`) `--profile-id` work as offline. Omit the provider or method to choose from a menu that reads the local configuration, including `plugins.load.paths`, and honors plugin disablement and allowlists. Type to filter; if `--provider` and `--method` identify one flow, the menu is skipped. An unavailable or ambiguous method is not replaced with a different login.
 
-Online `login` refuses `--profile-id`, `--force`, `--set-default`, and Copilot `--yes`; stop the Gateway to use them. Plugin methods that need local CLI imports or are not credential-only sign-in stay offline. Ctrl-C cancels the wizard. An OAuth loopback callback runs on the Gateway host. A Gateway too old to support these writes receives no request: update and restart it, or stop it and retry offline.
+Online `login` refuses `--profile-id`, `--force`, `--set-default`, and Copilot `--yes`; stop the Gateway to use them. The current default model stays unchanged. Plugin methods that need local CLI imports or are not credential-only sign-in stay offline. Ctrl-C cancels the wizard. An OAuth loopback callback runs on the Gateway host. A Gateway too old to support these writes receives no request: update and restart it, or stop it and retry offline.
 
 Replacing a saved API key here or in **Settings → Models → Set API key** clears that profile's cooldown and failure counters. Other profiles and usage history are kept.
 
 `models auth list` and `models auth order get` read from the running Gateway; without one they read the local store. Other `models auth` commands, including `paste-token`, need the Gateway stopped.
 
-If Gateway authentication fails, set `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD` in the CLI environment and retry; device pairing does not substitute. A loopback Gateway with `gateway.auth.mode: "none"` needs neither. If a write outcome is unknown, check the Models page before retrying. The Control UI **Models** page offers the same online sign-in flows.
+The CLI never writes around a running Gateway or retries a failed Gateway write locally. If Gateway authentication fails, set `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD` in the CLI environment and retry; device pairing does not substitute. A loopback Gateway with `gateway.auth.mode: "none"` needs neither. If a write outcome is unknown, check the Models page before retrying. The Control UI **Models** page offers the same online sign-in flows.
 
 ### Replace an API key
 

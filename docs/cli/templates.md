@@ -126,7 +126,8 @@ the workspace are refused. An unusable image fails review; ask the agent to
 remove it to publish without an avatar. Changing the image requires a fresh review.
 
 If you are signed out of ClawHub, select **Sign in** on the card, select **Copy &
-open ClawHub**, paste the code, and approve. Select **Publish** on the card or in
+open ClawHub**, paste the code, and approve. Cancelling or letting sign-in expire
+leaves the draft private. Select **Publish** on the card or in
 the preview to upload the reviewed artifact; neither sign-in nor an agent turn
 authorizes publication. The card shows **Pending** while ClawHub checks the
 submission (**View submission** follows it), then **Published** with **Copy
@@ -148,8 +149,8 @@ human approval even under Full Access. It uses the same installer as **Customize
 Templates, install local paths, publish, or gain shell access.
 
 The result names the agent and workspace and reports complete or partial
-installation, readiness, and dependency and automation results. A created
-automation may still be paused. After a partial installation, continue in the
+installation, readiness, and dependency and automation receipts. An absent
+receipt is not confirmation, and a created automation may still be paused. After a partial installation, continue in the
 kept agent rather than adding another copy.
 
 ## Author locally
@@ -276,7 +277,8 @@ When you publish a draft, OpenClaw moves workspace and bundled skill scripts
 to `template-scripts/` in the package. The rest of each path is where the
 script belongs in the new workspace. For example, `template-scripts/scripts/brief.py`
 becomes `scripts/brief.py` only after the recipient turns it on. Keep these
-files outside the folders and workspace files declared in `CLAW.md`.
+files outside the folders and workspace files declared in `CLAW.md`. Older
+clients can add the agent and ignore the optional scripts.
 
 **Add** leaves the scripts out. In **Settings → Agents**, choose the new
 agent and open **Files → Optional scripts**. Select **Review script** to
@@ -299,7 +301,7 @@ only, at most 1 MiB per file, 20 MiB across bundled dependencies, 4,096 entries
 per folder, 4,096 selected bundled files in total, and 16 directory levels. `.git` and `node_modules` directories are
 excluded regardless of case. Links, nonregular files, unsafe portable paths,
 overlapping bundled directories, and conflicting skill identities or workspace
-destinations are rejected. Build and Add keep executable flags and reject changes to bundled files after review.
+destinations are rejected. Build and Add keep executable flags and reject changes to source bytes, executable flags, or folder membership after review. Other permission bits are normalized.
 
 Use `automations` for scheduled work. The retired `cronJobs` key is rejected;
 move its declarations to `automations` and remove `cronJobs`.
@@ -328,8 +330,10 @@ Because it becomes job scratch, `HEARTBEAT.md` must be valid UTF-8 and at most
 256 KiB; `validate`, `inspect`, `build` and Add report a larger or non-UTF-8
 file as a Template diagnostic.
 The Add review shows each converted job with its interval and owner delivery.
-If scratch import fails, Add reports a partial result and keeps the agent and
-jobs; check their scratch and enabled state before retrying.
+Each job stays disabled until its imported scratch is saved and verified. If
+scratch import fails, Add reports a partial result and keeps the agent and jobs;
+check their scratch and enabled state before retrying. Add does not overwrite
+concurrent edits.
 
 Native settings under `agent` include `groupChat`, `sandbox`, `tools`,
 `memory`, `heartbeat`, and `humanDelay`. Omit `agent.tools` to inherit the
@@ -348,7 +352,7 @@ agent:
 
 If that exact model is available and permitted on the receiving Gateway, the new
 agent uses it; otherwise it uses the Gateway's default model. Add does not install
-a provider or request credentials. Use `provider/model`, not a host-local alias.
+a provider, request credentials, or change the Gateway default. Use `provider/model`, not a host-local alias.
 This applies only at creation; users can change the model afterwards.
 
 ```yaml
@@ -426,7 +430,8 @@ openclaw templates add @openclaw/api-integration-engineer
 With a running Gateway, Add sends the ClawHub name to that Gateway, which chooses
 the workspace; `--workspace` is rejected. Local paths take precedence over
 registry names (use `./name` to be explicit) and require the Gateway to be stopped.
-Offline Add keeps explicitly disabled automations disabled.
+Offline Add does not start scheduled execution and keeps explicitly disabled
+automations disabled.
 
 A registry name resolves to the latest release's exact version and digest.
 OpenClaw applies registry trust checks, verifies the download, and extracts it to a
@@ -486,11 +491,12 @@ and responds in this order:
 6. The author's opening from `BOOTSTRAP.md`, last in the same turn.
 
 Neither creation nor this turn installs or enables a ClawHub-referenced plugin,
-or enables an automation; you choose that afterwards. A missing referenced plugin
-never stops creation. This path does not convert legacy `agent.heartbeat` settings.
+or enables an automation; you choose that afterwards. A missing or disabled referenced
+plugin never stops creation. This path does not convert legacy `agent.heartbeat` settings.
 
 Setup is finished only when every declared automation exists for the new agent's
-conversation. Until then, **Retry setup** stays available. You can type before
+conversation. The check includes paused jobs and does not rewrite jobs you have
+already edited or enabled. Until then, **Retry setup** stays available. You can type before
 setup finishes; sending becomes available after.
 
 **Retry setup** reruns only the setup turn in the existing chat. It does not
@@ -502,7 +508,7 @@ confirmed failure.
 For API clients, `templates.add.status({ requestId, agentId })` is a read-only
 `operator.admin` method. Pass the original apply frame ID and the admitted agent
 ID. It returns `running`, `settled` with the original Add result, or `rejected`
-with the original error. After a restart or expiry it returns `unknown`, which is
+with the original error. After a restart, expiry, or missing match it returns `unknown`, which is
 not permission to repeat Add.
 
 If the Gateway cannot fetch the Template or write its workspace files, it removes
@@ -512,7 +518,8 @@ cannot be set up does not stop Add: the agent is kept without it. A skill or
 bundled plugin that carries a trust warning is not installed. An MCP server whose
 name is already configured with different settings is left unchanged. Missing
 dependencies are reported in the opening conversation. Continue in that chat
-instead of adding another copy.
+instead of adding another copy; no installer continues those steps in the
+background. Configured MCP servers may still need sign-in or connection checks.
 
 A Template release that ClawHub flagged for review still needs your confirmation.
 The catalog shows the ClawHub warning with **Add anyway** before any agent is kept.
@@ -538,7 +545,8 @@ converted heartbeat jobs and `none` for declared automations.
 `--json` suppresses conversational terminal output but keeps install notices.
 
 Add reuses matching shared dependencies and never overwrites an existing agent or
-workspace. If Add fails before exposing the agent, new resources are cleaned up.
+workspace. If Add fails before exposing the agent, new resources are cleaned up where safe;
+preexisting resources stay untouched.
 If the agent was kept, continue in it instead of adding another copy. When Gateway
 Add kept the agent before setup finished, rerun `openclaw templates add <source> --agent-id <id>` once the error
 is resolved. The rerun continues in the same agent with the same Template version.
@@ -556,6 +564,7 @@ including its local instructions and skills, and automations assigned to that
 agent. It also removes files or automations the user added later to that agent.
 Shared plugins, MCP servers, and other host-level integrations remain installed;
 remove them separately through their ordinary controls when no longer needed.
+There is no Template ownership record or reverse-install operation.
 
 ## Agents from the earlier lifecycle
 
@@ -595,7 +604,8 @@ Use `--json` for experimental machine-readable output. Validation errors,
 blocked requirements, and failed additions exit `1`.
 Gateway-owned Add reports the native `agentId`, `status`, and `readiness` result.
 A partial result exits `1`. A lost Gateway reply reports an unknown outcome;
-inspect the agent and its automations before retrying.
+inspect the agent and its automations before retrying, since no local fallback
+or automatic replay is attempted.
 
 Human-readable reports sanitize terminal control characters in Template fields
 and project paths. `--json` retains the original field values for machine processing.
