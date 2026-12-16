@@ -673,6 +673,13 @@ describe("Telegram durable ingress coalescing", () => {
       editFirst: true,
     },
     {
+      kind: "group mention control album",
+      captions: ["Friday", "Keep this"],
+      edited: "/restart",
+      expected: "Friday\nKeep this",
+      editFirst: true,
+    },
+    {
       kind: "forwarded command album",
       captions: ["First caption", "Second caption"],
       edited: "/think high",
@@ -692,7 +699,24 @@ describe("Telegram durable ingress coalescing", () => {
     },
   ])("preserves assembled commands for a pre-flush $kind edit", async (testCase, { signal }) => {
     const { monitor } = await createMonitor({
-      config: { channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } } },
+      config: {
+        ...(testCase.kind === "group mention control album"
+          ? {
+              commands: { allowFrom: { telegram: ["222"] } },
+              agents: { entries: { main: { groupChat: { mentionPatterns: ["restart"] } } } },
+              messages: { groupChat: { visibleReplies: "automatic" as const } },
+            }
+          : {}),
+        channels: {
+          telegram: {
+            dmPolicy: "open",
+            allowFrom: ["*"],
+            groupPolicy: "allowlist",
+            groupAllowFrom: ["111"],
+            groups: { "*": { requireMention: false } },
+          },
+        },
+      },
     });
     useIngressTimers();
     const updates = testCase.captions.map((caption, index) =>
@@ -700,6 +724,13 @@ describe("Telegram durable ingress coalescing", () => {
         ? textUpdate({ updateId: 731 + index, messageId: 1 + index, text: caption })
         : photoUpdate({ updateId: 731 + index, messageId: 1 + index, caption }),
     );
+    if (testCase.kind === "group mention control album") {
+      for (const update of updates) {
+        Object.assign(update.message, {
+          chat: { id: -111, type: "supergroup", title: "Planning", is_forum: false },
+        });
+      }
+    }
     if (testCase.kind === "forwarded command album") {
       for (const update of updates) {
         Object.assign(update.message, {
@@ -729,8 +760,9 @@ describe("Telegram durable ingress coalescing", () => {
       expect(downstreamTurns).not.toHaveBeenCalled();
       const dispatched = captureNextDownstreamTurn();
       await vi.advanceTimersByTimeAsync(300);
-      const turn = await withinTest(dispatched, signal);
       await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      const turn = await withinTest(dispatched, signal);
       if (testCase.kind === "forwarded command album") {
         expect(turn.CommandInterpretationSuppressed).toBe(true);
         expect(turn.media).toHaveLength(2);

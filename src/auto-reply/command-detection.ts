@@ -42,6 +42,9 @@ export async function hasExecutableCommand(
   },
 ): Promise<boolean> {
   const raw = stripInboundMetadata(text.trim());
+  if (options.groupContext && hasControlCommand(raw, cfg, options)) {
+    return true;
+  }
   const prepared = options.groupContext
     ? (await import("./reply/mentions.js")).stripMentions(
         raw,
