@@ -161,6 +161,7 @@ In an idle, empty composer, the waveform replaces Send and starts Talk (realtime
 
 GPT-Live tries a ChatGPT OAuth subscription profile before Platform API-key access. The browser never receives a provider API key or OAuth token. Provider, model, voice, transport, and VAD defaults live in **Settings → Communications → Talk** (requires `operator.admin`). See [Talk mode](/nodes/talk).
 
+- While Talk is live, the waveform shows the microphone level. Screen readers announce `Connecting voice input…`, `Listening…`, or `Asking OpenClaw…` while a realtime tool call consults the larger model.
 - If the selected microphone fails, **Use System default for this call** retries once with the system default without changing your preference.
 - Status chimes (**Listening**, **Call end**, **Ready for reply**) can be turned off under **Settings → Talk → Status chimes**.
 - **Video Talk** works with OpenAI Platform Realtime WebRTC and Google Live (GPT-Live is audio-only). Camera frames go directly from the browser to the provider, never through the Gateway.
