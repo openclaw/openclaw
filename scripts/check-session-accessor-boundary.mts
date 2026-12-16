@@ -221,6 +221,20 @@ const legacyMemoryHostSessionCorpusNames = new Set([
   "readSessionTranscriptClassificationStore",
 ]);
 
+const sessionAccessorSyntaxTrigger = new RegExp(
+  [
+    ...legacyReaderNames,
+    ...legacyWriterNames,
+    ...legacyTranscriptWriterNames,
+    ...legacyLifecycleCleanupNames,
+    ...sessionStoreRuntimeFileBackedCompatNames,
+    ...embeddedAgentSessionFileRuntimeNames,
+    ...materializingSessionEntryAccessorNames,
+    ...legacyMemoryHostSessionCorpusNames,
+    "runEmbeddedAgent",
+  ].join("|"),
+);
+
 type BoundaryViolation = { line: number; reason: string };
 const sessionAccessorDebtCountsSchema = z.record(z.string(), z.record(z.string(), z.number()));
 type SessionAccessorDebtCounts = z.infer<typeof sessionAccessorDebtCountsSchema>;
@@ -745,6 +759,8 @@ export async function collectSessionAccessorFindings(repoRoot: string) {
   await collectFileViolations({
     repoRoot,
     sourceRoots: resolveSourceRoots(repoRoot, sourceRoots),
+    // Escaped identifiers and string keys need the decoded syntax walk.
+    skipSource: (content) => !content.includes("\\") && !sessionAccessorSyntaxTrigger.test(content),
     findViolations: (content, fileName, sourceFile) => {
       const filePath = path.relative(repoRoot, fileName);
       const relativePath = normalizeRelativePath(filePath);

@@ -26,6 +26,7 @@ type CollectFileViolationsParams<Violation extends object> = {
   includeTests?: boolean;
   repoRoot: string;
   skipFile?: (filePath: string) => boolean;
+  skipSource?: (content: string, filePath: string) => boolean;
   sourceRoots: string[];
 };
 
@@ -134,7 +135,10 @@ export async function collectFileViolations<Violation extends object>(
         continue;
       }
       try {
-        sources.push({ fileName: filePath, text: await fs.readFile(filePath, "utf8") });
+        const text = await fs.readFile(filePath, "utf8");
+        if (!params.skipSource?.(text, filePath)) {
+          sources.push({ fileName: filePath, text });
+        }
       } catch (error) {
         readFailure = { error };
         break;
