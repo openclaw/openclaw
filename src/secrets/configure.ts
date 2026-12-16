@@ -24,7 +24,7 @@ import {
 } from "../config/types.secrets.js";
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { runSecretsApply } from "./apply.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { createSecretsConfigIO } from "./config-io.js";
@@ -243,12 +243,13 @@ function resolveSuggestedEnvSecretId(candidate: ConfigureCandidate): string | un
 
 function resolveConfigureAgentId(config: OpenClawConfig, explicitAgentId?: string): string {
   const knownAgentIds = new Set(listAgentIds(config));
-  if (!explicitAgentId) {
+  if (explicitAgentId === undefined) {
     return resolveDefaultAgentId(config);
   }
-  const normalized = normalizeAgentId(explicitAgentId);
-  if (knownAgentIds.has(normalized)) {
-    return normalized;
+  const trimmed = explicitAgentId.trim();
+  const normalized = trimmed ? normalizeAgentIdStrict(trimmed) : undefined;
+  if (normalized?.ok && knownAgentIds.has(normalized.value)) {
+    return normalized.value;
   }
   const known = [...knownAgentIds].toSorted().join(", ");
   throw new Error(

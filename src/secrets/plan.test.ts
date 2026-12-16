@@ -87,6 +87,12 @@ describe("secrets plan validation", () => {
       targets: [target],
     };
     expect(isSecretsApplyPlan(plan)).toBe(false);
+    for (const invalidAgentId of ["", "   ", "???", "---", "客服", "🚀"] as const) {
+      expect(
+        isSecretsApplyPlan({ ...plan, targets: [{ ...target, agentId: invalidAgentId }] }),
+      ).toBe(false);
+    }
     expect(isSecretsApplyPlan({ ...plan, targets: [{ ...target, agentId: "main" }] })).toBe(true);
+    expect(isSecretsApplyPlan({ ...plan, targets: [{ ...target, agentId: "MAIN" }] })).toBe(true);
   });
 });

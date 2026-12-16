@@ -36,6 +36,7 @@ import {
   hasPluginConfigId,
   normalizePluginConfigId,
 } from "../plugins/plugin-config-trust.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { resolveUserPath } from "../utils.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
@@ -510,6 +511,9 @@ function resolveAuthStoreForTarget(params: {
   const agentId = (params.target.agentId ?? "").trim();
   if (!agentId) {
     throw new Error(`Missing required agentId for auth-profiles target ${params.target.path}.`);
+  }
+  if (!normalizeAgentIdStrict(agentId).ok) {
+    throw new Error(`Invalid agentId "${agentId}" for auth-profiles target ${params.target.path}.`);
   }
   const scopedEnv = {
     ...params.env,

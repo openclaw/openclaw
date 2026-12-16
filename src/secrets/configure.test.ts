@@ -76,3 +76,19 @@ it("adds a plugin preset provider through providers-only configure", async () =>
   );
   expect(mocks.auth).not.toHaveBeenCalled();
 });
+
+it.each(["", "   ", "???", "---", "客服", "🚀"] as const)(
+  "rejects empty or unrepresentable --agent %j instead of targeting main",
+  async (badAgentId) => {
+    mocks.io.mockReturnValue({
+      readConfigFileSnapshotForWrite: async () => ({
+        snapshot: { valid: true, config: { agents: { entries: { main: {} } } }, resolved: {} },
+      }),
+    });
+
+    await expect(
+      runSecretsConfigureInteractive({ skipProviderSetup: true, agentId: badAgentId }),
+    ).rejects.toThrow(`Unknown agent id "${badAgentId}".`);
+    expect(mocks.auth).not.toHaveBeenCalled();
+  },
+);
