@@ -607,6 +607,9 @@ The session then keeps starting on the model that answered (see [session stickin
 - `reasoning_extraction`, which needs a different prompt rather than a different model
 - misalignment precautions (see below)
 - a refusal the model wrote itself, such as an OpenAI Responses `refusal` part
+- a turn already using Blue or Red Access, which is never retried or downgraded
+
+This policy belongs to the embedded runner. The `classifyEmbeddedAgentRunResultForModelFallback` export from `openclaw/plugin-sdk/agent-harness-runtime` keeps its existing contract: it classifies only the OpenAI cyber-policy refusal, as `OPENAI_CYBER_POLICY_REFUSAL`.
 
 An OpenAI cyber-policy refusal that no configured fallback answers can still use [Access escalation](#automatic-cyber-policy-escalation) on the selected model.
 
