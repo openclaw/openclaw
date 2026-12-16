@@ -321,13 +321,12 @@ export async function resolveMedia(params: {
         transport?.dispatcherAttempts?.some(
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
         ) ?? false,
-      // A reset moves the download to the next route, before headers here and after
-      // headers on the reset retry below, which starts past the route that failed.
       shouldRetryFetchError: (err) => {
-        const reset = isTelegramDownloadConnectionReset(err);
-        resetOnly &&= reset;
-        return reset || shouldRetryTelegramTransportFallback(err);
+        resetOnly &&= isTelegramDownloadConnectionReset(err);
+        return shouldRetryTelegramTransportFallback(err);
       },
+      // Each reset retry starts on the route after the one that failed (src/media/fetch.ts),
+      // so the three attempts spread across routes instead of replaying the first.
       retry: {
         ...TELEGRAM_DOWNLOAD_RESET_RETRY,
         label: "telegram:media-download",

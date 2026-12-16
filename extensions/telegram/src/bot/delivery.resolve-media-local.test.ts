@@ -185,7 +185,7 @@ describe("Telegram media acquisition through grammY and the media store", () => 
         },
       }));
 
-    it("before headers, without another getFile", async () => {
+    it("before headers, retrying on the next route without another getFile", async () => {
       const bytes = await readFile(fixture.photoPath);
       const usedRoutes: string[] = [];
       let downloads = 0;
@@ -289,8 +289,10 @@ describe("Telegram media acquisition through grammY and the media store", () => 
           close: async () => {},
         },
       });
-      // ipv6 reset before headers, ipv4 dropped the body, so the retry starts on pinned.
+      // ipv6 reset before headers, the retry on ipv4 dropped the body, the last retry used
+      // pinned: three requests, the same budget as before, each on a different route.
       expect(usedRoutes).toEqual(["ipv6", "ipv4", "pinned"]);
+      expect(downloads).toBe(3);
       expect(fixture.requests.map(({ method }) => method)).toEqual(["getFile"]);
       expect(await readFile(media!.path)).toEqual(bytes);
     });
