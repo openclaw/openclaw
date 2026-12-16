@@ -1109,7 +1109,7 @@ class OpenShellSandboxBackendImpl {
               },
             });
           },
-          roots.map((root) => root.remote),
+          roots.map((uploadRoot) => uploadRoot.remote),
         );
         return;
       }
@@ -1141,7 +1141,7 @@ class OpenShellSandboxBackendImpl {
             },
           ]),
         workspaceShadowPaths(root.remote, roots.slice(index + 1)),
-        roots.map((root) => root.remote),
+        roots.map((uploadRoot) => uploadRoot.remote),
       );
     };
     await stage(0, []);

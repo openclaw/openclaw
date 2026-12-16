@@ -116,6 +116,13 @@ function resolveMemoryRelativePath(root: string, absolutePath: string): string |
   return normalizeMemoryArtifactRelativePath(relativePath.replaceAll(path.sep, "/"));
 }
 
+function hasMemoryArtifactSuffix(absolutePath: string): boolean {
+  const segments = absolutePath.split(path.sep);
+  return segments.some((_, index) =>
+    Boolean(normalizeMemoryArtifactRelativePath(segments.slice(index).join("/"))),
+  );
+}
+
 export function createMemoryWriteProvenanceObserver(params: {
   mutationRoot: string;
   workspaceDir: string;
@@ -217,7 +224,7 @@ export function createMemoryWriteProvenanceObserver(params: {
         }
       }
     };
-    if (host?.hostPath.endsWith(".md")) {
+    if (host && hasMemoryArtifactSuffix(host.hostPath)) {
       await addHostTargets(host.hostPath);
     }
     if (!params.resolveMemoryResource) {

@@ -194,12 +194,16 @@ export function* assembleOpenClawCodingTools(
       ? (operation) => sandboxFsBridge.withMemoryMutation!(operation, options?.abortSignal)
       : undefined,
     readMutationContent: sandboxFsBridge
-      ? (filePath) =>
-          (sandboxFsBridge.readMemoryResource ?? sandboxFsBridge.readFile).call(sandboxFsBridge, {
+      ? (filePath) => {
+          const request = {
             filePath,
             cwd: sandboxRoot,
             signal: options?.abortSignal,
-          })
+          };
+          return sandboxFsBridge.readMemoryResource
+            ? sandboxFsBridge.readMemoryResource(request)
+            : sandboxFsBridge.readFile(request);
+        }
       : undefined,
     resolveOriginClass: () =>
       options?.senderIsOwner === false || options?.isTurnTainted?.() === true
