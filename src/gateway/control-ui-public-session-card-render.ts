@@ -378,6 +378,9 @@ function headline(card: PublicSessionCard): string {
     svg += `<circle cx="96" cy="84" r="36" fill="${color}" fill-opacity=".12" stroke="${color}" stroke-opacity=".38"/>`;
     svg += textLine(initial, 96, 97, bold, 36, { color, bold: true, anchor: "middle" });
   } else {
+    if (background) {
+      svg += `<circle cx="96" cy="84" r="36" fill="${COLORS.background}"/>`;
+    }
     svg += mark(66, 54, 60);
   }
   svg += textBlock(name, 149, 97, bold, 39, 775, 1, 42, { color, bold: true });

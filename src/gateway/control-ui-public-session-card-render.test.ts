@@ -108,6 +108,16 @@ describe("public session preview card", () => {
     expect(document.querySelector("image")).toBeNull();
   });
 
+  it("keeps the fallback mark visible against its own red", () => {
+    const { document } = render({
+      ...CARD,
+      agentName: undefined,
+      publicCard: { backgroundColor: "#E24B4A" },
+    });
+    const backing = document.querySelector("g > circle + svg")?.previousElementSibling;
+    expect(backing?.getAttribute("fill")).toBe("#141413");
+  });
+
   it("styles the existing public facts without mixing PR state into the session status", () => {
     const card = {
       ...CARD,
