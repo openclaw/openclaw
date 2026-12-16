@@ -11,7 +11,7 @@ import {
   requestUpdateDowngradeConfirmation,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
-import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
+import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -275,8 +275,6 @@ export async function tryRunSystemServicePackageUpdate(
   opts: UpdateCommandOptions,
 ): Promise<boolean> {
   if (
-    process.platform !== "linux" ||
-    process.geteuid?.() !== 0 ||
     opts.dryRun ||
     opts.run ||
     opts.recovery ||
@@ -289,8 +287,8 @@ export async function tryRunSystemServicePackageUpdate(
   if (!root) {
     return false;
   }
-  const unit = await findSystemServiceAccountMismatch({ env: process.env, root });
-  if (!unit || !unit.serviceUser || ["root", "0"].includes(unit.serviceUser)) {
+  const unit = await findSystemServicePackageUnit(process.env, root);
+  if (!unit) {
     return false;
   }
   await updateSystemServicePackage(opts, root, unit);
@@ -395,11 +393,20 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
+  let lastLine = "";
+  const logProgress = (run: UpdateRunRecord) => {
+    const step = run.steps.at(-1)?.step ?? run.phase;
+    const line = step.startsWith("notice:") ? run.phase : `${run.phase}: ${step}`;
+    if (!opts.json && line !== lastLine) {
+      defaultRuntime.log(line);
+      lastLine = line;
+    }
+  };
   try {
     let restartConnection: RestartConnection | null | undefined;
     const result = request
-      ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, async () => {
+      ? await followRun(request.runId, request.connection, logProgress, deadline)
+      : await updateWithoutGateway(opts, deadline, installStatus, logProgress, async () => {
           if (opts.restart) {
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
           }
@@ -420,7 +427,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
+        record = (await followRun(record.runId, connection, logProgress, deadline)) ?? record;
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -438,7 +445,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       const retry = await requestGatewayUpdate(target, opts, deadline, record);
       if (retry) {
         request = retry;
-        record = await followRun(retry.runId, retry.connection, opts.json, deadline);
+        record = await followRun(retry.runId, retry.connection, logProgress, deadline);
       }
     }
   } catch (error) {
@@ -456,11 +463,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
-    for (const warning of record.origin.releaseAdmission?.warnings ?? []) {
-      if (warning.code === "startup-state-database-check") {
-        defaultRuntime.log(warning.message);
-      }
-    }
     const overrideWarning = record.steps.find(
       (step) => step.step === "local-overrides" && step.status === "failed",
     )?.detail;
@@ -655,10 +657,9 @@ async function requestGatewayUpdate(
 async function followRun(
   runId: string,
   connection: RestartConnection,
-  json: boolean,
+  logProgress: (record: UpdateRunRecord) => void,
   deadline: ReleaseUpdateDeadline,
 ): Promise<UpdateRunRecord | undefined> {
-  let lastLine = "";
   let record: UpdateRunRecord | undefined;
   while (remainingUpdateBudget(deadline) > 0) {
     try {
@@ -694,12 +695,7 @@ async function followRun(
       }
     }
     if (record) {
-      const step = record.steps.at(-1)?.step ?? record.phase;
-      const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
-      if (!json && line !== lastLine) {
-        defaultRuntime.log(line);
-        lastLine = line;
-      }
+      logProgress(record);
       if (record.status !== "running") {
         return record;
       }
@@ -713,6 +709,7 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
+  onProgress: (record: UpdateRunRecord) => void,
   beforeFirstSwitch: () => Promise<void>,
 ) {
   requireUpdateBudget(deadline);
@@ -749,7 +746,7 @@ async function updateWithoutGateway(
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
-    forecastStateCheck: !opts.restart,
+    onProgress,
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;

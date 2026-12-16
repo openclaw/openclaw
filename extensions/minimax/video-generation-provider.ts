@@ -447,6 +447,7 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
     defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
   });
   const completed = await pollProviderOperation<TPayload>({
+    deadline: pollDeadline,
     maxAttempts: MAX_POLL_ATTEMPTS,
     timeoutMessage: `MiniMax video generation task ${taskId} did not finish in time`,
     wait: () =>

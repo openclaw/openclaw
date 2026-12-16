@@ -1687,6 +1687,33 @@ describe("session tool surface", () => {
     ).toEqual(built);
   });
 
+  it.each([false, true])(
+    "retains pinned definitions across an allowlist reorder (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const policy = (allow: string[]) =>
+        resolveSessionToolPolicyDigest({ tools: { allow } }, "main");
+      const allow = ["read", "exec"];
+      const original = policy(allow);
+      expect(allow).toEqual(["read", "exec"]);
+      const first = surface([tool("read", "Original"), tool("exec")], entries, routeKey, original);
+      await persist(entries);
+      if (restored) {
+        fixture.reload();
+      }
+
+      const current = tool("read", "Changed");
+      const reordered = policy(allow.toReversed());
+      expect(reordered).toBe(original);
+      const next = surface([tool("exec"), current], entries, routeKey, reordered);
+      expect(definitions(next)).toEqual(definitions(first));
+      expect(next.find((entry) => entry.name === "read")?.execute).toBe(current.execute);
+      expect(definitions(surface([current], entries, routeKey, policy(["read"])))).toEqual(
+        definitions([current]),
+      );
+    },
+  );
+
   it("drops pinned tools when the tool policy changes", () => {
     surface([tool("read"), tool("exec")]);
     expect(surface([tool("read")], [], routeKey, "policy-b").map((entry) => entry.name)).toEqual([

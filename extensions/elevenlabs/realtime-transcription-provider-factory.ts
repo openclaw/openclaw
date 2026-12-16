@@ -28,8 +28,7 @@ type ElevenLabsRealtimeTranscriptionEvent = {
 };
 
 const ELEVENLABS_REALTIME_DEFAULT_MODEL = "scribe_v2_realtime";
-const ELEVENLABS_REALTIME_DEFAULT_AUDIO_FORMAT = "ulaw_8000";
-const ELEVENLABS_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
+const ELEVENLABS_AUDIO_FORMAT_PREFIXES = { g711_ulaw: "ulaw", pcm16: "pcm" } as const;
 const ELEVENLABS_COMMIT_STRATEGIES = { "server-vad": "vad", manual: "manual" } as const;
 
 const MANUAL_COMMIT_PAUSE_SECONDS = 0.8;
@@ -149,11 +148,15 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
       const config = normalizeProviderConfig(req.providerConfig);
       const directApiKey = resolveElevenLabsRealtimeApiKey(config);
       const baseUrl = normalizeElevenLabsRealtimeBaseUrl(config.baseUrl);
-      const sampleRate = config.sampleRate ?? ELEVENLABS_REALTIME_DEFAULT_SAMPLE_RATE;
+      const { inputAudio, segmentation } = ELEVENLABS_REALTIME_TRANSCRIPTION_DEFAULTS;
+      const sampleRate = config.sampleRate ?? inputAudio.sampleRateHz;
       const commitStrategy =
-        config.commitStrategy ??
-        ELEVENLABS_COMMIT_STRATEGIES[ELEVENLABS_REALTIME_TRANSCRIPTION_DEFAULTS.segmentation.mode];
-      const audioFormat = config.audioFormat ?? ELEVENLABS_REALTIME_DEFAULT_AUDIO_FORMAT;
+        config.commitStrategy ?? ELEVENLABS_COMMIT_STRATEGIES[segmentation.mode];
+      // The format names the original carrier. A rate-only override changes chunk metadata
+      // and pause accounting without changing the independently configured URL format.
+      const audioFormat =
+        config.audioFormat ??
+        `${ELEVENLABS_AUDIO_FORMAT_PREFIXES[inputAudio.encoding]}_${inputAudio.sampleRateHz}`;
       const mulaw = audioFormat === "ulaw_8000";
       const pauseBytes = MANUAL_COMMIT_PAUSE_SECONDS * sampleRate * (mulaw ? 1 : 2);
       let trailingQuietBytes: number | undefined;

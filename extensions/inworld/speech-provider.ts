@@ -15,6 +15,7 @@ import {
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  DEFAULT_INWORLD_AUDIO_ENCODING,
   DEFAULT_INWORLD_MODEL_ID,
   DEFAULT_INWORLD_VOICE_ID,
   INWORLD_DELIVERY_MODES,
@@ -207,8 +208,8 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
-      const useOpus = req.target === "voice-note";
-      const audioEncoding: InworldAudioEncoding = useOpus ? "OGG_OPUS" : "MP3";
+      const voiceCompatible = req.target === "voice-note";
+      const audioEncoding = voiceCompatible ? "OGG_OPUS" : DEFAULT_INWORLD_AUDIO_ENCODING;
       const audioBuffer = await synthesizeInworld({
         ...req,
         audioEncoding,
@@ -217,8 +218,8 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
       return {
         audioBuffer,
         outputFormat: audioEncoding.toLowerCase(),
-        fileExtension: useOpus ? ".ogg" : ".mp3",
-        voiceCompatible: useOpus,
+        fileExtension: audioEncoding === "OGG_OPUS" ? ".ogg" : ".mp3",
+        voiceCompatible,
       };
     },
     synthesizeTelephony: async (req) => {
