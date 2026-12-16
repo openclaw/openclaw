@@ -45,6 +45,8 @@ export function createSessionRowProvenance() {
     cleared?: ReadonlySet<string>;
   };
   let observations = new WeakMap<GatewaySessionRow, Observation>();
+  type Absorbed = { held: Observation; incoming: Observation; agentId?: string | null };
+  let absorbed = new WeakMap<GatewaySessionRow, WeakMap<GatewaySessionRow, Absorbed>>();
   const owner = (row: GatewaySessionRow, agentId?: string | null) => {
     const resolved =
       observations.get(row)?.agentId ??
@@ -111,15 +113,26 @@ export function createSessionRowProvenance() {
       offered: GatewaySessionRow,
       agentId?: string | null,
     ): GatewaySessionRow => {
+      if (current === offered) {
+        return current;
+      }
+      const held = observations.get(current);
+      const incoming = observations.get(offered);
+      const settled = absorbed.get(current)?.get(offered);
       if (
-        current === offered ||
+        settled &&
+        settled.held === held &&
+        settled.incoming === incoming &&
+        settled.agentId === agentId
+      ) {
+        return current;
+      }
+      if (
         !identity(current, agentId) ||
         identity(current, agentId) !== identity(offered, agentId)
       ) {
         return current;
       }
-      const held = observations.get(current);
-      const incoming = observations.get(offered);
       const newer = newerThan(incoming?.facts ?? sample(offered), held?.facts ?? sample(current))
         ? offered
         : current;
@@ -161,11 +174,15 @@ export function createSessionRowProvenance() {
           } else {
             delete next.childSessions;
           }
-          observation = {
-            ...(newer === offered ? incoming : held),
-            archived: held.archived,
-            children: fromOffer ? incoming.children : held.children,
-          };
+          const source = newer === offered ? incoming : held;
+          const children = fromOffer ? incoming.children : held.children;
+          observation =
+            source.facts === held.facts &&
+            children === held.children &&
+            source.agentId === held.agentId &&
+            source.cleared === held.cleared
+              ? held
+              : { ...source, archived: held.archived, children };
         }
       }
       if (next.swarm && older.swarm) {
@@ -189,6 +206,14 @@ export function createSessionRowProvenance() {
           : next;
       if (observation) {
         observations.set(result, observation);
+      }
+      if (result === current && held && incoming && observations.get(current) === held) {
+        let offers = absorbed.get(current);
+        if (!offers) {
+          offers = new WeakMap();
+          absorbed.set(current, offers);
+        }
+        offers.set(offered, { held, incoming, agentId });
       }
       return result;
     },
@@ -228,6 +253,7 @@ export function createSessionRowProvenance() {
     rowRevision,
     reset: () => {
       observations = new WeakMap();
+      absorbed = new WeakMap();
     },
     bindOwner: (row: GatewaySessionRow, agentId?: string | null) => {
       if (!observations.has(row)) {
