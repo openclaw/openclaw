@@ -4102,6 +4102,134 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
+  it("seeds Blacksmith workers only after an existing Boat dependency install", () => {
+    const job = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.dependencies;
+    const steps = job.steps as WorkflowStep[];
+    const install = requiredWorkflowStep(steps, "Install publisher dependencies");
+    const setup = requiredWorkflowStep(steps, "Setup Blacksmith worker cache publication");
+    expect(install.id).toBe("publisher-dependencies");
+    expect(steps.indexOf(setup)).toBeGreaterThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Save pnpm store cache")),
+    );
+    expect(setup["continue-on-error"]).toBe(true);
+    expect(setup["timeout-minutes"]).toBe(3);
+    expect(setup.uses).toBe(requiredWorkflowStep(steps, "Setup Node environment").uses);
+    expect(setup.with).toEqual({
+      "semantic-checks": "true",
+      "cache-mode": "read-write",
+      "install-deps": "false",
+      "install-bun": "false",
+      "probe-exact-store-cache": "true",
+      "vitest-worker-cache": "true",
+      "vitest-worker-preset": "runtime",
+    });
+    for (const [platform, backend, environment, outcome, mode, expected] of [
+      ["linux", "boat", "self-hosted", "success", "read-write", true],
+      ["linux", "boat", "self-hosted", "skipped", "read-write", false],
+      ["linux", "boat", "self-hosted", "failure", "read-write", false],
+      ["linux", "boat", "self-hosted", "cancelled", "read-write", false],
+      ["linux", "boat", "self-hosted", "success", "restore", false],
+      ["linux", "boat", "self-hosted", "success", "off", false],
+      ["linux-hosted", "boat", "github-hosted", "success", "read-write", false],
+      ["macos", "boat", "self-hosted", "success", "read-write", false],
+      ["linux", "github", "github-hosted", "success", "read-write", false],
+      ["linux", "hybrid", "self-hosted", "success", "read-write", false],
+      ["linux", "blacksmith", "self-hosted", "success", "read-write", false],
+      ["linux", "boat", "github-hosted", "success", "read-write", false],
+    ] as const) {
+      const context = {
+        repository: "openclaw/openclaw",
+        eventName: "schedule" as const,
+        runAttempt: 1,
+        runnerBackend: backend,
+        runnerEnvironment: environment,
+        matrix: { platform },
+        steps: {
+          "setup-node-env": { outputs: { "cache-mode": mode } },
+          "publisher-dependencies": { outputs: {}, outcome },
+        },
+      };
+      expect(evaluateWorkflowCondition(expectDefined(setup.if, "worker setup"), context)).toBe(
+        expected,
+      );
+      for (const override of [{ repository: "example/fork" }, { ref: "refs/heads/feature" }]) {
+        expect(evaluateWorkflowCondition(job.if, { ...context, ...override })).toBe(false);
+      }
+    }
+  });
+
+  it("publishes Blacksmith worker presets independently after successful preparation", () => {
+    const workflow = readWorkflow(".github/workflows/vitest-cache-warm.yml");
+    const steps = workflow.jobs.dependencies.steps as WorkflowStep[];
+    const warmSteps = workflow.jobs.warm.steps as WorkflowStep[];
+    const setup = requiredWorkflowStep(steps, "Setup Blacksmith worker cache publication");
+    for (const preset of ["runtime", "tooling"] as const) {
+      const prepare = requiredWorkflowStep(steps, `Prepare Blacksmith ${preset} workers`);
+      const save = requiredWorkflowStep(steps, `Save Blacksmith ${preset} workers`);
+      const existing = requiredWorkflowStep(warmSteps, `Save ${preset} compiled Vitest workers`);
+      expect(prepare["continue-on-error"]).toBe(true);
+      expect(prepare["timeout-minutes"]).toBe(preset === "runtime" ? 3 : 2);
+      expect(save["continue-on-error"]).toBe(true);
+      expect(save["timeout-minutes"]).toBe(2);
+      expect(prepare.env).toEqual({
+        NODE_OPTIONS: "--max-old-space-size=8192",
+        OPENCLAW_VITEST_WORKER_CACHE: "1",
+      });
+      expect(prepare.run).toContain(`await prepareVitestWorkerCache('${preset}')`);
+      expect(steps.indexOf(prepare)).toBeGreaterThan(steps.indexOf(setup));
+      expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(prepare));
+      expect(save.uses).toBe(CACHE_SAVE_V5);
+      expect(save.with?.path).toBe(existing.with?.path);
+      expect(save.with?.key).toBe(
+        String(existing.with?.key).replaceAll("setup-node-env", "blacksmith-worker-cache-env"),
+      );
+      if (preset === "tooling") {
+        const restore = requiredWorkflowStep(steps, "Restore Blacksmith tooling workers");
+        expect(restore["continue-on-error"]).toBe(true);
+        expect(restore["timeout-minutes"]).toBe(2);
+        expect(restore.uses).toBe(CACHE_V5);
+        expect(restore.with?.path).toBe(save.with?.path);
+        expect(restore.with?.key).toBe(save.with?.key);
+        expect(restore.with?.["restore-keys"]).toBe(
+          "${{ steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix }}-tooling-\n",
+        );
+        expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(prepare));
+      }
+      for (const [setupOutcome, mode, prefix, outcome, expected] of [
+        ["success", "read-write", "worker-prefix", "success", true],
+        ["failure", "read-write", "worker-prefix", "success", false],
+        ["skipped", "read-write", "worker-prefix", "success", false],
+        ["success", "restore", "worker-prefix", "success", false],
+        ["success", "read-write", "", "success", false],
+        ["success", "read-write", "worker-prefix", "failure", false],
+        ["success", "read-write", "worker-prefix", "cancelled", false],
+        ["success", "read-write", "worker-prefix", "skipped", false],
+      ] as const) {
+        const emptyOutputs: Record<string, string> = {};
+        const context = {
+          steps: {
+            "blacksmith-worker-cache-env": {
+              outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+              outcome: setupOutcome,
+            },
+            [`blacksmith-${preset}-workers`]: {
+              outputs: emptyOutputs,
+              outcome,
+              conclusion: "success",
+            },
+          },
+        };
+        const ready = setupOutcome === "success" && mode === "read-write" && prefix !== "";
+        expect(
+          evaluateWorkflowExpression(expectDefined(prepare.if, "worker prepare"), context),
+        ).toBe(ready);
+        expect(evaluateWorkflowExpression(expectDefined(save.if, "worker publish"), context)).toBe(
+          expected,
+        );
+      }
+    }
+  });
+
   it("downloads a pnpm store only when the publisher lookup misses or is disabled", () => {
     const action = readWorkflow(".github/actions/setup-pnpm-store-cache/action.yml");
     const steps = action.runs.steps as WorkflowStep[];

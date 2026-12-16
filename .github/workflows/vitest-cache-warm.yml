@@ -80,6 +80,7 @@ jobs:
           fi
 
       - name: Install publisher dependencies
+        id: publisher-dependencies
         if: >-
           ${{ !(steps.setup-node-env.outputs.cache-mode == 'read-write' &&
                 steps.setup-node-env.outputs.dependency-cache-key == '' &&
@@ -115,6 +116,72 @@ jobs:
         with:
           path: ${{ steps.setup-node-env.outputs.pnpm-store-cache-path }}
           key: ${{ steps.setup-node-env.outputs.pnpm-store-cache-key }}
+
+      # Boat uses hosted code warming; seed Blacksmith only when this existing
+      # dependency job already paid for an install. Store-only hits stay cheap.
+      - name: Setup Blacksmith worker cache publication
+        id: blacksmith-worker-cache-env
+        if: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && runner.environment == 'self-hosted' && steps.publisher-dependencies.outcome == 'success' && steps.setup-node-env.outputs.cache-mode == 'read-write' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: ./.github/actions/setup-node-env
+        with:
+          semantic-checks: "true"
+          cache-mode: read-write
+          install-deps: "false"
+          install-bun: "false"
+          probe-exact-store-cache: "true"
+          vitest-worker-cache: "true"
+          vitest-worker-preset: runtime
+
+      - name: Prepare Blacksmith runtime workers
+        id: blacksmith-runtime-workers
+        if: &blacksmith_worker_cache_ready ${{ steps.blacksmith-worker-cache-env.outcome == 'success' && steps.blacksmith-worker-cache-env.outputs.cache-mode == 'read-write' && steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix != '' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          OPENCLAW_VITEST_WORKER_CACHE: "1"
+        run: node --input-type=module -e "import { prepareVitestWorkerCache } from './scripts/prepare-vitest-worker-cache.mts'; await prepareVitestWorkerCache('runtime');"
+
+      - name: Save Blacksmith runtime workers
+        if: ${{ steps.blacksmith-worker-cache-env.outcome == 'success' && steps.blacksmith-worker-cache-env.outputs.cache-mode == 'read-write' && steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix != '' && steps.blacksmith-runtime-workers.outcome == 'success' }}
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .artifacts/vitest-worker-cache/run-cache-runtime-0
+          key: ${{ steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix }}-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Restore Blacksmith tooling workers
+        if: *blacksmith_worker_cache_ready
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .artifacts/vitest-worker-cache/run-cache-tooling-0
+          key: ${{ steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix }}-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix }}-tooling-
+
+      - name: Prepare Blacksmith tooling workers
+        id: blacksmith-tooling-workers
+        if: *blacksmith_worker_cache_ready
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          OPENCLAW_VITEST_WORKER_CACHE: "1"
+        run: node --input-type=module -e "import { prepareVitestWorkerCache } from './scripts/prepare-vitest-worker-cache.mts'; await prepareVitestWorkerCache('tooling');"
+
+      - name: Save Blacksmith tooling workers
+        if: ${{ steps.blacksmith-worker-cache-env.outcome == 'success' && steps.blacksmith-worker-cache-env.outputs.cache-mode == 'read-write' && steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix != '' && steps.blacksmith-tooling-workers.outcome == 'success' }}
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .artifacts/vitest-worker-cache/run-cache-tooling-0
+          key: ${{ steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix }}-tooling-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Warm pinned Bun release assets
         if: runner.os == 'Linux' && !(matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat')
