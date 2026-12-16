@@ -21,7 +21,7 @@ import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
 
-type TelegramHistoryReadContext = Pick<
+export type TelegramHistoryReadContext = Pick<
   ChannelMessageActionContext,
   | "sessionKey"
   | "toolContext"
@@ -105,7 +105,7 @@ function resolveReadScope(
   };
 }
 
-export async function readTelegramHistoryAction(
+export async function openTelegramHistoryRead(
   params: Record<string, unknown>,
   cfg: OpenClawConfig,
   context?: TelegramHistoryReadContext,
@@ -150,9 +150,12 @@ export async function readTelegramHistoryAction(
     botUserId: parseStrictPositiveInteger(account.token.split(":", 1)[0]),
     assertCurrent,
   };
-  if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-    throw new Error("Telegram history read is not permitted by the current group policy.");
-  }
+  const assertSenderAllowed = async () => {
+    if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
+      throw new Error("Telegram history read is not permitted by the current group policy.");
+    }
+  };
+  await assertSenderAllowed();
   const cache = createTelegramMessageCache({
     scope: resolveTelegramMessageCacheScope(
       resolveStorePath(currentConfig.session?.store, {
@@ -163,6 +166,16 @@ export async function readTelegramHistoryAction(
       }),
     ),
   });
+  return { scope, policy, cache, assertCurrent, assertSenderAllowed };
+}
+
+export async function readTelegramHistoryAction(
+  params: Record<string, unknown>,
+  cfg: OpenClawConfig,
+  context?: TelegramHistoryReadContext,
+) {
+  const { scope, policy, cache, assertCurrent, assertSenderAllowed } =
+    await openTelegramHistoryRead(params, cfg, context);
   const messageId = readPositiveIntegerParam(params, "messageId");
   const before = readPositiveIntegerParam(params, "before");
   const after = readPositiveIntegerParam(params, "after");
@@ -191,9 +204,7 @@ export async function readTelegramHistoryAction(
       limit,
     });
   }
-  if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-    throw new Error("Telegram history read is not permitted by the current group policy.");
-  }
+  await assertSenderAllowed();
   assertCurrent();
   return jsonResult({
     ok: true,
