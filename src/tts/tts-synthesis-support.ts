@@ -83,7 +83,6 @@ type TtsProviderReadyResolution =
       kind: "ready";
       provider: SpeechProviderPlugin;
       providerConfig: SpeechProviderConfig;
-      voiceModelApplied: boolean;
       personaProviderConfig?: SpeechProviderConfig;
       synthesisPersona?: ResolvedTtsPersona;
       personaBinding: "applied" | "missing" | "none";
@@ -327,6 +326,16 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerId: candidateProvider.id,
           isModelFallback,
         });
+        const modelIsOverridden =
+          merged.modelOverridden ||
+          (!isModelFallback &&
+            readTrimmedStringAlias(params.providerOverrides?.[candidateProvider.id] ?? {}, [
+              "model",
+              "modelId",
+            ]) !== undefined);
+        if (voiceModel && voiceModelApplied && !modelIsOverridden) {
+          attemptedVoiceModels.add(voiceModel);
+        }
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {
             kind: "skip",
@@ -361,7 +370,6 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           kind: "ready",
           provider: candidateProvider,
           providerConfig: merged.providerConfig,
-          voiceModelApplied,
           personaProviderConfig: merged.personaProviderConfig,
           synthesisPersona:
             persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"
@@ -407,14 +415,6 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
       if (isModelFallback && request.providerOverrides) {
         const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
         request.providerOverrides = rest;
-      }
-      const modelIsOverridden =
-        !isModelFallback &&
-        [resolvedProvider.personaProviderConfig, request.providerOverrides].some(
-          (entry) => entry && readTrimmedStringAlias(entry, ["model", "modelId"]) !== undefined,
-        );
-      if (voiceModel && resolvedProvider.voiceModelApplied && !modelIsOverridden) {
-        attemptedVoiceModels.add(voiceModel);
       }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
       const prepared = {
