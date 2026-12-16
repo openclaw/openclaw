@@ -35,7 +35,10 @@ import { disposePluginRegistryInstances } from "../../plugins/runtime.js";
 import type { OpenClawPluginApi } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { model, providerConfig } from "../model-catalog-fixtures.test-support.js";
+import {
+  model as configuredModel,
+  providerConfig,
+} from "../model-catalog-fixtures.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
 import { resolveModelRefWithConfiguredAliases } from "../model-selection-shared.js";
@@ -160,7 +163,7 @@ it("inherits off only when the configured Medium row omits its own default", () 
       api: "openai-completions",
       baseUrl: "https://api.mistral.ai/v1",
       models: [
-        model(modelId, "Configured Medium", {
+        configuredModel(modelId, "Configured Medium", {
           reasoning: true,
           ...(level === undefined ? {} : { compat: { defaultThinkingLevel: level } }),
         }),
