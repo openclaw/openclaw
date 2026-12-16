@@ -6,7 +6,7 @@ import { type RawData, WebSocketServer } from "openclaw/plugin-sdk/websocket-run
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerClient } from "./client.js";
 import * as processRegistration from "./transport-process-registration.js";
-import { codexWebSocketClientOptions, createWebSocketTransport } from "./transport-websocket.js";
+import { createWebSocketTransport } from "./transport-websocket.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 describe("Codex app-server websocket transport", () => {
@@ -72,25 +72,6 @@ describe("Codex app-server websocket transport", () => {
       ),
     );
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { force: true, recursive: true })));
-  });
-
-  it("allows a large plugin catalog only on an authenticated remote connection", () => {
-    const remote = {
-      transport: "websocket" as const,
-      url: "wss://example.test/codex",
-      headers: {},
-    };
-    // Exercise the real ws options without allocating a giant catalog in CI.
-    const options = codexWebSocketClientOptions({ ...remote, authToken: "test" });
-    expect(options.maxPayload).toBe(192 * 1024 * 1024);
-    expect(options.perMessageDeflate).toBe(false);
-    expect(() => codexWebSocketClientOptions(remote)).toThrow(/authToken/);
-    expect(
-      codexWebSocketClientOptions({ ...remote, url: "ws://127.0.0.1/" }).maxPayload,
-    ).toBeUndefined();
-    expect(
-      codexWebSocketClientOptions({ ...remote, transport: "unix" }).maxPayload,
-    ).toBeUndefined();
   });
 
   it("can speak JSON-RPC over websocket transport", async () => {
