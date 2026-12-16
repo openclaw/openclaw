@@ -19,7 +19,7 @@ import {
   prepareSessionSystemPrompt,
   retainEmbeddedSessionPromptState,
 } from "../../agents/embedded-agent-runner/session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
+import { retirePromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
 import {
   prepareHarnessContextEnginePrompt,
   bootstrapHarnessContextEngine,
@@ -299,10 +299,7 @@ export async function prepareWorkerTurnPrompt(params: {
       entries,
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });
-    params.history = retireUserRowPromptUpdates(params.history, entries, pinned.restart);
-    if (pinned.update) {
-      assembly.effectivePrompt = `${assembly.effectivePrompt}\n\n${pinned.update.content}`;
-    }
+    params.history = retirePromptUpdates(params.history, pinned.restart);
     systemPromptText = pinned.systemPrompt;
     commitSystemPrompt = async (manager, write) => {
       pinned.commit();

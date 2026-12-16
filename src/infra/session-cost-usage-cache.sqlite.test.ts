@@ -496,7 +496,7 @@ describe("session cost usage SQLite cache", () => {
   );
 });
 
-it("writes SQLite refreshes only to session_usage_* tables and retires legacy cache_entries usage scopes", async () => {
+it("writes SQLite refreshes only to session_usage_* tables and retires migrated quarters but keeps rollups and projections for older builds", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const agentId = "usage-sqlite-tables-only";
     const sessionFile = state.path("tables-only.jsonl");
@@ -513,8 +513,8 @@ it("writes SQLite refreshes only to session_usage_* tables and retires legacy ca
       count: 1,
     });
 
-    // Seed migrated and unmigrated legacy cache_entries usage scopes and verify retirement
-    // deletes migrated rows while preserving unmigrated rows and unrelated scopes.
+    // Older builds carry unreadable-transcript spend forward only from rollup-v3 rows plus their
+    // projection rows, so retirement keeps both; older builds rebuild quarter rows from projections.
     runOpenClawAgentWriteTransaction(
       ({ db: writeDb }) => {
         const insert = writeDb.prepare(
@@ -553,8 +553,13 @@ it("writes SQLite refreshes only to session_usage_* tables and retires legacy ca
     expect(cacheRows(db).map((row) => [row.scope, row.key])).toEqual([
       [
         "session-cost-usage-projection-v2",
+        partitions.usageCostPartitionKey(sessionFile, "2026-09-01"),
+      ],
+      [
+        "session-cost-usage-projection-v2",
         partitions.usageCostPartitionKey("unmigrated-key", "2026-09-01"),
       ],
+      ["session-cost-usage-rollup-v3", sessionFile],
       ["session-cost-usage-rollup-v3", "unmigrated-key"],
       ["unrelated-scope", "keep-me"],
     ]);

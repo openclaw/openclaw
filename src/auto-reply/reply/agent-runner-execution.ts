@@ -42,7 +42,10 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
-import { ERROR_DETAILS_SEPARATOR } from "../../shared/provider-run-failure-presentation.js";
+import {
+  ERROR_DETAILS_SEPARATOR,
+  isProviderErrorDetailsEnabled,
+} from "../../shared/provider-run-failure-presentation.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -547,14 +550,10 @@ async function executeAgentTurnInternalLoop(
     }
   }
   const groupChat = isNonDirectConversationContext(params.sessionCtx);
-  const showGroupDetail = runtimeConfig?.messages?.groupChat?.providerErrorDetails === true;
+  const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
   const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
-    !groupChat
-      ? appendProviderErrorDetail(copy, raw, reason)
-      : showGroupDetail
-        ? appendProviderErrorDetail(copy, raw, reason, undefined, true)
-        : copy;
-  if (groupChat) {
+    showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
+  if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
       const failure = getReplyPayloadMetadata(payload)?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
