@@ -143,7 +143,7 @@ const profileSources = /** @type {const} */ ([
   [
     "OPENAI_SPEECH",
     "extensions/openai/model-profiles/speech.yml",
-    { provider: "openai", task: "speech-synthesis" },
+    { provider: "openai", task: "speech-synthesis", outputFormats: ["mp3", "opus", "wav"] },
   ],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   [
