@@ -1210,7 +1210,7 @@
 
   .agent-chat__input--mobile-toolbar .agent-chat__dictation-delivery {
     position: absolute;
-    inset-block-end: 100%;
+    inset-block-end: calc(100% + 6px);
     inset-inline-end: 0;
     line-height: 20px;
   }
