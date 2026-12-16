@@ -159,7 +159,31 @@ function reserveHandoffGoal(
   if (selected.length <= maxEvents && bytes(selected) <= maxBytes) {
     return selected;
   }
-  const start = selected.slice(0, selected.indexOf(marker)).findLastIndex(({ entry }) => {
+  const marked = payloads.get(marker.entry);
+  if (marked?.type !== "message" || marked.message.role !== "assistant") {
+    return undefined;
+  }
+  const route = marked.message;
+  const answers = createReplayAnswerPredicate(
+    selected.flatMap(({ entry }) => {
+      const row = payloads.get(entry);
+      return row?.type === "message" ? [row.message] : [];
+    }),
+  );
+  const previous = selected.slice(0, selected.indexOf(marker)).findLastIndex(({ entry }) => {
+    const row = payloads.get(entry);
+    return (
+      row?.type === "message" &&
+      row.message.role === "assistant" &&
+      !isTranscriptArtifactProvider(row.message.provider) &&
+      (row.message.provider !== route.provider || row.message.model !== route.model) &&
+      answers(row.message)
+    );
+  });
+  if (previous < 0) {
+    return undefined;
+  }
+  const start = selected.slice(0, previous).findLastIndex(({ entry }) => {
     const row = payloads.get(entry);
     return (
       row?.type === "message" &&

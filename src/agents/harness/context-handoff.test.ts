@@ -207,6 +207,44 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
   expect(reload(rewind.slice(2))).not.toContainEqual(goal);
 });
 
+it("keeps private context IDs in the goal anchor but out of lookup guidance", () => {
+  const context = (): AgentMessage => ({
+    role: "custom",
+    customType: "openclaw.runtime-context",
+    content: "runtime",
+    display: false,
+    timestamp: clock++,
+  });
+  const goal = userTurn("goal");
+  const carrier = context();
+  const history = [
+    goal,
+    carrier,
+    ...Array.from({ length: 20 }, (_, i) => [
+      userTurn(`q${i}`),
+      context(),
+      reply(A, "x".repeat(3000)),
+    ]).flat(),
+  ];
+  const view = selectView({
+    messages: history,
+    pendingStart: history.length,
+    route: B,
+    maxBytes: 20000,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `${message.role}-${Reflect.get(message, "timestamp")}`,
+  });
+  expect(view?.record?.anchor?.goalEntryIds).toEqual([
+    `user-${Reflect.get(goal, "timestamp")}`,
+    `custom-${Reflect.get(carrier, "timestamp")}`,
+  ]);
+  const pointer = JSON.stringify(view?.messages[0]);
+  expect(pointer).toContain("Newest omitted messageIds");
+  expect(pointer).not.toContain("custom-");
+});
+
 it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   // A ran a tool for the pending request, then failed; B takes the turn.

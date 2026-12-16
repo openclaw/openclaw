@@ -408,12 +408,13 @@ function selectHandoff<T>(input: {
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
+  goalEntryIds?: readonly string[];
   anchor?: HandoffAnchor;
 }): { values: T[]; pointer?: string; omitted: number; anchor?: HandoffAnchor } {
   const { items, summary, pointer } = input;
   const countOf = (item: HandoffItem<T>) => item.count ?? 1;
   const goal = items.findIndex((item) => item.role === "user");
-  const goalEntryIds = items[goal]?.ids;
+  const { goalEntryIds } = input;
   const available = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
   const total =
     input.anchor &&
@@ -959,7 +960,7 @@ export function selectSwitchView(params: {
     for (let index = sourceStart; index < historyEnd; index++) {
       const message = messages[index]!;
       const group = items.at(-1);
-      const id = params.entryId(message);
+      const id = message.role === "custom" ? undefined : params.entryId(message);
       const elidedResult = stubHandoffToolResult(message, id, historyTool);
       elided ||= elidedResult !== message;
       const stubbed = withoutContextUsage(elidedResult);
@@ -998,8 +999,10 @@ export function selectSwitchView(params: {
       role: "compactionSummary",
       bytes: measure(summaryMessage),
     };
+    const goal = items.find((item) => item.role === "user");
     const selection = selectHandoff({
       items,
+      goalEntryIds: goal?.value.flatMap((message) => params.entryId(message) ?? []),
       summary,
       pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,

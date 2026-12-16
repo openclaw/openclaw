@@ -69,7 +69,7 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
         }),
       );
     }
-    const view = (session: SessionManager) => {
+    const view = (session: SessionManager, maxBytes = 4000) => {
       const messages = session.buildSessionContext().messages;
       const ids = new Map(
         session
@@ -84,7 +84,7 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
         pendingStart: messages.length,
         now: 32,
         cacheLifetimeMs: () => 300000,
-        maxBytes: 4000,
+        maxBytes,
         pointer: () => ({ sessionKey: scope.sessionKey, historyTool: true }),
         entryId: (message) => ids.get(Reflect.get(message, "timestamp")),
       });
@@ -98,6 +98,13 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
         original.record,
       ),
     );
+    const tight = await SessionManager.openModelContextAsync(scope, {
+      limits: { maxEvents: 4, maxBytes: 65536 },
+    });
+    expect(tight.buildSessionContext().messages).toContainEqual(
+      expect.objectContaining({ role: "assistant", provider: "other", timestamp: 26 }),
+    );
+    expect(JSON.stringify(view(tight, 1200)?.messages[0])).toContain("[OpenClaw context handoff]");
     for (const maxEvents of [20, 27]) {
       const limits = { maxEvents, maxBytes: 65536 };
       const first = readSessionTranscriptModelContext(scope, undefined, limits);
