@@ -134,7 +134,7 @@ describe("models-config merge", () => {
               implicit: { fixture: catalog },
               explicit: { fixture: regional },
               owners,
-            }).fixture.models[0],
+            }).fixture?.models[0],
           ).toMatchObject(facts);
           const saved = merge.mergeWithExistingProviderSecrets({
             declarations: { fixture: provider({ models }) },
