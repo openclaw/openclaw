@@ -22,7 +22,7 @@ export function recordPluginSdkDeprecatedImport(pluginId: string, specifier: str
       subpath,
       subpath,
       record.replacement ?? "See the Plugin SDK migration guide.",
-      record.removeAfter,
+      record.status === "deprecated" ? record.removeAfter : undefined,
     );
   }
 }

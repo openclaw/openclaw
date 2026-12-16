@@ -75,8 +75,11 @@ const OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS = [
   "max_model_len",
 ] as const;
 
-function readOpenAICompatibleContextWindow(model: Record<string, unknown>): number | undefined {
-  return readParsedField(model, OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS, readPositiveInteger);
+function readOpenAICompatibleContextWindow(
+  model: Record<string, unknown>,
+  parse = readPositiveInteger,
+): number | undefined {
+  return readParsedField(model, OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS, parse);
 }
 
 function buildSelfHostedDiscoveryHeaders(params: {
@@ -421,6 +424,33 @@ async function resolveDiscoveryRequestPolicy(
   };
 }
 
+export function recordOpenAICompatibleServingLimits(
+  result: Extract<OpenAICompatibleModelDiscoveryResult, { kind: "success" }>,
+  baseUrl: string,
+  missingWindowIds?: ReadonlySet<string>,
+) {
+  for (const { model } of result.rows) {
+    const id = normalizeOptionalString(model.id);
+    if (!id || (missingWindowIds && !missingWindowIds.has(id))) {
+      continue;
+    }
+    const tokens =
+      asPositiveSafeInteger(model.max_model_len) ??
+      (missingWindowIds
+        ? readOpenAICompatibleContextWindow(model, asPositiveSafeInteger)
+        : undefined);
+    if (tokens !== undefined) {
+      recordLiveServingContextLimit({
+        id,
+        api: "openai-completions",
+        baseUrl,
+        tokens,
+        observedAt: result.fetchedAt,
+      });
+    }
+  }
+}
+
 export function discoverOpenAICompatibleLocalModels(
   params: OpenAICompatibleLocalModelsParams & { rawResult: true },
 ): Promise<OpenAICompatibleModelDiscoveryResult>;
@@ -443,19 +473,7 @@ export async function discoverOpenAICompatibleLocalModels(
   });
   params.onDiscoveryResult?.(result);
   if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
-    for (const { model } of result.rows) {
-      const id = normalizeOptionalString(model.id);
-      const tokens = asPositiveSafeInteger(model.max_model_len);
-      if (id && tokens !== undefined) {
-        recordLiveServingContextLimit({
-          id,
-          api: "openai-completions",
-          baseUrl: params.baseUrl,
-          tokens,
-          observedAt: result.fetchedAt,
-        });
-      }
-    }
+    recordOpenAICompatibleServingLimits(result, params.baseUrl);
   }
   if (params.rawResult) {
     return result;

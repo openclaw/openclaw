@@ -6,6 +6,7 @@ import {
   resolveDeliveryNotSentRetryability,
 } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import {
   OutboundDeliveryError,
@@ -24,6 +25,7 @@ import {
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
   finalizeDeliveryFailureSettlement,
+  findDeliveryIntentOwner,
   loadPendingDelivery,
   markDeliveryPlatformOutcomeUnknown,
   markDeliveryPlatformSendAttemptStarted,
@@ -91,7 +93,18 @@ export function createQueuedDeliveryOwner(
         },
         context,
         terminalOutcome,
-      );
+      ).catch(async (error: unknown) => {
+        if (
+          terminalOutcome ||
+          !hasSqliteWorkerOutcomeUnknown(error) ||
+          (await findDeliveryIntentOwner(owner.queueId, owner.stateDir, context))
+        ) {
+          throw error;
+        }
+        owner.signal?.throwIfAborted();
+        custody = "released";
+        return undefined;
+      });
       if (release) {
         custody = "released";
       }

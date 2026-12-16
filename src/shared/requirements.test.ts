@@ -3,7 +3,7 @@ import { evaluateEntryRequirementsForCurrentPlatform } from "./entry-status.js";
 
 type EvaluationParams = Parameters<typeof evaluateEntryRequirementsForCurrentPlatform>[0];
 
-function evaluate(overrides: Partial<EvaluationParams> = {}) {
+function evaluate(overrides: Partial<EvaluationParams>) {
   return evaluateEntryRequirementsForCurrentPlatform({
     always: false,
     entry: {},

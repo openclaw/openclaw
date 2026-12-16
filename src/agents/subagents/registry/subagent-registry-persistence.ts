@@ -568,6 +568,18 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
   }
 }
 
+export function restoreUncertainWatchdogWrites(runs: Map<string, SubagentRunRecord>) {
+  for (const pending of pendingWrites) {
+    if (pending.uncertain && [...pending.runIds].some((id) => runs.get(id)?.watchdogStopped)) {
+      const context = captureOpenClawStateWorkerContext();
+      if (matchesSource(pending, context.admission)) {
+        return restoreSubagentRunsFromDisk({ runs, context });
+      }
+    }
+  }
+  return undefined;
+}
+
 export async function restoreSubagentRunsFromDisk(params: {
   runs: Map<string, SubagentRunRecord>;
   mergeOnly?: boolean;

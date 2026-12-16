@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   bindSessionControllerSource,
+  releaseSessionControllerSourceTurn,
   reserveSessionControllerSource,
   retargetSessionControllerSource,
   retireSessionControllerInput,
@@ -36,7 +37,11 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
 import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
-import { replySource, type ReplySourceBinding } from "./reply-source-binding.types.js";
+import {
+  readReplyInputLane,
+  replySource,
+  type ReplySourceBinding,
+} from "./reply-source-binding.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 
 const sourcePreparationRetry = Symbol("openclaw.replySourcePreparationRetry");
@@ -81,6 +86,14 @@ export function readReplySourceInput(
   const lifecycle: (TurnAdoptionLifecycle & ReplySourceBinding) | undefined =
     carrier.turnAdoptionLifecycle;
   return direct[replySource] ?? lifecycle?.[replySource];
+}
+
+export function releaseReplyInputLane(options: InternalGetReplyOptions | undefined): void {
+  const input = readReplySourceInput(options);
+  if (input) {
+    releaseSessionControllerSourceTurn(input);
+  }
+  readReplyInputLane(options?.turnAdoptionLifecycle)?.release();
 }
 
 export async function prepareReplySourceInput(

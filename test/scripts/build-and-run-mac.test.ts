@@ -204,9 +204,11 @@ const nativeScripts = [
 ];
 
 const portableScripts = [
+  ".github/actions/setup-android-toolchain/install-packages.sh",
   "scripts/android-release-upload.sh",
   "scripts/android-screenshots.sh",
   "scripts/changelog-to-html.sh",
+  "scripts/ci-check-shard.sh",
   "scripts/ci-hydrate-live-auth.sh",
   "scripts/ci-hydrate-testbox-env.sh",
   "scripts/ci-resolve-runner-profile.sh",

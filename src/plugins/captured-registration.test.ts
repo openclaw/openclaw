@@ -10,6 +10,16 @@ import { createPluginRegistry } from "./registry.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import type { AnyAgentTool, OpenClawPluginApi } from "./types.js";
 
+function registrationRecord(id: string) {
+  return createPluginRecord({
+    id,
+    source: "/fixture/index.js",
+    origin: "global",
+    enabled: true,
+    configSchema: false,
+  });
+}
+
 describe("captured plugin registration", () => {
   it.each(["captured", "registry"] as const)(
     "materializes native capability factories without losing descriptor identity (%s)",
@@ -21,13 +31,7 @@ describe("captured plugin registration", () => {
         resolveCapabilityCatalogContext: resolvePluginCapabilityCatalogContext,
         activateGlobalSideEffects: false,
       });
-      const record = createPluginRecord({
-        id: "factory-owner",
-        source: "/fixture/index.js",
-        origin: "global",
-        enabled: true,
-        configSchema: false,
-      });
+      const record = registrationRecord("factory-owner");
       const api = captured?.api ?? registry.createApi(record, { config: {} });
       const marker = Symbol("provider-owned");
       const unused = () => {
@@ -72,13 +76,7 @@ describe("captured plugin registration", () => {
       runtime: {} as PluginRuntime,
       activateGlobalSideEffects: false,
     });
-    const record = createPluginRecord({
-      id: "factory-owner",
-      source: "/fixture/index.js",
-      origin: "global",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = registrationRecord("factory-owner");
     const factory = vi.fn(() => {
       throw new Error("factory must not run");
     });
@@ -130,13 +128,7 @@ describe("captured plugin registration", () => {
       runtime: captured.api.runtime,
       activateGlobalSideEffects: false,
     });
-    const record = createPluginRecord({
-      id: "cli-owner",
-      source: "/fixture/index.js",
-      origin: "global",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = registrationRecord("cli-owner");
     const api = mode === "captured" ? captured.api : registry.createApi(record, { config: {} });
     api.registerCli(() => {}, {
       commands: [" captured-machine ", "captured-machine", "captured-extra", "invalid command"],

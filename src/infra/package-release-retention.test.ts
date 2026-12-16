@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEnvAsync } from "../test-utils/env.js";
-import { acquirePackageReleaseLease } from "./package-release-lease.js";
+import { startPackageReleaseLeaseHolder } from "./package-release-lease.test-support.js";
 import {
   collectPackageReleases,
   listPackageReleases,
@@ -398,9 +398,6 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     const running = fixture.addRelease("running", "2026.11.3");
     const next = fixture.addRelease("next", "2026.12.1");
     fixture.linkTo("running");
-    const first = acquirePackageReleaseLease(running);
-    const second = acquirePackageReleaseLease(running);
-    await switchTo(fixture, next);
     const later = Date.now() + PACKAGE_RELEASE_MIN_AGE_MS + 60_000;
     const collect = () =>
       collectPackageReleases({
@@ -410,12 +407,22 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         now: later,
       });
 
-    first();
-    expect((await collect()).removed).toEqual([]);
-    expect(
-      (await listPackageReleases(fixture.slot)).find(({ id }) => id === "running"),
-    ).toMatchObject({ selected: false, leased: true, version: "2026.11.3" });
-    second();
+    const leaseDir = path.join(fixture.prefix, "releases", ".leases", "running");
+    const first = await startPackageReleaseLeaseHolder(running);
+    let second: (() => Promise<void>) | undefined;
+    try {
+      second = await startPackageReleaseLeaseHolder(running);
+      expect(fs.readdirSync(leaseDir)).toHaveLength(2);
+      await switchTo(fixture, next);
+      await first();
+      expect((await collect()).removed).toEqual([]);
+      expect(
+        (await listPackageReleases(fixture.slot)).find(({ id }) => id === "running"),
+      ).toMatchObject({ selected: false, leased: true, version: "2026.11.3" });
+    } finally {
+      await Promise.all([first(), second?.()]);
+    }
+    expect(fs.readdirSync(leaseDir)).toEqual([]);
     expect((await collect()).removed).toEqual([path.join(fixture.prefix, "releases", "running")]);
   });
 
@@ -453,13 +460,17 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(releasesOf(fixture.prefix)).toEqual(["orphan"]);
   });
 
-  it("takes no lease for a release its link does not select", () => {
+  it("takes no lease for a release its link does not select", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     const unselected = fixture.addRelease("staged", "2026.12.1");
     fixture.addRelease("selected", "2026.11.3");
     fixture.linkTo("selected");
-    acquirePackageReleaseLease(unselected)();
-    expect(fs.existsSync(path.join(fixture.prefix, "releases", ".leases"))).toBe(false);
+    const stop = await startPackageReleaseLeaseHolder(unselected);
+    try {
+      expect(fs.existsSync(path.join(fixture.prefix, "releases", ".leases"))).toBe(false);
+    } finally {
+      await stop();
+    }
   });
 });
 

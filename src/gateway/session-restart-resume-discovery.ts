@@ -1,3 +1,4 @@
+import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -5,6 +6,7 @@ import { readSessionEntrySummariesInWorker } from "../config/sessions/session-en
 import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
+  completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
@@ -120,6 +122,8 @@ async function prepareRestartStore(
               for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
                 if (
                   child.requesterSettleWake ||
+                  (child.lateExecCompletion?.pendingMessage !== undefined &&
+                    !child.lateExecCompletion.settled) ||
                   child.delivery?.status === "pending" ||
                   child.delivery?.status === "in_progress"
                 ) {
@@ -246,8 +250,15 @@ export function resolveStartupRestartMarker(
     inCrashWindow || parked
       ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
       : ({ kind: "unavailable", reason: "no-source" } as const);
+  const resumedMarker =
+    savedMarker &&
+    sameRunAsSnapshot &&
+    retained &&
+    resolveSubagentChildAuthority(retained, selected).status === "verified"
+      ? completeRestartResumeMarkerFromOriginalRun(selected, savedMarker, retained)
+      : savedMarker;
   const marker =
-    savedMarker ??
+    resumedMarker ??
     (parked ||
     (orphanedRun && (inCrashWindow || !skip)) ||
     (selected.mainRestartRecovery &&

@@ -290,7 +290,7 @@ it.each([
 });
 
 it.each([
-  { source: "prepared outcome", expected: "Blocked" },
+  { source: "prepared outcome", expected: "Has blocked activity" },
   { source: "paginated shell results", expected: "Ran commands" },
   { source: "code failed after dispatch", dispatched: true, expected: "Ran commands" },
   { source: "code rejected before dispatch", dispatched: false, expected: "Commands" },
@@ -475,7 +475,7 @@ it("preserves prepared-only outcomes and an open group when a permission row arr
   ]);
   expect(summaries[0]?.getAttribute("aria-controls")).toBe(bodyId);
   expect(summaryContainer.querySelectorAll(`#${bodyId} .chat-tool-row`)).toHaveLength(2);
-  expect(summaries[1]?.textContent).toContain("Blocked");
+  expect(summaries[1]?.textContent).toContain("Has blocked activity");
   const permissionCard = summaryContainer.querySelector(".chat-permission-card")!;
   const follows = (a: Node, b: Node) =>
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;

@@ -49,7 +49,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, resolvePrefix } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -192,7 +192,7 @@ async function delegateInstalledPackageUpdate(
   action?: "start" | "restart",
   rolledBackBuildId?: string,
 ): Promise<boolean> {
-  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
+  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot, opts, action);
   if (!frontend) {
     return false;
   }
@@ -203,14 +203,7 @@ async function delegateInstalledPackageUpdate(
     installKind: "package",
     timeoutMs: opts.timeoutMs ?? 10_000,
   });
-  const order = compareSemverStrings(frontend.version, frontend.selectedVersion);
-  const sameBuild =
-    order === 0 && Boolean(frontend.buildId) && frontend.buildId === frontend.selectedBuildId;
-  const installedTarget =
-    !opts.tag &&
-    !opts.channel &&
-    !opts.sha &&
-    (order === 1 || (order === 0 && !sameBuild && !action));
+  const { order, sameBuild, installedTarget } = frontend;
   const notice = (message: string) =>
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
   if (order === -1) {
@@ -246,15 +239,12 @@ async function delegateInstalledPackageUpdate(
         : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
+  const tag = installedTarget ?? opts.tag;
   const argv = [
     process.execPath,
     launcher,
     "update",
-    ...(installedTarget
-      ? ["--tag", `file:${path.resolve(opts.runningRoot)}`]
-      : opts.tag
-        ? ["--tag", opts.tag]
-        : []),
+    ...(tag ? ["--tag", tag] : []),
     ...(opts.channel ? ["--channel", opts.channel] : []),
     ...(opts.sha ? ["--sha", opts.sha] : []),
     ...(opts.json ? ["--json"] : []),
@@ -407,21 +397,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let expiredBeforeRestart = false;
   try {
     let restartConnection: RestartConnection | null | undefined;
-    const logProgress = opts.json ? undefined : createRunProgressLogger(false);
     const result = request
-      ? await followRun(request.runId, request.connection, opts.json, deadline, logProgress)
-      : await updateWithoutGateway(
-          opts,
-          deadline,
-          installStatus,
-          async () => {
-            if (opts.restart) {
-              restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-            }
-            await saveChannel();
-          },
-          logProgress,
-        );
+      ? await followRun(request.runId, request.connection, opts.json, deadline)
+      : await updateWithoutGateway(opts, deadline, installStatus, async () => {
+          if (opts.restart) {
+            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
+          }
+          await saveChannel();
+        });
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(opts.gitTag && channelChanged);
@@ -437,8 +420,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record =
-          (await followRun(record.runId, connection, opts.json, deadline, logProgress)) ?? record;
+        record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -474,11 +456,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
-    for (const warning of record.origin.releaseAdmission?.warnings ?? []) {
-      if (warning.code === "startup-state-database-check") {
-        defaultRuntime.log(warning.message);
-      }
-    }
     const overrideWarning = record.steps.find(
       (step) => step.step === "local-overrides" && step.status === "failed",
     )?.detail;
@@ -670,25 +647,13 @@ async function requestGatewayUpdate(
   }
 }
 
-function createRunProgressLogger(json: boolean): (record: UpdateRunRecord) => void {
-  let lastLine = "";
-  return (record) => {
-    const step = record.steps.at(-1)?.step ?? record.phase;
-    const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
-    if (!json && line !== lastLine) {
-      defaultRuntime.log(line);
-      lastLine = line;
-    }
-  };
-}
-
 async function followRun(
   runId: string,
   connection: RestartConnection,
   json: boolean,
   deadline: ReleaseUpdateDeadline,
-  logProgress: (record: UpdateRunRecord) => void = createRunProgressLogger(json),
 ): Promise<UpdateRunRecord | undefined> {
+  let lastLine = "";
   let record: UpdateRunRecord | undefined;
   while (remainingUpdateBudget(deadline) > 0) {
     try {
@@ -713,17 +678,28 @@ async function followRun(
       if (!restarting) {
         throw error;
       }
+      const lock = await readUpdateLock().catch(() => null);
+      // A dead preparer with no active trial exited before any restart; failed reads keep polling.
+      const trial = lock?.dead ? await readTrial().catch(() => undefined) : undefined;
+      if (trial === null || trial?.phase === "committed" || trial?.phase === "rolled-back") {
+        throw new Error(
+          `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
+          { cause: error },
+        );
+      }
     }
     if (record) {
-      logProgress(record);
+      const step = record.steps.at(-1)?.step ?? record.phase;
+      const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
+      if (!json && line !== lastLine) {
+        defaultRuntime.log(line);
+        lastLine = line;
+      }
       if (record.status !== "running") {
         return record;
       }
     }
-    const remaining = remainingUpdateBudget(deadline);
-    if (remaining > 0) {
-      await sleep(Math.min(POLL_MS, remaining));
-    }
+    await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)));
   }
   return record;
 }
@@ -733,7 +709,6 @@ async function updateWithoutGateway(
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   beforeFirstSwitch: () => Promise<void>,
-  onProgress?: (record: UpdateRunRecord) => void,
 ) {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
@@ -769,8 +744,6 @@ async function updateWithoutGateway(
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
-    forecastStateCheck: !opts.restart,
-    ...(onProgress ? { onProgress } : {}),
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
