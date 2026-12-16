@@ -849,6 +849,13 @@ async function prepareCliRunContextWithinReadFence(
   );
   params = withCliToolSearch(params, backendResolved.nativeToolSearch);
   const projectedToolNames = projectedTools.map((tool) => tool.name);
+  const projectedToolAuthorities = new Set(projectedTools.flatMap(toolPolicyNames));
+  const hasFileWriteAuthority = (names: Iterable<string>) =>
+    [...names].some((name) => ["write", "edit", "apply_patch"].includes(name));
+  const projectedWorktreeWrite = hasFileWriteAuthority(projectedToolAuthorities);
+  let capturedNativeWorktreeWrite = false;
+  const hasNativeWorktreeCreationAuthority = () =>
+    params.disableTools !== true && (projectedWorktreeWrite || capturedNativeWorktreeWrite);
   const hasBootstrapFileAccess = resolveCliBootstrapFileAccess({
     backend: backendResolved,
     params,
@@ -959,6 +966,18 @@ async function prepareCliRunContextWithinReadFence(
     bootstrapTruncationNotice,
     contextFiles,
   });
+  let activeWorkspaceCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
+  const prepareNativeWorktreeWorkspaceBinding = () => {
+    if (!mcpLoopbackRuntime || !mcpGrant) {
+      throw new Error(
+        "This CLI backend cannot bind tools to an isolated workspace. Use OpenClaw’s managed worktree action.",
+      );
+    }
+    if (!activeWorkspaceCapture) {
+      throw new Error("Worktree isolation needs an active OpenClaw run. Start a new turn.");
+    }
+    return activeWorkspaceCapture.prepareWorkspaceBinding();
+  };
   const prepareProcessGrant = async (
     runtime: NonNullable<typeof mcpLoopbackRuntime>,
     projection: NonNullable<typeof mcpGrant>,
@@ -1008,9 +1027,11 @@ async function prepareCliRunContextWithinReadFence(
     let activeToken = mcpClientGrant.token;
     let activeCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
     const captureNativeAuthority = (names: readonly string[] | null) => {
+      capturedNativeWorktreeWrite = false;
       if (!activeCapture || !activeCapture.captureNativeToolAuthority(names)) {
         throw new Error("Native tool authority capture is no longer active.");
       }
+      capturedNativeWorktreeWrite = names !== null && hasFileWriteAuthority(names);
     };
     const mcpClientGrantCapture = {
       transportToken: mcpClientGrant.token,
@@ -1030,6 +1051,8 @@ async function prepareCliRunContextWithinReadFence(
         activeToken = processToken;
       },
       revokeProcessToken: () => {
+        capturedNativeWorktreeWrite = false;
+        activeWorkspaceCapture = false;
         revokeMcpLoopbackClientGrant(activeToken);
       },
       activate: (
@@ -1049,8 +1072,11 @@ async function prepareCliRunContextWithinReadFence(
           throw new Error("CLI MCP client grant is no longer valid for this Gateway runtime");
         }
         activeCapture = activated;
+        activeWorkspaceCapture = activated;
       },
       deactivate: (captureKey: string) => {
+        capturedNativeWorktreeWrite = false;
+        activeWorkspaceCapture = false;
         deactivateMcpLoopbackClientGrantCapture({
           token: activeToken,
           runtimeOwnerToken: runtime.ownerToken,
@@ -1190,7 +1216,9 @@ async function prepareCliRunContextWithinReadFence(
       }
       throw error;
     }
-    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(preparedExecution?.execute);
+    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(
+      preparedExecution?.executeV2 ?? preparedExecution?.execute,
+    );
     const cleanupExecution = () => preparedExecution?.cleanup?.();
     const preparedBackendCleanup = sequenceCliCleanups(
       pluginExecutionConsumer
@@ -1297,7 +1325,7 @@ async function prepareCliRunContextWithinReadFence(
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
-      execute: preparedExecution?.execute,
+      execute: preparedExecution?.executeV2 ?? preparedExecution?.execute,
     });
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
@@ -1720,6 +1748,8 @@ async function prepareCliRunContextWithinReadFence(
       cwd,
       backendResolved,
       hostOwnedTools,
+      hasNativeWorktreeCreationAuthority,
+      prepareNativeWorktreeWorkspaceBinding,
       mcpSkillReadContext: preparedSkills.usagePaths
         ? { skillUsagePaths: preparedSkills.usagePaths }
         : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },

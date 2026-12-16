@@ -11,8 +11,8 @@ import {
   isRecord,
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { VOLCENGINE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
-const DEFAULT_VOICE = "en_female_anna_mars_bigtts";
 const DEFAULT_CLUSTER = "volcano_tts";
 const DEFAULT_RESOURCE_ID = "seed-tts-1.0";
 const DEFAULT_APP_KEY = "aGjiRDfUWi";
@@ -117,7 +117,7 @@ function normalizeVolcengineProviderConfig(rawConfig: Record<string, unknown>) {
     voice:
       trimToUndefined(raw?.voice) ??
       trimToUndefined(process.env.VOLCENGINE_TTS_VOICE) ??
-      DEFAULT_VOICE,
+      VOLCENGINE_SPEECH_DEFAULTS.voice,
     cluster:
       trimToUndefined(raw?.cluster) ??
       trimToUndefined(process.env.VOLCENGINE_TTS_CLUSTER) ??

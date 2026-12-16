@@ -111,7 +111,7 @@ beforeEach(({ onTestFinished }) => {
 });
 
 it("compiles packaged roots and invalidates them when exports or inherited paths change", () => {
-  const root = tempRoots.make("openclaw-boundary-canary-");
+  let root = tempRoots.make("openclaw-boundary-canary-");
   const write = (file: string, contents: string) => {
     const target = path.join(root, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -246,6 +246,11 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     ),
   );
   expect(receipt.inputs.some((file: string) => file.endsWith("/demo/src/worker.ts"))).toBe(true);
+  expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
+  const relocatedRoot = tempRoots.make("openclaw-boundary-relocated-");
+  fs.rmdirSync(relocatedRoot);
+  fs.renameSync(root, relocatedRoot);
+  root = relocatedRoot;
   expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
   const originalIndex = fs.readFileSync(path.join(root, "extensions/demo/index.ts"), "utf8");
   const external = tempRoots.make("openclaw-boundary-external-");
