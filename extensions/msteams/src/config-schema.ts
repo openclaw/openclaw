@@ -21,8 +21,8 @@ import { z } from "zod";
 import { resolveMSTeamsWebhookPath } from "./accounts-webhook.js";
 import { isAllowedBotFrameworkServiceUrl } from "./bot-framework-service-url.js";
 import {
-  isValidMSTeamsSharePointFolder,
   MSTEAMS_SHAREPOINT_FOLDER_ERROR,
+  MSTEAMS_SHAREPOINT_FOLDER_PATTERN,
 } from "./sharepoint-folder.js";
 import { hasConfiguredMSTeamsCredentials } from "./token-config.js";
 
@@ -213,7 +213,7 @@ const MSTeamsAccountConfigBaseSchema = z
     sharePointSiteId: z.string().optional(),
     sharePointFolder: z
       .string()
-      .refine(isValidMSTeamsSharePointFolder, { message: MSTEAMS_SHAREPOINT_FOLDER_ERROR })
+      .regex(MSTEAMS_SHAREPOINT_FOLDER_PATTERN, { error: MSTEAMS_SHAREPOINT_FOLDER_ERROR })
       .optional(),
     welcomeCard: z.boolean().optional(),
     promptStarters: z.array(z.string()).optional(),
