@@ -8,7 +8,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
-import { sanitizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdStrict, sanitizeAgentId } from "../routing/session-key.js";
 import { shouldDefaultCronDeliveryToAnnounce } from "./delivery-defaults.js";
 import { parseDeliveryInput } from "./delivery-field-schemas.js";
 import { normalizeCronInferenceBinding } from "./inference-binding.js";
@@ -276,7 +276,7 @@ function normalizeWakeMode(raw: unknown) {
 
 export function normalizeCronJobInput(
   raw: unknown,
-  options: NormalizeOptions = { applyDefaults: false },
+  options: NormalizeOptions & { validateAgentId?: boolean } = { applyDefaults: false },
 ): UnknownRecord | null {
   if (!isRecord(raw)) {
     return null;
@@ -341,7 +341,15 @@ export function normalizeCronJobInput(
     if (typeof base[field] === "string") {
       const trimmed = base[field].trim();
       if (trimmed) {
-        next[field] = field === "agentId" ? sanitizeAgentId(trimmed) : trimmed;
+        if (field === "agentId" && options.validateAgentId) {
+          const id = normalizeAgentIdStrict(trimmed);
+          if (!id.ok) {
+            throw new TypeError("Invalid agentId. Use an agent ID from agents.list.");
+          }
+          next[field] = id.value;
+        } else {
+          next[field] = field === "agentId" ? sanitizeAgentId(trimmed) : trimmed;
+        }
       } else {
         delete next[field];
       }
@@ -484,6 +492,7 @@ export function normalizeCronJobCreate(
   return normalizeCronJobInput(raw, {
     applyDefaults: true,
     ...options,
+    validateAgentId: true,
   }) as CronJobCreate | null;
 }
 
@@ -494,5 +503,6 @@ export function normalizeCronJobPatch(
   return normalizeCronJobInput(raw, {
     applyDefaults: false,
     ...options,
+    validateAgentId: true,
   }) as CronJobPatch | null;
 }
