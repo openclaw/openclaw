@@ -122,11 +122,16 @@ export function createChatComposerContext(
       ? recording
       : undefined;
   const session = props.selectedSession;
-  const recordingRoute = currentRecording?.audio
+  const liveAudio = props.dictationIncludeAudio ? voice.dictation.liveAudio : undefined;
+  const hasAudio =
+    liveAudio === undefined
+      ? currentRecording?.audio
+      : liveAudio && !state.dictationSelection?.value;
+  const recordingRoute = hasAudio
     ? resolveSessionModelRuntimeEntry(props.modelCatalog, session)
     : undefined;
-  const supportsRecording = Boolean(
-    currentRecording?.audio &&
+  const includesAudio = Boolean(
+    hasAudio &&
     uploadsEnabled(props.uploadConfig) &&
     !isBusy &&
     !props.queue.length &&
@@ -134,17 +139,20 @@ export function createChatComposerContext(
     !runWorking &&
     !props.attachments?.length &&
     props.connected &&
-    currentRecording.ownerIsCurrent?.() !== false &&
+    (liveAudio === undefined
+      ? currentRecording?.ownerIsCurrent
+      : props.recordingOwnerIsCurrent)?.() !== false &&
     !props.modelSwitching &&
     !props.goalDraftMode &&
     !props.suggestionComposer &&
-    !isCommandOnlyInput(visibleDraft) &&
+    !isCommandOnlyInput(liveAudio === undefined ? visibleDraft : voice.dictation.transcript) &&
     (session?.placement?.state ?? "local") === "local" &&
     !isSendOnlyParticipant(session) &&
     session?.thinkingLevel !== "persistent" &&
     recordingRoute?.available === true &&
     recordingRoute.dictationAudio === true,
   );
+  const supportsRecording = liveAudio === undefined && includesAudio;
   state.composerInputRef ??= (element?: Element) => {
     state.composerInput = replaceComposerPopoverAnchor(state.composerInput, element);
   };
@@ -681,7 +689,8 @@ export function createChatComposerContext(
     canCompose,
     showAbortableUi,
     currentRecording,
-    supportsRecording,
+    showRecording: liveAudio !== undefined || Boolean(currentRecording),
+    includesAudio,
     visibleDraft,
     slashArgsHint,
     submitQueued: queuedSubmit.submitQueued,

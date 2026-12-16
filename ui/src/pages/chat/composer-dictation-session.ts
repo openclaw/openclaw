@@ -362,6 +362,9 @@ export class ComposerDictationSession {
         if (this.stopped || !samples.length) {
           return;
         }
+        if (this.callbacks.captureAudio) {
+          this.captureClip(samples);
+        }
         if (firstFrame || !fastFirstFrame) {
           this.queueAudio(samples);
         } else {
@@ -468,14 +471,27 @@ export class ComposerDictationSession {
   private clip: Uint8Array | undefined;
   private clipLength = 0;
 
+  private captureClip(samples: Float32Array) {
+    if (this.clipLength > MAX_DICTATION_PCM_BYTES) {
+      return;
+    }
+    const offset = this.clipLength;
+    this.clipLength += samples.length * 2;
+    if (this.clipLength > MAX_DICTATION_PCM_BYTES) {
+      this.clip = undefined;
+      this.callbacks.onTranscriptChange();
+      return;
+    }
+    this.clip ??= new Uint8Array(WAV_HEADER_BYTES + MAX_DICTATION_PCM_BYTES);
+    this.clip.set(floatToPcm16(samples), WAV_HEADER_BYTES + offset);
+  }
+
+  get hasDictationAudio(): boolean {
+    return Boolean(this.clip && !this.failed && !this.gatewayDisconnected && this.canDeliver);
+  }
+
   dictationAudio(): string | undefined {
-    if (
-      !this.clip ||
-      !this.clipLength ||
-      this.failed ||
-      this.gatewayDisconnected ||
-      !this.canDeliver
-    ) {
+    if (!this.clip || !this.hasDictationAudio) {
       return undefined;
     }
     this.clip.set(pcm16WavHeader(this.clipLength, DICTATION_SAMPLE_RATE_HZ));
@@ -489,15 +505,6 @@ export class ComposerDictationSession {
       return;
     }
     const sessionId = this.sessionId;
-    if (this.callbacks.captureAudio) {
-      if (this.clipLength + samples.length * 2 <= MAX_DICTATION_PCM_BYTES) {
-        this.clip ??= new Uint8Array(WAV_HEADER_BYTES + MAX_DICTATION_PCM_BYTES);
-        this.clip.set(floatToPcm16(samples), WAV_HEADER_BYTES + this.clipLength);
-      } else {
-        this.clip = undefined;
-      }
-      this.clipLength += samples.length * 2;
-    }
     const audioBase64 = bytesToBase64(floatToG711Ulaw(samples));
     this.appendChain = this.appendChain
       .then(async () => {

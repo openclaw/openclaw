@@ -512,6 +512,53 @@ it.each(["insert", "dismiss"])(
   },
 );
 
+it("shows direct Send audio eligibility while listening and drops it at the clip limit", async () => {
+  const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
+  mockMicrophone().mockResolvedValue(audioFixture().stream);
+  vi.stubGlobal("AudioContext", MockDictationAudioContext);
+  const view = await mountTalk(
+    { transcription: { ready: true } },
+    {
+      dictationIncludeAudio: true,
+      selectedSession: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        modelProvider: "voice",
+        model: "example",
+      },
+      modelCatalog: [
+        {
+          provider: "voice",
+          id: "example",
+          name: "Example",
+          available: true,
+          dictationAudio: true,
+        },
+      ],
+    },
+    true,
+  );
+  const status = () => view.query(".agent-chat__dictation-delivery")?.textContent;
+  voiceButton(view.container).click();
+  await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+  const frame = () =>
+    processor.mock.results[0]?.value.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(4096) },
+    });
+  frame();
+  await vi.waitFor(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
+  renderComposerInto(view.container, { ...view.props, modelCatalog: [] });
+  expect(status()).toContain(t("chat.composer.dictationAudioUnavailable"));
+  renderComposerInto(view.container, view.props);
+  expect(status()).toContain(t("chat.composer.dictationAudioAttached"));
+  for (let i = 1; i < 59; i++) {
+    frame();
+  }
+  await vi.waitFor(() => expect(status()).toContain(t("chat.composer.dictationAudioUnavailable")));
+  expect(view.props.onSend).not.toHaveBeenCalled();
+});
+
 it("automatically includes unchanged dictation only on eligible sessions", async () => {
   const selectedSession = {
     key: "main",

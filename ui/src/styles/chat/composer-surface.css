@@ -1204,6 +1204,11 @@
     margin-block-end: 20px;
   }
 
+  .agent-chat__input--mobile-toolbar:has(.agent-chat__dictation-delivery:not(:empty))
+    .agent-chat__dictation-status {
+    margin-inline-end: calc(8.5em + 8px);
+  }
+
   .agent-chat__input--mobile-toolbar .agent-chat__dictation-delivery {
     position: absolute;
     inset-block-end: calc(100% + 6px);

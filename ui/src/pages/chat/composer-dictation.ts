@@ -101,6 +101,10 @@ export class ComposerDictationOwner extends EventTarget {
     return this.session?.inputLevel;
   }
 
+  get liveAudio(): boolean | undefined {
+    return this.phase === "recording" ? this.session?.hasDictationAudio : undefined;
+  }
+
   get transcript(): string {
     return this.session?.transcriptSnapshot() ?? "";
   }

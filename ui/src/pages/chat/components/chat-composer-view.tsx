@@ -721,9 +721,9 @@ export function renderChatComposerView(
                 <div class="agent-chat__composer-actions">
                   <Show when={props.dictationIncludeAudio}>
                     <span class="agent-chat__dictation-delivery" role="status">
-                      <Show when={context().currentRecording && !props.sending}>
+                      <Show when={context().showRecording && !props.sending}>
                         <Show
-                          when={context().supportsRecording}
+                          when={context().includesAudio}
                           fallback={t("chat.composer.dictationAudioUnavailable")}
                         >
                           <Icon name="mic" />
