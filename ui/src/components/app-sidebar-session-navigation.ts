@@ -6,7 +6,6 @@ import { serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
@@ -140,10 +139,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   get rosterSessionSource() {
     const context = this.context;
-    if (this.sidebarAgentsMode !== "roster") {
+    const roster = this.sessionData.rosterSnapshot;
+    if (this.sidebarAgentsMode !== "roster" || !roster) {
       return null;
     }
-    const { result: acceptedResult, cards, involvingMe } = rosterActivityStore(context).snapshot;
+    const { result: acceptedResult, cards, involvingMe } = roster;
     const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
     const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {

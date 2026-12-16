@@ -513,6 +513,13 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       return mapSessionResultRows(archived, (row) => applyPendingRow(row, sourceAgentId));
     },
+    pendingInvolvement(key: string, agentId: string) {
+      if (!involvement.hasPending()) {
+        return undefined;
+      }
+      const target = resolvePendingConversation(host.snapshot(), key, agentId);
+      return target ? involvement.read(target.identity) : undefined;
+    },
     observeArchiveState: archiveState.observe,
     observeArchiveRead: archiveState.observeRead,
     confirmArchiveState: archiveState.confirm,

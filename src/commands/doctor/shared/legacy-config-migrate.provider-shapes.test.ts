@@ -208,6 +208,20 @@ describe("legacy migrate provider-shaped config", () => {
     ]);
   });
 
+  it("converts each enabled toggle before applying inheritance", () => {
+    const localMode = { enabled: false, auto: "inbound" };
+    const current = { auto: "inbound" };
+    migrateAtPaths([
+      ["tts", localMode, current],
+      ["agents.entries.main.tts", { enabled: false }, { auto: "off" }],
+      ["channels.feishu.tts", localMode, current],
+      ["channels.feishu.accounts.main.tts", { enabled: true }, { auto: "always" }],
+      ["channels.discord.voice.tts", localMode, current],
+      ["channels.discord.accounts.main.voice.tts", { enabled: false }, { auto: "off" }],
+      ["plugins.entries.voice-call.config.tts", localMode, current],
+    ]);
+  });
+
   it("moves enabled toggles only in supported TTS locations and preserves explicit auto", () => {
     migrateAtPaths([
       ["messages.tts", { enabled: true }, { auto: "always" }],

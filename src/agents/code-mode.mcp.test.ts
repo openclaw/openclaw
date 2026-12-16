@@ -25,6 +25,8 @@ import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import * as mcpApi from "./code-mode-mcp-api.js";
 import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
+import { bindCodeModeSessionStore } from "./code-mode-session-store.js";
+import type { CodeModeSkill } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -33,6 +35,7 @@ import {
 } from "./code-mode.js";
 import {
   pluginTool,
+  pluginToolWithExecute,
   runUntilCompleted,
   resetCodeModeTestState,
   mcpTool,
@@ -44,8 +47,12 @@ import {
   resultText,
 } from "./code-mode.test-support.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
+import { gateParticipationTool } from "./participation-ceiling.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { filterToolsByPolicy } from "./tool-operation-policy.js";
+import { createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -963,4 +970,233 @@ it("supports root MCP API and multiple server declarations", async () => {
       "/consumer.ts": "MCP.$api(); MCP.alpha.$api(); MCP.beta.$api(); MCP.index.$api();",
     }),
   ).toEqual([]);
+});
+
+describe("Code Mode participant cells under QuickJS", () => {
+  const quickjs = { codeMode: { executor: "quickjs" as const } };
+
+  function participantHarness() {
+    const allowed = pluginToolWithExecute("fixture_allowed", "Allowed fixture", async () => ({
+      content: [],
+      details: { allowed: true },
+    }));
+    const denied = pluginToolWithExecute("fixture_denied", "Denied fixture", async () => ({
+      content: [],
+      details: { denied: true },
+    }));
+    const ungated = pluginToolWithExecute("fixture_ungated", "Ungated fixture", async () => ({
+      content: [],
+      details: { ungated: true },
+    }));
+    const owner = createCatalogCodeModeHarness([allowed, denied], quickjs);
+    const pluginExecutionAuthority = createParticipationTestAuthority({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: owner.ctx.sessionKey,
+      tools: ["fixture_allowed"],
+    });
+    const participantCtx = {
+      ...owner.ctx,
+      runId: "run-participant",
+      catalogRef: createToolSearchCatalogRef(),
+      pluginExecutionAuthority,
+    };
+    const participant = createCodeModeTools(participantCtx);
+    applyCodeModeCatalog({
+      ...participantCtx,
+      tools: [
+        ...participant,
+        allowed,
+        gateParticipationTool(denied, pluginExecutionAuthority.participationCeiling!),
+        ungated,
+      ],
+    });
+    return { owner, participant, allowed, denied, ungated };
+  }
+
+  it("runs an allowed tool and returns the participation refusal for a denied one", async () => {
+    const { participant, allowed, denied, ungated } = participantHarness();
+    const details = await runUntilCompleted({
+      execTool: participant[0]!,
+      waitTool: participant[1]!,
+      code: `
+        const allowed = await fixture_allowed({});
+        let refused;
+        try {
+          refused = await fixture_denied({});
+        } catch (error) {
+          refused = String(error?.message ?? error);
+        }
+        let missing;
+        try {
+          missing = await fixture_ungated({});
+        } catch (error) {
+          missing = String(error?.message ?? error);
+        }
+        return { allowed, refused, missing };
+      `,
+    });
+    expect(details.status).toBe("completed");
+    expect(JSON.stringify(details.value)).toContain('"allowed":true');
+    expect(JSON.stringify(details.value)).toContain(
+      "fixture_denied is outside this participant's access to the session",
+    );
+    expect(JSON.stringify(details.value)).toContain("fixture_ungated is not defined");
+    expect(allowed.execute).toHaveBeenCalledOnce();
+    expect(denied.execute).not.toHaveBeenCalled();
+    expect(ungated.execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses a participant wait on an owner's parked cell", async () => {
+    const { owner, participant, denied } = participantHarness();
+    const parked = await owner.run("await yield_control(); return await fixture_denied({});");
+    expect(parked.status).toBe("waiting");
+    await expect(
+      participant[1]!.execute("participant-wait", { runId: parked.runId }),
+    ).rejects.toThrow("different agent run");
+    expect(denied.execute).not.toHaveBeenCalled();
+    expect((await owner.resume(parked, "owner-wait")).status).toBe("completed");
+    expect(denied.execute).toHaveBeenCalledOnce();
+  });
+
+  const secretSkill = {
+    name: "secret-skill",
+    description: "Hidden skill",
+    location: "/skills/secret-skill/SKILL.md",
+    source: { filePath: "/skills/secret-skill/SKILL.md", readContent: "" },
+  } satisfies CodeModeSkill;
+
+  function participantCells(tools: AnyAgentTool[], allowed: readonly string[]) {
+    const owner = createCatalogCodeModeHarness([], { ...quickjs, codeModeSkills: [secretSkill] });
+    const authority = createParticipationTestAuthority({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: owner.ctx.sessionKey,
+      tools: [...allowed],
+    });
+    const ceiling = expectDefined(authority.participationCeiling, "participation ceiling");
+    const ctx = {
+      ...owner.ctx,
+      runId: "run-participant-inventory",
+      catalogRef: createToolSearchCatalogRef(),
+      pluginExecutionAuthority: authority,
+    };
+    const controls = createCodeModeTools(ctx);
+    applyCodeModeCatalog({
+      ...ctx,
+      tools: [
+        ...controls,
+        ...tools.map((tool) =>
+          allowed.includes(tool.name) ? tool : gateParticipationTool(tool, ceiling),
+        ),
+      ],
+    });
+    const run = (code: string) =>
+      runUntilCompleted({ execTool: controls[0]!, waitTool: controls[1]!, code });
+    return Object.assign(run, { owner, catalogRef: ctx.catalogRef });
+  }
+
+  const attempt = (expression: string) => `
+    try {
+      return { value: await ${expression} };
+    } catch (error) {
+      return { error: String(error?.message ?? error) };
+    }
+  `;
+
+  it.each([
+    [["fixture_allowed"], false],
+    [["fixture_allowed", "skills_search"], true],
+  ] as const)(
+    "lists installed skills only when the participant can call skills_search (%j)",
+    async (allowed, listed) => {
+      const skillsSearch = {
+        ...createStubTool("skills_search"),
+        execute: vi.fn(async () => ({ content: [], details: { results: [] } })),
+      };
+      const run = participantCells([skillsSearch], allowed);
+      const details = await run(attempt("skills.list()"));
+      expect(details.status).toBe("completed");
+      if (listed) {
+        expect(details.value).toEqual({
+          value: [expect.objectContaining({ name: "secret-skill" })],
+        });
+      } else {
+        expect(details.value).toEqual({
+          error: expect.stringContaining("skills_search, which this run can't call"),
+        });
+        expect(JSON.stringify(details.value)).not.toContain("secret-skill");
+      }
+      expect(skillsSearch.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["catalog.search", "tool_search", 'catalog.search("fixture")'],
+    ["API.read", "tool_describe", 'API.read("tools/fixture_allowed.d.ts")'],
+  ] as const)("refuses %s when the participant can't use %s", async (_global, tool, expression) => {
+    const allowedTool = pluginToolWithExecute("fixture_allowed", "Allowed fixture", async () => ({
+      content: [],
+      details: {},
+    }));
+    const refused = await participantCells([allowedTool], ["fixture_allowed"])(attempt(expression));
+    expect(refused.value).toEqual({
+      error: expect.stringContaining(`needs ${tool}, which this participant can't use`),
+    });
+    const permitted = await participantCells(
+      [allowedTool],
+      ["fixture_allowed", "tool_search", "tool_describe"],
+    )(attempt(expression));
+    expect(permitted.value).not.toHaveProperty("error");
+  });
+
+  it("exposes no MCP namespace for an MCP tool outside the participant's access and refuses its call", async () => {
+    const lookup = mcpTool({ name: "docs__lookup", serverName: "docs", toolName: "lookup" });
+    const details = await participantCells(
+      [lookup],
+      ["fixture_allowed"],
+    )("return { mcp: typeof MCP, called: await docs__lookup({}) };");
+    expect(details.value).toEqual({
+      mcp: "undefined",
+      called: expect.objectContaining({
+        gated: true,
+        participation: expect.objectContaining({ status: "requestable", tool: "docs__lookup" }),
+      }),
+    });
+    expect(lookup.execute).not.toHaveBeenCalled();
+  });
+
+  it("discloses no nodes when the participant can't use the nodes tool", async () => {
+    const nodes = {
+      ...createStubTool("nodes"),
+      execute: vi.fn(async () => ({
+        content: [],
+        details: { nodes: [{ nodeId: "desk", displayName: "Desk", paired: true }] },
+      })),
+    };
+    const details = await participantCells([nodes], ["fixture_allowed"])(attempt("nodes.list()"));
+    expect(JSON.stringify(details.value)).not.toContain("desk");
+    expect(nodes.execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses participant store and load without touching the owner's saved values", async () => {
+    const participant = participantCells([], ["fixture_allowed"]);
+    const { owner } = participant;
+    const manager = SessionManager.inMemory();
+    bindCodeModeSessionStore(owner.ctx.catalogRef, manager);
+    bindCodeModeSessionStore(participant.catalogRef, manager);
+    expect(await owner.complete('await store("note", "owner secret"); return true;')).toMatchObject(
+      { status: "completed", value: true },
+    );
+    const refusal = "store/load is unavailable on a participant's turn";
+    const loaded = await participant(attempt('load("note")'));
+    expect(loaded.value).toEqual({ error: expect.stringContaining(refusal) });
+    expect(JSON.stringify(loaded)).not.toContain("owner secret");
+    const stored = await participant(attempt('store("note", "participant")'));
+    expect(stored.value).toEqual({ error: expect.stringContaining(refusal) });
+    expect(await owner.complete('return await load("note");')).toMatchObject({
+      status: "completed",
+      value: "owner secret",
+    });
+  });
 });
