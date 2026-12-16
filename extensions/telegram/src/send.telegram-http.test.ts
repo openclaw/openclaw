@@ -720,7 +720,10 @@ describe("Telegram physical send acceptance over HTTP", () => {
       expect(foreign?.topicName).toBeUndefined();
       expect(foreign?.topicNameSource).toBeUndefined();
       await rename("alerts", "On call");
-      for (const address of [{ target: "123", threadId: 77 }, { target: "telegram:123:topic:77" }]) {
+      for (const address of [
+        { target: "123", threadId: 77 },
+        { target: "telegram:123:topic:77" },
+      ]) {
         const outbound = await telegramPlugin.messaging!.resolveOutboundSessionRoute!({
           cfg: shared,
           agentId: "main",

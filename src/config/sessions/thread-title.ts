@@ -29,7 +29,9 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
     return undefined;
   }
   const peerId = normalizeConversationPeerId(channel, peer);
-  return peerId ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" }) : undefined;
+  return peerId
+    ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" })
+    : undefined;
 }
 
 export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRoute" | "delivery">) {

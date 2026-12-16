@@ -4,7 +4,11 @@ import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
-import { directThreadTitleRef, sessionThreadTitleRoute, type DirectThreadTitleOwner } from "../config/sessions/thread-title.js";
+import {
+  directThreadTitleRef,
+  sessionThreadTitleRoute,
+  type DirectThreadTitleOwner,
+} from "../config/sessions/thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 
 export type SessionStoreReadParams = {
