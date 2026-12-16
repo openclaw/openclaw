@@ -93,11 +93,14 @@ type TalkCatalogEntry = {
   route: readonly unknown[];
   ownerConfig: OpenClawConfig;
   owners: ReturnType<typeof dictationOwners>;
-  snapshotConfig?: OpenClawConfig;
-  snapshotMetadata?: ReturnType<typeof getCurrentPluginMetadataSnapshot>;
-  profileChange?: () => boolean;
-  snapshot?: TalkCatalogSnapshot;
-  siblings?: TalkCatalogSnapshot;
+  cached?: {
+    catalog: TalkCatalogSnapshot;
+    validity?: {
+      config: OpenClawConfig;
+      metadata: ReturnType<typeof getCurrentPluginMetadataSnapshot>;
+      profileChange?: () => boolean;
+    };
+  };
   revision?: readonly unknown[];
   voiceInputs?: readonly unknown[];
   refreshAfter: number;
@@ -266,14 +269,14 @@ function watchDictationProfiles(
 }
 
 function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfig) {
-  const previous = entry.snapshotConfig;
-  if (!previous || previous === config || !entry.snapshot) {
+  if (!entry.cached?.validity || entry.cached.validity.config === config) {
     return false;
   }
-  const snapshot = entry.snapshot;
+  const { catalog: snapshot, validity } = entry.cached;
+  const previous = validity.config;
   const metadata = getCurrentPluginMetadataSnapshot({ config, allowSynchronousPolicyRead: false });
   if (
-    (!metadata || !entry.snapshotMetadata) &&
+    (!metadata || !validity.metadata) &&
     !isDeepStrictEqual(previous.plugins?.load, config.plugins?.load)
   ) {
     return true;
@@ -291,7 +294,7 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
   }
   const relevantPlugin = (id: string) => pluginIds.has(id);
   const envNames = new Set<string>();
-  for (const prepared of [entry.snapshotMetadata, metadata]) {
+  for (const prepared of [validity.metadata, metadata]) {
     if (!prepared) {
       continue;
     }
@@ -307,7 +310,7 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
     }
   }
   const settings = (cfg: OpenClawConfig) => {
-    const prepared = cfg === previous ? entry.snapshotMetadata : metadata;
+    const prepared = cfg === previous ? validity.metadata : metadata;
     const relevant = dictationProviders(snapshot, cfg, prepared);
     const media = dictationProviders(snapshot, cfg, prepared, "media");
     const allow = cfg.plugins?.allow;
@@ -340,6 +343,13 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
     ];
   };
   return !isDeepStrictEqual(settings(previous), settings(config));
+}
+
+function supersedeCatalog(entry: TalkCatalogEntry) {
+  entry.superseded = true;
+  if (entry.cached) {
+    entry.cached.validity = undefined;
+  }
 }
 
 function readTalkCatalog(
@@ -377,15 +387,13 @@ function readTalkCatalog(
     ),
   ];
   const pendingVoice =
-    entry?.transcriptionSettled && (entry.snapshot || entry.siblings) && !entry.voicePending
-      ? entry.pending
-      : undefined;
+    entry?.transcriptionSettled && entry.cached && !entry.voicePending ? entry.pending : undefined;
   const invalidated =
     entry &&
     (entry.superseded ||
       !isDeepStrictEqual(entry.route, route) ||
       dictationSettingsChanged(entry, config) ||
-      entry.profileChange?.());
+      entry.cached?.validity?.profileChange?.());
   if (!entry || invalidated || (pendingVoice && Date.now() >= entry.refreshAfter)) {
     if (entry && pendingVoice) {
       entry.voicePending = pendingVoice;
@@ -394,16 +402,14 @@ function readTalkCatalog(
         const current = entries.get(key);
         if (current?.voicePending === pendingVoice) {
           current.voicePending = undefined;
-          if (!current.snapshot) {
+          if (!current.cached?.validity) {
             current.refreshAfter = 0;
           }
         }
       });
     }
     if (entry?.pending) {
-      entry.superseded = true;
-      entry.siblings ??= entry.snapshot;
-      entry.snapshot = undefined;
+      supersedeCatalog(entry);
       return entry;
     }
     if (!entry && entries.size >= 64) {
@@ -419,14 +425,7 @@ function readTalkCatalog(
       route,
       owners,
       ownerConfig: config,
-      ...(entry?.snapshot && !invalidated
-        ? {
-            snapshot: entry.snapshot,
-            snapshotConfig: entry.snapshotConfig,
-            snapshotMetadata: entry.snapshotMetadata,
-            profileChange: entry.profileChange,
-          }
-        : { siblings: entry?.snapshot ?? entry?.siblings }),
+      cached: invalidated && entry?.cached ? { catalog: entry.cached.catalog } : entry?.cached,
       voicePending: entry?.voicePending,
       refreshAfter: 0,
     };
@@ -516,42 +515,36 @@ function readTalkCatalog(
         pendingMetadata.catch(() => undefined);
         let preparedMetadata = metadataSnapshot;
         const baseline = captureDictationProfiles(owners);
-        const dictationOnly = retained.voicePending
-          ? (retained.siblings ?? retained.snapshot)
-          : undefined;
+        const dictationOnly = retained.voicePending ? retained.cached?.catalog : undefined;
         const publish = (snapshot: TalkCatalogSnapshot) => {
           if (lifetime?.aborted || retained.superseded || entries.get(key) !== retained) {
             return;
           }
           const changed = watchDictationProfiles(snapshot, baseline, config, preparedMetadata);
           if (changed?.()) {
-            retained.superseded = true;
-            retained.siblings ??= retained.snapshot;
-            retained.snapshot = undefined;
+            supersedeCatalog(retained);
             return;
           }
-          retained.profileChange = changed;
+          const current = retained.cached?.catalog;
           const next =
-            dictationOnly && retained.snapshot
-              ? { ...retained.snapshot, transcription: snapshot.transcription }
+            dictationOnly && current
+              ? { ...current, transcription: snapshot.transcription }
               : snapshot;
-          if (!isDeepStrictEqual(retained.snapshot, next)) {
-            retained.snapshot = next;
-          }
-          retained.snapshotConfig = config;
-          retained.snapshotMetadata = preparedMetadata;
-          retained.siblings = undefined;
+          retained.cached = {
+            catalog: current && isDeepStrictEqual(current, next) ? current : next,
+            validity: { config, metadata: preparedMetadata, profileChange: changed },
+          };
         };
         const build = () =>
           buildTalkCatalog(
             config,
             params,
             measure,
-            retained.snapshot !== undefined,
+            Boolean(retained.cached?.validity),
             async (transcription) => {
               preparedMetadata = await pendingMetadata;
               retained.transcriptionSettled = true;
-              const previous = retained.siblings ?? retained.snapshot;
+              const previous = retained.cached?.catalog;
               if (!previous || lifetime?.aborted || entries.get(key) !== retained) {
                 return;
               }
@@ -568,7 +561,7 @@ function readTalkCatalog(
               reachDeadline();
             },
             dictationOnly,
-            Boolean(retained.siblings),
+            Boolean(retained.cached && !retained.cached.validity),
           );
         const snapshot = await admission.run(() =>
           withPluginRuntimeGatewayContextResolver(
@@ -599,16 +592,12 @@ function readTalkCatalog(
             isDeepStrictEqual(withoutDictation(config), withoutDictation(latest.ownerConfig)) &&
             voiceInputs.every((value, index) => value === latest.voiceInputs?.[index])
           ) {
-            const merge = (previous: TalkCatalogSnapshot) => ({
-              ...previous,
-              speech: snapshot.speech,
-              realtime: snapshot.realtime,
-            });
-            if (latest.snapshot) {
-              latest.snapshot = merge(latest.snapshot);
-            }
-            if (latest.siblings) {
-              latest.siblings = merge(latest.siblings);
+            if (latest.cached) {
+              latest.cached.catalog = {
+                ...latest.cached.catalog,
+                speech: snapshot.speech,
+                realtime: snapshot.realtime,
+              };
             }
           } else {
             latest.refreshAfter = 0;
@@ -638,7 +627,7 @@ function readTalkCatalog(
         } catch {
           context.logGateway?.warn("talk.catalog could not schedule a replacement refresh");
         }
-      } else if (!retained.snapshot) {
+      } else if (!retained.cached?.validity) {
         retained.refreshAfter = Date.now() + 1_000;
       }
     });
@@ -1006,7 +995,7 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
         resolvedParams.sessionKey && current !== config && !isDeepStrictEqual(current, config)
           ? undefined
           : readTalkCatalog(context, current, resolvedParams);
-      const catalog = result?.snapshot;
+      const catalog = result?.cached?.validity ? result.cached.catalog : undefined;
       if (catalog) {
         respond(
           true,
@@ -1036,7 +1025,7 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
     };
     const awaitFirstSnapshot = async () => {
       const entry = readTalkCatalog(context, config, catalogParams);
-      if (entry && !entry.snapshot) {
+      if (entry && !entry.cached?.validity) {
         await entry.ready;
       }
     };
