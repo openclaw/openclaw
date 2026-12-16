@@ -421,11 +421,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 latestResult: RunEntryCandidate<T>;
                 preferredResult: RunEntryCandidate<T>;
               }) => {
-                const preferredTranscript =
-                  preferredResult.result === latestResult.result
-                    ? undefined
-                    : candidateErrorTranscripts.get(preferredResult.result);
-                if (preferredTranscript) {
+                const preferredTranscript = candidateErrorTranscripts.get(preferredResult.result);
+                if (
+                  preferredTranscript &&
+                  preferredTranscript !== assistantErrorTranscript.snapshot()
+                ) {
                   assistantErrorTranscript.restore(preferredTranscript);
                 }
                 return {
