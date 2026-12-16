@@ -1,3 +1,4 @@
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type {
   ChannelMessageSendCommitContext,
   ChannelMessageUnknownSendReconciliationResult,
@@ -61,6 +62,7 @@ import {
   settleDurableDelivery,
 } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
+import { isConcreteDeliveryMessageId } from "./delivery-placement-evidence.js";
 import { collectEntrySpoolPaths, releaseSpoolArtifacts } from "./delivery-queue-media-spool.js";
 import {
   cancelDeliveryQueueMediaRetention,
@@ -251,6 +253,42 @@ function emitQueuedDeliveryResults(
   });
 }
 
+function confirmedFanoutPayloadIds(
+  entry: QueuedDelivery,
+  outcomes: readonly OutboundPayloadDeliveryOutcome[],
+) {
+  const confirmed: Record<number, string[]> = {};
+  const indexed = new Map<number, OutboundPayloadDeliveryOutcome | undefined>();
+  for (const outcome of outcomes) {
+    indexed.set(outcome.index, indexed.has(outcome.index) ? undefined : outcome);
+  }
+  for (const [index, outcome] of indexed) {
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= entry.preparedBatch.sourcePayloadCount ||
+      outcome?.status !== "sent" ||
+      !resolveConfirmedDeliveryEvidence(
+        {
+          payloadCount: 1,
+          results: outcome.results,
+          payloadOutcomes: [{ ...outcome, index: 0 }],
+        },
+        entry,
+      )
+    ) {
+      continue;
+    }
+    const ids = createMessageReceiptFromOutboundResults({
+      results: outcome.results,
+    }).platformMessageIds;
+    if (ids.length && ids.every(isConcreteDeliveryMessageId)) {
+      confirmed[index] = ids;
+    }
+  }
+  return Object.keys(confirmed).length ? confirmed : undefined;
+}
+
 async function recordRecoveryFailure(
   owner: QueuedDeliveryOwner,
   error: string,
@@ -330,15 +368,26 @@ async function settleQueuedFailure(
       }
       terminalized = true;
       emitRecoveredTerminalEvents(entry, { error: settlement.error, collected: params.events });
-      emitQueuedAuditTerminals(
-        entry,
-        settlement.terminals ??
-          (() =>
-            uniformOutboundAuditTerminals(entry.preparedBatch.sourcePayloadCount, {
-              outcome: settlement.outcome,
-              failureStage: "queue",
-            })),
-      );
+      emitQueuedAuditTerminals(entry, () => {
+        const terminals =
+          settlement.terminals ??
+          uniformOutboundAuditTerminals(entry.preparedBatch.sourcePayloadCount, {
+            outcome: settlement.outcome,
+            failureStage: "queue",
+          });
+        return terminals.map((t) => {
+          const ids = entry.confirmedPayloadIds?.[t.payloadIndex];
+          return ids?.length
+            ? {
+                payloadIndex: t.payloadIndex,
+                terminal: {
+                  outcome: "sent" as const,
+                  results: ids.map((messageId) => ({ channel: entry.channel, messageId })),
+                },
+              }
+            : t;
+        });
+      });
       if (settlement.unknownSendCleanup) {
         const cleanup = (
           await resolveOutboundChannelMessageAdapter({
@@ -874,7 +923,14 @@ async function drainQueuedEntry(
         !areOutboundPayloadsIntentionallySuppressed(payloadOutcomes))
     ) {
       const error = "recovered platform send returned incomplete delivery evidence";
-      await owner.fail(failDeliveryAfterPlatformSend, error);
+      await owner.fail(
+        failDeliveryAfterPlatformSend,
+        error,
+        undefined,
+        entry.preparedBatch.sourcePayloadCount > 1
+          ? confirmedFanoutPayloadIds(entry, payloadOutcomes)
+          : undefined,
+      );
       if (entry.deliveryCompletion) {
         await settleDurableDelivery(
           entry.deliveryCompletion,

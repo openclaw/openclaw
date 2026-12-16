@@ -733,6 +733,7 @@ describe("delivery-queue recovery", () => {
   it("does not confirm a normally returned fanout whose second part has no outcome", async () => {
     const id = await enqueueBatch(["first", "second"], { bestEffort: true });
     const first = { channel: "demo-channel-c" as const, messageId: "confirmed-first" };
+    const { auditEvents, unsubscribe } = captureAuditEvents();
     const result = await recover({
       deliver: vi.fn(async (params: SendParams) => {
         await startSend(id, params);
@@ -747,8 +748,18 @@ describe("delivery-queue recovery", () => {
     await expectPending({ id, recoveryState: "unknown_after_send" });
     await closeStateDatabaseForTest();
     const retry = vi.fn();
-    await recover({ deliver: retry });
-    expect(retry).not.toHaveBeenCalled();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      await recover({ deliver: retry });
+      expect(retry).not.toHaveBeenCalled();
+      expectPayloadAudits(auditEvents, id, [
+        { outcome: "sent", status: "succeeded", messageId: "confirmed-first" },
+        { outcome: "unknown", status: "unknown" },
+      ]);
+    } finally {
+      clock.mockRestore();
+      unsubscribe();
+    }
   });
   it.each([
     { kind: "aggregate", confirmed: true },
