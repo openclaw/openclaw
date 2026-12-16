@@ -2,6 +2,7 @@ import { isControlUiClient } from "../../../packages/gateway-protocol/src/client
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
+import { EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON } from "../../infra/gateway-supervision.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import {
@@ -19,6 +20,7 @@ import {
   recordUpdateRunPhaseAsync,
 } from "../../infra/update-run-write.async.js";
 import { resolveUnmanagedUpdateInstallReason } from "../../infra/update-runner-install-surface.js";
+import { resolveExternalSupervisorGuidance } from "../../plugins/supervisor-guidance-runtime.js";
 import { prepareUpdate } from "../../update/run.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -44,7 +46,13 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   }
   const refusal = resolveGatewayUpdateRefusal();
   if (refusal) {
+    const externalSupervisorGuidance =
+      params.includeSupervisorGuidance &&
+      refusal.reason === EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON
+        ? await resolveExternalSupervisorGuidance("update", { config: context.getRuntimeConfig() })
+        : undefined;
     respond(true, {
+      ...(externalSupervisorGuidance ? { externalSupervisorGuidance } : {}),
       runId: null,
       ok: false,
       code: refusal.reason,
