@@ -140,9 +140,10 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
-  const interruptRun = async (runId: string) => {
+  const interrupted: FinishUpdateRunInput = { status: "failed", reason: "interrupted" };
+  const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
-      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+      await finishUpdateRunAsync(runId, interrupted, { env });
     }
   };
   const maintainPlugins = async (root: string) => {
@@ -160,7 +161,7 @@ export async function prepareUpdate(params: {
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
     if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
-      await interruptRun(supersededTrial.runId);
+      await interruptSuperseded(supersededTrial.runId);
       await removeTrial(prefix);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
@@ -290,7 +291,7 @@ export async function prepareUpdate(params: {
           break;
         }
         for (const run of unfinished) {
-          await interruptRun(run.runId);
+          await finishUpdateRunAsync(run.runId, interrupted, { env });
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
@@ -656,7 +657,7 @@ export async function prepareUpdate(params: {
       }
       undoPinChannel = false;
       if (superseded) {
-        await interruptRun(superseded);
+        await interruptSuperseded(superseded);
       }
       return { status: "pending", record };
     } catch (error) {
