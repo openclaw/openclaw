@@ -8,7 +8,10 @@ import {
   supportsAnthropicServerSideFallback,
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
-import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
+import {
+  applyAnthropicThinkingOptions,
+  resolveAnthropicRequestCache,
+} from "../transports/anthropic-transport-options.js";
 import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
@@ -27,7 +30,6 @@ import {
   prepareClaudeNoPrefillRequestContext,
   supportsClaudeAdaptiveThinking,
 } from "./anthropic-model-contract.js";
-import { resolveCacheRetention } from "./cache-retention.js";
 import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
@@ -128,8 +130,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           model.provider === "github-copilot"
             ? buildCopilotDynamicHeaders(requestContext.messages)
             : undefined;
-        const cacheRetention = requestOptions?.cacheRetention ?? resolveCacheRetention();
-        const sessionId = cacheRetention === "none" ? undefined : requestOptions?.sessionId;
         const thinkingEnabled = requestOptions?.thinkingEnabled === true;
         const interleavedThinking = requestOptions?.interleavedThinking ?? true;
         const useFineGrainedToolStreamingBeta =
@@ -206,8 +206,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           defaultHeaders = Object.assign(
             {},
             baseHeaders,
-            sessionId && getAnthropicCompat(model).sendSessionAffinityHeaders
-              ? { "x-session-affinity": sessionId }
+            requestOptions?.sessionId &&
+              getAnthropicCompat(model).sendSessionAffinityHeaders &&
+              resolveAnthropicRequestCache(model, requestOptions, "provider").cacheControl
+              ? { "x-session-affinity": requestOptions.sessionId }
               : {},
             model.headers,
             optionsHeaders,

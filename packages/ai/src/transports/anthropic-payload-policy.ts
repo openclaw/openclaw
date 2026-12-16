@@ -126,16 +126,15 @@ export function resolveAnthropicCacheOptions(
   model: Model<"anthropic-messages">,
   cacheRetention?: "short" | "long" | "none",
 ) {
-  const supportsLongCacheRetention =
-    model.compat?.supportsLongCacheRetention ?? model.provider !== "fireworks";
+  const isFireworks = model.provider === "fireworks";
+  const supportsLongCacheRetention = model.compat?.supportsLongCacheRetention ?? !isFireworks;
   const baseUrl =
     model.baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim() || "https://api.anthropic.com";
   const cacheControl = resolveAnthropicEphemeralCacheControl(baseUrl, cacheRetention);
   return {
     cacheControl:
       cacheControl && !supportsLongCacheRetention ? { type: "ephemeral" as const } : cacheControl,
-    supportsCacheControlOnTools:
-      model.compat?.supportsCacheControlOnTools ?? model.provider !== "fireworks",
+    supportsCacheControlOnTools: model.compat?.supportsCacheControlOnTools ?? !isFireworks,
   };
 }
 

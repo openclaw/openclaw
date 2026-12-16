@@ -1,4 +1,5 @@
 import { hash } from "node:crypto";
+import Anthropic from "@anthropic-ai/sdk";
 import type { Context } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ import {
   isDeeplyFrozenPlainData,
   isPlainData,
 } from "../../../src/shared/immutable-data.js";
+import { capturePaths } from "./anthropic-parity.test-support.js";
 import { configureAiTransportHost, getAiTransportHost } from "./host.js";
 import type { AnthropicOptions } from "./provider-options.js";
 import {
@@ -20,6 +22,7 @@ import {
   registerParityHostLifecycle,
   textBlock,
 } from "./provider-transport-parity.test-support.js";
+import { buildAnthropicRequest } from "./transports/anthropic-messages.js";
 import {
   applyAnthropicPayloadHook,
   serializeAnthropicRequestBody,
@@ -186,6 +189,177 @@ describe("Anthropic cache checkpoint transport parity", () => {
       }
     },
   );
+
+  it.each<[string, CaptureOptions, string | undefined, "none" | "short" | "long"]>([
+    ["omitted", {}, undefined, "short"],
+    ["short", { cacheRetentionDefault: "short" }, undefined, "short"],
+    ["long", { cacheRetentionDefault: "long" }, undefined, "long"],
+    ["none", { cacheRetentionDefault: "none" }, undefined, "none"],
+    ["environment long", { cacheRetentionDefault: "none" }, "long", "long"],
+    ["explicit short", { cacheRetention: "short", cacheRetentionDefault: "none" }, "long", "short"],
+    ["explicit none", { cacheRetention: "none", cacheRetentionDefault: "long" }, "long", "none"],
+    ["explicit long", { cacheRetention: "long", cacheRetentionDefault: "none" }, undefined, "long"],
+  ])("uses %s retention for checkpoints and affinity", async (_, options, env, expected) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", env);
+    for await (const { payload, headers } of capturePaths({
+      ...options,
+      model: { compat: { sendSessionAffinityHeaders: true } },
+      sessionId: "conversation",
+      transportApi: "openclaw-anthropic-messages-transport",
+    })) {
+      expect(markerPaths(payload)).toEqual(
+        expected === "none" ? [] : ["messages[0].content[0]", "system[0]", "tools[0]"],
+      );
+      expectControls(markers(payload), expected === "long");
+      expect(headers.get("x-session-affinity")).toBe(expected === "none" ? null : "conversation");
+      expect(payload).not.toHaveProperty("cacheRetentionDefault");
+    }
+  });
+
+  it.each<[string, CaptureOptions, boolean]>([
+    ["OAuth", oauth, true],
+    ["custom URL", { model: { baseUrl: proxy } }, false],
+    ["custom path", { model: { baseUrl: "https://api.anthropic.com/proxy" } }, false],
+    ["custom scheme", { model: { baseUrl: "http://api.anthropic.com" } }, false],
+    ["custom port", { model: { baseUrl: "https://api.anthropic.com:444" } }, false],
+    ["standalone", { endpointClass: "default" }, true],
+    ["unclassified", { endpointClass: "unknown" }, false],
+    ["conflicting host", { endpointClass: "custom" }, false],
+    ["conflicting URL", { endpointClass: "anthropic-public", model: { baseUrl: proxy } }, false],
+    ["standalone proxy", { endpointClass: "default", model: { baseUrl: proxy } }, false],
+    ["other owner", { model: { provider: "deepinfra" } }, false],
+    ["disabled long TTL", { model: { compat: { supportsLongCacheRetention: false } } }, false],
+    [
+      "Vertex without its SDK",
+      {
+        endpointClass: "google-vertex",
+        model: {
+          provider: "anthropic-vertex",
+          baseUrl: "https://us-east5-aiplatform.googleapis.com",
+        },
+      },
+      false,
+    ],
+    ["Vertex proxy", { model: { provider: "anthropic-vertex", baseUrl: proxy } }, false],
+  ])("limits profile TTL to supported endpoints on %s", async (_, route, long) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    for await (const { payload } of capturePaths({ ...route, cacheRetentionDefault: "long" })) {
+      const actual = markers(payload);
+      expect(actual).toHaveLength(3);
+      expectControls(actual, long);
+    }
+  });
+
+  it.each([
+    ["provider", "https://api.anthropic.com", "/v1/messages", true],
+    ["provider", "https://api.anthropic.com/v1", "/v1/v1/messages", false],
+    ["transport", "https://api.anthropic.com/v1", "/v1/messages", true],
+  ] as const)("checks the %s request destination for %s", async (path, baseUrl, expected, long) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const { url, payload } = await captureAnthropicRequest(path, {
+      model: { baseUrl },
+      cacheRetentionDefault: "long",
+    });
+    expect(url).toBe(`https://api.anthropic.com${expected}`);
+    expect(markers(payload)).toHaveLength(3);
+    expectControls(markers(payload), long);
+  });
+
+  it.each([
+    ["https://api.anthropic.com", true],
+    ["https://api.anthropic.com/v1", false],
+    [proxy, false],
+  ] as const)("checks the injected SDK base %s", async (clientBaseUrl, long) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const { url, payload } = await captureAnthropicRequest("provider", {
+      createClient: (fetch) => new Anthropic({ apiKey: "test", baseURL: clientBaseUrl, fetch }),
+      cacheRetentionDefault: "long",
+    });
+    expect(url).toBe(`${clientBaseUrl}/v1/messages`);
+    expect(markers(payload)).toHaveLength(3);
+    expectControls(markers(payload), long);
+  });
+
+  it("keeps a different managed API off the profile route", async () => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const { payload } = await captureAnthropicRequest("transport", {
+      transportApi: "bedrock-converse-stream",
+      cacheRetentionDefault: "none",
+    });
+    expect(markers(payload)).toHaveLength(3);
+  });
+
+  it.each([
+    ["global", "aiplatform.googleapis.com", true],
+    ["us", "aiplatform.us.rep.googleapis.com", true],
+    ["eu", "aiplatform.eu.rep.googleapis.com", true],
+    ["us-east5", "us-east5-aiplatform.googleapis.com", true],
+    ["us.east5", "us.east5-aiplatform.googleapis.com", false],
+    ["us", "aiplatform.eu.rep.googleapis.com", false],
+  ] as const)("prepares Vertex %s on %s for a matching client", async (region, host, long) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const baseUrl = `https://${host}`;
+    const model = { ...anthropicModel, provider: "anthropic-vertex", baseUrl };
+    const initialHost = getAiTransportHost();
+    for (const [endpointClass, baseURL, expected] of [
+      ["google-vertex", `${baseUrl}/v1`, long],
+      ["custom", `${baseUrl}/v1`, false],
+      ["google-vertex", "", false],
+      ["google-vertex", proxy, false],
+      ["google-vertex", `${baseUrl}/proxy/v1`, false],
+    ] as const) {
+      configureAiTransportHost({
+        ...initialHost,
+        resolveProviderRequestCapabilities: (input) => ({
+          ...initialHost.resolveProviderRequestCapabilities(input),
+          endpointClass,
+        }),
+      });
+      const client = Object.assign(new Anthropic({ apiKey: "test" }), { region, baseURL });
+      const { params } = await buildAnthropicRequest(
+        model,
+        context,
+        { cacheRetentionDefault: "long", client },
+        "provider",
+        false,
+        false,
+      );
+      expect(markers(params)).toHaveLength(3);
+      expectControls(markers(params), expected);
+    }
+  });
+
+  it("honors disabled OAuth caching without changing identity or caller headers", async () => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    for await (const { payload, headers } of capturePaths({
+      ...oauth,
+      cacheRetentionDefault: "none",
+      headers: { "x-session-affinity": "caller" },
+    })) {
+      expect(markers(payload)).toEqual([]);
+      expect(payload.system).toContainEqual(
+        textBlock("You are Claude Code, Anthropic's official CLI for Claude."),
+      );
+      expect(headers.get("x-session-affinity")).toBe("caller");
+    }
+  });
+
+  it("preserves independent conversation headers on explicit-only routes", async () => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    for await (const { payload, headers } of capturePaths({
+      model: {
+        provider: "opencode",
+        baseUrl: "https://opencode.ai/zen",
+        compat: { sendSessionAffinityHeaders: true },
+      },
+      sessionId: "conversation",
+      cacheRetentionDefault: "none",
+    })) {
+      expect(headers.get("x-opencode-session")).toBe("conversation");
+      expect(headers.get("x-session-affinity")).toBe("conversation");
+      expect(markers(payload)).toHaveLength(3);
+    }
+  });
 
   it.each(routes)(
     "%s: checkpoints stay within budget and advance",

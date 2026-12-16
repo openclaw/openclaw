@@ -27,6 +27,7 @@ import {
 } from "./anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "./anthropic-stream-lifecycle.js";
 import {
+  resolveAnthropicRequestCache,
   resolveAnthropicTransportOptions,
   type AnthropicTransportOptions,
 } from "./anthropic-transport-options.js";
@@ -227,8 +228,8 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 "anthropic-dangerous-direct-browser-access": "true",
                 ...(betaHeader ? { "anthropic-beta": betaHeader } : {}),
                 ...(transportOptions.sessionId &&
-                transportOptions.cacheRetention !== "none" &&
-                model.compat?.sendSessionAffinityHeaders === true
+                model.compat?.sendSessionAffinityHeaders === true &&
+                resolveAnthropicRequestCache(model, transportOptions, "transport").cacheControl
                   ? { "x-session-affinity": transportOptions.sessionId }
                   : {}),
               },
