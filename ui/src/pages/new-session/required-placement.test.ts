@@ -347,7 +347,7 @@ it("does not hold an ordinary local start behind unrelated pending inventory", a
   }
 });
 async function inferenceFixture(
-  reason: "missing-auth" | "auth-failed" | undefined = "missing-auth",
+  reason: "missing-auth" | "auth-failed" | "available" = "missing-auth",
   agentRuntime: ModelCatalogEntry["agentRuntime"] = runtime,
 ) {
   const deviceProfile = { providerId: "device", executionModes: ["remote-exec"] };
@@ -356,7 +356,9 @@ async function inferenceFixture(
       id: "gpt-4.1-mini",
       name: "GPT-4.1 mini",
       provider: "openai",
-      ...(reason ? { available: false, unavailableReason: reason } : { available: true }),
+      ...(reason === "available"
+        ? { available: true }
+        : { available: false, unavailableReason: reason }),
       agentRuntime,
     },
     {
@@ -400,7 +402,7 @@ describe("worker inference New Session scope", () => {
   ])(
     "checks worker-inference profiles against the %s runtime before creating",
     async (id, reason) => {
-      const { flow, place } = await inferenceFixture(undefined, nativeRuntime(id, "remote-exec"));
+      const { flow, place } = await inferenceFixture("available", nativeRuntime(id, "remote-exec"));
       place.selectCloudProfile("direct");
       expect(flow.submitBlock()?.reason).toEqual(
         reason ? expect.stringContaining(reason) : undefined,

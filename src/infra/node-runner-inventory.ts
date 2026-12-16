@@ -52,9 +52,9 @@ export function nodeSandboxExecIsolationError(isolation: string): string {
     );
   }
   return (
-    `This device runs sessions with nodeHost.workerRuns.isolation="${isolation}", ` +
-    'which OpenClaw device sessions don\'t support. Set it to "none" on this device, ' +
-    "or run the session on the Gateway."
+    `This device isolates sessions with nodeHost.workerRuns.isolation="${isolation}", ` +
+    "which OpenClaw device sessions don't support yet. " +
+    "Choose another approved device or run the session on the Gateway."
   );
 }
 

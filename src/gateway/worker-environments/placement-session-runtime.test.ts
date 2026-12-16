@@ -381,3 +381,51 @@ it("sessions.patch allows auto fallback and rechecks execution mode", async () =
     prepared.release();
   }
 });
+
+it("sessions.patch lets an inherited child on a device select an explicit model", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const placement = activePlacement("s9", { executionMode: "remote-exec" });
+    const parentKey = "agent:main:s9-parent";
+    const key = `agent:main:${placement.sessionId}`;
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: parentKey },
+      {
+        sessionId: "s9-parent",
+        updatedAt: 1,
+        providerOverride: "some-provider",
+        modelOverride: "parent-model",
+      },
+    );
+    const previousEntry = {
+      sessionId: placement.sessionId,
+      updatedAt: 1,
+      parentSessionKey: parentKey,
+    };
+    const prepared = await prepareSessionWorkerPlacementPatchValidation({
+      agentId: "main",
+      cfg: {},
+      context: {
+        workerSessionPlacementService: {
+          getMany: () => new Map([[placement.sessionId, placement]]),
+          prepareSessionPlacement: async () => ({
+            prepareRead: () => undefined,
+            current: () => placement,
+            release() {},
+          }),
+        },
+        workerEnvironmentService: { get: () => undefined },
+      },
+      entry: { ...previousEntry, providerOverride: "some-provider", modelOverride: "child-model" },
+      previousEntry,
+      key,
+      patch: { key, model: "some-provider/child-model" },
+      sessionKey: key,
+      validateModelRuntime: true,
+    });
+    try {
+      expect(prepared.validate()).toBeUndefined();
+    } finally {
+      prepared.release();
+    }
+  });
+});

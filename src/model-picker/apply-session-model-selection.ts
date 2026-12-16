@@ -299,12 +299,24 @@ export async function applySessionModelSelectionInternal(
   nextEntry.updatedAt = Date.now();
   const nextRuntimeId = placementRuntime(params.cfg, nextEntry);
   const environmentService = resolveSessionWorkerPlacementContext().workerEnvironmentService;
-  const deviceSwitchError =
+  const devicePlacement =
     nextEntry.sessionId && placement && placement.state !== "local" && placement.environmentId
+      ? placement
+      : undefined;
+  const previousRuntime = devicePlacement
+    ? await prepareWorkerPlacementSessionRuntime({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        entry: startingEntry,
+      })
+    : undefined;
+  const deviceSwitchError =
+    devicePlacement?.environmentId && previousRuntime
       ? await resolveDevicePlacementRuntimeSwitchError({
-          environment: environmentService?.get(placement.environmentId),
+          environment: environmentService?.get(devicePlacement.environmentId),
           environmentService,
-          previousRuntimeId: placementRuntime(params.cfg, startingEntry),
+          previousRuntimeId: previousRuntime(params.cfg, startingEntry),
           runtimeId: nextRuntimeId,
           requirement: resolveWorkerPlacementCapabilities(nextRuntimeId).devicePlacement,
           config: params.cfg,

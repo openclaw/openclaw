@@ -583,9 +583,11 @@ it. Use existing outer isolation and tool policy for the remaining boundaries.
 
 ### Isolate hosted worker sessions in containers
 
-By default, hosted OpenClaw worker sessions run directly on the paired node.
-Set `nodeHost.workerRuns.isolation` to `"container"` on that node to run each
-worker inside its own container instead:
+By default, hosted worker sessions run directly on the paired node. Set
+`nodeHost.workerRuns.isolation` to `"container"` on that node to run each
+worker inside its own container instead. OpenClaw-runtime sessions don't run on
+container-isolated nodes yet; keep the isolation the node's operator chose, and
+run those sessions on another approved device or on the Gateway.
 
 ```json5
 {
