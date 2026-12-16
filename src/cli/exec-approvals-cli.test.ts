@@ -682,7 +682,10 @@ describe("exec approvals CLI", () => {
       agents: {
         main: {
           note: "agent-note",
-          allowlist: [{ id: "rule-1", pattern: "/usr/bin/rg", note: "rule-note" }],
+          allowlist: [
+            { id: "rule-1", pattern: "/usr/bin/echo", note: "echo" },
+            { id: "rule-1", pattern: "/usr/bin/rg", note: "search" },
+          ],
           mcpTools: [retainedGrant, createMcpToolGrant("publish_page")],
         } as unknown as NonNullable<execApprovals.ExecApprovalsFile["agents"]>["main"],
       },
@@ -693,12 +696,13 @@ describe("exec approvals CLI", () => {
         main: {
           note: "agent-note",
           allowlist: [
-            "/usr/bin/echo",
+            "/usr/bin/uname",
+            { id: "rule-1", pattern: "/usr/bin/echo", note: "echo" },
             {
               id: "rule-1",
               pattern: "/usr/bin/rg",
               commandText: "rg foo",
-              note: "rule-note",
+              note: "search",
             },
           ],
           mcpTools: [retainedGrant],
@@ -711,10 +715,11 @@ describe("exec approvals CLI", () => {
     expect(localSnapshot.file.defaults).toEqual({ security: "allowlist", ask: "on-miss" });
     expect(localSnapshot.file.agents?.main).toMatchObject({ note: "agent-note" });
     expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
-      expect.objectContaining({ pattern: "/usr/bin/echo" }),
-      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/rg", note: "rule-note" }),
+      expect.objectContaining({ pattern: "/usr/bin/uname" }),
+      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/echo", note: "echo" }),
+      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/rg", note: "search" }),
     ]);
-    expect(localSnapshot.file.agents?.main?.allowlist?.[1]).not.toHaveProperty("commandText");
+    expect(localSnapshot.file.agents?.main?.allowlist?.[2]).not.toHaveProperty("commandText");
     expect(localSnapshot.file.agents?.main?.mcpTools).toEqual([retainedGrant]);
   });
 

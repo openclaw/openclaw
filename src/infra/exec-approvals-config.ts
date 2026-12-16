@@ -53,42 +53,45 @@ const legacyExecAllowlistEntrySchema = z
   .transform((value): ExecAllowlistEntry =>
     typeof value === "string" ? { pattern: value } : value,
   );
-function createExecApprovalsSchema(allowlistEntry: z.ZodType<ExecAllowlistEntry>, legacy: boolean) {
-  const agentSchema = persistedExecApprovalPolicySchema.extend({
+const persistedExecMcpToolSchema = z.looseObject({
+  server: z.string().refine((value) => value.trim().length > 0),
+  tool: z.string().refine((value) => value.trim().length > 0),
+  source: z.literal("allow-always"),
+  addedAt: z.number().finite().nonnegative(),
+  lastUsedAt: z.number().finite().nonnegative().optional(),
+});
+const persistedExecApprovalsSocketSchema = z.looseObject({
+  path: z.string().optional(),
+  token: z.string().optional(),
+});
+function createExecApprovalsSchema(
+  allowlistEntry: z.ZodType<ExecAllowlistEntry>,
+  legacy: boolean,
+  policySchema: z.ZodObject<z.ZodRawShape> = persistedExecApprovalPolicySchema,
+) {
+  const agentSchema = policySchema.extend({
     allowlist: z.array(allowlistEntry).optional(),
-    mcpTools: z
-      .array(
-        z.looseObject({
-          server: z.string().refine((value) => value.trim().length > 0),
-          tool: z.string().refine((value) => value.trim().length > 0),
-          source: z.literal("allow-always"),
-          addedAt: z.number().finite().nonnegative(),
-          lastUsedAt: z.number().finite().nonnegative().optional(),
-        }),
-      )
-      .optional(),
+    mcpTools: z.array(persistedExecMcpToolSchema).optional(),
   });
   const agentsSchema = z
     .unknown()
     .refine((value) => !isRecord(value) || !Object.hasOwn(value, "__proto__"))
     .pipe(z.record(z.string(), agentSchema))
     .refine((value) => legacy || !Object.hasOwn(value, "default"));
-  return z.looseObject({
-    version: z.literal(1),
-    socket: z
-      .looseObject({
-        path: z.string().optional(),
-        token: z.string().optional(),
-      })
-      .optional(),
-    defaults: persistedExecApprovalPolicySchema.optional(),
-    agents: agentsSchema.optional(),
-  });
+  return {
+    agentSchema,
+    fileSchema: z.looseObject({
+      version: z.literal(1),
+      socket: persistedExecApprovalsSocketSchema.optional(),
+      defaults: policySchema.optional(),
+      agents: agentsSchema.optional(),
+    }),
+  };
 }
 const persistedExecApprovalsSchema = createExecApprovalsSchema(
   persistedExecAllowlistEntrySchema,
   false,
-);
+).fileSchema;
 const trimmedExecSecuritySchema = z
   .string()
   .transform((value) => value.trim())
@@ -97,65 +100,30 @@ const trimmedExecAskSchema = z
   .string()
   .transform((value) => value.trim())
   .pipe(execAskSchema);
-const authoredExecApprovalPolicySchema = z.looseObject({
+const authoredExecApprovalPolicySchema = persistedExecApprovalPolicySchema.extend({
   security: trimmedExecSecuritySchema.optional(),
   ask: trimmedExecAskSchema.optional(),
   askFallback: trimmedExecSecuritySchema.optional(),
-  autoAllowSkills: z.boolean().optional(),
-  allowAlways: z.boolean().optional(),
+});
+const authoredExecAllowlistObjectSchema = persistedExecAllowlistEntrySchema.extend({
+  id: z.string().min(1).optional(),
+  commandText: z.string().optional(),
 });
 const authoredExecAllowlistEntrySchema = z
-  .union([
-    z.string().trim().min(1),
-    z.looseObject({
-      pattern: z.string().refine((value) => value.trim().length > 0),
-      id: z.string().min(1).optional(),
-      source: z.literal("allow-always").optional(),
-      commandText: z.string().optional(),
-      argPattern: z.string().optional(),
-      lastUsedAt: z.number().finite().optional(),
-      lastUsedCommand: z.string().optional(),
-      lastResolvedPath: z.string().optional(),
-    }),
-  ])
+  .union([z.string().trim().min(1), authoredExecAllowlistObjectSchema])
   .transform((value): ExecAllowlistEntry =>
     typeof value === "string" ? { pattern: value } : value,
   );
-const authoredExecApprovalsSchema = z.looseObject({
-  version: z.literal(1),
-  socket: z
-    .looseObject({
-      path: z.string().optional(),
-      token: z.string().optional(),
-    })
-    .optional(),
-  defaults: authoredExecApprovalPolicySchema.optional(),
-  agents: z
-    .unknown()
-    .refine((value) => !isRecord(value) || !Object.hasOwn(value, "__proto__"))
-    .pipe(
-      z.record(
-        z.string(),
-        authoredExecApprovalPolicySchema.extend({
-          allowlist: z.array(authoredExecAllowlistEntrySchema).optional(),
-          mcpTools: z
-            .array(
-              z.looseObject({
-                server: z.string().refine((value) => value.trim().length > 0),
-                tool: z.string().refine((value) => value.trim().length > 0),
-                source: z.literal("allow-always"),
-                addedAt: z.number().finite().nonnegative(),
-                lastUsedAt: z.number().finite().nonnegative().optional(),
-              }),
-            )
-            .optional(),
-        }),
-      ),
-    )
-    .refine((value) => !Object.hasOwn(value, "default"))
-    .optional(),
-});
-const legacyExecApprovalsSchema = createExecApprovalsSchema(legacyExecAllowlistEntrySchema, true);
+const { agentSchema: authoredExecAgentSchema, fileSchema: authoredExecApprovalsSchema } =
+  createExecApprovalsSchema(
+    authoredExecAllowlistEntrySchema,
+    false,
+    authoredExecApprovalPolicySchema,
+  );
+const legacyExecApprovalsSchema = createExecApprovalsSchema(
+  legacyExecAllowlistEntrySchema,
+  true,
+).fileSchema;
 export const LEGACY_EXEC_APPROVALS_DIAGNOSTIC =
   "Legacy exec approval policy requires Doctor repair";
 export const LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR =
@@ -347,49 +315,34 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
   return parseExecApprovals(raw, persistedExecApprovalsSchema);
 }
 
-const authoredTopLevelKeys = new Set(["version", "socket", "defaults", "agents"]);
-const authoredSocketKeys = new Set(["path", "token"]);
-const authoredPolicyKeys = new Set([
-  "security",
-  "ask",
-  "askFallback",
-  "autoAllowSkills",
-  "allowAlways",
-]);
-const authoredAgentKeys = new Set([...authoredPolicyKeys, "allowlist", "mcpTools"]);
-const authoredAllowlistEntryKeys = new Set([
-  "pattern",
-  "id",
-  "source",
-  "commandText",
-  "argPattern",
-  "lastUsedAt",
-  "lastUsedCommand",
-  "lastResolvedPath",
-]);
-const authoredMcpToolKeys = new Set(["server", "tool", "source", "addedAt", "lastUsedAt"]);
+const authoredTopLevelKeys = new Set(Object.keys(authoredExecApprovalsSchema.shape));
+const authoredSocketKeys = new Set(Object.keys(persistedExecApprovalsSocketSchema.shape));
+const authoredPolicyKeys = new Set(Object.keys(authoredExecApprovalPolicySchema.shape));
+const authoredAgentKeys = new Set(Object.keys(authoredExecAgentSchema.shape));
+const authoredAllowlistEntryKeys = new Set(Object.keys(authoredExecAllowlistObjectSchema.shape));
+const authoredMcpToolKeys = new Set(Object.keys(persistedExecMcpToolSchema.shape));
 
 function hasUnsupportedExtraKey(
   record: Record<string, unknown>,
   knownKeys: ReadonlySet<string>,
-  existing?: Record<string, unknown>,
+  candidates: readonly Record<string, unknown>[],
 ): boolean {
-  for (const [key, value] of Object.entries(record)) {
-    if (knownKeys.has(key)) {
-      continue;
-    }
-    if (!existing || !Object.hasOwn(existing, key) || !isDeepStrictEqual(existing[key], value)) {
-      return true;
-    }
+  const extraEntries = Object.entries(record).filter(([key]) => !knownKeys.has(key));
+  if (extraEntries.length === 0) {
+    return false;
   }
-  return false;
+  return !candidates.some((existing) =>
+    extraEntries.every(
+      ([key, value]) => Object.hasOwn(existing, key) && isDeepStrictEqual(existing[key], value),
+    ),
+  );
 }
 
 function findUnsupportedAuthoredKeyLocation(
   candidate: ExecApprovalsFile,
   existing?: ExecApprovalsFile,
 ): string | undefined {
-  const existingRecord = isRecord(existing) ? existing : undefined;
+  const existingRecord = isRecord(existing) ? [existing] : [];
   if (
     hasUnsupportedExtraKey(
       candidate as Record<string, unknown>,
@@ -404,7 +357,7 @@ function findUnsupportedAuthoredKeyLocation(
     hasUnsupportedExtraKey(
       candidate.socket as Record<string, unknown>,
       authoredSocketKeys,
-      isRecord(existing?.socket) ? (existing.socket as Record<string, unknown>) : undefined,
+      isRecord(existing?.socket) ? [existing.socket as Record<string, unknown>] : [],
     )
   ) {
     return "socket";
@@ -414,7 +367,7 @@ function findUnsupportedAuthoredKeyLocation(
     hasUnsupportedExtraKey(
       candidate.defaults as Record<string, unknown>,
       authoredPolicyKeys,
-      isRecord(existing?.defaults) ? (existing.defaults as Record<string, unknown>) : undefined,
+      isRecord(existing?.defaults) ? [existing.defaults as Record<string, unknown>] : [],
     )
   ) {
     return "defaults";
@@ -434,7 +387,9 @@ function findUnsupportedAuthoredKeyLocation(
           ? (existingAgents[agentKey] as Record<string, unknown>)
           : undefined;
       const agentLocation = `agents entry #${index + 1}`;
-      if (hasUnsupportedExtraKey(agentValue, authoredAgentKeys, existingAgent)) {
+      if (
+        hasUnsupportedExtraKey(agentValue, authoredAgentKeys, existingAgent ? [existingAgent] : [])
+      ) {
         return agentLocation;
       }
       const existingAllowlist = Array.isArray(existingAgent?.allowlist)
@@ -445,7 +400,7 @@ function findUnsupportedAuthoredKeyLocation(
           if (!isRecord(rule)) {
             continue;
           }
-          const matchingExisting = existingAllowlist.find((entry) =>
+          const matchingExisting = existingAllowlist.filter((entry) =>
             typeof rule.id === "string" && rule.id.length > 0 && typeof entry.id === "string"
               ? entry.id === rule.id
               : entry.pattern === rule.pattern &&
@@ -464,7 +419,7 @@ function findUnsupportedAuthoredKeyLocation(
           if (!isRecord(grant)) {
             continue;
           }
-          const matchingExisting = existingMcpTools.find(
+          const matchingExisting = existingMcpTools.filter(
             (entry) => entry.server === grant.server && entry.tool === grant.tool,
           );
           if (hasUnsupportedExtraKey(grant, authoredMcpToolKeys, matchingExisting)) {
