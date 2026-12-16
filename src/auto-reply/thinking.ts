@@ -354,14 +354,19 @@ function resolveModelThinkingProfile(
     context.thinkingLevelMap,
     rowLevels?.length ? [] : mappedLevels,
   );
-  const excludedAutomaticOff =
+  const excludedAutomaticDefault =
     resolvedModelProfile?.selection.source === "model" &&
-    rowDefaultLevel === "off" &&
-    modelProfileDefaultThinkingLevel === "off" &&
-    context.thinkingLevelMap?.off === null;
+    rowDefaultLevel !== undefined &&
+    rowDefaultLevel === modelProfileDefaultThinkingLevel &&
+    isProviderThinkLevel(rowDefaultLevel) &&
+    rowDefaultLevel !== "adaptive" &&
+    context.thinkingLevelMap?.[rowDefaultLevel] === null &&
+    (rowDefaultLevel === "off" ||
+      resolveSupportedThinkingLevelFromProfile(normalized, rowDefaultLevel) !==
+        resolveCatalogThinkingDefault(normalized, candidate));
   const requestedDefaultLevel =
     rowOwned &&
-    !excludedAutomaticOff &&
+    !excludedAutomaticDefault &&
     hasProfileDefaultOrigin(compat) &&
     normalized.levels.some(({ id }) => isProviderThinkLevel(id))
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
@@ -494,6 +499,16 @@ export function resolveThinkingDefaultForModel(
   return resolveThinkingSelectionForModel(params).requestedLevel;
 }
 
+function resolveCatalogThinkingDefault(
+  profile: ResolvedThinkingProfile,
+  candidate: ThinkingCatalogEntry | undefined,
+): ThinkLevel {
+  return (
+    profile.defaultLevel ??
+    (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off")
+  );
+}
+
 export function resolveThinkingSelectionForModel(
   params: ThinkingProfileParams & { level?: ThinkLevel },
 ): {
@@ -509,10 +524,7 @@ export function resolveThinkingSelectionForModel(
   });
   const profileDefault = params.level === undefined ? profile.requestedDefaultLevel : undefined;
   const requestedLevel =
-    params.level ??
-    profileDefault ??
-    profile.defaultLevel ??
-    (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off");
+    params.level ?? profileDefault ?? resolveCatalogThinkingDefault(profile, candidate);
   return {
     requestedLevel,
     level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
