@@ -18,7 +18,12 @@ import {
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
-import { getPrimaryIdentityId, getSelfIdentity, getSenderIdentity } from "../../identity.js";
+import {
+  getIdentityAliasIds,
+  getPrimaryIdentityId,
+  getSelfIdentity,
+  getSenderIdentity,
+} from "../../identity.js";
 import {
   resolveWhatsAppCommandAuthorized,
   resolveWhatsAppInboundPolicy,
@@ -348,6 +353,7 @@ export async function processMessage(params: {
     buildContext: params.buildContext,
     sender: {
       id: getPrimaryIdentityId(sender) ?? undefined,
+      aliases: getIdentityAliasIds(sender),
       name: sender.name ?? undefined,
       e164: sender.e164 ?? undefined,
     },

@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
+import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   assertContextEngineHostSupport,
@@ -346,7 +347,7 @@ async function prepareCliRunContextWithinReadFence(
     isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
   await assertAgentHarnessExecutionEnvironment(
     cliRuntimeExecutionMetadata(backendResolved, {
-      nativeTools: params.cliToolAvailability?.native,
+      nativeTools: toolPolicy.nativeExecutionTools,
       toolsDisabled: sideQuestionDisablesNativeTools,
       nodePlacement: nodeClaudePlacement,
     }),
@@ -366,7 +367,12 @@ async function prepareCliRunContextWithinReadFence(
       ...params,
       cliToolAvailability: {
         native: params.cliToolAvailability.native,
-        openClaw: params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
+        openClaw: runtimeToolsAllowPolicy
+          ? applyEmbeddedAttemptToolsAllow(
+              [{ name: "skill_library" }],
+              runtimeToolsAllowPolicy,
+            ).map(({ name }) => name)
+          : params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
       },
     };
   }
@@ -788,7 +794,7 @@ async function prepareCliRunContextWithinReadFence(
     ? await mcp.prepareCliMcpToolProjection(params, {
         agentId: workspaceResolution.agentId,
         context: mcpContextBase,
-        runtimeToolsAllowPolicy,
+        runtimeToolsAllowPolicy: nodeClaudePlacement ? undefined : runtimeToolsAllowPolicy,
         defaultMediatedToolNames: hostOwnedTools,
         resources: callerToolAuthorityResources,
         policySessionKey,
@@ -943,6 +949,7 @@ async function prepareCliRunContextWithinReadFence(
   const { mcpGrant, projectNativeToolAuthority, exclusiveTools } = mcp.prepareCliMcpGrant(params, {
     context: mcpContextBase,
     tools: projectedTools,
+    runtimeToolsAllowPolicy,
     promptBuildRestrictsTools,
     hostOwnedTools,
     nativeAuthorityAllowed: localTurnPrefix,
@@ -1479,7 +1486,8 @@ async function prepareCliRunContextWithinReadFence(
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
     const allowRawTranscriptReseed =
-      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true;
+      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true ||
+      (!reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry));
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
     const forkSource =

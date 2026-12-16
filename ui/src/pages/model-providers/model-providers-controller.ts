@@ -694,8 +694,8 @@ export function createModelProviders(
       },
       onCloseKeyEditor: () => closeKeyEditor(),
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
-      onSaveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, state.keyDraft.trim()),
+      onSaveKey: (provider: string, configKey: string, profileId?: string) =>
+        void mutateApiKey(provider, configKey, state.keyDraft.trim(), profileId),
       onProbe: (cardId: string, providerName: string, providers: string[]) =>
         void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>

@@ -142,9 +142,9 @@ exists. If cancellation occurs during fetching, fallback processing, or
 connection cleanup, OpenClaw rejects the call instead of returning success or
 adding a result to the fetch cache.
 
-Readability extraction stops waiting when the fetch is canceled or its request
-timeout expires. Extraction already admitted to a worker finishes under the
-existing HTML limits; its late result is discarded.
+Readability extraction stops when the fetch is canceled or its request timeout
+expires. The worker running it is stopped too, so a page that is slow to
+extract does not keep using CPU after the fetch ends.
 
 ## Config
 

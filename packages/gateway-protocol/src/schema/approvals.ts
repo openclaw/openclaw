@@ -75,11 +75,25 @@ export const StandingGrantApprovalScopeSchema = closedObject({
   expiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
 
+export const ParticipantSessionGrantApprovalScopeSchema = closedObject({
+  kind: Type.Literal("participant-session-grant"),
+  participant: Type.String({ minLength: 1, maxLength: 128 }),
+  tool: Type.String({ minLength: 1, maxLength: 128 }),
+});
+
 export const ApprovalScopeSchema = Type.Union([
   MessageSendApprovalScopeSchema,
   PaymentApprovalScopeSchema,
   ExternalPostApprovalScopeSchema,
   StandingGrantApprovalScopeSchema,
+]);
+
+export const PluginApprovalPresentationScopeSchema = Type.Union([
+  MessageSendApprovalScopeSchema,
+  PaymentApprovalScopeSchema,
+  ExternalPostApprovalScopeSchema,
+  StandingGrantApprovalScopeSchema,
+  ParticipantSessionGrantApprovalScopeSchema,
 ]);
 
 export const PluginApprovalExternalResolutionSchema = closedObject({
@@ -141,7 +155,7 @@ export const PluginApprovalPresentationSchema = closedObject({
   pluginId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   toolName: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   agentId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  scope: Type.Optional(ApprovalScopeSchema),
+  scope: Type.Optional(PluginApprovalPresentationScopeSchema),
   allowedDecisions: ApprovalAllowedDecisionsSchema,
   externalResolution: Type.Optional(PluginApprovalExternalResolutionSchema),
 });
@@ -344,6 +358,7 @@ export type ApprovalAllowDecision = Static<typeof ApprovalAllowDecisionSchema>;
 export type ApprovalTerminalReason = Static<typeof ApprovalTerminalReasonSchema>;
 export type PluginApprovalSeverity = Static<typeof PluginApprovalSeveritySchema>;
 export type ApprovalScope = Static<typeof ApprovalScopeSchema>;
+export type PluginApprovalPresentationScope = Static<typeof PluginApprovalPresentationScopeSchema>;
 export type PluginApprovalExternalResolution = Static<
   typeof PluginApprovalExternalResolutionSchema
 >;

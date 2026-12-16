@@ -269,7 +269,9 @@ export function buildManifestProviderCatalogFamily(params: {
     auth: [],
     staticCatalog: {
       order: "simple",
-      run: async () => ({ provider: buildProvider() }),
+      run: async (ctx) => ({
+        provider: applyProviderManifestModelDefaults(buildProvider(), ctx.manifestModelDefaults),
+      }),
     },
   }));
 

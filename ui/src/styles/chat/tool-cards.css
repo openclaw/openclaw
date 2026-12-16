@@ -1267,7 +1267,8 @@ openclaw-chat-tool-output {
   text-align: start;
 }
 
-.chat-command-trail__status {
+.chat-command-trail__status,
+.chat-command-trail__preview {
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
 }
@@ -1276,8 +1277,6 @@ openclaw-chat-tool-output {
   margin: 0 0 8px 28px;
   padding-inline-start: 12px;
   border-inline-start: 1px solid var(--border);
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
 }
 
 .chat-command-trail__preview-output {

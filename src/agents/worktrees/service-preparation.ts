@@ -22,6 +22,7 @@ import {
   hasWorktreeUnknownOutcome,
   WorktreePendingContentionError,
   WorktreeRepositoryError,
+  WorktreeSlotLimitError,
 } from "./errors.js";
 import {
   commandError,
@@ -249,8 +250,9 @@ export async function createWithWorktreeAllocation(
           }
           const limit = error.capacityLimit();
           if ((await readWorktreeSlotCount(params.env)) >= limit) {
-            throw new Error(
+            throw new WorktreeSlotLimitError(
               `Managed worktree cap ${limit} reached; an unfinished checkout still occupies a slot. Wait for a slot to open and try again.`,
+              "capacity-pending",
               { cause: error },
             );
           }
