@@ -145,7 +145,7 @@ export async function controlForumTopicTelegram(
       const method = action === "thread-close" ? "closeForumTopic" : "reopenForumTopic";
       await request(() => api[method](chatId, threadId), method);
     }
-    const change = topicControlMetadata(action);
+    const change = topicControlMetadata[action];
     const result = { ok: true, chatId, threadId, ...change };
     try {
       await updateTopicMetadata(

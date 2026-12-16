@@ -234,7 +234,7 @@ export async function messageCommand(
       conversationReadOrigin: "direct-operator",
       interactiveThreadListing:
         action === "thread-list" &&
-        process.stdout.isTTY === true &&
+        process.stdout.isTTY &&
         opts.json !== true &&
         opts.dryRun !== true,
       broadcastAccountPlan,

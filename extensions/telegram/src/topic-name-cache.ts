@@ -187,7 +187,7 @@ export async function updateTopicMetadata(
     updatedAt: nextUpdatedAt(scope),
   };
   if (!isTopicEntry(merged)) {
-    return;
+    return undefined;
   }
   state.store.set(key, merged);
   await state.persistentStore.register(key, merged);
@@ -235,36 +235,26 @@ export async function getTopicMetadata(
   scope?: string,
   observedBy?: string,
 ): Promise<Readonly<TopicEntry> | undefined> {
-  if (observedBy) {
-    return updateTopicMetadata(chatId, threadId, {}, scope, "edit", observedBy);
-  }
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
-  const entry = state.store.get(key);
-  if (entry) {
-    entry.updatedAt = nextUpdatedAt(scope);
-    await state.persistentStore.register(key, entry);
-    if (entry.iconCustomEmojiId === "") {
-      const { iconCustomEmojiId: _cleared, ...topic } = entry;
-      return topic;
-    }
+  if (!observedBy && !state.store.has(key)) {
+    return undefined;
+  }
+  const entry = await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observedBy);
+  if (entry?.iconCustomEmojiId === "") {
+    const { iconCustomEmojiId: _cleared, ...topic } = entry;
+    return topic;
   }
   return entry;
 }
 
-export function topicControlMetadata(action: TelegramThreadControl) {
-  switch (action) {
-    case "thread-close":
-      return { closed: true };
-    case "thread-reopen":
-      return { closed: false, hidden: false };
-    case "thread-hide":
-      return { closed: true, hidden: true };
-    case "thread-unhide":
-      return { hidden: false };
-  }
-}
+export const topicControlMetadata = {
+  "thread-close": { closed: true },
+  "thread-reopen": { closed: false, hidden: false },
+  "thread-hide": { closed: true, hidden: true },
+  "thread-unhide": { hidden: false },
+} as const satisfies Record<TelegramThreadControl, Partial<Pick<TopicEntry, "closed" | "hidden">>>;
 
 export async function recordTopicCreation(
   chatId: number | string,

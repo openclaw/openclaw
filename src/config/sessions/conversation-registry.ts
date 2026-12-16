@@ -327,8 +327,8 @@ export async function registerConversationAddresses(
             memory.authority.authorize(stage, facts, publication);
             if (isRecord(publication) && publication.kind === "session.conversation.registration") {
               // SAFETY: The paired registry command owns this synchronous publication.
-              const registration = publication as SessionActorMemoryConversationRegistration;
-              registration.eligible = selectEligible(structuredClone(registration.identities));
+              const pending = publication as SessionActorMemoryConversationRegistration;
+              pending.eligible = selectEligible(structuredClone(pending.identities));
             }
           },
         },
