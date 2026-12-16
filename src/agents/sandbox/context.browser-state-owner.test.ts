@@ -23,6 +23,9 @@ vi.mock("./registry.js", () => ({
   updateRegistry: vi.fn(),
   readBrowserRegistry: async () => ({ entries: [] }),
   readSharedWorkspaceMigrations: async () => [],
+  readSharedWorkspaceFilesMigration: async () => undefined,
+  sharedWorkspaceFilesMigrated: async () => false,
+  writeSharedWorkspaceFilesMigration: vi.fn(),
   updateBrowserRegistry: vi.fn(),
 }));
 vi.mock("./container-engine.js", async (importOriginal) => ({
