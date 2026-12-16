@@ -236,6 +236,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       media: params.media,
       provider: eligibility.provider,
       model: params.model,
+      ...(Object.hasOwn(params, "preparedModelProfile")
+        ? { preparedModelProfile: params.preparedModelProfile }
+        : {}),
       ...(params.requestedRouteResolution === "resolved" && params.provider && params.model
         ? {
             requesterModel: {
