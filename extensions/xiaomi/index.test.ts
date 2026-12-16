@@ -185,39 +185,41 @@ it("advertises thinking profiles for MiMo reasoning models only", async () => {
   expect(resolveProfile("custom-model")).toBeUndefined();
 });
 
-it.each(["xiaomi", "xiaomi-token-plan"])(
-  "accepts profile intent only for the exact %s Pro route",
-  async (provider) => {
-    const owner = await getXiaomiProvider(provider);
-    const resolve = expectDefined(owner.resolveThinkingProfile, "MiMo thinking policy");
-    const route = {
-      provider,
-      modelId: "mimo-v2.6-pro",
-      agentRuntime: "openclaw",
-      api: "openai-completions",
-    };
-    const fallback = resolve(route);
-    expect(fallback).toMatchObject({ defaultLevel: "high" });
-    expect(fallback).not.toHaveProperty("requestedDefaultLevel");
-    const request = { ...route, modelProfileDefaultThinkingLevel: "max" } as const;
-    expect(resolve(request)).toStrictEqual({ ...fallback, requestedDefaultLevel: "max" });
-    for (const change of [
-      { provider: "mimo" },
-      { modelId: "MIMO-V2.6-PRO" },
-      { modelId: "mimo-v2.6-flash" },
-      { modelId: "mimo-v2.6-pro-ultraspeed" },
-      { modelId: "mimo-v2.5-pro" },
-      { modelId: "mimo-v2.5" },
-      { agentRuntime: "fixture-native" },
-      { agentRuntime: undefined },
-      { api: "openai-responses" },
-      { api: undefined },
-      { thinkingLevelMap: { max: null } },
-    ]) {
-      expect(resolve({ ...request, ...change })).toStrictEqual(fallback);
-    }
-  },
-);
+it.each([
+  ["xiaomi", "mimo-v2.6-pro"],
+  ["xiaomi", "mimo-v2.6-flash"],
+  ["xiaomi-token-plan", "mimo-v2.6-pro"],
+  ["xiaomi-token-plan", "mimo-v2.6-flash"],
+])("accepts profile intent only for the exact %s/%s route", async (provider, modelId) => {
+  const owner = await getXiaomiProvider(provider);
+  const resolve = expectDefined(owner.resolveThinkingProfile, "MiMo thinking policy");
+  const route = {
+    provider,
+    modelId,
+    agentRuntime: "openclaw",
+    api: "openai-completions",
+  };
+  const fallback = resolve(route);
+  expect(fallback).toMatchObject({ defaultLevel: "high" });
+  expect(fallback).not.toHaveProperty("requestedDefaultLevel");
+  const request = { ...route, modelProfileDefaultThinkingLevel: "max" } as const;
+  expect(resolve(request)).toStrictEqual({ ...fallback, requestedDefaultLevel: "max" });
+  for (const change of [
+    { provider: "mimo" },
+    { modelId: "MIMO-V2.6-PRO" },
+    { modelId: "MIMO-V2.6-FLASH" },
+    { modelId: "mimo-v2.6-pro-ultraspeed" },
+    { modelId: "mimo-v2.5-pro" },
+    { modelId: "mimo-v2.5" },
+    { agentRuntime: "fixture-native" },
+    { agentRuntime: undefined },
+    { api: "openai-responses" },
+    { api: undefined },
+    { thinkingLevelMap: { max: null } },
+  ]) {
+    expect(resolve({ ...request, ...change })).toStrictEqual(fallback);
+  }
+});
 
 it.each(["foreign", "enabled", "disabled"] as const)(
   "handles %s reasoning replay",

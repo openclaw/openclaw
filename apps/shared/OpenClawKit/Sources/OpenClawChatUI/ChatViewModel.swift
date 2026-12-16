@@ -409,7 +409,17 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var canonicalOutboxMessageKeys = CanonicalMessageKeys()
     @ObservationIgnored
-    var outboxFlushTask: Task<Void, Never>?
+    var outboxDeliveryTask: Task<Void, Never>?
+    @ObservationIgnored
+    var outboxConfirmationTask: Task<Void, Never>?
+    @ObservationIgnored
+    var pendingOutboxConfirmation: (
+        targets: [OutboxDeliveryTarget: Set<String>],
+        routeLease: OpenClawChatTransportRouteLease)?
+    var outboxFlushTask: Task<Void, Never>? {
+        self.outboxDeliveryTask ?? self.outboxConfirmationTask
+    }
+
     @ObservationIgnored
     var isOutboxFlushRequestedWhileActive = false
     @ObservationIgnored
