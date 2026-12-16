@@ -137,13 +137,26 @@ export function createNativeMcpRuntime(params: {
       version: 1,
       generatedAt: Date.now(),
       servers: Object.fromEntries(
-        loaded.map((status) => [
-          status.name,
-          {
-            ...projectCodexMcpServerMetadata(status),
-            safeServerName: safeNames.get(status.name) ?? status.name,
-          },
-        ]),
+        loaded.map((status) => {
+          const resources = asOptionalRecord(
+            asOptionalRecord(status.serverCapabilities)?.resources,
+          );
+          return [
+            status.name,
+            {
+              ...projectCodexMcpServerMetadata(status),
+              safeServerName: safeNames.get(status.name) ?? status.name,
+              ...(resources
+                ? {
+                    resources:
+                      typeof resources.listChanged === "boolean"
+                        ? { listChanged: resources.listChanged }
+                        : {},
+                  }
+                : {}),
+            },
+          ];
+        }),
       ),
       tools: loaded.flatMap((status) =>
         statusTools(status).map((tool) => {

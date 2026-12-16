@@ -13,7 +13,6 @@ import type { CodexMcpServerStatus } from "./protocol-mcp.js";
 
 export function projectCodexMcpServerMetadata(status: CodexMcpServerStatus) {
   const plugin = status.pluginId ? parseCodexPluginMarketplaceId(status.pluginId) : undefined;
-  const resources = asOptionalRecord(asOptionalRecord(status.serverCapabilities)?.resources);
   return {
     serverName: status.name,
     launchSummary: "Codex native MCP connection",
@@ -24,14 +23,6 @@ export function projectCodexMcpServerMetadata(status: CodexMcpServerStatus) {
     icons: readMcpAppIcons(status.serverInfo?.icons),
     settings: readMcpAppSettingsCapability(status.serverCapabilities),
     toolCount: Object.keys(status.tools).length,
-    ...(resources
-      ? {
-          resources:
-            typeof resources.listChanged === "boolean"
-              ? { listChanged: resources.listChanged }
-              : {},
-        }
-      : {}),
   };
 }
 
