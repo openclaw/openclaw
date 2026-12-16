@@ -479,18 +479,19 @@ function buildApprovalContext(params: {
             ? `Reason: ${APPROVAL_PREVIEW_OMITTED}`
             : `Request method: ${params.method}`);
   // Codex sends cwd on every non-network command approval. Name it when the command does not
-  // run in the turn's own directory, ahead of the command so the length cap keeps it. Spaces
-  // stay as sent and invisible characters are escaped, so distinct directories read differently.
+  // run in the turn's own directory, ahead of the command so the length cap keeps it. A path
+  // with invisible characters or edge spaces is shown quoted and escaped, so distinct
+  // directories never render alike.
   const requestedCwd = kind === "exec" ? readString(params.requestParams, "cwd") : undefined;
   const shownCwd =
-    requestedCwd && requestedCwd !== params.defaultCwd
-      ? formatApprovalDisplayPath(
-          requestedCwd.replace(
+    !requestedCwd || requestedCwd === params.defaultCwd
+      ? undefined
+      : /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|^\s|\s$/u.test(requestedCwd)
+        ? JSON.stringify(requestedCwd).replace(
             /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
             (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`,
-          ),
-        )
-      : undefined;
+          )
+        : formatApprovalDisplayPath(requestedCwd);
   const cwdLines =
     shownCwd === undefined
       ? []

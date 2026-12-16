@@ -696,10 +696,13 @@ describe("Codex app-server approval bridge", () => {
     await approve({ command: "rm -rf build", cwd: "/srv/billing" });
     mockApprovalDecision("plugin:approval-spaced-cwd", "allow-once");
     await approve({ command: "rm -rf build", cwd: "/srv/billing  old\u202e\u001b[2K" });
+    mockApprovalDecision("plugin:approval-edge-space-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing " });
     expect(requestApproval.mock.calls.map(([request]) => request.description)).toEqual([
       "Command: rm -rf build",
       "CWD: /srv/billing\nCommand: rm -rf build",
-      "CWD: /srv/billing  old\\u{202e}\\u{1b}[2K\nCommand: rm -rf build",
+      'CWD: "/srv/billing  old\\u{202e}\\u001b[2K"\nCommand: rm -rf build',
+      'CWD: "/srv/billing "\nCommand: rm -rf build',
     ]);
   });
 
