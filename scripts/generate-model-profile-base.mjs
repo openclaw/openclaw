@@ -88,6 +88,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_GPT_LIVE_API",
+    "extensions/openai/model-profiles/gpt-live-api.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-api",
+      mode: "delegation",
+    },
+  ],
+  [
     "OPENAI_GPT_LIVE_SUBSCRIPTION",
     "extensions/openai/model-profiles/gpt-live-subscription.yml",
     {
@@ -133,7 +143,7 @@ const profileSources = /** @type {const} */ ([
   [
     "OPENAI_SPEECH",
     "extensions/openai/model-profiles/speech.yml",
-    { provider: "openai", task: "speech-synthesis" },
+    { provider: "openai", task: "speech-synthesis", outputFormats: ["mp3", "opus", "wav"] },
   ],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   [
@@ -155,7 +165,12 @@ const profileSources = /** @type {const} */ ([
   [
     "XAI_SPEECH",
     "extensions/xai/model-profiles/speech.yml",
-    { provider: "xai", task: "speech-synthesis", language: true },
+    {
+      provider: "xai",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav", "pcm", "mulaw", "alaw"],
+    },
   ],
   [
     "XAI_REALTIME_TRANSCRIPTION",
@@ -221,6 +236,15 @@ const profileSources = /** @type {const} */ ([
     { provider: "kimi", model: "k3", scope: "catalog" },
   ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
+  [
+    "BASETEN_DEEPSEEK_V41_FLASH",
+    "extensions/baseten/model-profiles/deepseek-v4-1-flash.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-deepseek-v4-1-flash",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
   [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
@@ -369,6 +393,15 @@ const profileSources = /** @type {const} */ ([
       provider: "openrouter",
       classId: "openclaw:openrouter-deepseek-v4",
       fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "CLAWROUTER_OPENAI_SPEECH",
+    "extensions/clawrouter/model-profiles/openai-speech.yml",
+    {
+      provider: "clawrouter",
+      task: "speech-synthesis",
+      classId: "openclaw:clawrouter-openai-speech",
     },
   ],
   [

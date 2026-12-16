@@ -190,6 +190,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "scripts/lib/list-test-files.mts",
       "scripts/lib/test-selector-source-facts.mts",
       "scripts/lib/test-source-term-matcher.mts",
+      "scripts/lib/tooling-test-inventory.mts",
       "scripts/test-projects.test-support.mts",
       "test/scripts/ci-changed-node-test-plan*.test.ts",
       "test/vitest/**",

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { queryObjects, writeHeapSnapshot } from "node:v8";
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -107,16 +108,10 @@ async function measure(factories: typeof baseline, arm: "base" | "candidate", pa
     await deferred.complete();
     return { owner, deferred };
   }
-  async function collect() {
-    for (let pass = 0; pass < 4; pass++) {
-      await nextTurn();
-      global.gc!();
-    }
-  }
   for (let index = 0; index < 10; index++) {
     await completedAttempt(index);
   }
-  await collect();
+  await collectGarbage(4);
   const beforeManagers = queryObjects(SessionManager, { format: "count" });
   const beforeHeap = process.memoryUsage().heapUsed;
   const collections: Array<{ kind: number; duration: number }> = [];
@@ -157,7 +152,7 @@ async function measure(factories: typeof baseline, arm: "base" | "candidate", pa
   await nextTurn();
   await nextTurn();
   observer.disconnect();
-  await collect();
+  await collectGarbage(4);
   const retainedBytes = process.memoryUsage().heapUsed - beforeHeap;
   const retainedManagers = queryObjects(SessionManager, { format: "count" }) - beforeManagers;
   if (values.snapshot) {
