@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { serializeModelRequestBody } from "../../packages/ai/src/transports/model-request-body.ts";
 import { prepareProviderPrompt } from "../../src/agents/embedded-agent-runner/provider-prompt-serialization.ts";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -185,13 +186,7 @@ try {
   }
   const elapsedMs = performance.now() - started;
   const { profile } = await session.post("HeapProfiler.stopSampling");
-  let sampledAllocatedBytes = 0;
-  const pending = [profile.head];
-  while (pending.length) {
-    const node = pending.pop()!;
-    sampledAllocatedBytes += node.selfSize;
-    pending.push(...node.children);
-  }
+  const sampledAllocatedBytes = sumSampledHeapBytes(profile.head);
   writeFileSync(path.join(output, "allocation.heapprofile"), JSON.stringify(profile));
   const result = {
     mode: values.mode,
