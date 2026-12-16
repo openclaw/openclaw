@@ -55,6 +55,8 @@ const enAccess = {
       "QuickJS can't load on this Gateway, so switching isn't offered and these agents keep Node: {detail}",
     codeModeSwitchQuickjsUnavailable:
       "QuickJS can't load on this Gateway right now, so nothing was saved and your agents keep Node. Close this to see why.",
+    codeModeSwitchCheckFailed:
+      "OpenClaw couldn't check QuickJS before saving, so nothing was saved. Try again.",
     codeModeSwitchAgentsChanged:
       "These agents changed since this page loaded. Close this and check again before switching.",
     noRoles:

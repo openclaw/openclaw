@@ -35,7 +35,15 @@ import { Members, PendingRequests, type RemovedMemberNotice } from "./people-sec
 import { RecoveryUses } from "./recovery-uses.tsx";
 import type { SandboxSetup } from "./sandbox-role-notice.tsx";
 import { askAgentToSetUpSandbox } from "./sandbox-setup.ts";
-import type { Invite, Link, Member, MemberDevice, RemovalSummary, StatusResult } from "./types.ts";
+import type {
+  Invite,
+  Link,
+  Member,
+  MemberDevice,
+  RemovalSummary,
+  Role,
+  StatusResult,
+} from "./types.ts";
 
 async function pendingFingerprints(invites: Invite[]): Promise<ReadonlyMap<string, string>> {
   const keys = invites.flatMap((invite) => (invite.pending ? [invite.pending.devicePub] : []));
@@ -247,10 +255,15 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   };
 
   const switchToQuickjs: QuickjsSwitch = async (agentIds) => {
-    await observer?.refresh();
-    const roles = state()?.link.roles ?? [];
+    let roles: Role[];
+    try {
+      roles = (await host.request<{ link: Link }>("openclawId.people", {})).link.roles ?? [];
+    } catch {
+      return { saved: false, error: roleText("codeModeSwitchCheckFailed") };
+    }
     const switchable = new Set(switchableQuickjsAgents(roles));
     if (disposed || !agentIds.every((agentId) => switchable.has(agentId))) {
+      void observer?.refresh();
       const quickjsUnavailable = guestCodeModeAgents(roles).some(
         (agent) => agent.reason === "node_executor" && agent.quickjsUnavailable !== undefined,
       );

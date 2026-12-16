@@ -188,6 +188,35 @@ suite.define(() => {
     );
   });
 
+  it("saves nothing when the readiness check before saving fails", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" },
+      async ({ page }) => {
+        const { gateway, publish } = await openAccess(page, [
+          "operator.admin",
+          "operator.read",
+          "operator.write",
+        ]);
+        await publish({ ready: false, agents: [{ agentId: "main", reason: "node_executor" }] });
+        const notice = page.locator(".ocid-access__code-mode-notice");
+        await notice.getByRole("button", { name: "Switch to QuickJS…", exact: true }).click();
+        const dialog = page.locator("openclaw-modal-dialog .ocid-code-mode-dialog");
+        await dialog.waitFor();
+        const after = await gateway.deferNext("openclawId.people");
+        await dialog.getByRole("button", { name: "Switch to QuickJS", exact: true }).click();
+        await gateway.waitForRequest("openclawId.people", { after });
+        await gateway.rejectDeferred("openclawId.people", {
+          code: "UNAVAILABLE",
+          message: "People are unavailable.",
+        });
+        await expect
+          .poll(() => dialog.locator("[role=alert]").textContent())
+          .toContain("couldn't check QuickJS before saving, so nothing was saved");
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+      },
+    );
+  });
+
   it("shows the notice without the switch to viewers who cannot write config", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" },
