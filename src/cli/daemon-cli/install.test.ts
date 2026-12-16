@@ -1,6 +1,7 @@
 import "./install.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
+import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
@@ -8,8 +9,10 @@ import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-a
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
+import { addGatewayServiceCommands } from "./register-service-commands.js";
 import type { DaemonInstallOptions } from "./types.js";
 
 const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
@@ -89,6 +92,27 @@ function performServiceInstall() {
 describe("runDaemonInstall", () => {
   setupInstallTests();
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("stages the shell installer's stopped Linux Gateway refresh without activation", async () => {
+    mockProcessPlatform("linux");
+    loadedService();
+    performServiceInstall();
+    const program = new Command().name("openclaw").exitOverride();
+    addGatewayServiceCommands(program.command("gateway"));
+    await program.parseAsync(["gateway", "install", "--force", "--stage-only", "--port", "28789"], {
+      from: "user",
+    });
+    expect(actionState.failed).toEqual([]);
+    expect(service.stage).toHaveBeenCalledOnce();
+    expect(service.install).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file-only refresh when the service isn't enabled", async () => {
+    mockProcessPlatform("linux");
+    await runDaemonInstall({ force: true, stageOnly: true });
+    expectFailure("installed, enabled Linux Gateway service");
+    expectNoCalls(service.stage, service.install, installDaemonServiceAndEmitMock);
+  });
 
   it("returns without a readiness wait and names gateway start as the readiness step", async () => {
     installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {
