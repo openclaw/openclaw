@@ -5456,8 +5456,8 @@ synchronous `MentionInbox.list`, `dismiss`, `recordCommittedInput`, and
 persistence implementation is retired. List and dismiss return `UNAVAILABLE`.
 Invalidation throws a migration error. Inside a managed write transaction on
 the Inbox database connection, recording waits for commit and rollback discards
-the request. Otherwise recording starts immediately, even inside a transaction on
-another connection. After the source message commits, await
+the request. Otherwise the Inbox queues accepted work immediately, even inside
+a transaction on another connection. After the source message commits, await
 `recordCommittedInputAsync` to confirm completion.
 Removing the native writer also removes the host's native-revision arbitration.
 One FIFO applies acknowledged worker receipts,
