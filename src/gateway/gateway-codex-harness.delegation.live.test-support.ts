@@ -402,6 +402,7 @@ async function verifyNativeChildTakeoverRefusal(params: {
 
 export async function runNativeChildTakeoverProbe({
   modelKey,
+  expectedEffort,
   authMode,
   timeoutMs,
   thinking,
@@ -412,6 +413,7 @@ export async function runNativeChildTakeoverProbe({
   log,
 }: {
   modelKey: string;
+  expectedEffort: (modelId: string) => string | null;
   authMode: AuthMode;
   timeoutMs: number;
   thinking: string;
@@ -498,7 +500,8 @@ export async function runNativeChildTakeoverProbe({
       command: `/model ${modelKey} --runtime codex`,
       expectedText: "Runtime set to codex",
     });
-    const sendParentTurn = async (active: GatewayClient, reply: string) => {
+    const { provider, modelId } = parseModelKey(modelKey);
+    const sendParentTurn = async (active: GatewayClient, reply: string, initial = false) => {
       const runId = randomUUID();
       const result = await active.request(
         "agent",
@@ -507,16 +510,31 @@ export async function runNativeChildTakeoverProbe({
       );
       expect(result.status).toBe("ok");
       expect(extractPayloadText(result.result).trim()).toBe(reply);
-      const ready = events
+      const lifecycle = events
         .filter((event) => event.event === "agent")
         .map((event) => asOptionalRecord(event.payload))
-        .find(
-          (event) =>
-            event?.runId === runId &&
-            event.stream === "codex_app_server.lifecycle" &&
-            asOptionalRecord(event.data)?.phase === "thread_ready",
+        .filter((event) => event?.runId === runId && event.stream === "codex_app_server.lifecycle")
+        .map((event) => asOptionalRecord(event?.data));
+      // Check the configured parent before native resume can preserve thread settings.
+      if (initial) {
+        const selection = await active.request<{ sessions: unknown[] }>("sessions.list", {
+          includeGlobal: true,
+          limit: 200,
+        });
+        expect(selection.sessions).toContainEqual(
+          expect.objectContaining({
+            key: sessionKey,
+            modelProvider: provider,
+            model: modelId,
+            agentRuntime: expect.objectContaining({ id: "codex" }),
+          }),
         );
-      const parentId = asOptionalRecord(ready?.data)?.threadId;
+        const start = lifecycle.find((data) => data?.phase === "turn_starting");
+        expect(start?.model).toBe(modelId);
+        expect(start?.effort ?? null).toBe(expectedEffort(modelId));
+        expect(start?.collaborationEffort ?? null).toBe(start?.effort ?? null);
+      }
+      const parentId = lifecycle.find((data) => data?.phase === "thread_ready")?.threadId;
       if (typeof parentId !== "string") {
         throw new Error("No native Gateway parent was observed");
       }
@@ -532,7 +550,7 @@ export async function runNativeChildTakeoverProbe({
     const nonce = randomBytes(4).toString("hex");
     const first = `PARENT-FIRST-${nonce}`;
     const second = `PARENT-SECOND-${nonce}`;
-    const parentId = await sendParentTurn(client, first);
+    const parentId = await sendParentTurn(client, first, true);
     expect(await sendParentTurn(client, second)).toBe(parentId);
     const earlierReplies = await replies(client);
     expect(earlierReplies).toEqual(expect.arrayContaining([first, second]));
