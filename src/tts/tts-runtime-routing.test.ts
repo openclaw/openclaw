@@ -227,7 +227,11 @@ describe("TTS runtime native voice-note routing", () => {
       ]);
       const pin = { [modelKey]: "pinned", speakerVoice: "narrator", instructions: "Speak calmly." };
       const hasConfigPin = ["provider", "ignored persona", "ignored request"].includes(pinSource);
-      const cfg = mockConfig({ ...pin, [modelKey]: hasConfigPin ? "pinned" : undefined });
+      const cfg = mockConfig(
+        pinSource === "persona" || pinSource === "directive"
+          ? {}
+          : { ...pin, [modelKey]: hasConfigPin ? "pinned" : undefined },
+      );
       if (pinSource === "persona" || pinSource === "ignored persona") {
         cfg.tts!.persona = "narrator";
         cfg.tts!.personas = {
