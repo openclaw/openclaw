@@ -470,6 +470,35 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.store).toBe(false);
   });
 
+  it.each([false, true, undefined])(
+    "keeps configured tool fields consistent with supportsTools=%s",
+    (supportsTools) => {
+      const controls = {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+        tool_stream: true,
+        functions: [{ name: "read" }],
+        function_call: "auto",
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg: buildModelConfig("google/gemini-2.5-pro", {
+          extraBody: { ...controls, temperature: 0.2 },
+          parallelToolCalls: true,
+        }),
+        model: { ...createGoogleCompletionsModel(), compat: { supportsTools } },
+        payload: { messages: [] },
+      });
+      expect(payload.temperature).toBe(0.2);
+      if (supportsTools === false) {
+        for (const key of [...Object.keys(controls), "parallel_tool_calls"]) {
+          expect(payload).not.toHaveProperty(key);
+        }
+      } else {
+        expect(payload).toMatchObject({ ...controls, parallel_tool_calls: true });
+      }
+    },
+  );
+
   it("merges extra_body into openai-completions payloads before proxy store stripping", () => {
     const payload = runResponsesPayloadMutationCase({
       cfg: buildModelConfig("google/gemini-2.5-pro", {

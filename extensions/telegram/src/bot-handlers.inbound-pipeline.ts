@@ -223,7 +223,10 @@ export function createTelegramInboundPipeline({
           ? threadSpec.id
           : undefined;
 
-      const messageText = getTelegramTextParts(normalizedMsg).text;
+      // Forwarded text is someone else's: it never stops, steers or jumps the sender's queue.
+      const messageText = normalizedMsg.forward_origin
+        ? ""
+        : getTelegramTextParts(normalizedMsg).text;
       const botUsername = syntheticContext.me?.username;
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
       const bypassTextBuffer =
