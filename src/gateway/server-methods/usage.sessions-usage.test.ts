@@ -7,6 +7,7 @@ import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/hel
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createSafeGatewayRestartPreflight } from "../../infra/restart-coordinator.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import type { SessionCostSummary } from "../../infra/session-cost-usage.types.js";
@@ -16,6 +17,7 @@ import type {
   PoolFixtureInput,
   PoolFixtureResult,
 } from "../../infra/worker-task-pool.test-support.js";
+import { runWithGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -129,6 +131,17 @@ function runSessionsUsageMethod(
 }
 const runSessionsUsage = (params: Record<string, unknown>) =>
   runSessionsUsageMethod("sessions.usage", params);
+function runAdmittedUsage(
+  work: GatewayConnectionWork,
+  params: Record<string, unknown>,
+  options: Parameters<typeof invokeUsage>[3],
+) {
+  return work.track(() =>
+    runWithGatewayIndependentRootWorkAdmission(() =>
+      runSessionsUsageMethod("sessions.usage", params, options),
+    ),
+  );
+}
 function readResult(respond: ReturnType<typeof vi.fn>): SessionsUsageResult {
   const [ok, payload] = usageReply(respond);
   expect(ok).toBe(true);
@@ -188,7 +201,7 @@ it("answers from the admitted config when its session store changes during the r
 });
 
 it.each(["client cancellation", "time budget"] as const)(
-  "cancels data work after %s while preserving the caller lifetime",
+  "keeps unfinished reads visible to safe restart after %s",
   async (cause) => {
     const started = createDeferred<AbortSignal | undefined>();
     const release = createDeferred();
@@ -203,7 +216,8 @@ it.each(["client cancellation", "time budget"] as const)(
       await release.promise;
       return tokenBatch(1);
     });
-    const pending = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
+    const connectionWork = new GatewayConnectionWork();
+    const pending = runAdmittedUsage(connectionWork, BASE_USAGE_RANGE, {
       signal: controller.signal,
       respond,
     }).then(
@@ -236,9 +250,19 @@ it.each(["client cancellation", "time budget"] as const)(
         expect(await pending).toBe(signal.reason);
         expect(respond).not.toHaveBeenCalled();
       }
+      expect(createSafeGatewayRestartPreflight()).toMatchObject({
+        safe: false,
+        counts: { rootRequests: 1 },
+      });
+      release.resolve();
+      expect(await connectionWork.runWhenIdle(createSafeGatewayRestartPreflight)).toMatchObject({
+        safe: true,
+        counts: { rootRequests: 0 },
+      });
     } finally {
       release.resolve();
       await pending;
+      await connectionWork.drain();
       vi.useRealTimers();
     }
   },
@@ -513,14 +537,13 @@ it("drains connection work on shutdown after a successful usage overview", async
     return tokenBatch(1, 123);
   });
   try {
-    await connectionWork.track(() =>
-      runSessionsUsageMethod(
-        "sessions.usage",
-        { ...BASE_USAGE_RANGE, projection: "overview", query: "s-main" },
-        { respond },
-      ),
+    await runAdmittedUsage(
+      connectionWork,
+      { ...BASE_USAGE_RANGE, projection: "overview", query: "s-main" },
+      { respond },
     );
     expect(readResult(respond).totals.totalTokens).toBe(123);
+    expect(createSafeGatewayRestartPreflight().counts.rootRequests).toBe(0);
     const closing = connectionWork.drain();
     await nextEventLoopTurn();
     expect(connectionWork.hasPendingWork, "Usage work retained after shutdown began").toBe(false);
