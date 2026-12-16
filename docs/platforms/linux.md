@@ -78,7 +78,7 @@ Published AMD64 AppImages require glibc 2.35+ and a `libstdc++` that provides
 `GLIBCXX_3.4.30`. Ubuntu 22.04 and Debian 12 meet that floor; RHEL 9 and Rocky
 Linux 9 (glibc 2.34) cannot run the AppImage, even extracted.
 
-`.deb` installs are updated by the system package manager; installing the
+`.deb` installs stay owned by the system package manager; installing the
 download does not add an APT repository. AppImages use the signed in-app updater.
 Updating the app does not change an existing Gateway service; see
 [Use the bundled runtime](#adopt-the-bundled-runtime). GNOME shows the tray only
@@ -164,7 +164,7 @@ capability on the Primary Gateway, then open it from **Systems**. See
 
 The status row reports missing CLI or invalid configuration. Turning sharing
 off, changing the Primary Gateway, or quitting stops sharing; closing the window
-to the tray does not.
+to the tray does not. The sharing choice persists across restarts.
 
 ### First-run setup
 
@@ -184,7 +184,7 @@ In manual setup:
   `user@gateway-host`. The port defaults to `18789`. Expand **Gateway
   authentication** for a token or password. No local Gateway is installed.
 
-Use HTTPS or `wss://` for public direct connections; limit `ws://` to loopback,
+Use HTTPS or `wss://` for public direct connections; limit plain HTTP or `ws://` to loopback,
 trusted private networks, and Tailnet hosts. If the configuration sets
 `gateway.remote.tlsFingerprint`, use **SSH tunnel**: the app rejects direct
 connections because the embedded browser cannot enforce a certificate pin.
@@ -195,13 +195,15 @@ existing OpenSSH keys and host verification. See [Remote access](/gateway/remote
 After connecting, Models lists AI access available to the Gateway. Nothing is
 selected or saved until you choose it, and a successful model response is
 required before opening the agent. If a live model test fails, retry or choose
-another connection. For an unresolved result after a restart, use **Verify & use
-selected model** or wait and choose **Check again**.
+another connection. An uncertain error keeps replacement setup blocked because
+settings may already be saved. For an unresolved result after a restart, use
+**Verify & use selected model** or wait and choose **Check again**.
 
 Ollama discovery uses models already loaded in memory. For an idle installed
 model, choose **Choose connection → Local only** on its card. See
 [Ollama](/providers/ollama). For OpenAI, choose **ChatGPT Login** (subscription)
-or **OpenAI API Key** (API billing). If the Gateway host is remote, use **ChatGPT
+or **OpenAI API Key** (API billing). Browser sign-in completes on the Gateway
+host; if it is remote or its localhost callback is unreachable, use **ChatGPT
 Device Pairing** from the additional sign-in options. See
 [OpenAI](/providers/openai) and [OAuth](/concepts/oauth).
 
@@ -299,12 +301,16 @@ password only to pair the first time. Status messages:
 | **Interrupted**                                                            | The connection dropped mid-reply. After reconnecting, Quick Chat fetches the complete reply if the Gateway has it. |
 | **Stopped**                                                                | The reply was stopped.                                                                                             |
 
+More specific remediation text from the Gateway replaces these fallback notices.
+
 If the Gateway's shared secret is a SecretRef, the CLI cannot pass it to the app:
 existing paired installs keep working, but a fresh install cannot pair. Quick
 Chat does not support setup codes or `bootstrapToken`.
 
 If the connection drops before a send is confirmed, Quick Chat keeps the draft;
-press Send after reconnecting. Reconnecting alone does not resend.
+reconnecting alone does not resend. If the queued message was canceled in
+another window, press Send to send it again. If it had started and was then
+stopped, Send recovers the stopped reply instead of starting another turn.
 
 ## CLI and SSH alternative
 
@@ -395,6 +401,8 @@ On hosts without a supported service manager, run the Gateway in the foreground
 or under your own supervisor, such as rc.d. `openclaw gateway status --deep`
 reports **no supported service manager detected** and marks any leftover unit as
 stale. Updates continue with a warning; restart your Gateway manually afterwards.
+On a systemd host, an unavailable user session bus is a separate service-access
+diagnostic.
 
 Write a unit by hand only for a custom setup. Minimal user-unit example
 (`~/.config/systemd/user/openclaw-gateway[-<profile>].service`):
@@ -471,20 +479,22 @@ Gateway-internal commands stay in `gateway`. No setting is needed; without
 writable delegation OpenClaw continues without isolation and logs the missing
 prerequisite once at startup.
 
-| Limit         | `agent-exec` value                                                                                                                |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                                                 |
-| `memory.high` | The full [shared host-exec RAM allowance](/tools/exec#host-memory-protection); the sampler handles cancellation                   |
-| `io.max`      | SSDs: 250 MiB/s each direction and 40,960 IOPS. Rotational: I/O sizing basis / (`600` × device count) bytes/s, rate / `4096` IOPS |
+| Limit         | `agent-exec` value                                                                                                                                                          |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                                                                                           |
+| `memory.high` | The full [shared host-exec RAM allowance](/tools/exec#host-memory-protection); the sampler handles cancellation                                                             |
+| `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown (`queue/rotational`): I/O sizing basis / (`600` × device count) bytes/s, rate / `4096` IOPS |
 
-The I/O sizing basis is the smaller of one quarter of host RAM and half the RAM
+The I/O sizing basis is the smaller of one quarter of effective host RAM and half the RAM
 left after Gateway RSS (for example, 4 GiB on one rotational disk gives about
 6.8 MiB/s). Half of any finite ancestor IO limit further caps each rate. Limits
 apply to devices backing the Gateway state directory and are set at Gateway
-startup. Operator service resource limits still apply.
+startup. Operator service resource limits still apply. Existing delegated I/O
+installations keep their hierarchy and use sampled memory enforcement.
 
 The `agent exec cgroup cleanup: source=...` log reports `reclaimed`, `removed`,
-`skippedPopulated`, `errors`, and `watching` counts for per-command cgroups. A
+`skippedPopulated`, `errors`, and `watching` counts for per-command cgroups;
+`reclaimed` counts successful reclaim requests, not bytes. A
 helper or daemon that stays alive keeps its cgroup populated and is skipped.
 If `memory.reclaim` is unavailable, OpenClaw logs a warning and removes the
 empty cgroup anyway.
