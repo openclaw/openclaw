@@ -289,7 +289,15 @@ it.each([
   };
   const listed = {
     ...initial,
-    defaults: { ...oldRow, model: testCase.requested === null ? "other" : "primary" },
+    defaults: {
+      ...initial.defaults,
+      model: testCase.requested === null ? "other" : "primary",
+      modelProvider: "example",
+      thinkingDefault: "high",
+      thinkingLevels: oldRow.thinkingLevels,
+      contextWindow: oldRow.contextWindow,
+      contextWindows: oldRow.contextWindows,
+    },
     sessions: testCase.rowless ? [] : [oldRow],
   };
   const pending = createDeferred<unknown>();
@@ -344,7 +352,13 @@ it.each([
   );
   onTestFinished(stop);
   expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-  const operation = sessions.patch(key, { model: testCase.requested }, { deferListRefresh: true });
+  const operation = sessions.patch(
+    key,
+    { model: testCase.requested },
+    {
+      deferListRefresh: !testCase.rowless,
+    },
+  );
   expect(sessions.state.modelOverrides[key]).toBe(testCase.requested);
   expect(project().modelSettingsPending).toBe(true);
   expect(view.model.getAttribute("aria-disabled")).toBe("false");
@@ -381,6 +395,19 @@ it.each([
     await rejected;
     expect(sessions.state.modelOverrides[key]).toBeUndefined();
   } else {
+    if (testCase.rowless) {
+      listed.sessions = [
+        {
+          ...oldRow,
+          model: testCase.confirmed,
+          updatedAt: 2,
+          thinkingLevels: [
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High" },
+          ],
+        },
+      ];
+    }
     pending.resolve({
       ok: true,
       key,
@@ -400,7 +427,9 @@ it.each([
       },
     });
     await operation;
-    expect(sessions.state.modelOverrides[key]).toBe(testCase.requested);
+    expect(sessions.state.modelOverrides[key]).toBe(
+      testCase.rowless ? undefined : testCase.requested,
+    );
   }
   expect(project().modelSettingsPending).toBe(false);
   expect(view.effort.getAttribute("aria-disabled")).toBe("false");
