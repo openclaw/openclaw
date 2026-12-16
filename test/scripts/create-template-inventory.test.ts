@@ -113,6 +113,8 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         routine("Seconds", "15 0 */3 * * *"),
         {
           ...routine("Weekdays", "0 9 * * 1-5"),
+          agentId: undefined,
+          effectiveAgentId: "demo",
           declarationKey: "template:demo:weekly",
           sessionTarget: "session:agent:demo:main",
         },
@@ -133,6 +135,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     "mcp list": {
       notes: {
         url: "https://notes.example.test/mcp",
+        toolFilter: { include: ["find", "find"], exclude: ["private*"] },
         requestTimeoutMs: 45000,
       },
       protected: {
@@ -150,6 +153,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       configfile: { command: "notes", args: ["--config=/opt/notes/config.json"] },
       local: { command: "/home/author/only-on-this-machine" },
       loose: { command: "npx", args: ["-y", "@example/notes", "."] },
+      unpinned: { command: "uvx", args: ["notes-server"] },
       pinned: { command: "pnpm", args: ["dlx", "@example/notes@1.2.3"] },
     },
   };
@@ -241,6 +245,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       expect.stringMatching(/Interval.*schedule/),
       expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),
+      expect.stringMatching(/unpinned.*package version/),
     ]),
   );
   const reviewedManifest = (snapshot: typeof review) =>
@@ -274,6 +279,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   expect(review.files.find((file) => file.path === "workspace/SOUL.md")?.content).toBe(soul);
   expect(JSON.parse(review.items.find((item) => item.kind === "mcp")!.detail)).toMatchObject({
     url: "https://notes.example.test/mcp",
+    toolFilter: { include: ["find"], exclude: ["private*"] },
     timeout: 45,
   });
   expect(JSON.stringify(review.files)).not.toMatch(
@@ -287,7 +293,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       );
     }
   }
-  for (const access of [{ profile: "full" }, { allow: ["*"] }]) {
+  for (const [access, expected] of [
+    [{ profile: "full" }, ["read", "message"]],
+    [{ allow: ["*"] }, ["read", "message"]],
+    [{ allow: ["read*"] }, ["read"]],
+  ] as const) {
     const tools = { ...access, deny: ["exec"] };
     writeFileSync(
       join(workspace, "fixture.json"),
@@ -296,7 +306,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     run("--draft", draftId);
     await using full = await prepareTemplateDraft(target);
     expect(reviewedManifest(full)).toMatchObject({
-      value: { agent: { tools: { allow: ["read", "message"], deny: ["exec"] } } },
+      value: { agent: { tools: { allow: expected, deny: ["exec"] } } },
     });
   }
   writeFileSync(

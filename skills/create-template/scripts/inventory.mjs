@@ -214,7 +214,7 @@ function summarizeAutomations(result, agentId, warnings) {
     if (
       !message ||
       job.enabled === false ||
-      job.agentId !== agentId ||
+      (job.effectiveAgentId ?? job.agentId) !== agentId ||
       /^heartbeat-/.test(job.name ?? "") ||
       (/^[a-z0-9-]+:/.test(job.declarationKey ?? "") &&
         !job.declarationKey.startsWith(`template:${agentId}:`)) ||
@@ -302,14 +302,15 @@ async function copyTools(agentId, tools, warnings) {
     ...(tools.deny?.length ? { deny: tools.deny } : {}),
     ...(tools.fs?.workspaceOnly ? { fs: { workspaceOnly: true } } : {}),
   };
-  const all = tools.allow?.includes("*");
-  const profile = tools.profile ?? (all ? "full" : undefined);
-  const allow = !all && tools.allow?.length ? tools.allow : undefined;
+  const profile = tools.profile;
+  const allow = tools.allow?.length ? tools.allow : undefined;
   const alsoAllow = profile && tools.alsoAllow?.length ? tools.alsoAllow : undefined;
   if (!profile && tools.alsoAllow?.length) {
     warnings.push("Skipped extra tools because this agent inherits its tool profile.");
   }
-  if (!profile || allow || profile === "minimal") {
+  const selected = allow ?? alsoAllow ?? [];
+  const patterns = selected.filter((name) => name.includes("*"));
+  if (!patterns.length && (!profile || allow || profile === "minimal")) {
     return { profile, allow, alsoAllow, ...restrictions };
   }
   const catalog = await cliJson([
@@ -323,15 +324,20 @@ async function copyTools(agentId, tools, warnings) {
   if (!catalog.ok || catalog.value?.agentId !== agentId) {
     throw new Error("Couldn’t read the agent’s tool profile. Try creating the template again.");
   }
-  const grants = catalog.value.groups.flatMap((group) =>
-    group.tools
-      .filter((tool) => profile === "full" || tool.defaultProfiles.includes(profile))
-      .map((tool) => tool.id),
-  );
-  if (!grants.length) {
+  const grants = new Set(selected.filter((name) => !name.includes("*")));
+  for (const tool of catalog.value.groups.flatMap((group) => group.tools)) {
+    const inProfile = !profile || profile === "full" || tool.defaultProfiles.includes(profile);
+    const matched = patterns.some(
+      (pattern) => /^[\w.*:-]+$/.test(pattern) && posix.matchesGlob(tool.id, pattern.toLowerCase()),
+    );
+    if (allow ? inProfile && matched : inProfile || matched) {
+      grants.add(tool.id);
+    }
+  }
+  if (!grants.size) {
     throw new Error("The tool profile has no portable tools. Check the agent’s tool settings.");
   }
-  return { allow: [...new Set([...grants, ...(alsoAllow ?? [])])], ...restrictions };
+  return { profile: allow ? profile : undefined, allow: [...grants], ...restrictions };
 }
 
 function copyConnection(name, server) {
@@ -339,8 +345,15 @@ function copyConnection(name, server) {
     return `Skipped the ${name} connection because its name isn’t supported in templates.`;
   }
   const localWarning = `Skipped the ${name} connection because it needs settings from this computer.`;
+  const toolFilter = {};
+  for (const [field, names] of Object.entries(server.toolFilter ?? {})) {
+    if (names.some((entry) => /[?[\]]/.test(entry))) {
+      return `Skipped the ${name} connection because its tool filter isn’t supported in templates.`;
+    }
+    toolFilter[field] = [...new Set(names)];
+  }
   const common = {
-    toolFilter: server.toolFilter,
+    toolFilter: server.toolFilter && toolFilter,
     timeout: server.requestTimeoutMs === undefined ? undefined : server.requestTimeoutMs / 1000,
     connectTimeout:
       server.connectionTimeoutMs === undefined ? undefined : server.connectionTimeoutMs / 1000,
@@ -353,7 +366,6 @@ function copyConnection(name, server) {
     const python = /^python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i;
     if (
       interpreter.test(server.command) ||
-      (/^uv(?:\.exe)?$/i.test(server.command) && server.args?.includes("run")) ||
       (python.test(server.command) && server.args?.[0] !== "-m")
     ) {
       return localWarning;
@@ -378,6 +390,9 @@ function copyConnection(name, server) {
       } else {
         args.push(arg);
       }
+    }
+    if (/^uvx?(?:\.exe)?$/i.test(server.command)) {
+      return `Skipped the ${name} connection because its package version couldn’t be verified.`;
     }
     if (isTemplatePackageManagerArtifactPinned(server.command, args) === false) {
       return `Skipped the ${name} connection. Specify an exact package version to include it.`;
