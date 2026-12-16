@@ -583,9 +583,12 @@ export function createSessionCapability(
       primarySnapshotApplied,
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
-      promptUnread:
-        session?.unread === true ||
-        (payload?.reason === "patch" && typeof session?.lastReadAt === "number"),
+      readAt:
+        session?.unread === false &&
+        payload?.reason === "patch" &&
+        typeof session.lastReadAt === "number"
+          ? session.lastReadAt
+          : undefined,
     });
     notifyEvent?.(event);
   });

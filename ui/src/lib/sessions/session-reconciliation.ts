@@ -1,5 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isCronRunSessionKey } from "../../../../src/sessions/session-key-utils.ts";
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { SessionArchivedFilter } from "./navigation.ts";
@@ -448,7 +450,8 @@ export function createSessionReconciliation(host: Host) {
       return staleEvent();
     }
     const previous = state.result;
-    const invalidationReason = normalizeOptionalString(asNullableRecord(payload)?.reason);
+    const envelope = asNullableRecord(payload);
+    const invalidationReason = normalizeOptionalString(envelope?.reason);
     githubPublication.observeEvent(payload);
     const selectedSessionKey = host.snapshot().sessionKey?.trim();
     const archivesSelectedSession =
@@ -556,6 +559,29 @@ export function createSessionReconciliation(host: Host) {
       eventObservation.scope,
       (entry) => {
         const { result, agentId } = entry.snapshot;
+        if (entry.scope.unreadAgentsOnly) {
+          const row = asNullableRecord(envelope?.session);
+          const id = eventInfo && parseAgentSessionKey(eventInfo.key)?.agentId;
+          if (
+            result?.unreadAgentIds &&
+            id &&
+            row?.unread === true &&
+            row.archived !== true &&
+            row.isDock !== true &&
+            row.incognito !== true &&
+            eventInfo &&
+            eventInfo.reason !== "delete" &&
+            eventInfo.sessionId &&
+            !isCronRunSessionKey(eventInfo.key) &&
+            !isIncognitoSessionKey(eventInfo.key) &&
+            (eventInfo.snapshotAt === undefined || eventInfo.snapshotAt >= result.ts) &&
+            Array.isArray(envelope?.ancestorSessions) &&
+            !result.unreadAgentIds.includes(id)
+          ) {
+            return { ...result, unreadAgentIds: [...result.unreadAgentIds, id].toSorted() };
+          }
+          return result;
+        }
         const filter = entry.scope.archivedFilter ?? "active";
         return result === previous && agentId === state.agentId && filter === primaryFilter
           ? reconciled.result

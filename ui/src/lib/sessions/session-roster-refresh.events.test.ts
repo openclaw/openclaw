@@ -62,6 +62,14 @@ describe("session roster event traffic", () => {
     await advance(6000);
     expect(reads).toHaveBeenCalledTimes(2);
     expect(sessions.listSnapshot(query).result?.unreadAgentIds).toEqual(["main"]);
+    const read = makeRow("read", 30, { archived: false, unread: false, lastReadAt: 25 });
+    for (let n = 0; n < 5; n++) {
+      emit(snapshot({ ...read, updatedAt: 30 + n, label: `Rename ${n}` }));
+      await advance(100);
+    }
+    expect(reads).toHaveBeenCalledTimes(2);
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(3);
   });
   it("batches uncertain parent links into one filtered read without flashing archived children", async () => {
     const parent = makeRow("parent", 10, { childSessions: ["agent:main:active"] });

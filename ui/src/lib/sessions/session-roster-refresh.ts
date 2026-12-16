@@ -77,15 +77,25 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
   const scheduleManagedLists = (
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
-    options: { foreground?: boolean; promptUnread?: boolean } = {},
+    options: { foreground?: boolean; readAt?: number } = {},
   ) => {
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
       if (entry.key !== excludedKey && matches(entry)) {
         entry.readGeneration += 1;
         if (
-          ((options.foreground && !entry.scope.backgroundOnly) ||
-            (options.promptUnread && entry.scope.unreadAgentsOnly && !entry.pending)) &&
+          options.readAt !== undefined &&
+          options.readAt > (entry.snapshot.result?.ts ?? 0) &&
+          entry.scope.unreadAgentsOnly &&
+          !entry.pending &&
+          pageActive &&
+          entry.listeners.size
+        ) {
+          entry.coordinator.absorb();
+          entry.coordinator.wake();
+        } else if (
+          options.foreground &&
+          !entry.scope.backgroundOnly &&
           pageActive &&
           entry.listeners.size > 0
         ) {
@@ -540,7 +550,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         primarySnapshotApplied?: boolean;
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
-        promptUnread?: boolean;
+        readAt?: number;
       } = {},
     ) {
       const matchesAgent = sessionListAgentMatcher(options.agentId);
@@ -557,7 +567,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
       }
       if (affected) {
         scheduleManagedLists((entry) => affected.has(entry), undefined, {
-          promptUnread: options.promptUnread,
+          readAt: options.readAt,
         });
       } else {
         invalidateManagedLists(options.agentId);
