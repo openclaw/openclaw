@@ -19,6 +19,7 @@ const request = new AsyncLocalStorage<{
   turn: Pending;
   transcript: string;
   body?: Uint8Array;
+  onBytes?: (bytes: number) => void;
   sent?: boolean;
 }>();
 
@@ -249,8 +250,10 @@ export function withDictationRequest<T>(
 export function dictationBodyObserver() {
   const scope = request.getStore();
   return scope
-    ? (body: Uint8Array) => {
+    ? (body: Uint8Array, state: { onBytes?: (bytes: number) => void }) => {
         scope.body = body;
+        scope.onBytes = state.onBytes;
+        delete state.onBytes;
       }
     : undefined;
 }
@@ -312,6 +315,7 @@ export function claimDictationBody(model: Model, init: RequestInit | undefined) 
   scope.sent = true;
   const encoded = encodeAudio(body, model.api, turn.wavBase64, scope.transcript);
   turn.wavBase64 = "";
+  scope.onBytes?.(encoded.byteLength);
   return {
     body: encoded,
     confirm: () => {

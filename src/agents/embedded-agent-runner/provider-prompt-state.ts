@@ -465,7 +465,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
         wire.egress = promptObservation?.egress;
         wire.payloadVariant = promptObservation?.payloadVariant;
       }
-      dictation?.(encoded!.body);
+      dictation?.(encoded!.body, modelRequestBodyState(observedOptions));
       return encoded!;
     };
     responsesPromptObserver.set(observedOptions, (observation) => {

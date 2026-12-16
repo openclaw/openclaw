@@ -1,5 +1,8 @@
 import { text } from "node:stream/consumers";
-import { resolveAudioInputApi } from "@openclaw/ai/internal/model-request-body";
+import {
+  modelRequestBodyState,
+  resolveAudioInputApi,
+} from "@openclaw/ai/internal/model-request-body";
 import {
   createOpenAICompletionsTransportStreamFn,
   createOpenAIResponsesTransportStreamFn,
@@ -126,16 +129,23 @@ it.each(routes)(
         const stream = wrapStreamFnWithProviderPromptState({
           streamFn,
           state,
+          transformPayload: async (payload) => payload,
           effectiveContextTokenBudget: 16000,
         });
         const { activeSession } = createSession();
         activeSession.agent.streamFn = stream;
-        const send = () =>
-          activeSession.agent.streamFn(
+        const sizes: number[] = [];
+        const send = () => {
+          const options = { apiKey: "fixture" };
+          modelRequestBodyState(options).onBytes = (size) => {
+            sizes.push(size);
+          };
+          return activeSession.agent.streamFn(
             model,
             { messages: [{ role: "user", content: "same transcript", timestamp: 1 }] },
-            { apiKey: "fixture" },
+            options,
           );
+        };
         await withDictationAudio(turn, async (delivery) => {
           await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
           expect(delivery.confirmed).toBe(false);
@@ -164,6 +174,7 @@ it.each(routes)(
         });
         await (await withDictationRequest(turn, model, "same transcript", send)).result();
         expect(requests).toHaveLength(3);
+        expect(sizes).toEqual(requests.map((body) => Buffer.byteLength(body)));
         expect(requests[0]).toContain("same transcript");
         expect(requests[0]?.split(turn.wavBase64)).toHaveLength(2);
         expect(requests[0]).toContain(
