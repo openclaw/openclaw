@@ -90,6 +90,7 @@ function makeBackend(runId: string, injection: Omit<Injection, "version" | "isAv
 function startTurn(
   params: {
     queueMessage?: QueueMessage;
+    steerNow?: Injection["steerNow"];
     injection?: "v2" | "legacy";
     compacting?: boolean;
     nativeCommitSupport?: false;
@@ -126,7 +127,14 @@ function startTurn(
     ...params.replyContract,
     ...(params.injection === "legacy"
       ? { messageInjection: { isAvailable: () => true, queueMessage } }
-      : { messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage } }),
+      : {
+          messageInjectionV2: {
+            version: 2,
+            isAvailable: () => true,
+            queueMessage,
+            steerNow: params.steerNow,
+          },
+        }),
   } satisfies ReplyBackendHandle;
   operation.attachBackend(backend);
   if (params.nativeCommitSupport !== undefined) {
@@ -253,6 +261,10 @@ it("prioritizes the retained row when the backend cannot interrupt a tool in pla
 it("delivers a withdrawn Send now correction before older follow-ups", async () => {
   const release = createDeferredCore();
   const { input: older, operation } = startTurn({
+    steerNow: {
+      read: () => ({ status: "blocked", tools: ["held"] }),
+      send: () => ({ status: "blocked", tools: ["held"] }),
+    },
     queueMessage: async ({ onQueueAccepted }) => {
       onQueueAccepted?.(true);
       await release.promise;

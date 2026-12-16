@@ -47,6 +47,7 @@ import {
   requestRpcSourceCancellation,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { sendSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
@@ -497,7 +498,15 @@ test.for([
         }
         const pending = await pendingCustody(false, true);
         expect.soft(steeringTiming).toBe("after-tool");
-        expect.soft(pending.input.steerNow?.status).toBe("available");
+        if (longTool) {
+          expect.soft(pending.input.steerNow?.status).toBe("available");
+        } else {
+          expect.soft(pending.input.steerNow).toBeUndefined();
+          expect(await sendSessionControllerSteerNow(steerEntry.input)).toMatchObject({
+            status: "settled",
+          });
+          expect(operation?.abortSignal.aborted).toBe(false);
+        }
         releaseSteerCommit.resolve();
         const terminal = await withinTest(steerTerminal.promise, signal);
         expect(terminal.state).toBe("final");

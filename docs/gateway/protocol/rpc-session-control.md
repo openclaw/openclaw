@@ -278,7 +278,9 @@ A device ID, catalog row, or display identity does not supply that authority.
 OpenClaw requested tool interruption or interrupted the captured reply.
 The controller waits for cleanup before starting a new turn. A tool that
 can end its wait may leave a background command running. A `settled` result
-means the target no longer has pending work for this input.
+means the controller no longer has an interruptible input. Once a backend
+accepts a message without a way to check whether it is still pending,
+OpenClaw leaves the reply running and waits for its delivery receipt.
 
 Pending `chat.history` items expose `steerNow: { status: "available" | "blocked",
 tools: string[] }`. Offer **Send now** for `available`. Refresh on

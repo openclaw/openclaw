@@ -364,9 +364,11 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
     return undefined;
   }
   const resolved = pending.target[replyMessageInjectionTargetOwner].resolve({});
-  return "injection" in resolved
-    ? { pending, control: resolved.backend.messageInjectionV2?.steerNow, queuedFollowup }
-    : undefined;
+  if (!("injection" in resolved)) {
+    return undefined;
+  }
+  const control = resolved.backend.messageInjectionV2?.steerNow;
+  return control || queuedFollowup ? { pending, control, queuedFollowup } : undefined;
 }
 
 export function readSessionControllerSteerNow(
