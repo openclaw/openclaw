@@ -192,7 +192,10 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     docsPath:
       "/plugins/sdk-migration/compatibility-policy#gateway-placement-and-publication-readers",
     surfaces: [
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.get",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.getMany",
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.list",
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.listForReconcile",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.retireSessionPlacement",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.clearLocalTurnClaimsAfterRestart",
       "GatewayRequestHandlerOptions.context.workerPlacementDispatchService.getAdmittedDeviceSessionCounts",
