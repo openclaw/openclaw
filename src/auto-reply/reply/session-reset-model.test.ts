@@ -330,6 +330,26 @@ describe("applyResetModelOverride", () => {
     expect(sessionCtx.BodyStripped).toBe("fix these:\n1. cam\n\n  err=timeout");
   });
 
+  it("releases a matching subscription pin on /new default", async () => {
+    const fixture = createResetFixture({
+      providerOverride: "anthropic",
+      modelOverride: "claude-opus-4-6",
+      modelOverrideSource: "user",
+      agentRuntimeOverride: "claude-cli",
+      subscriptionOnly: true,
+    });
+    const { storePath } = await persist(fixture, {});
+    await apply(fixture, {
+      storePath,
+      bodyStripped: "default",
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-6",
+    });
+    const stored = loadSessionEntry({ sessionKey, storePath });
+    expect(stored?.modelOverrideSource).toBe("default");
+    expect(stored?.subscriptionOnly).toBeUndefined();
+  });
+
   it("leaves /new default as prompt text when no default model is configured", async () => {
     const fixture = createResetFixture({ ...alternateModel, modelOverrideSource: "user" });
     fixture.sessionCtx.BodyStripped = "default summarize";

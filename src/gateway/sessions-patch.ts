@@ -502,9 +502,6 @@ function* projectSessionPatchSteps(
       delete next.modelFallback;
     }
     const raw = patch.model;
-    if (raw === null) {
-      delete next.subscriptionOnly;
-    }
     let selection: (ModelRef & { profile?: string; isDefault: boolean }) | undefined;
     const clearedToDefault = raw === null ? getResolvedDefault() : undefined;
     if (clearedToDefault) {
@@ -632,7 +629,7 @@ function* projectSessionPatchSteps(
         entry: next,
         currentProvider:
           next.providerOverride ?? next.modelProvider ?? getResolvedDefault()?.provider,
-        selection,
+        selection: raw === null ? { ...selection, resetToDefault: true } : selection,
         explicitDefaultSelection: selection.isDefault,
         profileOverride: selection.profile,
         recordedProvider,

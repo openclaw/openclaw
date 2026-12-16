@@ -11,7 +11,7 @@ export {
 } from "./model-selection-error.js";
 
 export type ModelOverrideSelection =
-  | { provider: string; model: string; isDefault?: boolean }
+  | { provider: string; model: string; isDefault?: boolean; resetToDefault?: true }
   | { provider?: undefined; model?: undefined; isDefault: true };
 
 export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
@@ -81,6 +81,7 @@ export function applyModelOverrideToSessionEntry(params: {
   const retainSubscriptionPin =
     entry.subscriptionOnly &&
     selection.provider &&
+    !selection.resetToDefault &&
     entry.providerOverride === selection.provider &&
     entry.modelOverride === selection.model &&
     !profileOverride;

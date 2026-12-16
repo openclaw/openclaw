@@ -14,7 +14,10 @@ import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-pr
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
-import { applyModelOverrideToSessionEntry } from "./model-overrides.js";
+import {
+  applyModelOverrideToSessionEntry,
+  type ModelOverrideSelection,
+} from "./model-overrides.js";
 
 function resolvePinnedAuthProfileProvider(params: {
   cfg: OpenClawConfig;
@@ -97,7 +100,7 @@ export function applyModelOverrideWithAuthProfileCompatibility(
     Omit<
       Parameters<typeof applyModelOverrideToSessionEntry>[0],
       "preserveAuthProfileOverride" | "selection"
-    > & { selection: { provider: string; model: string; isDefault?: boolean } },
+    > & { selection: Extract<ModelOverrideSelection, { provider: string }> },
 ): { updated: boolean } {
   return applyModelOverrideToSessionEntry({
     entry: params.entry,
