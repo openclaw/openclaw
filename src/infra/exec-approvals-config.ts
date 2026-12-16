@@ -88,6 +88,13 @@ const persistedExecApprovalsSchema = createExecApprovalsSchema(
   persistedExecAllowlistEntrySchema,
   false,
 );
+const authoredExecAllowlistEntrySchema = persistedExecAllowlistEntrySchema.extend({
+  id: z.string().min(1).optional(),
+});
+const authoredExecApprovalsSchema = createExecApprovalsSchema(
+  authoredExecAllowlistEntrySchema,
+  false,
+);
 const legacyExecApprovalsSchema = createExecApprovalsSchema(legacyExecAllowlistEntrySchema, true);
 export const LEGACY_EXEC_APPROVALS_DIAGNOSTIC =
   "Legacy exec approval policy requires Doctor repair";
@@ -275,6 +282,26 @@ function parseExecApprovals(
 
 export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFile, string> {
   return parseExecApprovals(raw, persistedExecApprovalsSchema);
+}
+
+export function validateAuthoredExecApprovals(input: unknown): Result<ExecApprovalsFile, string> {
+  if (!isRecord(input)) {
+    return err("Exec approvals JSON must be an object.");
+  }
+  const legacyAgentError = getLegacyExecApprovalsAgentError(input);
+  if (legacyAgentError) {
+    return err(legacyAgentError);
+  }
+  const candidate = input.version === undefined ? { ...input, version: 1 } : input;
+  const result = authoredExecApprovalsSchema.safeParse(candidate);
+  if (result.success) {
+    return ok(result.data);
+  }
+  const issue = result.error.issues[0];
+  const detail = issue
+    ? formatPersistedExecApprovalsIssue(issue, candidate)
+    : "invalid approvals structure";
+  return err(`Invalid exec approvals JSON (${detail}).`);
 }
 
 export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile, string> {

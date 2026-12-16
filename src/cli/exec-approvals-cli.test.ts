@@ -626,6 +626,57 @@ describe("exec approvals CLI", () => {
     expect(updateExecApprovals).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      label: "invalid boolean field",
+      payload: { defaults: { autoAllowSkills: "false" } },
+      expectedError: "Invalid exec approvals JSON (defaults.autoAllowSkills: expected a boolean).",
+    },
+    {
+      label: "unsupported security enum value",
+      payload: { defaults: { security: "strict" } },
+      expectedError: "Invalid exec approvals JSON (defaults.security: expected a supported value).",
+    },
+    {
+      label: "null agent policy entry",
+      payload: { agents: { main: null } },
+      expectedError: "Invalid exec approvals JSON (agents entry #1: expected an object).",
+    },
+    {
+      label: "unsupported schema version",
+      payload: { version: 2, defaults: { security: "deny" } },
+      expectedError: "Invalid exec approvals JSON (version: expected a supported value).",
+    },
+  ])(
+    "rejects $label in approvals set before saving or touching existing policy",
+    async ({ payload, expectedError }) => {
+      const filePath = policyFile(payload);
+      const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+
+      await expect(runApprovalsCommand(["approvals", "set", "--file", filePath])).rejects.toThrow(
+        "__exit__:1",
+      );
+
+      expect(runtimeErrors.join("\n")).toContain(expectedError);
+      expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
+      expect(updateExecApprovals).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts valid authored allowlist entries without explicit id in approvals set", async () => {
+    const filePath = policyFile({
+      defaults: { security: "allowlist" },
+      agents: { main: { allowlist: [{ pattern: "/usr/bin/echo" }] } },
+    });
+
+    await runApprovalsCommand(["approvals", "set", "--file", filePath, "--json"]);
+
+    expect(localSnapshot.file.defaults).toEqual({ security: "allowlist" });
+    expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
+      expect.objectContaining({ pattern: "/usr/bin/echo" }),
+    ]);
+  });
+
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
     const retainedGrant = createMcpToolGrant("read_page");
     localSnapshot.file = {

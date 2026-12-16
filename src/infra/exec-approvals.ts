@@ -26,6 +26,7 @@ export type { ExecApprovalsDefaultOverrides } from "./exec-approvals-contracts.j
 export {
   DEFAULT_EXEC_APPROVAL_ASK_FALLBACK,
   getLegacyExecApprovalsAgentError,
+  validateAuthoredExecApprovals,
   normalizeExecApprovalsInternal as normalizeExecApprovals,
   resolveExecApprovalsDisplayPath,
 } from "./exec-approvals-config.js";

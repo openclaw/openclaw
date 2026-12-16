@@ -36,6 +36,7 @@ import {
 } from "../infra/exec-approvals-effective.js";
 import {
   getLegacyExecApprovalsAgentError,
+  validateAuthoredExecApprovals,
   redactExecApprovals,
   type ExecApprovalsAgent,
   type ExecApprovalsDefaults,
@@ -1141,12 +1142,18 @@ export function registerExecApprovalsCli(program: Command) {
           });
           return;
         }
-        if (!isRecord(input)) {
-          throw new Error("Exec approvals JSON must be an object.");
+        const validated = validateAuthoredExecApprovals(input);
+        if (!validated.ok) {
+          throw new Error(validated.error);
         }
-        const file = input as ExecApprovalsFile;
-        file.version = 1;
-        await saveSnapshotTargeted({ opts, source, nodeId, file, baseHash, targetLabel });
+        await saveSnapshotTargeted({
+          opts,
+          source,
+          nodeId,
+          file: validated.value,
+          baseHash,
+          targetLabel,
+        });
       });
     });
   nodesCallOpts(setCmd);
