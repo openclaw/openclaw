@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
+import { createContextEngine } from "../../agents/harness/context-engine-lifecycle.test-support.js";
 import { selectSwitchView, withContextHandoff } from "../../agents/harness/context-handoff.js";
 import {
   sessionManagerProjectedEntryIds,
   sessionManagerReadInitialContext,
+  sessionManagerReadWarmHandoff,
 } from "../../agents/sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
@@ -73,7 +76,11 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
         }),
       );
     }
-    const view = (session: SessionManager, maxBytes = 4000) => {
+    const view = (
+      session: SessionManager,
+      maxBytes = 4000,
+      onWarmHandoff?: (replyId: string, ids: readonly string[]) => void,
+    ) => {
       const messages = session.buildSessionContext().messages;
       const ids = new Map(
         session
@@ -86,7 +93,8 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
         messages,
         route: "openai/test-model",
         pendingStart: messages.length,
-        now: 32,
+        now: 35,
+        onWarmHandoff,
         cacheLifetimeMs: () => 300000,
         maxBytes,
         pointer: () => ({ sessionKey: scope.sessionKey, historyTool: true }),
@@ -96,7 +104,7 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
     const original = view(manager);
     assert(original?.record);
     await manager.appendMessageAsync({ role: "user", content: "continue", timestamp: 30 });
-    await manager.appendMessageAsync(
+    const switchReply = await manager.appendMessageAsync(
       withContextHandoff(
         makeAgentAssistantMessage({ content: [{ type: "text", text: "ok" }], timestamp: 31 }),
         original.record,
@@ -136,6 +144,40 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
       const opened = await SessionManager.openModelContextAsync(scope, { limits });
       expect(view(opened)?.messages.slice(0, original.messages.length)).toEqual(original.messages);
     }
+    const target = { provider: "openai", modelId: "test-model" };
+    const custom = createContextEngine();
+    const ordinary = { maxEvents: 20, maxBytes: 65536 };
+    const unscoped = readSessionTranscriptModelContext(scope, undefined, ordinary);
+    const customLimits = {
+      ...resolveEmbeddedSessionContextLimits({ ...target, contextEngine: custom }),
+      ...ordinary,
+    };
+    expect(readSessionTranscriptModelContext(scope, undefined, customLimits).events).toEqual(
+      unscoped.events,
+    );
+    await manager.appendMessageAsync({ role: "user", content: "intervening", timestamp: 33 });
+    await manager.appendMessageAsync(
+      makeAgentAssistantMessage({
+        provider: "other",
+        content: [{ type: "text", text: "intervening answer" }],
+        timestamp: 34,
+      }),
+    );
+    const warmLimits = { ...resolveEmbeddedSessionContextLimits(target), ...ordinary };
+    const warmSession = await SessionManager.openBoundedAsync(scope, warmLimits);
+    const opening = vi.fn();
+    view(warmSession, 4000, opening);
+    expect(opening).toHaveBeenCalledWith(switchReply, [goal, media]);
+    assert(switchReply);
+    const recovered = await warmSession[sessionManagerReadWarmHandoff](
+      "openai/test-model",
+      switchReply,
+    );
+    assert(recovered);
+    expect(
+      recovered.messages.slice(0, 2).map((message) => recovered.entryIds.get(message)),
+    ).toEqual([goal, media]);
+    expect(recovered.messages.at(-1)).toMatchObject({ role: "assistant", timestamp: 34 });
   }));
 
 it("streams long full-fidelity contexts and closes early readers", () =>

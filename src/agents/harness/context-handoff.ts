@@ -607,6 +607,7 @@ type ReplayTurn = {
 export function selectSwitchView(params: {
   /** Sanitized replay history, oldest first; may end with the pending turn. */
   messages: readonly AgentMessage[];
+  onWarmHandoff?: (replyId: string, goalIds: readonly string[]) => void;
   /**
    * First row of the admitted turn, or `messages.length` when it is not in history yet. Rows
    * before it are history, including user rows a dropped silent reply left adjacent.
@@ -944,6 +945,24 @@ export function selectSwitchView(params: {
     openingReply && openingReply.role === "assistant" && openingReply.timestamp > compactedAt
       ? readHandoffAnchor(openingReply)
       : undefined;
+  if (
+    params.onWarmHandoff &&
+    activeAnchor &&
+    !activeAnchor.checkpoint &&
+    openingReply &&
+    anchor < (runs[current]?.start ?? turns.length) &&
+    !messages
+      .slice(first, historyEnd)
+      .some(
+        (message) =>
+          message.role === "user" && params.entryId(message) === activeAnchor.goalEntryIds[0],
+      )
+  ) {
+    const id = params.entryId(openingReply);
+    if (id) {
+      params.onWarmHandoff(id, activeAnchor.goalEntryIds);
+    }
+  }
   // A route that has read this context from its start, or a small history, replays it whole.
   const fitsWhole = bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes;
   if (anchor === 0 || (fitsWhole && !activeAnchor)) {

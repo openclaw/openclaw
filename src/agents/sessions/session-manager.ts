@@ -15,6 +15,7 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "../../config/sessions/session-entry-codec.js";
+import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
@@ -47,6 +48,7 @@ import {
 import {
   sessionManagerInheritedMessages,
   sessionManagerProjectedEntryIds,
+  sessionManagerReadWarmHandoff,
   sessionManagerReadInitialContext,
   sessionManagerReadTranscriptStart,
 } from "./session-manager-current-turn.js";
@@ -157,6 +159,49 @@ export class SessionManager extends SessionManagerBranching {
           maxSeq: version.rawSeq,
         }
       : null;
+  }
+
+  async [sessionManagerReadWarmHandoff](
+    route: string,
+    handoffReplyId: string,
+    signal?: AbortSignal,
+  ) {
+    const limits = this.boundedContextLimits;
+    const version = this.transcriptVersion;
+    if (
+      !this.persistenceTarget ||
+      !version ||
+      !limits ||
+      "compaction" in limits ||
+      limits.handoffRoute !== route ||
+      this.pendingDeliberateAppend
+    ) {
+      return undefined;
+    }
+    return readSessionManagerModelContextAsync(
+      this.persistenceTarget,
+      { limits: { ...limits, handoffReplyId }, signal },
+      (snapshot) => {
+        if (
+          !sameSessionTranscriptContextVersion(version, snapshot.version) ||
+          !sameSessionTranscriptContextVersion(version, this.transcriptVersion)
+        ) {
+          return undefined;
+        }
+        const projection = SessionManager.fromSelectedEntries(
+          snapshot.events,
+          this.cwd,
+          snapshot.version,
+        );
+        const entryIds = new WeakMap<AgentMessage, string>();
+        const { messages } = buildCoreSessionContext(
+          projection[sessionManagerReadTranscriptBranch](),
+          entryIds,
+        );
+        return { messages, entryIds };
+      },
+      this,
+    );
   }
 
   async [sessionManagerReadInitialContext]() {

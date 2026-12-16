@@ -41,6 +41,7 @@ export type SessionModelContextLimits = {
   maxEvents: number;
   toolResultOverflow?: "omit";
   handoffRoute?: string;
+  handoffReplyId?: string;
 };
 
 export type SessionTranscriptContextSelection =

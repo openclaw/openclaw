@@ -90,6 +90,9 @@ function missingHandoffGoal(
     if (source.seq <= boundary) {
       break;
     }
+    if (limits.handoffReplyId && source.id !== limits.handoffReplyId) {
+      continue;
+    }
     const row = payloads.get(source);
     if (
       row?.type !== "message" ||

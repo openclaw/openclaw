@@ -46,6 +46,7 @@ import { estimateVariableRequestTokens } from "../../sessions/context-token-pres
 import {
   sessionManagerInheritedMessages,
   sessionManagerProjectedEntryIds,
+  sessionManagerReadWarmHandoff,
 } from "../../sessions/session-manager-current-turn.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
@@ -432,7 +433,11 @@ export async function prepareEmbeddedAttemptHistory(
       let entryIds: Map<unknown, string> | undefined;
       const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
       // The admitted turn travels apart from the history, but its tool work is route evidence.
-      const view = selectSwitchView({
+      let warm: { replyId: string; goalIds: readonly string[] } | undefined;
+      const viewParams: Parameters<typeof selectSwitchView>[0] = {
+        onWarmHandoff: (replyId, goalIds) => {
+          warm = { replyId, goalIds };
+        },
         messages: activeTurn ? [...limited, ...activeTurn] : limited,
         pendingStart: activeTurn
           ? limited.length
@@ -494,7 +499,66 @@ export async function prepareEmbeddedAttemptHistory(
             replayOrigins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY)) ?? message;
           return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
         },
-      });
+      };
+      let view = selectSwitchView(viewParams);
+      const requested = warm;
+      if (
+        requested &&
+        sessionManager[sessionManagerReadWarmHandoff] &&
+        !replaySource.some((message) => viewParams.entryId(message) === requested.goalIds[0])
+      ) {
+        const recovered = await sessionManager[sessionManagerReadWarmHandoff](
+          route,
+          requested.replyId,
+          attempt.abortSignal,
+        );
+        assertActive();
+        if (recovered) {
+          const byId = new Map(
+            recovered.messages.map((message) => [recovered.entryIds.get(message), message]),
+          );
+          const group = requested.goalIds.flatMap((id) => byId.get(id) ?? []);
+          const start = limited.findIndex((message) => {
+            const id = viewParams.entryId(message);
+            return id !== undefined && byId.has(id) && !requested.goalIds.includes(id);
+          });
+          if (
+            start >= 0 &&
+            group.length === requested.goalIds.length &&
+            group.every((message) => message.role === "user" || message.role === "custom")
+          ) {
+            const sanitized = await sanitizeSessionHistory({
+              ...replayContext(),
+              messages: group,
+              allowedToolNames: replayAllowedToolNames,
+              sessionManager,
+            });
+            const prefix = await validateReplayTurns({
+              ...replayContext(),
+              messages: sanitized,
+              preserveUserTurns: true,
+            });
+            assertActive();
+            if (prefix.length === group.length) {
+              const ids = new Map(
+                prefix.map((message, index) => [message, requested.goalIds[index]!]),
+              );
+              const leading = limited[0]?.role === "compactionSummary" ? [limited[0]] : [];
+              const next = [...leading, ...prefix, ...limited.slice(start)];
+              view =
+                selectSwitchView({
+                  ...viewParams,
+                  onWarmHandoff: undefined,
+                  messages: [...next, ...(activeTurn ?? [])],
+                  pendingStart: activeTurn
+                    ? next.length
+                    : historyLengthBeforeUser(next, admission?.idempotencyKey),
+                  entryId: (message) => ids.get(message) ?? viewParams.entryId(message),
+                }) ?? view;
+            }
+          }
+        }
+      }
       if (view) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
