@@ -4,7 +4,7 @@ import {
   type Tool as SdkTool,
   type ToolInvocation,
   type ToolResultObject,
-} from "@github/copilot-sdk";
+} from "@microsoft/copilot-sdk";
 import type {
   AnyAgentTool,
   EmbeddedRunAttemptParamsV2,

@@ -1,4 +1,4 @@
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { tokenFingerprint } from "./auth-bridge.js";
@@ -117,7 +117,11 @@ describe("Copilot native model catalog", () => {
         ],
       });
       expect(f.sdkFactory).toHaveBeenCalledWith(
-        expect.objectContaining({ gitHubToken: "catalog-token", useLoggedInUser: false }),
+        expect.objectContaining({
+          mode: "coding-agent",
+          github: { token: "catalog-token", useLoggedInUser: false },
+          runtime: expect.objectContaining({ kind: "spawned-stdio" }),
+        }),
       );
       expect(f.release).toHaveBeenCalledWith(
         expect.objectContaining({

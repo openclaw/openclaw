@@ -6,7 +6,7 @@ import copilotPluginPackage from "../package.json" with { type: "json" };
 
 const FAKE_SDK = { CopilotClient: vi.fn() };
 function mockPrimaryImport(value: typeof FAKE_SDK | Error) {
-  vi.doMock("@github/copilot-sdk", () =>
+  vi.doMock("@microsoft/copilot-sdk", () =>
     value instanceof Error ? Promise.reject(value) : Promise.resolve(value),
   );
 }
@@ -17,14 +17,14 @@ describe("sdk-loader", () => {
 
   beforeEach(() => {
     vi.resetModules();
-    mockPrimaryImport(new Error("Cannot find module '@github/copilot-sdk'"));
+    mockPrimaryImport(new Error("Cannot find module '@microsoft/copilot-sdk'"));
     stateDir = mkdtempSync(path.join(tmpdir(), "copilot-sdk-loader-"));
-    fallbackPath = path.join(stateDir, "npm-runtime/copilot/node_modules/@github/copilot-sdk");
+    fallbackPath = path.join(stateDir, "npm-runtime/copilot/node_modules/@microsoft/copilot-sdk");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   });
 
   afterEach(() => {
-    vi.doUnmock("@github/copilot-sdk");
+    vi.doUnmock("@microsoft/copilot-sdk");
     vi.unstubAllEnvs();
     rmSync(stateDir, { recursive: true, force: true });
   });
@@ -33,7 +33,7 @@ describe("sdk-loader", () => {
     mkdirSync(fallbackPath, { recursive: true });
     writeFileSync(
       path.join(fallbackPath, "package.json"),
-      JSON.stringify({ name: "@github/copilot-sdk", main: "./index.cjs" }),
+      JSON.stringify({ name: "@microsoft/copilot-sdk", main: "./index.cjs" }),
     );
     writeFileSync(path.join(fallbackPath, "index.cjs"), "module.exports = { fixture: true };");
     const { loadCopilotSdk } = await import("./sdk-loader.js");
@@ -51,7 +51,7 @@ describe("sdk-loader", () => {
       "openclaw plugins install @openclaw/copilot",
       "primary boom",
       fallbackPath,
-      `@github/copilot-sdk@${copilotPluginPackage.dependencies["@github/copilot-sdk"]}`,
+      `@microsoft/copilot-sdk@${copilotPluginPackage.dependencies["@microsoft/copilot-sdk"]}`,
     ]) {
       await expect(failed).rejects.toThrow(detail);
     }
