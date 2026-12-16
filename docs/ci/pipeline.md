@@ -100,7 +100,7 @@ the job's uploaded artifacts.
 | `control-ui-i18n`                | Verify generated Control UI locale bundles, metadata, and translation memory; advisory on automatic runs, blocking on manual release CI                                                                                                                                                                  | Control UI i18n-relevant changes and manual CI       |
 | `checks-baseline-ratchets`       | Baseline ratchets, including environment-variable counts, assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                           | Node-relevant, non-frozen targets                    |
 | `checks-fast-core`               | Parallel fast Linux correctness lanes: startup corpus, coercion helpers, bundled + protocol, Bun launcher, and the CI-routing fast task                                                                                                                                                                  | Node-relevant changes                                |
-| `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one private-overlay build per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                                                              | QA-owned main changes and ordinary manual CI         |
+| `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one admitted shared private runtime, with a local-build fallback per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                       | QA-owned main changes and ordinary manual CI         |
 | `checks-fast-contracts-plugins`  | One setup shared by two sequential weighted plugin contract processes; frozen targets keep separate rows                                                                                                                                                                                                 | Node-relevant changes                                |
 | `checks-fast-contracts-channels` | One setup shared by two sequential weighted channel contract envelopes; frozen targets keep separate rows                                                                                                                                                                                                | Node-relevant changes                                |
 | `checks-node-*`                  | Changed-target Node tests on pull requests; compact integration shards on `main`; metadata-complete compact fallback on broad PRs; full named shards on manual and release runs                                                                                                                          | Node-relevant changes                                |
@@ -535,7 +535,12 @@ App tests wait for `build-artifacts` before allocating their macOS runner, so Li
 runner queueing cannot consume the native test job's budget. They download
 the producer's artifact by its output ID and verify the selected checkout SHA before
 execution. Failed-job reruns retain the successful producer's artifact output.
-The aggregate CI gate still requires the Linux checks and both native phases.
+In full release validation with the app test lane selected, `build-artifacts`
+hands its built output to `verify-built-artifacts` by artifact ID. The Linux
+verifier and macOS app tests can then run concurrently without a Mac polling for
+its runtime. Ordinary CI and compatibility targets keep verification in the
+build job. The aggregate CI gate requires the selected verifier and both native
+phases.
 
 Full nonpublishing manual validation also stages the exact candidate runtime and runs
 ordinary bundled recovery and relaunch through two fresh `.app` test-host processes.
@@ -656,6 +661,15 @@ of changed paths. Docs-only pushes remain excluded at the trigger. The lane runs
 the published driver must update and replace the running managed Gateway.
 Schema refusal or rollback fails the gate. Operator state, plugin convergence,
 cron ownership, agent turns, no-op updates, and backup rollback assertions remain.
+
+When a same-repository PR's first attempt selects both Docker and the
+published-driver package at the workflow revision, the artifact producer uses
+the clean `package` build profile. A separate Docker consumer waits for that
+producer and reuses its checked package only when the producing attempt and
+SHA-256 match. Missing or rejected packages use the existing local preparation.
+Other Docker runs keep their independent job and existing preparation; the
+selected Docker scenarios, runner, and timeout do not change. The same final CI
+gate remains required for both paths.
 
 Main, including hourly `validation_tier=main` dispatches, prepares its smoke tarball with `pnpm build:ci-artifacts` followed by
 `scripts/package-openclaw-for-docker.mjs --skip-build`. This retains all runtime
@@ -1175,6 +1189,16 @@ not show fresh test execution or a speedup in the current run. A failure before
 Gradle writes XML can leave no artifact; the upload warns without replacing the
 original failure. The artifact contains only phone and Wear unit-test XML, not
 dependency caches or application build outputs.
+
+In `openclaw/openclaw`, current-target QA smoke parts on PRs, pushes, and schedules share one
+`qa-smoke-runtime` producer within the same workflow attempt. The private archive carries runtime outputs, generated
+assets, and original build stamps, without installed dependencies. Consumers
+verify the checkout, private build mode, Node/platform, and native input
+signatures before accepting it. They keep separate dependencies and test state.
+An unavailable producer, failed transfer, or rejected runtime retains each
+part's local `pnpm build qaRuntime`; it never skips smoke scenarios. Manual runs, frozen and
+compatibility targets retain their existing local build path. This archive is
+separate from public build artifacts and is never used for packaging.
 
 Node test shards that need a built CLI run `pnpm build qaRuntime` before starting
 Vitest. This profile builds runtime JavaScript, plugin assets, and freshness and

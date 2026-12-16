@@ -280,21 +280,23 @@ describe("update repair ledger recovery", () => {
       if ("runStatusError" in runStatus) {
         throw new Error(runStatus.runStatusError);
       }
-      const lastRun = runStatus.lastRun!;
-      expect(lastRun).toMatchObject({
+      // The acknowledged refusal never started an update, so it is not the last result.
+      expect(runStatus.lastRun).toBeUndefined();
+      const refusal = getUpdateRun(run.runId)!;
+      expect(refusal).toMatchObject({
         runId: run.runId,
         status: "skipped",
         reason: "unmanaged-package-install",
       });
-      expect(lastRun.steps).toContainEqual(
+      expect(refusal.steps).toContainEqual(
         expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
       );
       if (legacy) {
-        expect(lastRun.steps).toContainEqual(
+        expect(refusal.steps).toContainEqual(
           expect.objectContaining({ step: "requested", detail }),
         );
       } else {
-        expect(lastRun.steps).toEqual(
+        expect(refusal.steps).toEqual(
           expect.arrayContaining(captureSteps.map((step) => expect.objectContaining(step))),
         );
       }

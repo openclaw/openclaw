@@ -348,6 +348,12 @@ openclaw-board-widget-cell {
   position: absolute;
 }
 
+.board-widget__error-overlay > .board-widget__error {
+  align-content: safe center;
+  background: color-mix(in srgb, var(--danger) 7%, var(--panel));
+  overflow: auto;
+}
+
 .board-widget__grant-dot {
   display: none;
 }

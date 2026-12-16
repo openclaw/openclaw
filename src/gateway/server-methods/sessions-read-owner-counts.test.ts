@@ -735,3 +735,71 @@ it("updates personal membership after owner, participant, and archive publicatio
     await patchSessionEntryCore(mainScope("participant"), () => ({ archivedAt: 20 }));
     await expectMembership(["owned", "reassigned"], [count(ada, 2)]);
   }));
+
+it("summarizes visible unread agents before pagination without returning session rows", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const ada = ensureProfileForEmail("unread-ada@example.test").id;
+    const bob = ensureProfileForEmail("unread-bob@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {}, work: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const seed = (
+      agentId: string,
+      name: string,
+      updatedAt: number,
+      extra: Partial<SessionEntry>,
+    ) => {
+      const scope = { agentId, sessionKey: `agent:${agentId}:${name}` };
+      replaceSessionEntrySync(scope, { ...profileEntry(name, updatedAt, ada), ...extra });
+      return scope;
+    };
+    const old = seed("work", "old", 10, { markedUnreadAt: 10 });
+    const second = seed("work", "second", 20, { markedUnreadAt: 20 });
+    seed("main", "new", 50, {});
+    seed("main", "archived", 40, { archivedAt: 40, markedUnreadAt: 40 });
+    seed("main", "private", 30, {
+      visibility: "draft",
+      createdActor: actor(bob),
+      markedUnreadAt: 30,
+    });
+    const client = identifiedClient(ada);
+    const read = (overrides: Partial<SessionsListParams> = {}) =>
+      listSessions({
+        client,
+        context,
+        request: {
+          unreadAgentsOnly: true,
+          limit: 1,
+          rowMode: "sidebar",
+          configuredAgentsOnly: true,
+          excludeDock: true,
+          ...overrides,
+        },
+      });
+    expect(await read()).toMatchObject({ sessions: [], unreadAgentIds: ["work"], hasMore: false });
+    const aggregates = {
+      includeOwnerSessionCounts: true,
+      activityPulseBoundaries: [0, Date.now() + 1],
+    };
+    const { ownerSessionCounts, activityPulse } = await read({
+      ...aggregates,
+      unreadAgentsOnly: false,
+    });
+    expect(ownerSessionCounts?.length).toBeGreaterThan(0);
+    expect(activityPulse?.sessions).toBeGreaterThan(0);
+    expect(await read(aggregates)).toMatchObject({
+      sessions: [],
+      unreadAgentIds: ["work"],
+      ownerSessionCounts,
+      activityPulse,
+    });
+    const prepares = vi.spyOn(DatabaseSync.prototype, "prepare");
+    expect((await read()).unreadAgentIds).toEqual(["work"]);
+    expect(prepares).not.toHaveBeenCalled();
+    prepares.mockRestore();
+    await patchSessionEntryCore(second, () => ({ archivedAt: 55 }));
+    expect((await read()).unreadAgentIds).toEqual(["work"]);
+    await patchSessionEntryCore(old, () => ({ markedUnreadAt: undefined, lastReadAt: 60 }));
+    expect((await read()).unreadAgentIds).toEqual([]);
+    await patchSessionEntryCore(old, () => ({ lastActivityAt: 70 }));
+    expect((await read()).unreadAgentIds).toEqual(["work"]);
+  }));

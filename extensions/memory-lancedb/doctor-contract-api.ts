@@ -8,7 +8,7 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
+import { resolveDefaultDbPath, resolveStorageOptions } from "./config.js";
 import { acquireMemoryTableUsage, resolveLocalTablePath } from "./lancedb-custody.js";
 import {
   hasAgentScopeColumn,
@@ -112,25 +112,6 @@ function resolveConfiguredDbPath(
     return path.resolve(configured.replace(/^~(?=$|[\\/])/, () => resolveHome(env)));
   }
   return path.resolve(pluginRoot, configured);
-}
-
-function resolveStorageOptions(
-  config: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-): Record<string, string> | undefined {
-  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
-  const rawOptions = asOptionalRecord(pluginConfig?.storageOptions);
-  if (!rawOptions) {
-    return undefined;
-  }
-  return Object.fromEntries(
-    Object.entries(rawOptions).map(([key, value]) => {
-      if (typeof value !== "string") {
-        throw new Error(`memory-lancedb storageOptions.${key} must be a string`);
-      }
-      return [key, resolveEnvVars(value, env)];
-    }),
-  );
 }
 
 async function openMemoryTable(params: {

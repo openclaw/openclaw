@@ -490,6 +490,251 @@ describe("chat transcript rendering", () => {
     });
   });
 
+  const fallback = (id: string, restored = false) => ({
+    role: "assistant",
+    content: "",
+    __openclaw: { id },
+    openclawDeliveryMirror: {
+      kind: "model-fallback",
+      runId: id,
+      ...(restored ? { phase: "restored" } : {}),
+      fromModel: restored ? "example/backup" : "example/primary",
+      toModel: restored ? "example/primary" : "example/backup",
+    },
+  });
+  it.each([false, true])("does not announce an older fallback (mid-turn=%s)", async (midTurn) => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const messages = [
+      { id: "latest-user", role: "user", content: "Continue" },
+      { id: "latest-reply", role: "assistant", content: "Already answered" },
+    ];
+    renderChatInto(container, { transcript, messages: midTurn ? messages.slice(1) : messages });
+    await waitForElement(container, ".chat-virtual-row");
+    const history: unknown[] = [...messages];
+    history.splice(midTurn ? 1 : 0, 0, fallback("older"));
+    renderChatInto(container, { transcript, messages: history });
+    expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, { id: "later", role: "assistant", content: "Later reply" }],
+    });
+    expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
+      "Later reply",
+    );
+  });
+
+  it("does not announce a switch backfilled before an already visible answer", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const messages = [
+      { id: "existing-user", role: "user", content: "Continue" },
+      { id: "existing-answer", role: "assistant", content: "Saved answer" },
+    ];
+    renderChatInto(container, { transcript, messages });
+    await waitForElement(container, ".chat-virtual-row");
+    const [user, answer] = structuredClone(messages);
+    const history = [user, fallback("backfilled"), answer];
+    renderChatInto(container, { transcript, messages: history });
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    expect(region.textContent).toBe("");
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, fallback("recovery", true), fallback("fresh")],
+    });
+    expect(region.textContent).toBe("Model fallback: example/primary → example/backup");
+  });
+
+  it.each([true, false])(
+    "keeps a later backup stable across delayed recovery (earlier return first=%s)",
+    async (returnFirst) => {
+      const transcript = createTestTranscript();
+      const container = createComposerContainer();
+      const messages: unknown[] = [{ role: "user", content: "Continue" }];
+      const render = (model?: string) =>
+        renderChatInto(container, {
+          transcript,
+          messages: [...messages],
+          runId: "run",
+          runActive: true,
+          startupStatus: model
+            ? { state: "status", phase: "fallback", runId: "run", seq: 2, fallbackModel: model }
+            : null,
+        });
+      render();
+      await waitForElement(container, ".chat-virtual-row");
+      const region = expectDefined(
+        container.querySelector(".chat-transcript-announcement"),
+        "transcript live region",
+      );
+      render("example/backup");
+      expect(region.textContent).toContain("example/backup");
+      render("example/next");
+      expect(region.textContent).toContain("example/next");
+      const latest = region.firstChild;
+      messages.push(fallback("run"));
+      render("example/next");
+      expect(region.firstChild).toBe(latest);
+      const savedTransition = (id: string, model: string, restore: boolean) => {
+        const entry = fallback(id, restore);
+        return {
+          ...entry,
+          openclawDeliveryMirror: {
+            ...entry.openclawDeliveryMirror,
+            runId: "run",
+            ...(restore ? { fromModel: model } : { toModel: model }),
+          },
+        };
+      };
+      const previousReturn = savedTransition("previous-return", "example/backup", true);
+      const next = savedTransition("second", "example/next", false);
+      for (const entry of returnFirst ? [previousReturn, next] : [next, previousReturn]) {
+        messages.push(entry);
+        render("example/next");
+        expect(region.firstChild).toBe(!returnFirst && entry === previousReturn ? null : latest);
+      }
+      expect(
+        container.querySelector(".chat-working-indicator__status")?.textContent ?? "",
+      ).not.toContain("example/next");
+      messages.push(savedTransition("restored", "example/next", true));
+      render("example/next");
+      expect(region.textContent).toBe("");
+      expect(
+        container.querySelector(".chat-working-indicator__status")?.textContent ?? "",
+      ).not.toContain("example/next");
+      render("example/another");
+      expect(region.textContent).toContain("example/another");
+    },
+  );
+
+  it("keeps a prepended fallback quiet when it absorbs the first system notice", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const messages = [
+      {
+        role: "user",
+        content: "Gateway reconnected",
+        __openclaw: { id: "status" },
+        provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
+      },
+      { id: "saved", role: "assistant", content: "Saved answer" },
+    ];
+    renderChatInto(container, { transcript, messages });
+    await waitForElement(container, ".chat-virtual-row");
+    const history = [fallback("previous"), ...structuredClone(messages)];
+    renderChatInto(container, { transcript, messages: history });
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    expect(region.textContent).toBe("");
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, fallback("restored", true), fallback("new")],
+    });
+    expect(region.textContent).toBe("Model fallback: example/primary → example/backup");
+  });
+
+  it("keeps the whole reply excerpt when a long fallback arrives in the same update", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const question = { role: "user", content: "Continue" };
+    renderChatInto(container, { transcript, messages: [question] });
+    await waitForElement(container, ".chat-virtual-row");
+    const change = fallback("new");
+    change.openclawDeliveryMirror.fromModel = "a".repeat(400);
+    change.openclawDeliveryMirror.toModel = "b".repeat(400);
+    const excerpt = "x".repeat(497) + "end";
+    renderChatInto(container, {
+      transcript,
+      messages: [question, change, { role: "assistant", content: excerpt + "omitted" }],
+    });
+    const text = expectDefined(
+      container.querySelector(".chat-transcript-announcement")?.textContent,
+      "transcript text",
+    );
+    expect(text).toMatch(/^Model fallback:/);
+    expect(text.endsWith(excerpt)).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(1001);
+  });
+
+  it("announces replies delivered alongside a fallback or recovery without replaying either", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const messages: unknown[] = [{ role: "user", content: "Continue" }];
+    const render = () => renderChatInto(container, { transcript, messages: [...messages] });
+    render();
+    await waitForElement(container, ".chat-virtual-row");
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    messages.push(fallback("first"), { id: "a", role: "assistant", content: "First answer" });
+    render();
+    expect(region.textContent).toBe(
+      "Model fallback: example/primary → example/backup First answer",
+    );
+    const firstAnnouncement = region.firstChild;
+    messages.push(fallback("repeated"));
+    render();
+    expect(region.firstChild).toBe(firstAnnouncement);
+    expect(region.textContent).toBe(
+      "Model fallback: example/primary → example/backup First answer",
+    );
+    messages.push({ id: "b", role: "assistant", content: "Next answer" });
+    render();
+    expect(region.textContent).toBe("Next answer");
+    messages.push({ id: "c", role: "assistant", content: "Final answer" }, fallback("back", true));
+    render();
+    expect(region.textContent).toBe("Final answer");
+    messages.push(fallback("again"));
+    render();
+    expect(region.textContent).toBe("Model fallback: example/primary → example/backup");
+  });
+
+  it.each([false, true])(
+    "announces a new fallback once in the transcript (grouped=%s)",
+    async (grouped) => {
+      const transcript = createTestTranscript();
+      const container = createComposerContainer();
+      const render = (messages: unknown[]) => renderChatInto(container, { transcript, messages });
+      const history = [
+        fallback("saved"),
+        ...(grouped ? [] : [fallback("return", true)]),
+        { role: "user", content: "Continue" },
+      ];
+      render(history);
+      await waitForElement(container, ".chat-virtual-row");
+      const region = expectDefined(
+        container.querySelector(".chat-transcript-announcement"),
+        "transcript live region",
+      );
+      expect(region.textContent).toBe("");
+      const items = [...history, ...(grouped ? [fallback("return", true)] : []), fallback("new")];
+      render(items);
+      const label = "Model fallback: example/primary → example/backup";
+      await waitForSolid(() => expect(region.textContent).toBe(label));
+      const repeated = [...items, fallback("repeat")];
+      const first = region.firstChild;
+      render(repeated);
+      expect(region.firstChild).toBe(first);
+      expect(region.textContent).toBe(label);
+      const recovered = [...repeated, fallback("cleared", true)];
+      render(recovered);
+      expect(region.textContent).toBe("");
+      const next = [...recovered, fallback("next")];
+      render(next);
+      expect(region.textContent).toBe(label);
+      const second = region.firstChild;
+      render([...next, fallback("back-again", true), fallback("third")]);
+      expect(region.textContent).toBe(label);
+      expect(region.firstChild).not.toBe(second);
+    },
+  );
+
   it("does not announce appended assistant rows in an inactive pane", async () => {
     const transcript = createTestTranscript();
     const container = createComposerContainer();

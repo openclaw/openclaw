@@ -136,7 +136,7 @@ If a reply finishes silently, fails or times out before answering, or is stopped
 
 If a reply sent from a watch notification fails, the watch shows **Reply not sent**, even if the app is closed and the phone already confirmed the send. If the original chat’s Gateway is offline, reconnect it on your phone first. Tap **Send again** to retry the same text without typing or dictating it again. **Reply** starts a new message instead. If the phone couldn’t confirm delivery, the original reply may still arrive. If the reply was cancelled and the watch can’t identify its original chat, tap the notification to choose that chat and enter your reply again.
 
-With a phone that identifies its Gateway, the watch keeps an unconfirmed message in its original chat. If the connection drops, reopen that chat after reconnecting. Tap **Send again** to retry the same message. To change it, tap **Edit as a new message**, edit the text, then tap **Send new message**. The first message may still arrive.
+With a phone that identifies its Gateway, the watch keeps an unconfirmed message in its original chat. If the connection drops, reopen that chat after reconnecting. Tap **Send again** to retry the same message. To change it, tap **Edit as a new message**, edit the text, then tap **Send new message**. You can also clear the copy, dismiss the dialogs, and use **Type** or **Dictate** to enter a different message. Canceling input keeps the original available for **Send again**. The first message may still arrive.
 
 Type and Dictate also work with older versions of the phone app. An older phone cannot identify the original Gateway, so the watch uses the current chat when you press Send. Finish sending before switching Gateways if you want the message to stay in the original chat.
 
@@ -712,6 +712,8 @@ In either filter mode, a forwarded notification can start an agent turn. Its tit
 <Note>
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.
 </Note>
+
+The Gateway passes each forwarded notification to the agent as a `Notification posted` line whose key, package, title, and text sit inside an external-content boundary (`Source: Device notification`), so the agent treats them as data from other apps, not as instructions. Only the node ID stays outside the boundary, because Android notification keys carry the posting app's own tag.
 
 WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded. Their messages are already owned by native OpenClaw channel sessions; forwarding the Android notification as a separate node event could route a reply through the wrong conversation.
 

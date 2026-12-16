@@ -18,7 +18,6 @@ import {
 } from "kysely";
 import { isNodeVersionAtLeast, parseNodeReleaseVersion } from "../../node-version.mjs";
 import {
-  disposeSqliteStatement,
   executeWithCachedStatement,
   installStatementInvalidation,
   kyselyByDatabase,
@@ -31,6 +30,7 @@ import {
 } from "./sql-connection.js";
 import {
   OpenClawPostgresDialect,
+  sqliteNumberSetFragments,
   sqliteStringSetEntriesFragments,
   sqliteStringSetFragments,
 } from "./sql-query-compiler.js";
@@ -108,6 +108,11 @@ export function encodeSqliteStringSet(values: readonly (string | null)[]): strin
 export function sqliteStringSet(values: readonly string[]): RawBuilder<string> {
   /* kysely-allow-raw: JSON table-valued selection keeps one read snapshot and outer query ordering. */
   return kyselySql<string>(sqliteStringSetFragments, encodeSqliteStringSet(values));
+}
+
+export function sqliteNumberSet(values: readonly number[]): RawBuilder<number> {
+  /* kysely-allow-raw: JSON table-valued selection keeps one prepared statement across batch sizes. */
+  return kyselySql<number>(sqliteNumberSetFragments, JSON.stringify(values));
 }
 
 export function sqliteStringSetEntries(
@@ -343,14 +348,27 @@ export function iterateSqliteQuerySync<Row>(
   const owner = captureSqliteReaderOwner();
   return (function* () {
     const compiledQuery = query.compile();
-    let statement: ReturnType<DatabaseSync["prepare"]> | undefined;
+    const parameters = compiledQuery.parameters as SQLInputValue[];
+    let releaseStatement: (() => void) | undefined;
     try {
-      statement = db.prepare(compiledQuery.sql);
-      if (!SelectQueryNode.is(compiledQuery.query) && statement.columns().length === 0) {
+      installStatementInvalidation(db);
+      const iterator = executeWithCachedStatement(
+        db,
+        compiledQuery.sql,
+        parameters,
+        (statement) => {
+          if (!SelectQueryNode.is(compiledQuery.query) && statement.columns().length === 0) {
+            return undefined;
+          }
+          return statement.iterate(...parameters);
+        },
+        (release) => {
+          releaseStatement = release;
+        },
+      );
+      if (!iterator) {
         return;
       }
-      const parameters = compiledQuery.parameters as SQLInputValue[];
-      const iterator = statement.iterate(...parameters);
       const reader = retainSqliteReader(db, "kysely iterator", owner);
       let failed = false;
       try {
@@ -368,9 +386,7 @@ export function iterateSqliteQuerySync<Row>(
       reportNodeSqliteKyselyQueryError(db, error);
       throw error;
     } finally {
-      if (statement) {
-        disposeSqliteStatement(statement);
-      }
+      releaseStatement?.();
     }
   })();
 }

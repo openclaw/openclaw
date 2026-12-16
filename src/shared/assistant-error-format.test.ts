@@ -9,7 +9,7 @@ import {
   parseApiErrorInfo as parseError,
 } from "./assistant-error-format.js";
 
-const apiError = (error: unknown, prefix = "") => `${prefix}${JSON.stringify({ error })}`;
+const apiError = (error: unknown, prefix: string) => `${prefix}${JSON.stringify({ error })}`;
 const attempt = (status: number, type: string, message: string) => ({
   status,
   details: { error: { type, message } },

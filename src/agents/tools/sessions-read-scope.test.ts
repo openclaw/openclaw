@@ -12,7 +12,7 @@ import {
 import { finalizeOpenClawTools } from "../openclaw-tools.finalize.js";
 import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
-import { withSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
+import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { jsonResult } from "./common.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
@@ -95,6 +95,23 @@ async function readPluginHistoryRow(
   return (await expectDefined(tools[0], "finalized plugin tool").execute("read", {})).details;
 }
 
+async function runToolWithObservedScope(run: () => Promise<void>) {
+  const tool = wrapToolWithSessionReadInvocationPolicy(
+    {
+      name: "read_session_tool",
+      label: "Read session",
+      description: "Read a session within the admitted scope",
+      parameters: Type.Object({}),
+      execute: async () => {
+        await run();
+        return jsonResult(null);
+      },
+    },
+    { sessionReadScopeKey: observed },
+  );
+  await tool.execute("read", {});
+}
+
 describe("host-bound session read scope", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   it("carries the admitted session cap through finalized plugin tools before scoped grants", async () => {
@@ -142,7 +159,7 @@ describe("host-bound session read scope", () => {
   });
 
   it("retains an inherited invocation cap through a nested plugin wrapper", async () => {
-    await withSessionReadInvocationPolicy({ sessionReadScopeKey: observed }, async () => {
+    await runToolWithObservedScope(async () => {
       expect(await readPluginHistoryRow(observed, {})).toEqual({ allowed: true });
       expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
     });
@@ -156,7 +173,7 @@ describe("host-bound session read scope", () => {
         operationalRunInstance: createOperationalRunInstanceRef("outer-run"),
       },
       () =>
-        withSessionReadInvocationPolicy({ sessionReadScopeKey: observed }, async () => {
+        runToolWithObservedScope(async () => {
           expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
           await withGatewayToolCallerIdentity(
             {

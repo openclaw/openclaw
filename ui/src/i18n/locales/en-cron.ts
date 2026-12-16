@@ -215,7 +215,6 @@ const enCron = {
       onExitHelp: "Runs when a watched command exits. The schedule cannot be edited here.",
       every: "Every",
       at: "At",
-      cronOption: "Cron",
       runAt: "Run at",
       unit: "Unit",
       minutes: "Minutes",
@@ -493,7 +492,7 @@ const enCron = {
         "No scratch saved yet. Saving an empty editor creates empty scratch; removing it leaves scratch unset.",
       limit: "{bytes} / {max} bytes",
       conflict:
-        "Scratch changed during editing. Your draft is preserved. Reload the latest version before saving again.",
+        "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
       redacted:
         "Sensitive content was redacted. Saving is disabled to protect the original. You can remove this scratch without revealing it.",
       saved: "Scratch saved.",

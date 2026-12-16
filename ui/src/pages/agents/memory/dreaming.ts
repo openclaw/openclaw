@@ -534,11 +534,14 @@ export async function resolveDreamingConfigPathSupport(
   }
   try {
     const lookup = asRecord(await config.lookupSchemaPath(`plugins.entries.${pluginId}.config`));
-    const children = Array.isArray(lookup?.children) ? lookup.children : [];
+    if (!lookup) {
+      return "unknown";
+    }
+    const children = Array.isArray(lookup.children) ? lookup.children : [];
     if (children.some((child) => normalizeTrimmedString(asRecord(child)?.key) === "dreaming")) {
       return "supported";
     }
-    return asRecord(lookup?.schema)?.additionalProperties === false ? "unsupported" : "supported";
+    return asRecord(lookup.schema)?.additionalProperties === false ? "unsupported" : "supported";
   } catch {
     return "unknown";
   }
@@ -560,17 +563,17 @@ export async function updateDreamingEnabled(
   const { pluginId } = resolveConfiguredDreaming(
     asRecord(config.state.configSnapshot?.config) ?? null,
   );
-  if ((await resolveDreamingConfigPathSupport(config, pluginId)) === "unsupported") {
+  const support = await resolveDreamingConfigPathSupport(config, pluginId);
+  if (state.dreamingModeSaving || !canDispatch()) {
+    return "not-updated";
+  }
+  if (support === "unsupported") {
     const message = t("dreaming.actions.unsupportedPlugin", { pluginId });
     state.dreamingStatusError = message;
     state.lastError = message;
     return "not-updated";
   }
-  if (
-    state.dreamingModeSaving ||
-    !canDispatch() ||
-    !canCallDreamingMethod(state, "config.patch", "operator.admin")
-  ) {
+  if (!canCallDreamingMethod(state, "config.patch", "operator.admin")) {
     return "not-updated";
   }
   state.dreamingModeSaving = true;
@@ -610,9 +613,7 @@ export async function updateDreamingEnabled(
         config.state.lastError ?? state.lastError ?? t("dreaming.actions.updateFailed");
     }
   } finally {
-    if (canDispatch()) {
-      state.dreamingModeSaving = false;
-    }
+    state.dreamingModeSaving = false;
   }
   if (updated && state.dreamingStatus) {
     state.dreamingStatus = {

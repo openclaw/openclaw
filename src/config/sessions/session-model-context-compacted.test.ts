@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+} from "../../infra/kysely-sync.js";
 import {
   captureSqliteDatabaseAdmissions,
   trackSqliteDatabaseAdmissionWorker,
@@ -28,6 +32,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
 import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
@@ -35,6 +40,7 @@ import type {
 import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
@@ -50,6 +56,7 @@ function readMessages(scope: CompactedContextWorkerInput["scope"]) {
 async function readWorker(
   input: CompactedContextWorkerInput,
   afterRead?: (index: number) => Promise<void>,
+  afterNavigationPinned?: () => void,
 ): Promise<CompactedContextWorkerResult> {
   const options = toDatabaseOptions(resolveSqliteTranscriptScope(input.scope));
   const record = captureSqliteDatabaseAdmissions().find((entry) => entry.location === options.path);
@@ -63,11 +70,14 @@ async function readWorker(
       throw new Error("Read-only fixture must not acquire schema custody");
     },
   });
+  const navigationPause = afterNavigationPinned
+    ? new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+    : undefined;
   const register = `import { register } from ${JSON.stringify(import.meta.resolve("tsx/esm/api"))}; register();`;
   const worker = new Worker(
     new URL("./session-model-context-compacted.test-support.ts", import.meta.url),
     {
-      workerData: { ...input, admissionPort: relay.port },
+      workerData: { ...input, admissionPort: relay.port, navigationPause: navigationPause?.buffer },
       transferList: [relay.port],
       execArgv: ["--import", `data:text/javascript,${encodeURIComponent(register)}`],
     },
@@ -77,7 +87,15 @@ async function readWorker(
   try {
     const results: CompactedContextWorkerResult = [];
     for (let index = 0; index < input.requests.length; index++) {
-      const [result] = await once(worker, "message");
+      let [result] = await once(worker, "message");
+      if (result === "navigation-pinned") {
+        assert(navigationPause && afterNavigationPinned);
+        afterNavigationPinned();
+        const finished = once(worker, "message");
+        Atomics.store(navigationPause, 0, 1);
+        Atomics.notify(navigationPause, 0);
+        [result] = await finished;
+      }
       results.push(result as CompactedContextWorkerResult[number]);
       await afterRead?.(index);
       worker.postMessage(undefined, []);
@@ -101,6 +119,7 @@ const cases = [
   "compaction",
   "prefix-rewrite",
   "unscoped-write",
+  "snapshot-rewrite",
   "prior-reset",
   "reset",
   "branch",
@@ -228,7 +247,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 });
               }
               if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
-                message("pending", {
+                message("pending-result", {
                   role: "assistant",
                   provider: "openclaw",
                   model: "automation-result",
@@ -301,7 +320,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               add("placement", {
                 type: "custom",
                 customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
-                data: { afterEntryId: parentId, resultEntryIds: ["pending"] },
+                data: { afterEntryId: parentId, resultEntryIds: ["pending-result"] },
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
@@ -350,7 +369,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         seed: { maxBytes: 65536, tokenBudget: 8000, beforeAdmittedUser: false },
       });
     }
-    if (kind === "unscoped-write") {
+    if (kind === "unscoped-write" || kind === "snapshot-rewrite") {
       requests.push(requests[1]!);
     }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
@@ -367,34 +386,78 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       const request = requests[0]!;
       requests.push(request, { ...request, through: undefined });
     }
-    const actual = await readWorker({ scope, requests }, async (index) => {
-      if (kind === "unscoped-write" && index === 0) {
-        runOpenClawAgentWriteTransaction(
-          ({ db }) => {
-            executeSqliteQuerySync(
-              db,
-              getSessionKysely(db)
-                .updateTable("session_windows")
-                .set({ updated_at: 2 })
-                .where("session_id", "=", scope.sessionId),
-            );
-          },
-          toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+    const rewritePinnedTranscript = () => {
+      const resolved = resolveSqliteTranscriptScope(scope);
+      runOpenClawAgentWriteTransaction((database) => {
+        const { db } = database;
+        const latest = executeSqliteQueryTakeFirstSync(
+          db,
+          getSessionKysely(db)
+            .selectFrom("transcript_events")
+            .select(["seq", transcriptEventJsonSql(db).as("event_json")])
+            .where("session_id", "=", scope.sessionId)
+            .orderBy("seq", "desc")
+            .limit(1),
         );
-      }
-      if (kind === "prefix-rewrite" && index === 0) {
-        rewritePrefix = true;
-        await seed();
-        expected[1] = read(requests[1]!);
-      }
-      if (kind === "anchor" && index === 1) {
-        await appendTranscriptMessage(scope, {
-          eventId: "after-anchor",
-          message: { role: "user", content: "Next turn", timestamp: 101 },
-        });
-        expected.push(...requests.slice(index + 1).map(read));
-      }
-    });
+        assert(latest);
+        const event: unknown = JSON.parse(latest.event_json);
+        assert(
+          isRecord(event) &&
+            event.type === "message" &&
+            isRecord(event.message) &&
+            event.message.role === "user",
+        );
+        // Steering metadata changes persisted bytes without rotating the transcript generation.
+        const generation = rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+          {
+            seq: latest.seq,
+            expectedEventJson: latest.event_json,
+            event: {
+              ...event,
+              message: {
+                ...event.message,
+                __openclaw: { steerTargetRunId: "synthetic-rewrite-run" },
+              },
+            },
+          },
+        ]);
+        expect(generation).toBeUndefined();
+      }, toDatabaseOptions(resolved));
+      expected[1] = read(requests[1]!);
+      expected[2] = expected[1]!;
+    };
+    const actual = await readWorker(
+      { scope, requests },
+      async (index) => {
+        if (kind === "unscoped-write" && index === 0) {
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => {
+              executeSqliteQuerySync(
+                db,
+                getSessionKysely(db)
+                  .updateTable("session_windows")
+                  .set({ updated_at: 2 })
+                  .where("session_id", "=", scope.sessionId),
+              );
+            },
+            toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+          );
+        }
+        if (kind === "prefix-rewrite" && index === 0) {
+          rewritePrefix = true;
+          await seed();
+          expected[1] = read(requests[1]!);
+        }
+        if (kind === "anchor" && index === 1) {
+          await appendTranscriptMessage(scope, {
+            eventId: "after-anchor",
+            message: { role: "user", content: "Next turn", timestamp: 101 },
+          });
+          expected.push(...requests.slice(index + 1).map(read));
+        }
+      },
+      kind === "snapshot-rewrite" ? rewritePinnedTranscript : undefined,
+    );
     expect(actual.map((result) => result.json)).toEqual(
       expected.map((context) => JSON.stringify(context)),
     );
@@ -407,8 +470,21 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[1]!.navigationRows).toBeLessThan(20);
       expect(actual[2]!.navigationRows).toBe(0);
     }
+    if (kind === "snapshot-rewrite") {
+      expect(actual[0]!.json).not.toContain("synthetic-rewrite-run");
+      expect(actual[1]!.json).toContain("synthetic-rewrite-run");
+      expect(actual[1]!.navigationRows).toBeGreaterThan(0);
+      expect(actual[2]!.navigationRows).toBe(0);
+    }
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
+    }
+    if (kind === "compaction") {
+      expect(actual[0]!.dependencyChecks).toBe(0);
+    }
+    if (kind === "pending") {
+      expect(actual[0]!.json).toContain("Accepted background result");
+      expect(actual[0]!.dependencyChecks).toBe(1);
     }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);

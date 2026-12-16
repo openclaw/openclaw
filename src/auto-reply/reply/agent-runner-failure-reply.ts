@@ -77,6 +77,7 @@ import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
@@ -212,7 +213,7 @@ export function buildAuthProfileFailoverFailureText(error: unknown): string | nu
   });
 }
 
-function formatForwardedExternalRunFailureText(message: string): string {
+function formatVerboseExternalRunFailureText(message: string): string {
   const sanitized = message
     .trim()
     .replace(/^⚠️\s*/u, "")
@@ -221,9 +222,9 @@ function formatForwardedExternalRunFailureText(message: string): string {
     sanitized.length > EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS
       ? `${truncateUtf16Safe(sanitized, EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS - 1).trimEnd()}…`
       : sanitized || undefined;
-  return detail
-    ? `⚠️ Agent failed before reply: ${detail}${/[.!?]$/u.test(detail) ? "" : "."} Please try again, or use /new to start a fresh session.`
-    : GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+  const summary =
+    "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.";
+  return detail ? `${summary}\n\nError details: ${detail}` : summary;
 }
 
 export function buildExternalRunFailureReply(
@@ -284,7 +285,7 @@ export function buildExternalRunFailureReply(
       text: options?.shouldSurfaceToControlUi
         ? renderControlUiAgentFailureCopy()
         : options?.includeDetails
-          ? formatForwardedExternalRunFailureText(sanitizedMessage)
+          ? formatVerboseExternalRunFailureText(sanitizedMessage)
           : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
       isGenericRunnerFailure: true,
     };
@@ -309,6 +310,7 @@ export function buildExternalRunFailureReply(
       return {
         text: userMessage,
         isGenericRunnerFailure: false,
+        ...(error.summaryAsTitle ? { summaryAsTitle: true } : {}),
       };
     }
     return buildUnclassifiedReply();
@@ -457,7 +459,7 @@ export function buildExternalRunFailureReply(
     text: options?.shouldSurfaceToControlUi
       ? renderControlUiAgentFailureCopy()
       : options?.includeDetails
-        ? formatForwardedExternalRunFailureText(
+        ? formatVerboseExternalRunFailureText(
             renderUserFacingText(normalizedMessage, { errorContext: true }),
           )
         : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
@@ -580,6 +582,8 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
   const attempts = readFallbackAttempts(params.err);
+  const withDetail = (text: string) =>
+    appendAudienceFailureDetail(text, params.err, params.sessionCtx, params.config);
   const sharedText = resolveSharedProviderFailureText({
     ...params,
     attempts,
@@ -587,7 +591,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     facts: failoverFacts,
   });
   if (sharedText) {
-    return markAgentRunFailureReplyPayload({ text: sharedText });
+    return markAgentRunFailureReplyPayload({
+      text: withDetail(sharedText),
+    });
   }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,
@@ -616,7 +622,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     return undefined;
   }
   return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.text,
+    text: externalRunFailureReply.summaryAsTitle
+      ? externalRunFailureReply.text
+      : withDetail(externalRunFailureReply.text),
     ...(externalRunFailureReply.presentation
       ? { presentation: externalRunFailureReply.presentation }
       : {}),

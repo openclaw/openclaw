@@ -2,8 +2,12 @@ import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import { buildPreparedModelCatalogSnapshot } from "../../agents/model-catalog.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../agents/plugin-model-catalog.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtime.publication-events.js";
+import { AuthStorage } from "../../agents/sessions/auth-storage.js";
+import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
@@ -388,4 +392,69 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
     { ...model, agentRuntime, tags: ["configured"], available: false },
   ]);
   expect(evaluateEntry).toHaveBeenCalledTimes(hostEvaluations);
+});
+
+it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {
+  const provider = "clawrouter";
+  const id = "openai/fixture";
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: provider,
+        providers: [provider],
+        modelCatalog: { discovery: { clawrouter: "runtime" } },
+      },
+    ],
+  });
+  const registry = ModelRegistry.fromCapturedSources(
+    AuthStorage.inMemory(),
+    "/unused/models.json",
+    {
+      modelsJsonContents: null,
+      pluginMetadataSnapshot: metadata,
+      pluginCatalogs: [
+        {
+          pluginId: provider,
+          contents: JSON.stringify({
+            generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+            providers: {
+              clawrouter: {
+                api: "openai-responses",
+                baseUrl: "https://router.example/v1",
+                models: [{ id, input: ["text", "image", "audio"] }],
+              },
+            },
+          }),
+        },
+      ],
+    },
+  );
+  expect(registry.find(provider, id)?.input).toEqual(["text", "image"]);
+  const snapshot = await buildPreparedModelCatalogSnapshot({
+    config: {},
+    agentDir: "/unused",
+    authCredentials: {},
+    models: registry.getAll(),
+    metadataSnapshot: metadata,
+    includeProviderPluginAugmentation: false,
+    providerOutcomes: [{ provider, status: "ready" }],
+  });
+  const context = createModelsListTestContext({
+    metadataSnapshot: metadata,
+    catalog: snapshot.entries,
+    catalogComplete: true,
+    preparedAuthStore: modelAuthStore({
+      "clawrouter:default": { type: "api_key", provider, key: "fixture" },
+    }),
+    catalogDiagnostics: { providerOutcomes: [{ provider, status: "ready" }] },
+  });
+  const respond = await requestModelsList(context, {
+    agentId: "main",
+    provider,
+    includeDetails: true,
+    refresh: true,
+  });
+  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+    models: [{ provider, id, input: ["text", "image", "audio"] }],
+  });
 });

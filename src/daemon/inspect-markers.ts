@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isHelpOrVersionInvocation } from "../cli/argv-invocation.js";
 import {
   getCommandPositionalsWithRootOptions,
   getRootOptionAwareCommandPath,
@@ -34,7 +35,7 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
-function resolveGatewayCommand(programArguments: string[]) {
+export function resolveGatewayCommand(programArguments: string[]) {
   let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
@@ -67,6 +68,7 @@ function resolveGatewayCommand(programArguments: string[]) {
   return {
     args,
     entryIndex,
+    argv,
     runtimeCwd,
     runsGateway: subcommand === undefined || subcommand === "run",
   };
@@ -172,7 +174,7 @@ export async function detectGatewayLauncherMarker(
   workingDirectory?: unknown,
 ): Promise<Marker | "unverified" | null> {
   const command = resolveGatewayCommand(programArguments);
-  if (!command?.runsGateway) {
+  if (!command?.runsGateway || (platform === "linux" && isHelpOrVersionInvocation(command.argv))) {
     return null;
   }
   const raw = command.args[command.entryIndex]!;

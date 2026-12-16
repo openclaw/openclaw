@@ -25,13 +25,7 @@ See the [database protection policy](/install/updating).
 `--no-restart` leaves the Gateway running and activates the trial at its next
 start, using the same database protection policy. The new Gateway performs state
 migrations at boot; plugin failures are reported without failing the core update.
-When a schema change may require a startup check of the SQLite state database,
-the updater reports the size and an estimated duration in text and JSON. The
-estimate uses a reference read speed of 300 MB/s and excludes migration time.
-For a recognized additive change, the estimate applies if startup cannot reuse
-the clean-close seal. When a check lasts at least five seconds, startup logs and
-`openclaw update status` show the database size and approximate bytes read when
-available. SQLite can read the same pages more than once.
+Startup never runs a full SQLite integrity check; `openclaw doctor` checks on request.
 
 The older admission, in-place replacement, and recovery details on this page
 remain relevant to the first hop performed by an older installed updater.
@@ -881,7 +875,9 @@ work, and retained generations. See
 for retention, cleanup warnings, and legacy recovery distinctions.
 
 Candidate SQLite migrations use whole-database `quick_check`, full integrity
-checks of rewritten or re-indexed tables, and foreign-key checks by default. Agent
+checks of rewritten or re-indexed tables, and foreign-key checks by default.
+These checks run on candidate copies; an update, including its Doctor pass,
+never integrity-scans a live database. Run `openclaw doctor` for that. Agent
 database version steps check only the schema catalog and the tables they declare.
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `--full-integrity-check` before creating a run; they do not support this selection.
@@ -1110,7 +1106,7 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | `--yes`                                          | Skip confirmation prompts (for example downgrade confirmation).                                                                                                                                                                                                                                                                                                                                  |
 | `--reapply-local-overrides`                      | Replay trusted packaged code edits on the first forward package-to-dev switch. Other prepared-release updates require [manual replay](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                          |
 | `--accept-capabilities`                          | Accept each plugin's reviewed capability changes during post-update sync. This acknowledges the exact staged capability surface; it does not disable capability checks or establish future trust.                                                                                                                                                                                                |
-| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                              |
+| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`, where it applies to copies only; `update wizard` follows the selected update path.                                                                                                                             |
 
 Invalid `--channel` values are quoted as JSON strings in diagnostics, including
 escaped quotes, newlines, and control characters. This applies to `update`,
@@ -1164,7 +1160,10 @@ messages respect the console log level and JSON console style. Plugin labels and
 arbitrary child diagnostics stay in the captured output. Phase notices do not
 resume ledger observation while Doctor changes schemas, and do not indicate a
 successful outcome; the final result still owns that outcome. The pre/post-plugin
-Doctor's terminal diagnostic replay can include phases already shown live.
+Doctor's terminal diagnostic replay can include phases already shown live. On a
+finalization timeout, the timeout summary includes captured excerpts only for
+streams the Doctor did not already relay. The run history and the JSON failure
+result retain the available bounded excerpts.
 State inspection and snapshot progress is advisory: a temporarily full progress
 pipe can omit an update without interrupting the underlying work. Other output
 errors still fail the affected operation and retain its diagnostic report.
