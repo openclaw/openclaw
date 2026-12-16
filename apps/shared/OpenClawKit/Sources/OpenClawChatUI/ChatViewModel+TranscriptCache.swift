@@ -97,6 +97,9 @@ extension OpenClawChatViewModel {
         self.retireStreamingSource(for: reconciled.messages)
         self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.messages = reconciled.messages
+        #if os(iOS)
+        self.retireRecordedStoppedTools()
+        #endif
         self.flushPendingStreamingAssistantDisplay()
         self.markTimelineChanged()
     }

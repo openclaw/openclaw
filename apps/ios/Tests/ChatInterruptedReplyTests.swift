@@ -596,9 +596,11 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertFalse(model.hasBlockingRunActivity)
     }
 
-    func testVisibleToolStepStaysUntilHistoryRecordsIt() async throws {
+    func testVisibleToolStepStaysUntilHistoryRecordsItsOwnRunsCall() async throws {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport(history: #"""
-        {"sessionKey":"main","messages":[{"role":"user","content":"Go","timestamp":1}]}
+        {"sessionKey":"main","messages":[{"role":"user","content":"Go","timestamp":1},
+         {"role":"assistant","stopReason":"toolUse","timestamp":2,"__openclaw":{"runId":"earlier","id":"h0"},
+          "content":[{"type":"toolCall","id":"c1","name":"read","arguments":{}}]}]}
         """#))
         defer { model.detachTransport() }
         model.pendingRuns.insert("r")
@@ -609,15 +611,14 @@ final class ChatInterruptedReplyTests: XCTestCase {
         {"runId":"r","seq":3,"stream":"lifecycle","data":{"phase":"end","status":"cancelled","aborted":true,"startedAt":1}}
         """#.utf8))
         await model.handleTransportEvent(.agent(stopped))?.value
-        XCTAssertEqual(model.toolActivities.map(\.toolCallId), ["c1"])
+        XCTAssertEqual(model.toolActivities.map(\.toolCallId), ["c1"], "An earlier run's c1 is not this step's receipt")
         XCTAssertEqual(model.toolActivities.map(\.isComplete), [true])
         XCTAssertFalse(model.hasBlockingRunActivity)
-        let recorded = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
-        [{"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"r","id":"h1"},
-          "content":[{"type":"toolCall","id":"c1","name":"read","arguments":{}}]}]
+        let recorded = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","message":{"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"r","id":"h1"},
+         "content":[{"type":"toolCall","id":"c1","name":"read","arguments":{}}]}}
         """#.utf8))
-        model.replaceMessages(model.messages + recorded)
-        model.settleToolActivitiesAfterStop()
+        await model.handleTransportEvent(.sessionMessage(recorded))?.value
         XCTAssertTrue(model.toolActivities.isEmpty)
     }
 
