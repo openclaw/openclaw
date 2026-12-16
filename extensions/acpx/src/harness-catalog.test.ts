@@ -1,11 +1,12 @@
 import type { AcpSessionRecord } from "acpx/runtime";
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { inspectNativeModelCatalog } from "./harness-catalog.js";
 
 const catalog = vi.hoisted(() => ({
   initial: ["big", "haiku"],
+  persistInitial: true,
   started: vi.fn<() => void>(),
   update: vi.fn<(ids: string[] | undefined) => Promise<void>>(),
   switched: vi.fn<(id: string) => void>(),
@@ -14,6 +15,7 @@ const catalog = vi.hoisted(() => ({
 beforeEach(() => {
   vi.useFakeTimers();
   catalog.initial = ["big", "haiku"];
+  catalog.persistInitial = true;
   catalog.started.mockReset();
   catalog.switched.mockClear();
 });
@@ -77,7 +79,9 @@ vi.mock("acpx/runtime", () => ({
     });
     return {
       ensureSession: async () => {
-        await sessionStore.save(record);
+        if (catalog.persistInitial) {
+          await sessionStore.save(record);
+        }
         catalog.started();
         return { sessionKey: "catalog", acpxRecordId: "catalog" };
       },
@@ -102,7 +106,7 @@ vi.mock("acpx/runtime", () => ({
 
 function startVibeInspection(onSnapshot?: Parameters<typeof inspectNativeModelCatalog>[3]) {
   catalog.initial = ["big"];
-  const ready = createDeferred<void>();
+  const ready = createDeferred();
   catalog.started.mockImplementation(ready.resolve);
   const controller = new AbortController();
   const entries = inspectNativeModelCatalog(
@@ -116,7 +120,9 @@ function startVibeInspection(onSnapshot?: Parameters<typeof inspectNativeModelCa
 
 it("includes models advertised after Vibe opens its discovery session", async () => {
   const snapshots: Awaited<ReturnType<typeof inspectNativeModelCatalog>>[] = [];
-  const { ready, entries } = startVibeInspection(async (rows) => { snapshots.push(rows); });
+  const { ready, entries } = startVibeInspection(async (rows) => {
+    snapshots.push(rows);
+  });
   const settled = vi.fn();
   void entries.then(settled);
   await ready;
@@ -169,6 +175,14 @@ it("reads each model's advertised thinking levels for any ACP agent", async () =
       compat: { thinkingLevels: ["high", "max"], defaultThinkingLevel: "high" },
     },
   ]);
+});
+
+it.each([true, false])("retains initial rows without an update (record saved=%s)", async (persistInitial) => {
+  catalog.persistInitial = persistInitial;
+  const { ready, entries } = startVibeInspection();
+  await ready;
+  await vi.runAllTimersAsync();
+  expect(await entries).toMatchObject([{ id: "big", reasoning: false }]);
 });
 
 it("publishes an authoritative model-selector withdrawal without restoring initial rows", async () => {

@@ -691,13 +691,10 @@ export async function loadPreparedModelCatalogSnapshot(
   if (readOnly && params.providerDiscoveryProviderIds) {
     return loadScopedReadOnlyModelCatalog({ ...params, readOnly });
   }
-  return await withPreparedModelCatalogOwnerPolicy(
-    params,
-    "exact",
-    async (owner) =>
-      readOnly
-        ? (owner.readFullModelCatalog?.() ?? owner.modelCatalog)
-        : ((await owner.loadNativeModelCatalog?.()) ?? owner.modelCatalog),
+  return await withPreparedModelCatalogOwnerPolicy(params, "exact", async (owner) =>
+    readOnly
+      ? (owner.readFullModelCatalog?.() ?? owner.modelCatalog)
+      : ((await owner.loadNativeModelCatalog?.()) ?? owner.modelCatalog),
   );
 }
 

@@ -163,10 +163,14 @@ export function createPersistentModelCatalogAccess(
     promise: Promise<ModelCatalogSnapshot>;
   };
   const nativePending = new Set<NativeAcquisition>();
-  const reportNativePending = () => attempt.setPending(
-    [...new Set([...nativePending].flatMap(({ pendingProviders }) => [...pendingProviders]))],
-    "native",
-  );
+  const reportNativePending = () => {
+    if (params.isCurrent()) {
+      attempt.setPending(
+        [...new Set([...nativePending].flatMap(({ pendingProviders }) => Array.from(pendingProviders)))],
+        "native",
+      );
+    }
+  };
   const assertCurrent = () =>
     assertPreparedModelRuntimeInputCurrent(params.agentFacts.input, params.isCurrent);
   const worker = withRemoteModelCatalogSnapshot(params.pluginGeneration.remoteCatalog, () =>
@@ -469,7 +473,7 @@ export function createPersistentModelCatalogAccess(
         acquisition.observers.add(changed.resolve);
         try {
           const settled = await Promise.race([
-            acquisition.promise.then((catalog) => ({ catalog })),
+            acquisition.promise.then((completedCatalog) => ({ catalog: completedCatalog })),
             changed.promise.then(() => undefined),
           ]);
           if (settled) {
@@ -492,6 +496,7 @@ export function createPersistentModelCatalogAccess(
       [...runtimes].some((runtime) => acquisition.runtimes.has(runtime)),
     );
     const completion = createDeferredCore<ModelCatalogSnapshot>();
+    void completion.promise.catch(() => undefined);
     const acquisition: NativeAcquisition = {
       providers: providerIds,
       runtimes,
@@ -504,7 +509,7 @@ export function createPersistentModelCatalogAccess(
     nativePending.add(acquisition);
     let failedProviders: readonly string[] | undefined;
     const promise = runWithPreparedPluginGeneration(params, async () => {
-      await Promise.all(previousNative.map(({ promise }) => promise.catch(() => undefined)));
+      await Promise.all(previousNative.map((previous) => previous.promise.catch(() => undefined)));
       const settledCatalog = readReadyCatalog();
       if (settledCatalog) {
         return settledCatalog;
@@ -532,7 +537,7 @@ export function createPersistentModelCatalogAccess(
             ? (published.inventory?.catalog ?? params.catalogFacts.modelCatalog)
             : (acquisition.catalog ?? readCatalog());
         },
-        onSnapshot: async (rawCatalog, runtime, settled, error) => {
+        onSnapshot: async (observedCatalog, runtime, settled, error) => {
           assertObservationCurrent();
           if (params.isCurrent()) {
             const latest = published;
@@ -545,7 +550,7 @@ export function createPersistentModelCatalogAccess(
               pluginFingerprint,
               nativeSource,
               catalog: {
-                ...rawCatalog,
+                ...observedCatalog,
                 authoritative: (latest.inventory?.catalog ?? params.catalogFacts.modelCatalog)
                   .authoritative,
               },
@@ -556,7 +561,7 @@ export function createPersistentModelCatalogAccess(
             acquisition.catalog = published.catalog ?? staticCatalog;
           } else {
             const catalog = projectInventory({
-              catalog: rawCatalog,
+              catalog: observedCatalog,
               discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [],
             }, params.catalogFacts.configuredRuntimeModels);
             setCatalogAuth(catalog,

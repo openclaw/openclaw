@@ -587,13 +587,15 @@ it("checks resident native readiness with linear catalog work and observes revoc
   }
 });
 
-it("replaces progressive native rows without mutating earlier snapshots and closes the callback", async () => {
+it.each(["settlement", "retirement"] as const)("keeps progressive values immutable and rejects callbacks after %s", async (end) => {
   const first = row("progressive", { nativeRuntime: "codex", name: "Initial" });
   const next = { ...first, name: "Updated" };
   const emitted = createDeferredCore<NonNullable<Parameters<NonNullable<AgentHarness["loadModelCatalog"]>>[0]["onSnapshot"]>>();
   const release = createDeferredCore();
   const snapshots: ModelCatalogSnapshot[] = [];
+  const controller = new AbortController();
   const loading = augmentModelCatalogWithAgentHarness({
+    signal: controller.signal,
     ...modelInput,
     defaultProvider: "fixture",
     snapshot: catalog([]),
@@ -603,14 +605,22 @@ it("replaces progressive native rows without mutating earlier snapshots and clos
       await release.promise;
       return [next];
     } }),
-    onSnapshot: async (snapshot) => { snapshots.push(snapshot); },
+    onSnapshot: async (observed) => { snapshots.push(observed); },
   });
   const emit = await emitted.promise;
   await emit([next]);
   expect(snapshots[0]!.entries).toEqual([first]);
   expect(snapshots.at(-1)!.entries).toEqual([next]);
-  release.resolve();
-  await loading;
-  await expect(emit([])).rejects.toThrow("settled");
+  if (end === "retirement") {
+    controller.abort(new Error("retired"));
+    await expect(emit([])).rejects.toThrow("retired");
+    const stopped = expect(loading).rejects.toThrow("retired");
+    release.resolve();
+    await stopped;
+  } else {
+    release.resolve();
+    await loading;
+    await expect(emit([])).rejects.toThrow("settled");
+  }
   expect(snapshots.at(-1)!.entries).toEqual([next]);
 });

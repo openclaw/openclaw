@@ -157,8 +157,10 @@ it("admits a recap when native discovery makes the retained utility catalog auth
     const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
     expect(service.beginCompletion(target, entry)).toBeUndefined();
 
-    expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
-    expect(catalog.authoritative).not.toBe(false);
+    const completed = await owner.loadNativeModelCatalog!();
+    expect(completed).not.toBe(catalog);
+    expect(completed.authoritative).not.toBe(false);
+    expect(catalog.authoritative).toBe(false);
     expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
     const completion = service.beginCompletion(target, entry);
     expect(completion).toBeDefined();
@@ -317,7 +319,7 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(2);
 });
 
-it("defers native discovery until agent catalog demand and reacquires retired observations", async () => {
+it("keeps reads passive and reacquires retired native observations on explicit demand", async () => {
   const agentIds = ["default", "pro", "unused"];
   mocks.configuredAgentIds = agentIds;
   const config = nativeConfig(
@@ -351,6 +353,7 @@ it("defers native discovery until agent catalog demand and reacquires retired ob
   }
   expect(loadNative).not.toHaveBeenCalled();
   const read = () => loadCatalog({ agentId: "pro", config });
+  const acquire = () => readSnapshot(fixture.agentInput("pro", config))!.loadNativeModelCatalog!();
   const requestPicker = createPicker(config);
   const pick = async () => {
     expectModels(await requestPicker(), [{ provider: native.provider, id: native.id }]);
@@ -364,17 +367,21 @@ it("defers native discovery until agent catalog demand and reacquires retired ob
   expect(observed).toEqual(new Set([fixture.state.agentDir("pro")]));
   observed.clear();
   expect((await read()).entries).toContainEqual(expect.objectContaining(native));
+  expect(loadNative).toHaveBeenCalledOnce();
+  await acquire();
   expect(loadNative).toHaveBeenCalledTimes(2);
   observed.clear();
   loadNative.mockResolvedValueOnce({
     entries: [native],
     outcomes: [{ provider: "demo", status: "unavailable" }],
   });
+  await acquire();
   await read();
   await read();
   expect(loadNative).toHaveBeenCalledTimes(3);
   await publish(config);
   expect(loadNative).toHaveBeenCalledTimes(3);
+  await acquire();
   expect((await read()).entries).toContainEqual(expect.objectContaining(native));
   expect(loadNative).toHaveBeenCalledTimes(4);
 });
@@ -578,9 +585,13 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
   try {
     const served = owner.loadNativeModelCatalog!();
     await started.promise;
+    await vi.waitFor(() => {
+      for (const plugin of [fastPlugin!, failPlugin!, sibling!]) {
+        expect(plugin.retainedWorkCount).toBe(0);
+        expect(plugin.ordinaryCallCount).toBe(0);
+      }
+    });
     for (const plugin of [fastPlugin!, failPlugin!, sibling!]) {
-      expect(plugin.retainedWorkCount).toBe(0);
-      expect(plugin.ordinaryCallCount).toBe(0);
       const releaseReservation = plugin.reserveReplacement();
       await plugin.waitForIdle(new AbortController().signal);
       releaseReservation();
@@ -891,28 +902,36 @@ it("publishes native snapshots before completion and joins only the selected run
   const select = (row: ModelCatalogEntry) => owner.loadNativeModelCatalog!({
     provider: row.provider, modelId: row.id, runtime: row.nativeRuntime!,
   });
+  const full = owner.loadFullModelCatalog!({ wait: true });
+  const absent = { ...initial, id: "absent" };
   try {
-    const first = await withinTest(select(initial), signal);
     const emit = await withinTest(observed.promise, signal);
+    const first = await withinTest(select(initial), signal);
     expect(first.entries).toContainEqual(expect.objectContaining(initial));
     const firstEntries = structuredClone(first.entries);
     const waiting = select(later);
+    const missing = select(absent);
     const settled = vi.fn();
+    const missingSettled = vi.fn();
     void waiting.then(settled);
+    void missing.then(missingSettled);
     const disjoint = await withinTest(select(other), signal);
     expect(disjoint.entries).toContainEqual(expect.objectContaining(other));
     expect(settled).not.toHaveBeenCalled();
     await emit([initial, later]);
     expect((await withinTest(waiting, signal)).entries).toContainEqual(expect.objectContaining(later));
     expect(owner.readFullModelCatalog!()!.entries).toContainEqual(expect.objectContaining(other));
-    expect(first.entries).toEqual(firstEntries);
+    expect(structuredClone(first.entries)).toEqual(firstEntries);
     expect(first.authoritative).toBe(false);
+    expect(missingSettled).not.toHaveBeenCalled();
     const read = await loadCatalog({ agentId: "pro", config });
     expect(read.entries).toContainEqual(expect.objectContaining(later));
     expect(loadVibe).toHaveBeenCalledOnce();
     expect(loadOther).toHaveBeenCalledOnce();
+    release.resolve();
+    expect((await withinTest(missing, signal)).entries).not.toContainEqual(expect.objectContaining(absent));
   } finally {
     release.resolve();
-    await owner.loadFullModelCatalog!({ wait: true });
+    await full;
   }
 });

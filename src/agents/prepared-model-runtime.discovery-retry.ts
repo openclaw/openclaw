@@ -1,3 +1,4 @@
+import { raceWithTimeout } from "@openclaw/retry";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import type {
   PreparedModelCatalogInventory,
@@ -7,6 +8,7 @@ import type {
 
 const FAILED_DISCOVERY_RETRY_MS = 30_000;
 const FAILED_DISCOVERY_RETRY_MAX_MS = 30 * 60_000;
+const MODEL_CATALOG_FOREGROUND_WAIT_MS = 5_000;
 const LIVE_LISTING_MIN_AGE_MS = 15 * 60_000;
 
 export function waitForDiscovery(
@@ -14,11 +16,9 @@ export function waitForDiscovery(
   readPublished: () => ModelCatalogSnapshot,
   wait = false,
 ): Promise<ModelCatalogSnapshot> {
-  if (wait) {
-    return discovery;
-  }
-  void discovery.catch(() => undefined);
-  return Promise.resolve(readPublished());
+  return wait
+    ? discovery
+    : raceWithTimeout(discovery, MODEL_CATALOG_FOREGROUND_WAIT_MS, readPublished, { ref: false });
 }
 
 function failedDiscoveryFacts(previous: PreparedModelCatalogProviderFacts | undefined) {

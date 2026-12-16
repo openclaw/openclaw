@@ -282,11 +282,12 @@ export async function augmentModelCatalogWithAgentHarness(params: {
         workspaceDir: params.workspaceDir,
       }).map(keyOf),
     ]);
+    const observedKeys = new Set(rows.filter((entry) => entry.nativeRuntime === runtime).map(keyOf));
     const retain = (entry: ModelCatalogEntry) =>
       entry.nativeRuntime !== runtime ||
       failedProviders.has(normalizeProvider(entry.provider)) ||
       (configuredKeys.has(resolveModelCatalogIdentityKey(entry)) &&
-        !rows.some((row) => row.nativeRuntime === runtime && keyOf(row) === keyOf(entry))) ||
+        !observedKeys.has(keyOf(entry))) ||
       (includesProvider !== undefined && !includesProvider(entry.provider));
     const retainedEntries = result.entries.filter(retain);
     const retainedVariants = result.routeVariants.filter(retain);
