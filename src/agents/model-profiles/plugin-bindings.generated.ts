@@ -91,6 +91,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
   [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-latest" }],
   [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-2603" }],
+  [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-latest" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4-0" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],

@@ -381,7 +381,11 @@ const profileSources = /** @type {const} */ ([
   [
     "MISTRAL_LARGE_4",
     "extensions/mistral/model-profiles/large-4.yml",
-    { provider: "mistral", model: ["mistral-large-4", "mistral-large-4-0"], scope: "catalog" },
+    {
+      provider: "mistral",
+      model: ["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"],
+      scope: "catalog",
+    },
   ],
   [
     "VOLCENGINE_SPEECH",
