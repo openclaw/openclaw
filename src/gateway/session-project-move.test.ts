@@ -563,6 +563,7 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
 
     const runHostMove = async (
       name: string,
+      files: [string, string][] = [["note.txt", `HOST_${name}`]],
       beforeMove?: (inputs: Awaited<ReturnType<typeof stageUploadFixture>>) => Promise<void>,
     ) => {
       const target = {
@@ -584,7 +585,7 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
         cfg,
         { ...target, workspaceDir: state.workspaceDir },
         name,
-        [["note.txt", `HOST_${name}`]],
+        files,
       );
       await beforeMove?.(inputs);
       return {
@@ -610,7 +611,7 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
     expect(staged.path.startsWith(worktree.path)).toBe(true);
     expect(await fs.readFile(staged.path, "utf8")).toBe("HOST_host-ok");
 
-    const expired = await runHostMove("host-expired", async (inputs) => {
+    const expired = await runHostMove("host-expired", undefined, async (inputs) => {
       const ref = await resolveInboundMediaReference(inputs[0]?.url ?? "");
       assert(ref);
       await fs.unlink(ref.physicalPath);
@@ -621,5 +622,34 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
       attachmentError: expect.stringContaining("Attach any missing files again"),
     });
     expect(expired.moved.attachments).toBeUndefined();
+
+    const mixed = await runHostMove(
+      "host-mixed",
+      [
+        ["report.txt", "VALID_REPORT"],
+        ["notes.txt", "EXPIRED_NOTES"],
+      ],
+      async (inputs) => {
+        const ref = await resolveInboundMediaReference(inputs[1]?.url ?? "");
+        assert(ref);
+        await fs.unlink(ref.physicalPath);
+      },
+    );
+    const mixedWorktree = await managedWorktrees.findLiveByOwner(
+      "session",
+      mixed.target.sessionKey,
+    );
+    assert(mixedWorktree);
+    expect(mixed.moved).toMatchObject({
+      status: "moved",
+      projectId: project.id,
+      attachmentError: expect.stringContaining("Attach any missing files again"),
+    });
+    expect(mixed.moved.attachments).toHaveLength(1);
+    const [kept] = mixed.moved.attachments ?? [];
+    assert(kept);
+    expect(kept.fileName).toBe("report.txt");
+    expect(kept.path.startsWith(mixedWorktree.path)).toBe(true);
+    expect(await fs.readFile(kept.path, "utf8")).toBe("VALID_REPORT");
   });
 });

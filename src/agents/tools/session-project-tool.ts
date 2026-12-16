@@ -207,7 +207,7 @@ export function createSessionProjectTool(
             const continuation =
               "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
             return typeof result.attachmentError === "string"
-              ? `${result.attachmentError} ${continuation}`
+              ? `The conversation moved to the project, but one or more attachments from your message couldn’t be transferred into the new workspace. Attach any missing files again if they are still needed. ${continuation}`
               : continuation;
           }
           if (workError instanceof ProjectMoveDeclinedError) {

@@ -274,38 +274,65 @@ export async function moveSessionIntoProject(params: {
             : undefined;
         const nextWorkspaceDir = spawnedCwd ?? sessionRoot;
         if (transferInputs.length > 0 && nextWorkspaceDir) {
+          const next: { fileName?: string; path: string; previousPath?: string }[] = [];
+          let failed = false;
           try {
-            const { stageSandboxMedia } =
-              await import("../auto-reply/reply/stage-sandbox-media.js");
-            const ctx = {
-              media: transferInputs.map((fact) => ({ ...fact, path: fact.url })),
-              Provider: params.channel,
-              Surface: params.channel,
-              AccountId: params.accountId,
-            };
-            const { staged } = await stageSandboxMedia({
-              ctx,
-              sessionCtx: ctx,
-              cfg,
+            const [{ stageSandboxMedia }, { prepareSandboxWorkspaceForSession }] =
+              await Promise.all([
+                import("../auto-reply/reply/stage-sandbox-media.js"),
+                import("../agents/sandbox/context.js"),
+              ]);
+            using preparedWorkspace = await prepareSandboxWorkspaceForSession({
+              config: cfg,
               agentId: target.agentId,
               sessionKey: target.sessionKey,
               workspaceDir: nextWorkspaceDir,
               abortSignal: signal,
-              assertCurrent,
             });
-            const next = transferInputs.flatMap((fact, index) => {
-              const stagedPath = staged.get(index);
-              return stagedPath
-                ? [{ fileName: fact.fileName, path: stagedPath, previousPath: fact.path }]
-                : [];
-            });
-            if (next.length > 0) {
-              attachments = next;
-            }
-            if (next.length < transferInputs.length) {
-              attachmentError = attachmentErrorText;
+            for (const fact of transferInputs) {
+              if (signal?.aborted) {
+                failed = true;
+                break;
+              }
+              try {
+                const ctx = {
+                  media: [{ ...fact, path: fact.url }],
+                  Provider: params.channel,
+                  Surface: params.channel,
+                  AccountId: params.accountId,
+                };
+                const { staged } = await stageSandboxMedia({
+                  ctx,
+                  sessionCtx: ctx,
+                  cfg,
+                  agentId: target.agentId,
+                  sessionKey: target.sessionKey,
+                  workspaceDir: nextWorkspaceDir,
+                  ...(preparedWorkspace ? { preparedWorkspace } : {}),
+                  abortSignal: signal,
+                  assertCurrent,
+                });
+                const stagedPath = staged.get(0);
+                if (stagedPath) {
+                  next.push({
+                    fileName: fact.fileName,
+                    path: stagedPath,
+                    previousPath: fact.path,
+                  });
+                } else {
+                  failed = true;
+                }
+              } catch {
+                failed = true;
+              }
             }
           } catch {
+            failed = true;
+          }
+          if (next.length > 0) {
+            attachments = next;
+          }
+          if (failed) {
             log.warn("project move attachment staging failed");
             attachmentError = attachmentErrorText;
           }
