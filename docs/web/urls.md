@@ -360,14 +360,15 @@ Preview images may remain cached by a recipient for five minutes after revocatio
 
 ### Public session card appearance
 
-Public session previews use a dark background and show the agent’s name and
-initial. To replace the initial, set `agents.entries.<agentId>.publicCard.icon`
-to a public PNG data URI. If no name or icon is available, the preview uses the
-OpenClaw mark. It never publishes `identity.avatar` or fetches an avatar URL.
+Public session previews show the agent’s name as text on a dark background.
+They never use the agent’s private avatar. To customize the background for one
+agent, set `agents.entries.<agentId>.publicCard`:
 
-You can also choose a solid `backgroundColor` in `#RRGGBB` format or add
-`artwork` in the lower right. All three settings are optional. The text switches
-between black and white on solid backgrounds. For example:
+- `backgroundColor` replaces the dark gradient with a solid `#RRGGBB` color.
+  The text switches between black and white for contrast.
+- `artwork` places a public PNG in the lower right and fits the text beside it.
+
+Both settings are optional. For example, to change only the color:
 
 ```json5
 {
@@ -382,10 +383,10 @@ between black and white on solid backgrounds. For example:
 }
 ```
 
-Both `icon` and `artwork` are **public**. Each must be a base64 PNG data URI
-up to 256 KiB and 2048 pixels per side. Use a square icon for the circular crop.
-The larger illustration fits without cropping. If an image cannot be displayed,
-the card falls back to the initial or full-width text. To create either value:
+Only use artwork you want to make public. Supply a base64 PNG data URI up to
+256 KiB and 2048 pixels per side, not a path or URL. The illustration fits
+without cropping. If it cannot be displayed, the text uses the full width.
+To create the `artwork` value:
 
 ```sh
 node -e 'console.log("data:image/png;base64," + require("node:fs").readFileSync("card.png", "base64"))'

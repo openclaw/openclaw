@@ -54,8 +54,8 @@ const FALLBACK = Buffer.from(
 
 it.for([false, true])("serves and revokes cards (custom: %s)", async (custom, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const icon = `data:image/png;base64,${encodePngRgb(Buffer.from([19, 110, 166]), 1, 1).toString("base64")}`;
-    const publicCard = custom ? { icon } : undefined;
+    const artwork = `data:image/png;base64,${encodePngRgb(Buffer.from([19, 110, 166]), 1, 1).toString("base64")}`;
+    const publicCard = custom ? { artwork } : undefined;
     const cfg: OpenClawConfig = {
       agents: {
         entries: { main: { identity: { name: "Scout", avatar: "private.png" }, publicCard } },

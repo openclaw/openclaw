@@ -101,21 +101,17 @@ describe("public session preview card", () => {
     expect(gap).toBeLessThan(80);
   });
 
-  it("uses a dark default and the agent initial without exposing private avatar data", () => {
-    const { document } = render(CARD);
-    expect(document.querySelector("radialGradient")).not.toBeNull();
-    expect(document.querySelector("text")?.textContent).toBe("C");
-    expect(document.querySelector("image")).toBeNull();
-  });
-
-  it("keeps the fallback mark visible against its own red", () => {
-    const { document } = render({
-      ...CARD,
-      agentName: undefined,
-      publicCard: { backgroundColor: "#E24B4A" },
-    });
-    const backing = document.querySelector("g > circle + svg")?.previousElementSibling;
-    expect(backing?.getAttribute("fill")).toBe("#141413");
+  it("shows a text-only header on the dark default and custom backgrounds", () => {
+    for (const agentName of ["Scout", undefined]) {
+      for (const publicCard of [undefined, { backgroundColor: "#a3201c" }]) {
+        const { document } = render({ ...CARD, agentName, publicCard, status: undefined });
+        expect(Boolean(document.querySelector("radialGradient"))).toBe(!publicCard);
+        expect(document.querySelector("text")?.textContent).toBe(
+          agentName ?? "OpenClaw · Public session",
+        );
+        expect(document.querySelector("image, svg svg, g > circle")).toBeNull();
+      }
+    }
   });
 
   it("styles the existing public facts without mixing PR state into the session status", () => {
@@ -153,11 +149,6 @@ describe("public session preview card", () => {
     const normal = await worker.render({ ...CARD, publicCard });
     const artwork =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8";
-    expect(
-      (await worker.render({ ...CARD, publicCard: { ...publicCard, icon: artwork } })).equals(
-        normal,
-      ),
-    ).toBe(true);
     expect(
       (await worker.render({ ...CARD, publicCard: { ...publicCard, artwork } })).equals(normal),
     ).toBe(true);

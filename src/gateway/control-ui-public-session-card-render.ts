@@ -336,10 +336,7 @@ function headline(card: PublicSessionCard): string {
   const color = background ? cardForeground(background) : "#f1f1f2";
   const muted = background ? color : "#c5c8cb";
   const artwork = publicImage(card.publicCard?.artwork);
-  const icon = publicImage(card.publicCard?.icon);
-  const agent = cappedText(card.agentName ?? "", 100);
-  const name = agent || "OpenClaw · Public session";
-  const initial = Array.from(agent)[0]?.toLocaleUpperCase("en-US") ?? "";
+  const name = cappedText(card.agentName ?? "", 100) || "OpenClaw · Public session";
   const width = artwork ? 550 : 1072;
   const title = cappedText(card.title, 280);
   const quote = cappedText(card.quote ?? "", 500);
@@ -372,18 +369,7 @@ function headline(card: PublicSessionCard): string {
   if (artwork) {
     svg += `<image x="632" y="122" width="568" height="508" preserveAspectRatio="xMaxYMax meet" xlink:href="${artwork}"/>`;
   }
-  if (icon) {
-    svg += `<clipPath id="icon"><circle cx="96" cy="84" r="36"/></clipPath><image x="60" y="48" width="72" height="72" clip-path="url(#icon)" preserveAspectRatio="xMidYMid slice" xlink:href="${icon}"/>`;
-  } else if (initial) {
-    svg += `<circle cx="96" cy="84" r="36" fill="${color}" fill-opacity=".12" stroke="${color}" stroke-opacity=".38"/>`;
-    svg += textLine(initial, 96, 97, bold, 36, { color, bold: true, anchor: "middle" });
-  } else {
-    if (background) {
-      svg += `<circle cx="96" cy="84" r="36" fill="${COLORS.background}"/>`;
-    }
-    svg += mark(66, 54, 60);
-  }
-  svg += textBlock(name, 149, 97, bold, 39, 775, 1, 42, { color, bold: true });
+  svg += textBlock(name, 64, 97, bold, 39, 860, 1, 42, { color, bold: true });
   if (card.status) {
     const dot = background
       ? color

@@ -76,11 +76,9 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.recommendedPrompts":
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
   "agents.entries.*.publicCard":
-    "Customize this agent’s public session link previews without publishing a session or using its private avatar.",
+    "Set an optional background color or public illustration for this agent’s session previews. This does not publish a session.",
   "agents.entries.*.publicCard.backgroundColor":
     "Optional solid background in #RRGGBB format instead of the default dark gradient. Text switches between light and dark for contrast.",
-  "agents.entries.*.publicCard.icon":
-    "Public agent icon for session previews. Supply a square PNG data URI up to 256 KiB and 2048 pixels per side. Otherwise the card uses the agent’s initial, never its private avatar.",
   "agents.entries.*.publicCard.artwork":
     "Public artwork for the right side of the card. Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side, not a path or URL.",
   "agents.entries.*.identity.avatar":

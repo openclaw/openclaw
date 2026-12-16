@@ -34,11 +34,6 @@ it("accepts an explicit public PNG and rejects paths, remote URLs and invalid co
       agents: { entries: { main: { publicCard: { backgroundColor, artwork } } } },
     }).ok;
   expect(validate("#234567")).toBe(true);
-  const icon =
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=";
-  expect(validateConfigObject({ agents: { entries: { main: { publicCard: { icon } } } } }).ok).toBe(
-    true,
-  );
   expect(
     validate(
       "#abcdef",

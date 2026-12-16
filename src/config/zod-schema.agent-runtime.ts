@@ -511,7 +511,6 @@ export const AgentEntrySchema = AgentEntryBaseSchema.extend({
         .string()
         .regex(/^#[0-9a-fA-F]{6}$/)
         .optional(),
-      icon: PublicCardImageSchema.optional(),
       artwork: PublicCardImageSchema.optional(),
     })
     .optional(),
