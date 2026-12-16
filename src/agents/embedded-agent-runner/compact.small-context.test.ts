@@ -61,7 +61,6 @@ async function compactWithSentTools(
     baseUrl: "https://api.openai.com/v1",
     contextWindow: 32_768,
     maxTokens: 1_024,
-    ...(supportsTools === false ? { compat: { supportsTools } } : {}),
   };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
@@ -93,7 +92,8 @@ async function compactWithSentTools(
   resolveContextWindowInfoMock.mockReturnValue({ tokens: model.contextWindow });
   resolveModelMock.mockImplementation(() => ({
     ...createCompactHooksResolvedModel(model.provider, model.id),
-    model,
+    // Only the newly selected model lacks tools. The saved turns predate this fallback.
+    model: supportsTools === false ? { ...model, compat: { supportsTools } } : model,
   }));
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
