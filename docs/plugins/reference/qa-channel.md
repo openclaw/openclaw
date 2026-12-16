@@ -23,4 +23,4 @@ OpenClaw QA synthetic channel plugin.
 
 ## Related docs
 
-- [qa-channel](https://github.com/openclaw/openclaw/blob/main/contributing/channels/qa-channel.md)
+- [qa-channel](/channels/qa-channel)
