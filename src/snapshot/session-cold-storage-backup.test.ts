@@ -29,7 +29,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { trajectoryLogPath } from "../trajectory/runtime-log.js";
+import { appendLogBatch, trajectoryLogPath } from "../trajectory/runtime-log.js";
 import * as retention from "../trajectory/runtime-retention.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync } from "../trajectory/runtime-store.sqlite.js";
 import {
@@ -191,27 +191,49 @@ it.each(backupKinds)("%s restores exact events without the source archive", asyn
   if (kind === "SQLite snapshot") {
     const file = trajectoryLogPath(fixture.sourcePath, currentId);
     const create = snapshots.createVerifiedSqliteSnapshot;
-    const capture = vi
-      .spyOn(snapshots, "createVerifiedSqliteSnapshot")
-      .mockImplementationOnce((params) =>
-        create({
-          ...params,
-          transform: async (copy) => {
-            await fs.rename(file, file + ".removed");
-            try {
-              await params.transform?.(copy);
-            } finally {
-              await fs.rename(file + ".removed", file);
-            }
-          },
-        }),
-      );
-    try {
+    const size = (await fs.stat(file)).size;
+    for (const action of ["delete", "append"]) {
+      using capture = vi
+        .spyOn(snapshots, "createVerifiedSqliteSnapshot")
+        .mockImplementationOnce((params) =>
+          create({
+            ...params,
+            transform: async (copy) => {
+              if (action === "delete") {
+                await fs.rename(file, file + ".removed");
+              } else {
+                const payload = JSON.stringify(legacy);
+                await appendLogBatch(
+                  file,
+                  [
+                    {
+                      seq: 3,
+                      at: 1,
+                      observed: 1,
+                      bytes: Buffer.byteLength(payload) + 1,
+                      runId: "later",
+                      payload,
+                    },
+                  ],
+                  () => {},
+                );
+              }
+              try {
+                await params.transform?.(copy);
+              } finally {
+                if (action === "delete") {
+                  await fs.rename(file + ".removed", file);
+                } else {
+                  await fs.truncate(file, size);
+                }
+              }
+            },
+          }),
+        );
       await expect(captureFixture(kind, fixture)).rejects.toThrow(
         "Trajectory files changed during backup",
       );
-    } finally {
-      capture.mockRestore();
+      expect(capture).toHaveBeenCalledOnce();
     }
   }
   const restoredPath = await captureFixture(kind, fixture);

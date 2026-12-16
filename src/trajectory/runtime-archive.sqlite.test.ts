@@ -11,6 +11,7 @@ import {
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
+import * as durability from "../infra/directory-durability.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -264,6 +265,33 @@ it("keeps UTF-16 archive bytes and guarded run trimming across migration", async
   expect(loadSqliteTrajectoryRuntimeEventRowsSync(scope)).toHaveLength(2);
 });
 
+it("archives a completed run after a later event rolls its terminal marker out", async () => {
+  const { options, storePath } = await setup();
+  const { call } = archiveGateway(storePath);
+  const at = Date.now();
+  using clock = vi.spyOn(Date, "now").mockReturnValue(at);
+  const ended = event("a", "late", "session.ended", at);
+  const late = event("a", "late", "tool.result", at + 1, 4096);
+  for (const item of [ended, late]) {
+    await appendTrajectoryLog(
+      options,
+      {
+        sessionId: "a",
+        maxRuntimeBytes: trajectoryEventBytes([late]),
+        events: [{ ...item, line: JSON.stringify(item) }],
+      },
+      () => ({ trajectoryArchiveGuard: true }),
+      () => {},
+    );
+  }
+  clock.mockReturnValue(at + delay + 1);
+  expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
+  expect(await readTrajectoryArchiveRun({ ...options, cursor: 1 })).toMatchObject({
+    run: { completedAtMs: at },
+    lines: [JSON.stringify(late)],
+  });
+});
+
 it("rejects a reopened run's SQL cursor before the first log has retired the old rows", async () => {
   const { options, storePath, write, db } = await setup();
   const { call } = archiveGateway(storePath);
@@ -413,6 +441,26 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
   const completed = event("a", "worker-run", "session.ended", Date.now() - delay - 1000);
   appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [completed]);
   const { config, call } = archiveGateway(storePath);
+  {
+    const sync = durability.syncDirectory;
+    using failure = vi.spyOn(durability, "syncDirectory").mockImplementation(async (directory) => {
+      if (directory === path.dirname(options.path)) {
+        throw new Error("Failed to sync log parent");
+      }
+      return sync(directory);
+    });
+    expect(await call("status", { agentId: "main" })).toMatchObject([
+      false,
+      undefined,
+      { message: expect.stringContaining("Failed to sync log parent") },
+    ]);
+    expect(failure).toHaveBeenCalledWith(options.path + ".trajectories");
+    expect(
+      openOpenClawAgentDatabase(options)
+        .db.prepare("SELECT COUNT(*) AS n FROM trajectory_runtime_events")
+        .get()?.n,
+    ).toBe(1);
+  }
   expect(await call("status", { agentId: "main" })).toEqual([
     true,
     expect.objectContaining({

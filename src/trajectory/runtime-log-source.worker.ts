@@ -83,6 +83,7 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
         observed:
           archive?.ready_at == null ? row.created_at : archive.ready_at - TRAJECTORY_SETTLE_MS,
         cursor: archive?.archive_cursor ?? undefined,
+        completedAtMs: archive?.completed_at ?? undefined,
         marker:
           event.type === "session.started" || event.type === "session.ended"
             ? event.type

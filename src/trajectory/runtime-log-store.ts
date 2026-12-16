@@ -1,4 +1,5 @@
 import { unlink } from "node:fs/promises";
+import path from "node:path";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
 import {
@@ -22,12 +23,14 @@ import {
   trajectoryLogQueue,
   type LogRecord,
   type TrajectoryLog,
+  type TrajectoryLogRange,
 } from "./runtime-log.js";
 import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import { GLOBAL_MAX_BYTES, RETENTION_MAX_AGE_MS } from "./runtime-retention.sqlite.js";
 import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
 
 type Run = {
+  logRange?: TrajectoryLogRange;
   sessionId: string;
   runId: string | null;
   firstSeq: number;
@@ -50,10 +53,12 @@ function collectRun(
   sessionId: string,
   record: LogRecord,
   encoding: string,
+  logRange?: TrajectoryLogRange,
 ) {
   let run = runs.get(record.runId);
   if (!run) {
     run = {
+      logRange,
       sessionId,
       runId: record.runId,
       firstSeq: record.seq,
@@ -66,13 +71,18 @@ function collectRun(
     };
     runs.set(record.runId, run);
   }
+  if (run.logRange && logRange) {
+    run.logRange.end = logRange.end;
+  }
   run.lastSeq = record.seq;
   run.lastEventAtMs = record.at;
   run.newest = Math.max(run.newest, record.at);
   run.logicalBytes += logicalBytes(record, encoding);
   run.readyAt = record.observed + TRAJECTORY_SETTLE_MS;
   run.cursor = record.cursor;
-  if (record.marker) {
+  if (record.completedAtMs !== undefined) {
+    run.completedAtMs = record.completedAtMs;
+  } else if (record.marker) {
     run.completedAtMs = record.marker === "session.ended" ? record.at : undefined;
   }
 }
@@ -87,8 +97,8 @@ export function trajectoryLogRuns(log: TrajectoryLog, encoding = "UTF-8") {
 
 export async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
   const runs = new Map<string | null, Run>();
-  await visitTrajectoryLog(file, (sessionId, record) =>
-    collectRun(runs, sessionId, record, encoding),
+  await visitTrajectoryLog(file, (sessionId, record, range) =>
+    collectRun(runs, sessionId, record, encoding, range),
   );
   return [...runs.values()];
 }
@@ -152,10 +162,10 @@ function roll(
     remove.add(run.runId);
     total -= run.logicalBytes;
   }
-  const oversized = new Map<string, number>();
+  const oversized = new Map<string, Run>();
   for (const run of runs) {
     if (total > limit && run.runId !== null && active.has(run.runId) && run.logicalBytes > limit) {
-      oversized.set(run.runId, 0);
+      oversized.set(run.runId, run);
     }
   }
   log.records = records.filter((row) => !remove.has(row.runId));
@@ -163,12 +173,16 @@ function roll(
     log.records = log.records
       .toReversed()
       .filter((row) => {
-        if (row.runId === null || !oversized.has(row.runId)) {
+        const run = row.runId === null ? undefined : oversized.get(row.runId);
+        if (!run) {
           return true;
         }
-        const used = oversized.get(row.runId)! + logicalBytes(row, encoding);
-        oversized.set(row.runId, used);
-        return used <= limit;
+        if (row.seq === run.lastSeq) {
+          row.completedAtMs = run.completedAtMs;
+          run.logicalBytes = 0;
+        }
+        run.logicalBytes += logicalBytes(row, encoding);
+        return run.logicalBytes <= limit;
       })
       .toReversed();
   }
@@ -320,6 +334,7 @@ async function maintainLogs(
           await syncDirectory(database + ".trajectories"),
           "Trajectory log upgrade",
         );
+        requireDirectorySync(await syncDirectory(path.dirname(database)), "Trajectory log parent");
         await execute((worker) =>
           worker.execute({ type: "trajectory.log.retire", input: { sessionId: id, digest } }),
         );

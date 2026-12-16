@@ -21,11 +21,13 @@ import {
   readLogRecord,
   visitTrajectoryLog,
   type LogRecord,
+  type TrajectoryLogRange,
   trajectoryLogPath,
 } from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
 export type TrajectoryArchiveRun = {
+  logRange?: TrajectoryLogRange;
   agentId: string;
   cursor: number;
   sessionId: string;
@@ -233,14 +235,19 @@ export async function listTrajectoryArchiveRuns(
 }
 
 export async function readTrajectoryArchiveRun(
-  input: OpenClawAgentDatabaseOptions & { cursor: number; sessionId?: string; runId?: string },
+  input: OpenClawAgentDatabaseOptions & {
+    cursor: number;
+    sessionId?: string;
+    runId?: string;
+    logRange?: TrajectoryLogRange;
+  },
 ) {
   if (!Number.isSafeInteger(input.cursor) || input.cursor < 1) {
     throw new Error("Invalid trajectory archive cursor.");
   }
   const candidate =
     input.sessionId && input.runId
-      ? { sessionId: input.sessionId, runId: input.runId }
+      ? { sessionId: input.sessionId, runId: input.runId, logRange: input.logRange }
       : (
           await listTrajectoryArchiveRuns({ ...input, after: input.cursor - 1, limit: 1 })
         ).runs.find((run) => run.cursor === input.cursor);
@@ -260,6 +267,7 @@ export async function readTrajectoryArchiveRun(
           records.push(record);
         }
       },
+      candidate.logRange,
     ));
   const result = withOpenClawAgentDatabaseReadOnly(
     ({ db, path, agentId }) =>

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
+import * as durability from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
   openOpenClawAgentDatabase,
@@ -161,11 +162,28 @@ it.each(["self", "UTF-8", "UTF-16le"])(
         expect(readRows(destination)).toEqual(copied);
         replaceText(legacyJson);
         expect(fingerprint(source)).not.toBe(beforeLog);
-        write(
-          (target) =>
-            copyRows({ destination: target, source, sessionId, sourceWindowPresent: true }),
-          destinationOptions,
-        );
+        const copy = () =>
+          write(
+            (target) =>
+              copyRows({ destination: target, source, sessionId, sourceWindowPresent: true }),
+            destinationOptions,
+          );
+        {
+          const sync = durability.syncDirectorySync;
+          using failure = vi
+            .spyOn(durability, "syncDirectorySync")
+            .mockImplementation((directory) => {
+              if (directory === destination.path + ".trajectories") {
+                throw new Error("Failed to sync repaired log");
+              }
+              return sync(directory);
+            });
+          expect(copy).toThrow("Failed to sync repaired log");
+          expect(readTrajectoryLogSync(destination.path, sessionId)).toBeUndefined();
+          expect(readRows(destination)).toEqual(copied);
+          expect(failure).toHaveBeenCalled();
+        }
+        copy();
         expect(fingerprint(destination)).toBe(fingerprint(source));
         const copiedLog = readTrajectoryLogSync(destination.path, sessionId);
         expect(copiedLog?.records.at(-1)?.cursor).toBeUndefined();

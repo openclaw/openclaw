@@ -41,6 +41,7 @@ export type LogRecord = {
   observed: number;
   bytes: number;
   marker?: "session.started" | "session.ended";
+  completedAtMs?: number;
   cursor?: number;
   compressed?: boolean;
   escaped?: boolean;
@@ -89,45 +90,68 @@ function decodeHeader(file: string, line: string) {
   return header;
 }
 
+export type TrajectoryLogRange = {
+  sessionId: string;
+  revision: string;
+  start: number;
+  end: number;
+};
+
 export async function visitTrajectoryLog(
   file: string,
-  visit: (sessionId: string, record: LogRecord) => void,
+  visit: (sessionId: string, record: LogRecord, range: TrajectoryLogRange) => void,
+  listed?: TrajectoryLogRange,
 ) {
   try {
     await using handle = await open(file, "r");
-    let end = (await handle.stat()).size;
-    const tail = Buffer.allocUnsafe(Math.min(end, 64 * 1024));
-    while (end > 0) {
-      const length = Math.min(end, tail.length);
-      end -= length;
-      const { bytesRead } = await handle.read(tail, 0, length, end);
-      const newline = tail.subarray(0, bytesRead).lastIndexOf(10);
-      if (newline >= 0) {
-        end += newline + 1;
-        break;
+    const info = await handle.stat({ bigint: true });
+    const revision = [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+    const range = listed?.revision === revision ? listed : undefined;
+    let position = range?.start ?? 0;
+    let end = range?.end ?? Number(info.size);
+    if (!range) {
+      const tail = Buffer.allocUnsafe(Math.min(end, 64 * 1024));
+      while (end > 0) {
+        const length = Math.min(end, tail.length);
+        end -= length;
+        const { bytesRead } = await handle.read(tail, 0, length, end);
+        const newline = tail.subarray(0, bytesRead).lastIndexOf(10);
+        if (newline >= 0) {
+          end += newline + 1;
+          break;
+        }
       }
     }
     if (!end) {
       throw new Error("Incomplete trajectory log");
     }
-    let header: Omit<TrajectoryLog, "records"> | undefined;
+    let header: Omit<TrajectoryLog, "records"> | undefined = range && {
+      sessionId: range.sessionId,
+    };
     let carry = "";
     for await (const chunk of handle.createReadStream({
-      start: 0,
+      start: position,
       end: end - 1,
       encoding: "utf8",
     })) {
       const lines = (carry + String(chunk)).replaceAll("\n", "\x1e").split("\x1e");
       carry = lines.pop()!;
       for (const line of lines) {
+        const start = position;
+        position += Buffer.byteLength(line) + 1;
         if (!header) {
           header = decodeHeader(file, line);
         } else {
-          visit(header.sessionId, decodeRecord(line));
+          visit(header.sessionId, decodeRecord(line), {
+            sessionId: header.sessionId,
+            revision,
+            start,
+            end: position,
+          });
         }
       }
     }
-    if (!header || carry) {
+    if (!header || carry || position !== end) {
       throw new Error("Incomplete trajectory log");
     }
     return header;

@@ -1,19 +1,25 @@
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
-import { hasErrnoCode } from "../../infra/errno.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
+import { trajectoryLogFiles } from "../../trajectory/runtime-log.js";
 import type { SqliteArchiveOneShotWorkerData } from "./session-accessor.sqlite-archive-types.js";
 
 export async function prepareSessionArchiveSnapshot(sourceStorePath: string) {
   const revision = async () => {
-    try {
-      const directory = await stat(sourceStorePath + ".trajectories", { bigint: true });
-      return [directory.dev, directory.ino, directory.mtimeNs].join(":");
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
+    const digest = createHash("sha256");
+    const directory = await stat(sourceStorePath + ".trajectories", { bigint: true }).catch(
+      ignoreMissingPath,
+    );
+    if (!directory) {
       return undefined;
     }
+    digest.update([directory.dev, directory.ino, directory.mtimeNs].join(":"));
+    for (const file of (await trajectoryLogFiles(sourceStorePath)).toSorted()) {
+      const entry = await stat(file, { bigint: true });
+      digest.update([file, entry.dev, entry.ino, entry.size, entry.mtimeNs].join(":"));
+    }
+    return digest.digest("hex");
   };
   const before = await revision();
   return async (database: DatabaseSync) => {
@@ -24,7 +30,7 @@ export async function prepareSessionArchiveSnapshot(sourceStorePath: string) {
   };
 }
 
-export async function embedSessionColdArchivesInSnapshot(params: {
+async function embedSessionColdArchivesInSnapshot(params: {
   database: DatabaseSync;
   sourceStorePath: string;
 }): Promise<void> {

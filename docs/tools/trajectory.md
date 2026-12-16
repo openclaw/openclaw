@@ -169,8 +169,15 @@ PostgreSQL keeps its existing storage.
 On upgrade, exports and session tail can read existing SQLite events immediately.
 The first write to a session includes those events in its log. Background cleanup
 also moves older sessions, and removes the old rows only after the log is on
-disk. Archive acknowledgments stay in the agent database. An older installation
-cannot read new logs. Export any diagnostics you need before downgrading.
+disk. Archive acknowledgments stay in the agent database.
+
+Older installations cannot read the logs. Before upgrading, keep a backup made
+by the older version. If you need to roll back, stop the Gateway, take a new
+agent snapshot and keep it for recovery on the current version. Export any
+new diagnostics you need on the older version. Restore the pre-upgrade backup
+to a fresh location for the older installation. It will only show history
+through the time of that backup. Do not open a newer database with an older
+build unless that build supports its schema.
 
 A normal turn flushes at cleanup. Long turns also flush after 32 pending events
 or when the queue exceeds the rolling limit. A crash can lose an unfinished batch.

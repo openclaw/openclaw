@@ -462,8 +462,8 @@ Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability
 For an agent, SQLite snapshots and Git backups include trajectory logs in the
 private database copy. Restoring that copy makes the events readable before
 capture resumes. A raw copy of the live database omits events stored in logs.
-If a trajectory file is created, replaced, or deleted during capture, the
-backup can fail. Retry it. Appends to existing logs can continue during backup.
+If a trajectory file changes during capture, including an append, backup
+creation can fail. Retry during a quiet period or stop the Gateway first.
 Restore to a fresh path without an existing `.trajectories` directory. For a
 manual copy, stop the Gateway and keep the database and its matching log
 directory together.

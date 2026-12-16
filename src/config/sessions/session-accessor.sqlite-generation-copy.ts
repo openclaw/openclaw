@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
+import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-durability.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -429,6 +431,17 @@ export function copySqliteSessionGenerationRows(params: {
       log &&
       !stageSqliteTransactionState(params.destination.db, {
         stage: () => copyTrajectoryLogForRepair(params.destination.path, log),
+        prepareCommit: () => {
+          const store = params.destination.path;
+          requireDirectorySync(
+            syncDirectorySync(store + ".trajectories"),
+            "Repaired trajectory log",
+          );
+          requireDirectorySync(
+            syncDirectorySync(path.dirname(store)),
+            "Repaired trajectory log parent",
+          );
+        },
         rollback: () => removeTrajectoryLog(params.destination.path, params.sessionId),
         commit() {},
       })
