@@ -592,7 +592,7 @@ export function prepareProjectedSessionList(params: {
     ordered: true,
     ignoreSharedPins,
     candidateSessionIdsOrKeys: opts.activeOnly
-      ? projectRun?.candidateSessionIdsOrKeys()
+      ? presentation.workingCandidateSessionIdsOrKeys()
       : undefined,
   });
   const identity = gatewayClientSessionCreator(client ?? null)?.id;
@@ -702,7 +702,7 @@ export function prepareProjectedSessionList(params: {
             return (
               visible !== false &&
               (opts.hasBoard === undefined || row.hasBoard === opts.hasBoard) &&
-              (!opts.activeOnly || Boolean(presentation.active(prepared.getTarget(key)!)?.active))
+              (!opts.activeOnly || presentation.working(prepared.getTarget(key)!))
             );
           },
   };

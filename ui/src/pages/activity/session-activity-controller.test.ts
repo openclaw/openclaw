@@ -522,7 +522,7 @@ it("retains certified rows through a busy overlapping read without overflowing",
   await advance(5_001, 3);
 });
 
-it("shows running work that ranks behind the history window", async () => {
+it.each(["run", "command"] as const)("keeps %s work outside history", async (kind) => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   const finished = Array.from({ length: 100 }, (_, index) => ({
     ...active,
@@ -533,16 +533,58 @@ it("shows running work that ranks behind the history window", async () => {
     status: "done" as const,
     updatedAt: 1_000 + index,
   }));
-  const ongoing = { ...active, key: "agent:work:long-run", sessionId: "long-run", updatedAt: 1 };
+  const ongoing: GatewaySessionRow = {
+    ...active,
+    key: "agent:work:long-run",
+    sessionId: "long-run",
+    updatedAt: 1,
+    ...(kind === "command"
+      ? {
+          status: undefined,
+          hasActiveRun: false,
+          activeRunIds: [],
+          waitingForBackgroundProcess: true,
+          yieldWaitReasons: ["background-command"],
+        }
+      : {}),
+  };
   routeRunningReads(client, request, [ongoing]);
   request.mockResolvedValueOnce(
     sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
   );
   await controller.load(client, filters);
   expect(controller.result?.sessions).toHaveLength(101);
-  expect(controller.result?.sessions.filter((row) => row.hasActiveRun)).toEqual([ongoing]);
+  expect(controller.result?.sessions.find((row) => row.key === ongoing.key)).toEqual(ongoing);
   const reads = request.mock.calls.filter(([method]) => method === "sessions.list");
   expect(reads).toHaveLength(1);
+  request.mockResolvedValueOnce(
+    sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
+  );
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.find((row) => row.key === ongoing.key)).toEqual(ongoing);
+  const settled = {
+    ...ongoing,
+    status: "done" as const,
+    hasActiveRun: false,
+    activeRunIds: [],
+    waitingForBackgroundProcess: undefined,
+    yieldWaitReasons: undefined,
+    updatedAt: 2,
+    snapshotAt: 2,
+  };
+  controller.invalidate({
+    agentId: ongoing.agentId,
+    session: settled,
+    ancestorSessions: [],
+    reason: "run",
+  });
+  expect(controller.result?.sessions.find((row) => row.key === ongoing.key)).toEqual(settled);
+  routeRunningReads(client, request);
+  request.mockResolvedValueOnce(
+    sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
+  );
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions).toEqual(finished);
 });
 
 it("keeps Recent when only the running read fails, and closes on denied access", async () => {

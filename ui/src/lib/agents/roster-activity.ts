@@ -4,7 +4,7 @@ import {
 } from "../../../../src/shared/session-list-visibility.ts";
 import type { AgentIdentityResult, AgentsListResult, GatewaySessionRow } from "../../api/types.ts";
 import { resolveAgentAvatarUrl } from "../avatar.ts";
-import { isSessionRunStateActive } from "../session-run-state.ts";
+import { isSessionWorking } from "../session-run-state.ts";
 import {
   resolveUiConversationIdentity,
   resolveUiSessionRowAgentId,
@@ -62,7 +62,7 @@ export function agentRosterCards(
       avatar: resolveAgentAvatarUrl(agent, identity),
       textAvatar: resolveAgentTextAvatar(agent, identity),
       mainKey,
-      activeNow: sessions.some(isSessionRunStateActive),
+      activeNow: sessions.some(isSessionWorking),
       lastActiveAt: recent?.updatedAt ?? 0,
       preview: (main ?? recent)?.lastMessagePreview,
       assistantPreview: lastAssistantMessage?.text,

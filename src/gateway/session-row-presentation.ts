@@ -9,6 +9,7 @@ import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-status.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { isSessionWorking } from "../shared/session-run-state.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -64,7 +65,11 @@ import {
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 import { isTitlePending } from "./session-title-state.js";
-import { matchesSessionArchiveFilter, resolveSessionChildOwners } from "./session-utils-core.js";
+import {
+  matchesSessionArchiveFilter,
+  prepareGatewaySessionBackgroundProcessScope,
+  resolveSessionChildOwners,
+} from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
@@ -761,6 +766,19 @@ export function prepareProjectedSessionPresentation(
     rowContext: preparedRowContext,
     subagentDescendants,
     active,
+    working(record: Parameters<typeof active>[0]) {
+      return isSessionWorking({
+        hasActiveRun: active(record)?.active,
+        waitingForBackgroundProcess: readBackgroundActivity(
+          prepareGatewaySessionBackgroundProcessScope({ cfg, ...record }),
+        ).waiting,
+      });
+    },
+    workingCandidateSessionIdsOrKeys() {
+      const candidates = executionCandidates();
+      const waiting = readBackgroundActivity.candidateSessionIdsOrKeys();
+      return candidates && (waiting.size ? new Set([...candidates, ...waiting]) : candidates);
+    },
     activeCandidate(record: Parameters<typeof active>[0]) {
       return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
     },

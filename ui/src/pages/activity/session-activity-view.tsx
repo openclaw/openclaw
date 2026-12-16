@@ -23,6 +23,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import {
   PeriodMenu,
@@ -144,8 +145,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   // What is running comes first, then everything else, without day headings.
   const groups = createMemo(() => {
     const current = projection();
-    const running = current.sessions.filter((row) => row.hasActiveRun === true);
-    const recent = current.sessions.filter((row) => row.hasActiveRun !== true);
+    const running = current.sessions.filter(isSessionWorking);
+    const recent = current.sessions.filter((row) => !isSessionWorking(row));
     return [
       { key: "running", sessions: running },
       { key: "recent", sessions: recent },
@@ -201,8 +202,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     return {
       scope: query,
       days: [
-        { key: "running", sessions: held.filter((row) => row.hasActiveRun === true) },
-        { key: "recent", sessions: held.filter((row) => row.hasActiveRun !== true) },
+        { key: "running", sessions: held.filter(isSessionWorking) },
+        { key: "recent", sessions: held.filter((row) => !isSessionWorking(row)) },
       ].filter((day) => day.sessions.length > 0),
     };
   });

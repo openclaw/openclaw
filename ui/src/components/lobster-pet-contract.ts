@@ -1,7 +1,7 @@
 import type { SessionRunStatus } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ThemeArtwork, ThemeCritterId } from "../../../packages/gateway-protocol/src/theme.ts";
 import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
-import { isSessionRunStateActive } from "../lib/session-run-state.ts";
+import { isSessionWorking } from "../lib/session-run-state.ts";
 import type { LOBSTER_PALETTE_WEIGHTS } from "./lobster-pet-palettes.ts";
 
 export type LobsterPetMode = "idle" | "busy" | "offline";
@@ -129,10 +129,10 @@ export function resolveLobsterRunOutcome(
 
 export function resolveLobsterPetMode(
   connected: boolean,
-  sessions: ReadonlyArray<{ hasActiveRun?: boolean; status?: SessionRunStatus }> | null | undefined,
+  sessions: ReadonlyArray<Parameters<typeof isSessionWorking>[0]> | null | undefined,
 ): LobsterPetMode {
   if (!connected) {
     return "offline";
   }
-  return sessions?.some(isSessionRunStateActive) ? "busy" : "idle";
+  return sessions?.some(isSessionWorking) ? "busy" : "idle";
 }

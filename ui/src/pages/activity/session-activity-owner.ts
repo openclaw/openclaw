@@ -8,6 +8,7 @@ import { activityPersonFromPath, activityPersonLocation } from "../../app-route-
 import { formatUiError } from "../../lib/format-error.ts";
 import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { createSessionEventRefreshCoordinator } from "../../lib/sessions/event-refresh-coordinator.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { requestSessionListParams } from "../../lib/sessions/session-requests.ts";
@@ -595,7 +596,7 @@ export function createSessionActivity(notify: () => void) {
         const carried =
           sameQuery && reason !== "authority"
             ? (currentResult?.sessions ?? []).filter(
-                (row) => row.hasActiveRun === true && !listed.has(activityRowIdentity(row)),
+                (row) => isSessionWorking(row) && !listed.has(activityRowIdentity(row)),
               )
             : [];
         if (reason !== "refresh") {
@@ -655,7 +656,7 @@ export function createSessionActivity(notify: () => void) {
               return;
             }
             activeSettled = active;
-            const running = active.sessions.filter((row) => row.hasActiveRun === true);
+            const running = active.sessions.filter(isSessionWorking);
             if (historySettled || currentResult) {
               adoptActive(active, new Set(runningExtras), readRevision);
             } else if (running.length > 0 && !filters.personId) {

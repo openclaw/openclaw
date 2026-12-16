@@ -8,6 +8,7 @@ import {
   activityPersonLocation,
   pathForRoute,
 } from "../../app-route-paths.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { reconcileSessionChanged } from "../../lib/sessions/reconcile.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-query.ts";
@@ -143,7 +144,7 @@ export function withActiveSessions(
 ): SessionsListResult {
   const held = new Set(history.sessions.map(activityRowIdentity));
   const missing = active.sessions.filter(
-    (row) => row.hasActiveRun === true && !held.has(activityRowIdentity(row)),
+    (row) => isSessionWorking(row) && !held.has(activityRowIdentity(row)),
   );
   return missing.length
     ? {
