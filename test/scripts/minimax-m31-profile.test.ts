@@ -104,8 +104,14 @@ it("carries the actual Flash profile through catalog, host selection, and both r
     ["minimax", previewId, "openclaw/base"],
     ["minimax-portal", flashId, "openclaw/base"],
     ["minimax-cn", flashId, "openclaw/base"],
+    ["minimax-portal-cn", flashId, "openclaw/base"],
   ] as const) {
     const provider = requireRegisteredProvider(providers, providerId);
+    const china = providerId.endsWith("-cn");
+    if (china) {
+      expect(provider.hookAliases).toContain(providerId);
+      expect(provider.id).toBe(providerId.slice(0, -3));
+    }
     const result = await runProviderStaticCatalog({ provider });
     if (!result || !("providers" in result)) {
       throw new Error("MiniMax static catalog missing");
@@ -137,7 +143,7 @@ it("carries the actual Flash profile through catalog, host selection, and both r
       }),
       provider: providerId,
       api: "anthropic-messages",
-      baseUrl: catalog.baseUrl,
+      baseUrl: china ? "https://api.minimaxi.com/anthropic" : catalog.baseUrl,
     };
     for (const config of [undefined, {}]) {
       const preparedModelProfile = prepareCandidateModelProfile({
