@@ -15,12 +15,12 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
-import { isPackageLifecyclePending } from "../../scripts/lib/package-lifecycle-marker.mjs";
 import { formatCliCommand } from "../cli/command-format.js";
 import {
   resolveOpenClawInstallationRootSync,
   resolveOpenClawPackageRootSync,
 } from "../infra/openclaw-root.js";
+import { isPackageLifecyclePending } from "../infra/package-lifecycle-pending.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { listActiveDiagnosticPhases } from "../logging/diagnostic-phase.js";

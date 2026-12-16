@@ -418,6 +418,9 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             );
             const replaceInstallation = await loadInstallationReplacement();
             replaceInstallation("replaced runtime");
+            const { getGatewayInstallationReplacement } =
+              await import("../../gateway/stale-install.js");
+            await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
             expect(start).toHaveBeenCalledTimes(phase === "beginBoot" ? 0 : 1);
             expect(runtime.exit).not.toHaveBeenCalled();
             startup.release();
@@ -531,7 +534,10 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             await closing.entered;
           }
           replace("Cannot find module", "ERR_MODULE_NOT_FOUND");
-          await vi.waitFor(() => expect(admissionClosed()).toBe(true));
+          const { getGatewayInstallationReplacement } =
+            await import("../../gateway/stale-install.js");
+          await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
+          expect(admissionClosed()).toBe(true);
           await closing.entered;
           expect(close).toHaveBeenCalledOnce();
           expect(runtime.exit).not.toHaveBeenCalled();
