@@ -48,8 +48,9 @@ const AGENT_ID = "main";
 const SESSION_KEY = "agent:main:main";
 
 function holdHistoryStreamWrites() {
+  // oxlint-disable-next-line typescript/unbound-method -- call below preserves the intercepted response receiver.
   const write = ServerResponse.prototype.write;
-  let response: ServerResponse | undefined;
+  const responses = new Set<ServerResponse>();
   let held = true;
   let events = 0;
   const spy = vi.spyOn(ServerResponse.prototype, "write").mockImplementation(function (
@@ -58,10 +59,10 @@ function holdHistoryStreamWrites() {
   ) {
     const result = write.call(this, ...args);
     const chunk = args[0];
-    if (!response && typeof chunk === "string" && chunk.startsWith("event: history\n")) {
-      response = this;
+    if (responses.size === 0 && typeof chunk === "string" && chunk.startsWith("event: history\n")) {
+      responses.add(this);
     }
-    if (this === response) {
+    if (responses.has(this)) {
       if (typeof chunk === "string" && chunk.startsWith("event: ")) {
         events++;
       }
@@ -73,18 +74,18 @@ function holdHistoryStreamWrites() {
   });
   return {
     get response() {
-      return expectDefined(response, "history response");
+      return expectDefined(responses.values().next().value, "history response");
     },
     get events() {
       return events;
     },
     resume() {
       held = false;
-      response?.emit("drain");
+      responses.forEach((response) => response.emit("drain"));
     },
     restore() {
       held = false;
-      response?.emit("drain");
+      responses.forEach((response) => response.emit("drain"));
       spy.mockRestore();
     },
   };
@@ -511,7 +512,9 @@ describe("session history HTTP endpoints", () => {
         for (let index = 0; index < 8; index++) {
           await appendText(storePath, `queued history ${index}`);
         }
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
         expect(held.events).toBe(1);
         expect(refresh).not.toHaveBeenCalled();
 
@@ -536,7 +539,7 @@ describe("session history HTTP endpoints", () => {
       await withGatewayHistoryStream(async (stream) => {
         const initial = await stream.next();
         const lastSeq = expectDefined(
-          initial.messages?.at(-1)?.__openclaw?.seq,
+          initial.messages?.at(-1)?.["__openclaw"]?.seq,
           "history sequence",
         );
         refresh.mockClear();
@@ -565,7 +568,9 @@ describe("session history HTTP endpoints", () => {
       await withGatewayHistoryStream(async (stream) => {
         await stream.expectTexts(["initial history"]);
         await appendText(storePath, "queued before disconnect");
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
         await stream.reader.cancel();
         await vi.waitFor(() => expect(held.response.listenerCount("drain")).toBe(0));
       });
