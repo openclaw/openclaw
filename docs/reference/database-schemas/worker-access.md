@@ -6032,50 +6032,24 @@ physical identity, live authority checks, and lexical reader custody remain unch
 Workers start on demand and participate in database close, idle retirement, and
 critical-memory-pressure cleanup. No schema, stored data, or update behavior changes.
 
-Durable trajectory preparation reads the exact target mapping through the session
-reader and constructs its sink while retaining the writer FIFO and native mutation
-witness. An absent metadata row remains an uncommitted target; a conflicting row
-still refuses recording. Reader custody survives validation and cleanup, and
-callers recheck current run authority before using a prepared recorder. All callers
-await preparation, including local test helpers. Incognito trajectory data uses
-the memory actor.
+Trajectory preparation checks the session mapping with an ordered read.
+For SQLite, each session log has its own queue. A flush checks the database
+and session identity before publishing. Ordinary appends use the cached next
+sequence and retained UTF-8 byte count without reserving the agent database
+writer. Cold or over-budget writes read the log, import existing SQL history
+if no log exists, and publish the retained events together. Lifecycle changes
+and retention invalidate cached window facts. Metadata-only updates preserve them.
 
-Runtime trajectory event reads dispatch through the existing read-only session-history
-worker. The worker enforces byte/count limits and reads the payload in one snapshot;
-separate reads see committed in-process appends without retaining a row cache. CLI
-session-tail polling retains its synchronous one-shot reader.
+The session-history worker applies read limits to the log or, before migration,
+to the SQL rows. Session tail also supports a synchronous one-shot read.
+SQLite still owns the session mapping and archive watermarks. PostgreSQL uses
+the database writer and transaction receipts for appends. Incognito sessions
+use the memory actor.
 
-Durable trajectory flushes use the same agent database executor for sequence
-allocation, event insertion, and retention. The recorder captures its pending
-prefix inside the physical store's writer FIFO and retains the host metadata
-handle while its live source authority is checked at transaction admission and
-commit. It joins native settlement before releasing that FIFO turn: a retained
-commit receipt retires the prefix even if the reply is lost, a proven rollback
-leaves it retryable, and an unknown outcome fences replay. Events recorded during
-the write remain queued for the next flush. Incognito uses the memory actor;
-maintenance scopes and already executing workers keep their native kernel. Event bytes, ordering,
-retention limits, schemas, and update behavior are unchanged.
-
-The host retains the last trajectory session's next sequence and retained UTF-8 byte
-count per physical execution owner. It passes these facts through the existing
-append request inside the writer FIFO, consumes them before awaiting the write,
-and installs the returned committed facts before releasing that FIFO. An unknown
-append outcome leaves the next request cold. Metadata-only session notifications,
-including run-start and run-end liveness notices, preserve these facts. Lifecycle
-row publications and explicit storage invalidations discard them; retention
-invalidates them inside its existing writer operation.
-Ordinary under-budget appends need no window read. Cold appends and actual overflow
-retain the SQL-side byte projection and bounded suffix scan. An hourly retention
-sweep may make the next append cold even when it deletes nothing. Exclusive
-Doctor/CLI repairs run outside this runtime cache's owner lifetime.
-
-Successful embedded attempts defer their final diagnostic flush to the logical-turn
-lifecycle owner, which appends the accepted `session.ended` event to the same batch.
-Failed attempts and retry boundaries still flush diagnostic progress; replacing an
-attempt flushes its diagnostics without a terminal event. Final lifecycle completion
-joins those discarded-attempt flushes. A rolled-back batch remains retryable as a
-whole, using the existing recorder receipt and rollback handling. Transcript
-persistence remains a separate durable checkpoint.
+Successful embedded attempts defer their final diagnostic flush until the
+logical turn ends so the batch includes the accepted `session.ended` event.
+Failed attempts and retries flush diagnostic progress. Transcript persistence
+remains a separate durable checkpoint.
 
 Disk-budget historical discovery reads reference, recent-history, and admitted-key
 protection in the existing maintenance read worker. It returns candidate IDs;

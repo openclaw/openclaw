@@ -1,6 +1,9 @@
 import { hash, randomUUID } from "node:crypto";
 import {
+  accessSync,
+  constants,
   existsSync,
+  statSync,
   closeSync,
   openSync,
   readSync,
@@ -16,8 +19,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress } from "node:zlib";
 import { hasErrnoCode } from "../infra/errno.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
+import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import {
   readTrajectoryPayload,
   trajectoryCompressionOptions,
@@ -260,6 +266,17 @@ export async function publishTrajectoryLog(
     await rm(temp, { force: true });
     throw error;
   }
+}
+
+export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessionId: string) {
+  if (isPostgresSqlConnection(database.db)) {
+    return;
+  }
+  const file = trajectoryLogPath(database.path, sessionId);
+  if (statSync(file, { throwIfNoEntry: false })) {
+    accessSync(path.dirname(file), constants.W_OK | constants.X_OK);
+  }
+  deferSqlitePostCommitPublication(database.db, () => removeTrajectoryLog(database.path, sessionId));
 }
 
 export function removeTrajectoryLog(database: string, sessionId: string) {

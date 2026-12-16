@@ -278,6 +278,27 @@ describe("SQLite transcript archive worker", () => {
     }
   });
 
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "keeps the session until its trajectory directory allows deletion",
+    async () => {
+      const target = await seed("blocked-log");
+      const file = trajectoryLogPath(database().path, target.sessionId);
+      const directory = path.dirname(file);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(file, "retained trajectory");
+      fs.chmodSync(directory, 0o500);
+      try {
+        await expect(deletion(target.sessionKey)).rejects.toThrow(/EACCES|permission denied/i);
+        expect(loadSessionEntry(target)?.sessionId).toBe(target.sessionId);
+        expect(fs.readFileSync(file, "utf8")).toBe("retained trajectory");
+      } finally {
+        fs.chmodSync(directory, 0o700);
+      }
+      await expect(deletion(target.sessionKey)).resolves.toMatchObject({ deleted: true });
+      expect(fs.existsSync(file)).toBe(false);
+    },
+  );
+
   it("retains distinct transcript generations after a physical session id is restored", async () => {
     const sessionId = "restored-archive-session";
     const target = await seed(sessionId, [event(sessionId, "first generation")]);
