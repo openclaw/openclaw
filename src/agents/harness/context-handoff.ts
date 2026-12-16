@@ -428,19 +428,27 @@ function selectHandoff<T>(input: {
     replay?.lookupIds
       ?.filter((id) => !items.some((item) => item.ids?.includes(id)))
       .slice(available - total) ?? [];
+  const leading = replay?.lookupIds?.slice(0, replay.beforeGoal ?? 0) ?? [];
+  const older = outside.filter((id) => leading.includes(id));
+  const middle = outside.filter((id) => !leading.includes(id));
   const newestIds = (included?: ReadonlySet<number>) => {
     const ids: string[] = [];
+    let fromGoal = MAX_POINTER_IDS;
     for (let index = items.length - 1; index >= 0 && ids.length < MAX_POINTER_IDS; index--) {
       if (index === goal) {
-        ids.unshift(...outside);
+        ids.unshift(...middle);
       }
       if (!included?.has(index)) {
         ids.unshift(...(items[index]!.ids?.slice(-MAX_POINTER_IDS) ?? []));
       }
+      if (index === goal) {
+        fromGoal = ids.length;
+      }
     }
-    return ids.slice(-MAX_POINTER_IDS);
+    const newest = [...older, ...ids].slice(-MAX_POINTER_IDS);
+    return { ids: newest, beforeGoal: Math.max(0, newest.length - fromGoal) };
   };
-  const candidates = newestIds();
+  const candidates = newestIds().ids;
   const idLimit = fitsPointer && fits(candidates) ? MAX_POINTER_IDS : 0;
   const pointerIds = idLimit ? candidates : [];
   const originalReserve = replay?.reservedBytes ?? 0;
@@ -491,12 +499,21 @@ function selectHandoff<T>(input: {
     keepSummary ? 1 : 0,
   );
   const omitted = total - included;
-  const lookupIds = pointer.historyTool && idLimit ? newestIds(selected) : [];
+  const { ids: lookupIds, beforeGoal } =
+    pointer.historyTool && idLimit ? newestIds(selected) : { ids: [], beforeGoal: 0 };
   return {
     values,
     omitted,
     ...(goalEntryIds?.length && goalEntryIds.length === countOf(items[goal]!) && selected.has(goal)
-      ? { anchor: { goalEntryIds, total, lookupIds, reservedBytes } }
+      ? {
+          anchor: {
+            goalEntryIds,
+            total,
+            lookupIds,
+            reservedBytes,
+            ...(beforeGoal ? { beforeGoal } : {}),
+          },
+        }
       : {}),
     pointer: !fitsPointer
       ? undefined

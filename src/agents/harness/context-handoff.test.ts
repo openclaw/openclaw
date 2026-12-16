@@ -407,36 +407,42 @@ it.each([
   );
 });
 
-it("keeps the newest eight omitted IDs when a lower cap drops the pinned goal", () => {
-  const entryId = (message: AgentMessage) => `id-${Reflect.get(message, "timestamp")}`;
-  const history = [
-    userTurn("G".repeat(25000)),
-    reply(A, "old"),
-    ...Array.from({ length: 4 }, (_, i) => exchange(A, i, i === 3 ? 50000 : 20)).flat(),
-    ...exchange(A, 4, 20),
-  ];
-  const view = (messages: AgentMessage[], maxBytes: number) =>
-    selectView({
-      messages,
-      pendingStart: messages.length,
-      route: B,
-      now: clock,
-      cacheLifetimeMs: lifetime,
-      entryId,
-      maxBytes,
-      pointer: () => ({ sessionKey: "s", historyTool: true }),
-    });
-  const first = view(history, 32000)!;
-  const reloaded = projectWindow(
-    [...history, userTurn("switch"), withContextHandoff(reply(B, "answer"), first.record!)],
-    5,
-  );
-  const replay = view(reloaded, 20000)!;
-  expect(replay.omitted).toBe(10);
-  expect(JSON.stringify(replay.messages[0])).toContain(
-    `Newest omitted messageIds: ${history.slice(2, 10).map(entryId).join(", ")}.`,
-  );
-});
+it.each([false, true])(
+  "keeps the newest eight omitted IDs when a lower cap drops the pinned goal (assistant first: %s)",
+  (assistantFirst) => {
+    const entryId = (message: AgentMessage) => `id-${Reflect.get(message, "timestamp")}`;
+    const history = [
+      ...(assistantFirst ? [reply(A, "leading")] : []),
+      userTurn("G".repeat(25000)),
+      reply(A, "old"),
+      ...Array.from({ length: assistantFirst ? 3 : 4 }, (_, i) =>
+        exchange(A, i, i === (assistantFirst ? 2 : 3) ? 50000 : 20),
+      ).flat(),
+      ...exchange(A, 4, 20),
+    ];
+    const view = (messages: AgentMessage[], maxBytes: number) =>
+      selectView({
+        messages,
+        pendingStart: messages.length,
+        route: B,
+        now: clock,
+        cacheLifetimeMs: lifetime,
+        entryId,
+        maxBytes,
+        pointer: () => ({ sessionKey: "s", historyTool: true }),
+      });
+    const first = view(history, 32000)!;
+    const reloaded = projectWindow(
+      [...history, userTurn("switch"), withContextHandoff(reply(B, "answer"), first.record!)],
+      5,
+    );
+    const replay = view(reloaded, 20000)!;
+    expect(replay.omitted).toBe(history.length - 2);
+    expect(JSON.stringify(replay.messages[0])).toContain(
+      `Newest omitted messageIds: ${history.slice(-10, -2).map(entryId).join(", ")}.`,
+    );
+  },
+);
 
 it("keeps the packing allowance when fewer lookup IDs are rendered than reserved", () => {
   const entryId = (message: AgentMessage) =>

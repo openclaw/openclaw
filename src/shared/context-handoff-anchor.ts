@@ -7,6 +7,7 @@ export type HandoffAnchor = {
   total: number;
   exchangeEntryId?: string;
   lookupIds?: readonly string[];
+  beforeGoal?: number;
   reservedBytes?: number;
 };
 
@@ -31,6 +32,7 @@ export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
     total >= ids.length
   ) {
     const lookupIds = anchor?.lookupIds;
+    const beforeGoal = anchor?.beforeGoal;
     const reservedBytes = anchor?.reservedBytes;
     return {
       goalEntryIds: ids,
@@ -46,7 +48,15 @@ export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
       ...(Array.isArray(lookupIds) &&
       lookupIds.length <= MAX_POINTER_IDS &&
       lookupIds.every((id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id))
-        ? { lookupIds }
+        ? {
+            lookupIds,
+            ...(typeof beforeGoal === "number" &&
+            Number.isSafeInteger(beforeGoal) &&
+            beforeGoal > 0 &&
+            beforeGoal <= lookupIds.length
+              ? { beforeGoal }
+              : {}),
+          }
         : {}),
     };
   }
