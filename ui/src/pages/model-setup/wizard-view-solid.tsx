@@ -19,6 +19,7 @@ import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
 } from "../../app/stale-chunk-reload.ts";
+import { tabbableElements } from "../../components/focus-navigation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -71,8 +72,8 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
     setFocusRevision((revision) => revision + 1);
   };
   const initialFocus = () =>
-    [...focusTargets]
-      .filter((element) => element.isConnected && element.autofocus)
+    [...tabbableElements([...focusTargets].filter((element) => element.isConnected))]
+      .filter((element) => element.autofocus)
       .toSorted((left, right) =>
         left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
       )[0] ?? null;
@@ -134,10 +135,21 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       ? resolveProviderAuthRecovery(reason)
       : undefined;
   };
+  const canRecover = () => {
+    const action = recovery();
+    return (
+      action === "retry" ||
+      action === "restart" ||
+      action === "fix-paste" ||
+      action === "open-settings"
+    );
+  };
   return (
     <Show when={displayPhase() !== "idle"}>
       <ModelDialog
         initialFocus={initialFocus}
+        dismissLabel={errorState() && !canRecover() ? t("common.close") : undefined}
+        onDismissRef={autofocusRef}
         onDialogRef={(element) => props.onDialogRef?.(element)}
         label={t(copy().dialog)}
         onCancel={() => (canCancel() ? props.onCancel() : props.onClose())}
@@ -391,14 +403,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 </Match>
               </Switch>
             </div>
-            <Show
-              when={
-                recovery() === "retry" ||
-                recovery() === "restart" ||
-                recovery() === "fix-paste" ||
-                recovery() === "open-settings"
-              }
-            >
+            <Show when={canRecover()}>
               <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
                 <button type="button" class="btn" onClick={() => props.onClose()}>
                   {t("common.close")}

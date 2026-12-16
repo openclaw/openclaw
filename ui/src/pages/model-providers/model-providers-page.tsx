@@ -147,16 +147,7 @@ export function ModelProvidersContent(props: {
             );
           }}
           onDiscover={() => current().props.onDiscover()}
-          discoverDisabled={
-            !current().props.canMutate ||
-            props.controller.discovery.busy ||
-            current().props.loginBusy ||
-            current().props.addProviderOpen ||
-            Boolean(
-              page.setup &&
-              (page.setup().wizard.phase !== "idle" || page.setup().activation.phase === "success"),
-            )
-          }
+          discoverDisabled={!current().props.canMutate}
         />
       }
       loginMessage={current().loginMessage}

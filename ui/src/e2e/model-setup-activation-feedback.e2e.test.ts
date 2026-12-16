@@ -1,7 +1,10 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -139,7 +142,7 @@ suite.define(() => {
         await initialContext.dispose();
         expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
-        await button(page.locator("[data-models-catalog]"), "Close").click();
+        await button(page.locator("[data-models-catalog]"), "Close provider setup").click();
         await page.getByRole("button", { name: "Back to app" }).click();
         await gateway.waitForRequest("sessions.messages.subscribe");
         await gateway.waitForRequest("models.authStatus");
@@ -152,7 +155,7 @@ suite.define(() => {
         await gateway.resolveDeferred(rpc.detect);
         await page.locator(".model-provider-catalog__refresh").waitFor();
         expect(await gateway.getRequests(rpc.detect)).toHaveLength(2);
-        await button(page.locator("[data-models-catalog]"), "Close").click();
+        await button(page.locator("[data-models-catalog]"), "Close provider setup").click();
         await page.getByRole("button", { name: "Back to app" }).click();
         await page.getByText(ready, { exact: true }).waitFor();
         const composer = page.locator(".agent-chat__composer-combobox textarea");
@@ -258,8 +261,18 @@ suite.define(() => {
         expect(await failure.textContent()).toContain("HTTP 401");
         expect.soft(await viewportIntersection(failure)).toBeGreaterThan(0.99);
         expect(await dialog.textContent()).not.toContain("invalid-test-key");
-
-        await button(dialog, "Close").click();
+        const terminalFrame = await takeControlUiScreenshotFrame(page, setup, [failure], {
+          animations: "disabled",
+        });
+        await writeFile(
+          path.join(suite.artifactDir, `recovery-feedback-${entry}.png`),
+          terminalFrame.png,
+        );
+        const dismiss = dialog
+          .locator("openclaw-modal-actions")
+          .getByRole("button", { name: "Close", exact: true });
+        await expectFocused(dismiss);
+        await page.keyboard.press("Enter");
         await expectCount(page.locator("[data-models-catalog]"), 1);
         await expectCount(dialog.getByRole("alert"), 0);
         if (entry === "manual") {
@@ -270,6 +283,16 @@ suite.define(() => {
           await expectFocused(activate);
           await page.locator("[data-models-catalog-search]").fill("Local 25");
         }
+        const returned = await takeControlUiScreenshotFrame(
+          page,
+          setup,
+          [entry === "manual" ? input : activate],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, `recovery-return-${entry}.png`), returned.png);
+        await dialog.getByRole("button", { name: "Close provider setup", exact: true }).click();
+        await expectCount(page.getByRole("dialog"), 0);
+        await expectFocused(page.locator("[data-models-add-provider]"));
         expect(await gateway.getRequests(rpc.activate)).toHaveLength(1);
       });
     },

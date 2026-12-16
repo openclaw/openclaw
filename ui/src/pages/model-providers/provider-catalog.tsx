@@ -312,7 +312,7 @@ export function ProviderCatalog(props: {
             size={28}
             class="oc-dialog__close"
             icon="x"
-            label={t("common.close")}
+            label={t("modelProviders.catalog.close")}
             tooltip={false}
             onClick={() => props.onClose()}
           />
@@ -431,37 +431,39 @@ export function ProviderCatalog(props: {
           </Show>
         </div>
       </div>
-      <Show when={props.active && manual() && !wizardOpen()}>
-        <ModelDialog
-          label={manualProviderName(manual()!)}
-          initialFocus={() => manualInput ?? null}
-          onCancel={() => props.setup.onManualProviderChange("")}
-        >
-          <div
-            class="oc-dialog model-setup-wizard"
-            ref={(element) => {
-              manualElement = element;
-            }}
+      <Show when={props.active && !wizardOpen() && manual()} keyed>
+        {(provider) => (
+          <ModelDialog
+            label={manualProviderName(provider)}
+            initialFocus={() => manualInput ?? null}
+            onCancel={() => props.setup.onManualProviderChange("")}
           >
-            <div class="oc-dialog__header">
-              <h2 class="oc-dialog__title">{manualProviderName(manual()!)}</h2>
+            <div
+              class="oc-dialog model-setup-wizard"
+              ref={(element) => {
+                manualElement = element;
+              }}
+            >
+              <div class="oc-dialog__header">
+                <h2 class="oc-dialog__title">{manualProviderName(provider)}</h2>
+              </div>
+              <div class="oc-dialog__body model-setup-wizard__body">
+                <ManualModelProvider
+                  {...props.setup}
+                  actionsDisabled={
+                    props.disabled ||
+                    props.setup.actionsDisabled ||
+                    props.setup.activationUnresolved === true
+                  }
+                  detected={result()!}
+                  inputRef={(element) => {
+                    manualInput = element;
+                  }}
+                />
+              </div>
             </div>
-            <div class="oc-dialog__body model-setup-wizard__body">
-              <ManualModelProvider
-                {...props.setup}
-                actionsDisabled={
-                  props.disabled ||
-                  props.setup.actionsDisabled ||
-                  props.setup.activationUnresolved === true
-                }
-                detected={result()!}
-                inputRef={(element) => {
-                  manualInput = element;
-                }}
-              />
-            </div>
-          </div>
-        </ModelDialog>
+          </ModelDialog>
+        )}
       </Show>
     </>
   );

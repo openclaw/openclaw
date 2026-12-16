@@ -8,6 +8,8 @@ type Surface = {
   label: string;
   description?: string;
   initialFocus?: () => HTMLElement | null;
+  dismissLabel?: string;
+  onDismissRef?: (element: HTMLElement) => void;
   onDialogRef?: (element: OpenClawModalDialog) => void;
   onCancel: (event: Event) => void;
   onBack?: () => void;
@@ -24,7 +26,24 @@ export function ModelDialog(props: Surface) {
   return (
     <>
       {context ? (
-        <>{props.children}</>
+        <>
+          {props.children}
+          <Show when={props.dismissLabel}>
+            {(label) => (
+              <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
+                <button
+                  ref={(element) => props.onDismissRef?.(element)}
+                  type="button"
+                  class="btn"
+                  autofocus
+                  onClick={(event) => props.onCancel(event)}
+                >
+                  {label()}
+                </button>
+              </openclaw-modal-actions>
+            )}
+          </Show>
+        </>
       ) : (
         <ModalDialog
           label={props.label}
@@ -108,7 +127,7 @@ export function ModelDialogHost(props: {
                 </nav>
                 <IconButton
                   icon="x"
-                  label={t("common.close")}
+                  label={t("modelProviders.catalog.close")}
                   tooltip={false}
                   class="model-provider-flow__close"
                   onClick={close}

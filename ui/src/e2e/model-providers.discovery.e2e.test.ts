@@ -1,4 +1,7 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -95,7 +98,10 @@ suite.define(() => {
         "ui/src/pages/model-setup/model-setup-page.tsx",
       );
       await page.route(module, (route) => route.abort("failed"));
-      const gateway = await installMockGateway(page);
+      const gateway = await installSetupGateway(page, {
+        featureMethods: [rpc.detect],
+        methodResponses: { [rpc.detect]: setup.makeDetection({ setupComplete: true }) },
+      });
       await page.goto(suite.server.baseUrl + "settings/model-providers");
       const discover = page.locator("[data-models-add-provider]");
       await discover.click();
@@ -106,6 +112,17 @@ suite.define(() => {
       expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(0);
       expect(await discover.isEnabled()).toBe(true);
       expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
+      const failed = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
+        animations: "disabled",
+      });
+      await writeFile(path.join(suite.artifactDir, "recovery-module-error.png"), failed.png);
+      await page.unroute(module);
+      await discover.click();
+      await page.locator("[data-models-catalog-search]").waitFor();
+      await gateway.waitForRequest(rpc.detect);
+      expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
+      expect(await page.getByRole("dialog").count()).toBe(1);
+      expect(await toast.count()).toBe(1);
     });
   });
 
