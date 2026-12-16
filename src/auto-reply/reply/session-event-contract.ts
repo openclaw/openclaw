@@ -102,6 +102,12 @@ export type SessionEventTarget = {
   sessionKey?: string;
 };
 
+export type SessionEventAdoptedBinding = {
+  runId?: string;
+  sessionId?: string;
+  lifecycleRevision?: string;
+};
+
 export type SessionEventOptions = {
   agentId: string;
   sessionKey: string;
@@ -141,7 +147,7 @@ export type SessionEventOptions = {
   /** Submitting invocation custody lasts through acceptance only. */
   assertAcceptanceCurrent?: () => void;
   /** Durable producer commits its attempt only after normal turn adoption. */
-  onAdopted?: () => void | Promise<void>;
+  onAdopted?: (admitted?: SessionEventAdoptedBinding) => void | Promise<void>;
   /** Transfer exact queued occurrences into one ordinary turn without duplicating them. */
   occurrences?: readonly SystemEvent[];
   scheduledAutomation?: ScheduledSessionAutomation;

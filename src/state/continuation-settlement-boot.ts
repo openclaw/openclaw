@@ -174,11 +174,17 @@ export const TERMINAL_OR_DISPOSED_DISPATCH_STATES = new Set<string>([
  * (stored in `openclaw-state.sqlite` `config_machine_state`). Shared across all boot workers
  * of the same Gateway process; NEVER allocated per scanning worker.
  */
+let activeGatewayContinuationBootEpoch: number | undefined;
+
+export function getActiveGatewayContinuationBootEpoch(): number | undefined {
+  return activeGatewayContinuationBootEpoch;
+}
+
 export function allocateGatewayContinuationBootEpoch(
   stateDb: DatabaseSync,
   now = Date.now(),
 ): number {
-  return runSqliteImmediateTransactionSync(stateDb, () => {
+  const allocated = runSqliteImmediateTransactionSync(stateDb, () => {
     const row = stateDb
       .prepare(`SELECT value_json FROM config_machine_state WHERE state_key = ?`)
       .get(BOOT_EPOCH_STATE_KEY) as { value_json: string } | undefined;
@@ -203,6 +209,8 @@ export function allocateGatewayContinuationBootEpoch(
       .run(BOOT_EPOCH_STATE_KEY, JSON.stringify({ bootEpoch: next }), now);
     return next;
   });
+  activeGatewayContinuationBootEpoch = allocated;
+  return allocated;
 }
 
 export function sealContinuationTurnInventory(

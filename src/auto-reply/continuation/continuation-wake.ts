@@ -34,9 +34,13 @@ import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   acquireAgentDeliveryLease,
   commitDeliveryAdoptionInAgentDatabase,
+  projectDeliveryAdoptionToStateDatabase,
 } from "../../state/continuation-lineage-adoption.js";
+import { getActiveGatewayContinuationBootEpoch } from "../../state/continuation-settlement-boot.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { ContinuationTrigger } from "../get-reply-options.types.js";
 import { enqueueSessionEventForHost } from "../reply/session-event-handoff.js";
 import { getSessionEventRuntimeConfig } from "../reply/session-event-target.js";
@@ -177,6 +181,20 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
             stale.push(event);
             continue;
           }
+          // Legacy equal-epoch fast path stays OFF until real-entry f9fcd3a5 tests prove it:
+          // when the session has an owner and a bound entry lacks historical recoveryPrincipalId,
+          // hold it without adopting or acknowledging (never borrow current owner_actor_id).
+          const sessionHasOwner = Boolean(entry?.owner?.actor.id || entry?.createdActor?.id);
+          if (
+            event.recipientAuthority &&
+            !event.recipientAuthority.recoveryPrincipalId &&
+            sessionHasOwner
+          ) {
+            log.warn(
+              `[continuation:wake-held-missing-principal] session=${wake.sessionKey} deliveryId=${event.sessionDeliveryAckId ?? "none"}`,
+            );
+            continue;
+          }
           if (event.expectedSessionId && event.expectedSessionId !== entry?.sessionId) {
             // Produced for a head a reset replaced; the passive prompt owner settles it.
             continue;
@@ -214,7 +232,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
                 return id ? [{ deliveryId: id, ...(sourceRunId ? { sourceRunId } : {}) }] : [];
               }),
             },
-            onAdopted: async () => {
+            onAdopted: async (admitted) => {
               adopted = true;
               // Handed-off occurrences skip the passive queue drain; their adoption is the drain.
               emitContinuationQueueDrainSpan({
@@ -229,15 +247,22 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
                 traceparent: occurrences.find((event) => event.traceparent)?.traceparent,
                 log: (message) => log.warn(message),
               });
-              recordWakeAdoptionReceipts({
+              const adoptedIds = recordWakeAdoptionReceipts({
                 agentId: wake.agentId,
                 sessionKey: wake.sessionKey,
-                sessionId: entry?.sessionId,
-                lifecycleRevision: entry?.lifecycleRevision,
-                parentRunId: wake.parentRunId,
+                sessionId: admitted?.sessionId ?? entry?.sessionId,
+                lifecycleRevision: admitted?.lifecycleRevision ?? entry?.lifecycleRevision,
+                receivingRunId: admitted?.runId,
                 occurrences,
               });
-              await acknowledgeAdoptedReturns(occurrences);
+              const ackable =
+                adoptedIds === null
+                  ? occurrences
+                  : occurrences.filter(
+                      (event) =>
+                        !event.sessionDeliveryAckId || adoptedIds.has(event.sessionDeliveryAckId),
+                    );
+              await acknowledgeAdoptedReturns(ackable);
             },
           });
         } catch (error) {
@@ -271,27 +296,60 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
   }
 }
 
-/** Record canonical single-agent-DB adoption receipts for wakes when an agent store exists. */
+/**
+ * Record canonical single-agent-DB adoption receipts for wakes when an agent store exists.
+ * Returns null only when no agent store exists (non-SQLite test mode); otherwise returns the
+ * exact set of ackIds whose canonical adoption committed under the RECEIVING runId.
+ * Any refused lease, missing receivingRunId, adopted:false, or write error excludes the row
+ * so it is NEVER acknowledged.
+ */
 function recordWakeAdoptionReceipts(params: {
   agentId: string;
   sessionKey: string;
   sessionId?: string;
   lifecycleRevision?: string;
-  parentRunId?: string;
+  receivingRunId?: string;
   occurrences: readonly SystemEvent[];
-}): void {
-  if (!params.sessionId) {
-    return;
-  }
+}): Set<string> | null {
   const dbPath = resolveOpenClawAgentSqlitePath({ agentId: params.agentId, env: process.env });
   if (!fs.existsSync(dbPath)) {
-    return;
+    return null;
+  }
+  const adoptedIds = new Set<string>();
+  if (!params.sessionId || !params.receivingRunId) {
+    log.warn(
+      `[continuation:wake-adoption-missing-receiving-run] session=${params.sessionKey} sessionId=${params.sessionId ?? "none"} runId=${params.receivingRunId ?? "none"}`,
+    );
+    return adoptedIds;
   }
   try {
     const db = openOpenClawAgentDatabase({ agentId: params.agentId, env: process.env })
       .db as DatabaseSync;
+    const stateDbPath = resolveOpenClawStateSqlitePath(process.env);
+    const stateDb = fs.existsSync(stateDbPath)
+      ? (openOpenClawStateDatabase({ env: process.env }).db as DatabaseSync)
+      : undefined;
+    const headRow = stateDb
+      ? (stateDb
+          .prepare(
+            `SELECT owner_lineage_id, authority_epoch
+             FROM session_owner_heads
+             WHERE agent_id = ? AND session_key = ?`,
+          )
+          .get(params.agentId, params.sessionKey) as
+          | { owner_lineage_id: string; authority_epoch: number }
+          | undefined)
+      : undefined;
+    const nodeRow = db
+      .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE session_key = ?`)
+      .get(params.sessionKey) as { owner_lineage_id?: string | null } | undefined;
+    const ownerLineageId =
+      headRow?.owner_lineage_id ?? nodeRow?.owner_lineage_id ?? params.sessionId;
+    const authorityEpoch = headRow?.authority_epoch ?? 1;
+    const bootEpoch = getActiveGatewayContinuationBootEpoch() ?? 1;
     const now = Date.now();
-    const turnRunId = params.parentRunId ?? `wake:${params.sessionKey}:${now}`;
+    const turnRunId = params.receivingRunId;
+
     for (const event of params.occurrences) {
       const ackId = event.sessionDeliveryAckId;
       if (!ackId) {
@@ -306,31 +364,38 @@ function recordWakeAdoptionReceipts(params: {
       if (!lease.acquired) {
         continue;
       }
-      commitDeliveryAdoptionInAgentDatabase(db, {
+      const committed = commitDeliveryAdoptionInAgentDatabase(db, {
         entryId: ackId,
         rootEntryId: ackId,
         sourceRecordId: null,
         originSummaryJson: JSON.stringify({ sessionKey: params.sessionKey }),
         turnRunId,
         fencingGeneration: lease.fencingGeneration,
-        bootEpoch: 1,
+        bootEpoch,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
-        ownerLineageId: params.sessionId,
-        recoveryPrincipalId: null,
-        authorityEpoch: 1,
+        ownerLineageId,
+        recoveryPrincipalId: event.recipientAuthority?.recoveryPrincipalId ?? null,
+        authorityEpoch,
         expectedSessionId: params.sessionId,
         expectedLifecycleRevision: params.lifecycleRevision ?? "v0",
         expectedRecipientEpoch: event.recipientAuthority?.epoch ?? null,
         payloadJson: JSON.stringify({ text: event.text }),
         now,
       });
+      if (committed.adopted || committed.reason === "already_adopted") {
+        if (stateDb) {
+          projectDeliveryAdoptionToStateDatabase(db, stateDb, ackId, now);
+        }
+        adoptedIds.add(ackId);
+      }
     }
   } catch (error) {
     log.warn(
-      `[continuation:wake-adoption-receipt-skipped] session=${params.sessionKey} error=${error instanceof Error ? error.message : String(error)}`,
+      `[continuation:wake-adoption-receipt-failed] session=${params.sessionKey} error=${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  return adoptedIds;
 }
 
 /** The adopted turn owns the returns now; a failed ack leaves its row to replay after the lease. */

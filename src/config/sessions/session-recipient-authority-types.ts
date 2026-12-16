@@ -4,12 +4,17 @@ import type { SessionVisibility } from "../../../packages/gateway-protocol/src/i
 
 const SessionRecipientAuthorityEpochSchema = z.string().uuid();
 
-export type SessionRecipientAuthority = { state: "bound"; epoch: string };
+export type SessionRecipientAuthority = {
+  state: "bound";
+  epoch: string;
+  recoveryPrincipalId?: string;
+};
 
 export const SessionRecipientAuthoritySchema = z
   .object({
     state: z.literal("bound"),
     epoch: SessionRecipientAuthorityEpochSchema,
+    recoveryPrincipalId: z.string().trim().min(1).max(512).optional(),
   })
   .strict();
 

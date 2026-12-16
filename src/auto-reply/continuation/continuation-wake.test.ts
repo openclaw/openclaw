@@ -1031,3 +1031,117 @@ it("T2e_continuation_wake_commits_canonical_adoption_receipt_and_refuses_second_
     expect(secondAttempt.adopted).toBe(false);
   });
 });
+
+it("C13_item1_binds_receiving_run_id_real_boot_epoch_and_historical_principal_and_refuses_ack_on_failed_adoption", async ({
+  signal,
+}) => {
+  await withWakeFixture("c13-item1-receiving-run", async ({ sessionKey, prompts }) => {
+    answerTurns(prompts, "Handled by receiving run.");
+    const scope = { agentId: AGENT_ID, sessionKey };
+    assignSessionOwner(scope, {
+      owner: { type: "human", id: "owner-A" },
+      assignedBy: { type: "human", id: "owner-A" },
+      assignedAt: Date.now(),
+    });
+    const recipientAuthority = await captureSessionRecipientAuthority(scope);
+
+    const row = await produceReturn(sessionKey, "receiving run proof", {
+      parentRunId: "producing-parent-run-1",
+      recipientAuthorities: new Map([[sessionKey, recipientAuthority]]),
+    });
+    await withinTest(settleContinuationWakesForTest(), signal);
+
+    expect(prompts.length).toBeGreaterThanOrEqual(1);
+    expect(ackedRows.has(row)).toBe(true);
+
+    const db = openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+      .db as import("node:sqlite").DatabaseSync;
+    const adoption = db
+      .prepare(
+        `SELECT adopted_turn_run_id, recovery_principal_id
+         FROM agent_delivery_adoptions
+         WHERE entry_id = ?`,
+      )
+      .get(row) as
+      | { adopted_turn_run_id: string; recovery_principal_id: string | null }
+      | undefined;
+    expect(adoption).toBeDefined();
+    expect(adoption?.adopted_turn_run_id).toBeTruthy();
+    expect(adoption?.adopted_turn_run_id).not.toBe("producing-parent-run-1");
+    expect(adoption?.adopted_turn_run_id.startsWith("wake:")).toBe(false);
+    expect(adoption?.recovery_principal_id).toBe("owner-A");
+  });
+});
+
+it("C13_item1_handover_A_to_B_deferred_wake_never_borrows_B_preserves_A_and_leaves_wake_unacknowledged", async ({
+  signal,
+}) => {
+  await withWakeFixture("c13-item1-handover-ab", async ({ sessionKey, prompts }) => {
+    answerTurns(prompts, "Should not deliver A's wake to B.");
+    const scope = { agentId: AGENT_ID, sessionKey };
+    assignSessionOwner(scope, {
+      owner: { type: "human", id: "owner-A" },
+      assignedBy: { type: "human", id: "owner-A" },
+      assignedAt: Date.now(),
+    });
+    const authorityA = await captureSessionRecipientAuthority(scope);
+    const row = await produceReturn(sessionKey, "owner-A deferred wake", {
+      parentRunId: "parent-A",
+      recipientAuthorities: new Map([[sessionKey, authorityA]]),
+    });
+
+    // Handover session from owner-A to owner-B AFTER election/enqueue, BEFORE wake runs!
+    assignSessionOwner(scope, {
+      owner: { type: "human", id: "owner-B" },
+      assignedBy: { type: "human", id: "owner-A" },
+      assignedAt: Date.now() + 10,
+    });
+
+    await withinTest(settleContinuationWakesForTest(), signal);
+
+    expect(prompts).toEqual([]);
+    expect(ackedRows.has(row)).toBe(false);
+    const db = openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+      .db as import("node:sqlite").DatabaseSync;
+    const rowsForB = db
+      .prepare(
+        `SELECT entry_id, recovery_principal_id FROM agent_delivery_adoptions WHERE entry_id = ?`,
+      )
+      .all(row) as Array<{ entry_id: string; recovery_principal_id: string | null }>;
+    expect(rowsForB).toHaveLength(0);
+    expect(authorityA.recoveryPrincipalId).toBe("owner-A");
+  });
+});
+
+it("C13_item1_legacy_f9fcd3a5_entry_without_recoveryPrincipalId_parses_and_stays_HELD_unacknowledged", async ({
+  signal,
+}) => {
+  await withWakeFixture("c13-item1-legacy-held", async ({ sessionKey, prompts }) => {
+    answerTurns(prompts, "Should stay HELD while legacy equal-epoch fast path is OFF.");
+    const scope = { agentId: AGENT_ID, sessionKey };
+    assignSessionOwner(scope, {
+      owner: { type: "human", id: "owner-A" },
+      assignedBy: { type: "human", id: "owner-A" },
+      assignedAt: Date.now(),
+    });
+    const current = await captureSessionRecipientAuthority(scope);
+    // Legacy f9fcd3a5 shape: strictly { state: "bound", epoch } with NO recoveryPrincipalId
+    const legacyAuthority = { state: "bound" as const, epoch: current.epoch };
+
+    const row = await produceReturn(sessionKey, "legacy f9fcd3a5 wake", {
+      parentRunId: "legacy-parent",
+      recipientAuthorities: new Map([[sessionKey, legacyAuthority]]),
+    });
+    await withinTest(settleContinuationWakesForTest(), signal);
+
+    // Legacy equal-epoch fast path is OFF: MUST NOT adopt under current owner and MUST NOT acknowledge!
+    const db = openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+      .db as import("node:sqlite").DatabaseSync;
+    const adoptions = db
+      .prepare(`SELECT entry_id FROM agent_delivery_adoptions WHERE entry_id = ?`)
+      .all(row);
+    expect(adoptions).toHaveLength(0);
+    expect(ackedRows.has(row)).toBe(false);
+    expect(prompts).toEqual([]);
+  });
+});
