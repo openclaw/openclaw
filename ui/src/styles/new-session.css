@@ -1674,14 +1674,11 @@ span.new-session-page__select {
 }
 
 .new-session-page__picker-panel {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
   overflow: hidden;
   font-size: calc(13px * var(--control-ui-text-scale, 1));
 }
 
+.new-session-page__picker-panel,
 .new-session-page__picker-panel > .new-session-page__environment-layout,
 .new-session-page__picker-popover .new-session-page__browser {
   display: flex;
@@ -1726,28 +1723,38 @@ span.new-session-page__select {
   margin-inline-end: calc(var(--picker-row-inset) - 5px);
 }
 
-.new-session-page__context-tray .new-session-page__picker-popover input,
-.new-session-page__context-tray .new-session-page__picker-popover input:hover,
-.new-session-page__context-tray .new-session-page__picker-popover input:focus,
-.new-session-page__context-tray .new-session-page__picker-popover input:focus-visible {
-  /* A field stands a touch taller than the rows it sits with. */
-  height: calc(var(--picker-row-height) + 2px);
-  padding-inline: var(--picker-row-inset);
-  border: 0;
-  border-radius: var(--menu-item-radius);
-  background: color-mix(in srgb, var(--chat-composer-surface) 35%, var(--new-session-tray-surface));
-  color: var(--text);
-  outline: none;
-  box-shadow: none;
-}
+.new-session-page__context-tray .new-session-page__picker-popover input {
+  &,
+  &:hover,
+  &:focus,
+  &:focus-visible {
+    /* A field stands a touch taller than the rows it sits with. */
+    height: calc(var(--picker-row-height) + 2px);
+    padding-inline: var(--picker-row-inset);
+    border: 0;
+    border-radius: var(--menu-item-radius);
+    background: color-mix(
+      in srgb,
+      var(--chat-composer-surface) 35%,
+      var(--new-session-tray-surface)
+    );
+    color: var(--text);
+    outline: none;
+    box-shadow: none;
+  }
 
-.new-session-page__context-tray .new-session-page__picker-popover input:focus,
-.new-session-page__context-tray .new-session-page__picker-popover input:focus-visible {
-  background: color-mix(in srgb, var(--chat-composer-surface) 60%, var(--new-session-tray-surface));
-}
+  &:focus,
+  &:focus-visible {
+    background: color-mix(
+      in srgb,
+      var(--chat-composer-surface) 60%,
+      var(--new-session-tray-surface)
+    );
+  }
 
-.new-session-page__context-tray .new-session-page__picker-popover input::placeholder {
-  color: var(--muted);
+  &::placeholder {
+    color: var(--muted);
+  }
 }
 
 .new-session-page__picker-popover .new-session-page__picker-root,

@@ -186,7 +186,11 @@ function AppSidebarContent(
     snapshotModel();
     Object.values(props);
     contextual()?.read();
-    return owner.narrationEnabled();
+    // Only active rows subscribe. Once loaded, keep syncing through idle periods
+    // so the owner can release subscriptions and clear finished activity.
+    return owner.narration
+      ? owner.narrationEnabled()
+      : owner.narrationSyncInput().rows.some((row) => row.hasActiveRun);
   });
   const narration = createMemo(() => {
     if (!narrationEnabled()) {

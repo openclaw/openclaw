@@ -629,6 +629,11 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 // Callback-backed leaf owners already share the boot projection runtime.
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
+                // Active sidebar rows use these Chat helpers on every route. Keep the
+                // narration owner lazy without making it import the transcript renderer.
+                modules.add("src/utils/directive-tags.ts");
+                modules.add("ui/src/lib/chat/heartbeat-display.ts");
+                modules.add("ui/src/lib/protocol-validators.generated/activity.js");
                 // Portal polling must not load optional session controls or a separate chunk.
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
                 // Chat and creation share the same identity-scoped preference owner.

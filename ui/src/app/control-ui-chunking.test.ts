@@ -977,10 +977,18 @@ describe("Control UI build chunking", () => {
     // Representative always-loaded boot surface and a lazy island that must
     // keep its own chunk (terminal runtime is not part of the default boot).
     expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar.tsx`)).toBe(true);
-    // Chat reaches narration through a dynamic import without a request of its own.
-    expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-session-narration.ts`)).toBe(
-      true,
-    );
+    // Model switches and live sidebar rows must not pull either route into the other.
+    for (const helper of [
+      "ui/src/lib/chat/daybreak-access-program.ts",
+      "src/utils/directive-tags.ts",
+      "ui/src/lib/chat/heartbeat-display.ts",
+      "ui/src/lib/protocol-validators.generated/activity.js",
+    ]) {
+      expect(bootGroup.test(`${repoRoot}/${helper}`), helper).toBe(true);
+    }
+    // An idle sidebar has no active runs to narrate.
+    const narration = modulePath("../components/app-sidebar-session-narration.ts");
+    expect(bootGroup.test(narration)).toBe(false);
     expect(bootGroup.test(`${repoRoot}/ui/src/pages/chat/chat-page.tsx`)).toBe(false);
     expect(bootGroup.test(`${repoRoot}/ui/src/pages/cron/cron-page.tsx`)).toBe(false);
     expect(bootGroup.test(`${repoRoot}/ui/src/pages/plugins/plugins-page.tsx`)).toBe(false);
