@@ -129,36 +129,47 @@ suite.define(() => {
                 const pageErrors: string[] = [];
                 page.on("pageerror", (error) => pageErrors.push(error.message));
                 const proxyAsset = async (route: Route) => {
-                  const url = new URL(route.request().url());
-                  if (closing || url.origin !== captureOrigin) {
-                    await route.abort();
-                    return;
-                  }
-                  const response = await route.fetch({
-                    url: new URL(`${url.pathname}${url.search}`, suite.server.baseUrl).href,
-                  });
-                  if (response.headers()["content-type"]?.includes("image/svg+xml")) {
-                    const body = await page.evaluate(
-                      (source) => {
-                        const document = new DOMParser().parseFromString(source, "image/svg+xml");
-                        for (const animation of document.querySelectorAll(
-                          "animate, animateMotion, animateTransform, set",
-                        )) {
-                          animation.remove();
-                        }
-                        return new XMLSerializer().serializeToString(document);
-                      },
-                      await response.text(),
-                    );
-                    await route.fulfill({ response, body });
-                  } else {
-                    await route.fulfill({ response });
+                  try {
+                    const url = new URL(route.request().url());
+                    if (closing || url.origin !== captureOrigin) {
+                      await route.abort();
+                      return;
+                    }
+                    const response = await route.fetch({
+                      url: new URL(`${url.pathname}${url.search}`, suite.server.baseUrl).href,
+                    });
+                    if (response.headers()["content-type"]?.includes("image/svg+xml")) {
+                      const body = await page.evaluate(
+                        (source) => {
+                          const document = new DOMParser().parseFromString(source, "image/svg+xml");
+                          for (const animation of document.querySelectorAll(
+                            "animate, animateMotion, animateTransform, set",
+                          )) {
+                            animation.remove();
+                          }
+                          return new XMLSerializer().serializeToString(document);
+                        },
+                        await response.text(),
+                      );
+                      await route.fulfill({ response, body });
+                    } else {
+                      await route.fulfill({ response });
+                    }
+                  } catch (error) {
+                    try {
+                      await route.abort("failed");
+                    } catch (abortError) {
+                      throw new AggregateError(
+                        [error, abortError],
+                        "Parity request could not be aborted",
+                        { cause: abortError },
+                      );
+                    }
+                    throw error;
                   }
                 };
                 await page.route("**/*", (route) => {
-                  const pending = proxyAsset(route);
-                  requests.add(pending);
-                  void pending.then(
+                  const pending: Promise<void> = proxyAsset(route).then(
                     () => {
                       requests.delete(pending);
                     },
@@ -167,6 +178,7 @@ suite.define(() => {
                       requests.delete(pending);
                     },
                   );
+                  requests.add(pending);
                   return pending;
                 });
                 await page.clock.setFixedTime(fixedTime);
@@ -253,7 +265,7 @@ suite.define(() => {
               async () => {
                 closing = true;
                 while (requests.size) {
-                  await Promise.allSettled(requests);
+                  await Promise.all(requests);
                 }
                 if (requestErrors.length) {
                   throw new AggregateError(requestErrors, "Parity asset requests failed");
