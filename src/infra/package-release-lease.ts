@@ -51,7 +51,7 @@ const NO_LEASE = () => {};
  * A process that keeps loading files from its release holds it. The returned
  * function releases the lease; a lease left by a dead process is ignored.
  */
-export function acquirePackageReleaseLease(runningRoot: string): () => void {
+function acquirePackageReleaseLease(runningRoot: string): () => void {
   const releasePrefix = packageReleasePrefixOfRoot(fsSync.realpathSync.native(runningRoot));
   // Only a release that a package link has selected; other `releases/` trees have their own owners.
   if (!releasePrefix || !resolvePackageReleaseSlotForRootSync(runningRoot)) {
