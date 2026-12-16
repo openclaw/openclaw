@@ -484,7 +484,8 @@ button.sidebar-image-view__image {
   fill: none;
 }
 
-.sidebar-markdown-shell__hint {
+.sidebar-markdown-shell__hint,
+.sidebar-markdown-empty {
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
@@ -494,10 +495,7 @@ button.sidebar-image-view__image {
   padding: 18px;
   border: 1px dashed var(--border);
   border-radius: var(--radius-lg);
-  color: var(--muted);
   background: color-mix(in srgb, var(--secondary) 34%, transparent);
-  font-size: var(--control-ui-text-sm);
-  line-height: 1.45;
 }
 
 .session-diff {

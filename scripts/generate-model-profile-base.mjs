@@ -73,6 +73,16 @@ const profileSources = /** @type {const} */ ([
     "extensions/xai/model-profiles/speech.yml",
     { provider: "xai", task: "speech-synthesis" },
   ],
+  [
+    "XAI_REALTIME_TRANSCRIPTION",
+    "extensions/xai/model-profiles/realtime-transcription.yml",
+    {
+      provider: "xai",
+      task: "transcription",
+      classId: "openclaw:xai-realtime-transcription",
+      segmentation: "endpointing",
+    },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   [
     "VYDRA_SPEECH",
@@ -109,6 +119,7 @@ const profileSources = /** @type {const} */ ([
   ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
+  ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
@@ -145,6 +156,13 @@ const audioContracts = {
   realtime: "realtimeVoiceProviders",
 };
 
+/** @param {AudioDefaultsAssociation} association */
+function audioContract(association) {
+  return association.task === "transcription" && association.mode === "batch"
+    ? "mediaUnderstandingProviders"
+    : audioContracts[association.task];
+}
+
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
 function serverVadDefaults(vad) {
   return {
@@ -174,8 +192,28 @@ function projectAudioDefaults(association, behavior) {
       },
     };
   }
-  if (association.task === "transcription") {
+  if (
+    association.task === "transcription" &&
+    association.mode === "batch" &&
+    association.segmentation === undefined
+  ) {
+    const prompt = behavior?.transcription?.prompt;
+    const text = prompt && "text" in prompt ? prompt.text : undefined;
+    return { section: "transcription", mode: association.mode, defaults: { prompt: { text } } };
+  }
+  if (association.task === "transcription" && association.mode === undefined) {
     const segmentation = behavior?.transcription?.segmentation;
+    if (association.segmentation === "commit-strategy") {
+      const mode =
+        segmentation?.mode === "server-vad" || segmentation?.mode === "manual"
+          ? segmentation.mode
+          : undefined;
+      return {
+        section: "transcription",
+        mode: "streaming",
+        defaults: { segmentation: { mode } },
+      };
+    }
     if (association.segmentation === "endpointing") {
       const endpointingMs =
         segmentation?.mode === "endpointing" ? segmentation.endpointingMs : undefined;
@@ -276,7 +314,7 @@ function audioDefaults(resolved, association) {
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
     const path = `/behavior/${section}/${field}`;
-    return field !== "inputAudio" && typeof value === "object"
+    return field !== "inputAudio" && field !== "prompt" && typeof value === "object"
       ? Object.keys(value).map((key) => `${path}/${key}`)
       : [path];
   });
@@ -386,7 +424,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       );
       // A plugin can own speech without offering a chat provider, or vice versa.
       const providers = audio
-        ? manifest.contracts?.[audioContracts[manifestDefault.task]]
+        ? manifest.contracts?.[audioContract(manifestDefault)]
         : manifest.providers;
       if (
         manifest.id !== match[1] ||
