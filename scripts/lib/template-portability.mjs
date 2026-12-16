@@ -21,7 +21,7 @@ function packageManagerArtifacts(command, args, purpose) {
     start = 1;
   } else if (executable === "pnpm" || executable === "yarn") {
     if (args[0] !== "dlx") {
-      return undefined;
+      return purpose === "capture" && args.includes("dlx") ? [""] : undefined;
     }
     start = 1;
   } else if (executable !== "npx" && executable !== "pnpx" && executable !== "bunx") {
