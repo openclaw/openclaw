@@ -52,6 +52,11 @@ const stt = [
     segmentation: "endpointing",
   },
 ] as const satisfies ProfileSource;
+const inputOnly = [
+  "INPUT",
+  "extensions/studio/model-profiles/input.yml",
+  { ...stt[2], segmentation: "provider" },
+] as const satisfies ProfileSource;
 const batch = [
   "BATCH",
   "extensions/studio/model-profiles/batch.yml",
@@ -88,6 +93,7 @@ const transcription = {
   inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
   segmentation: { mode: "server-vad", threshold: 0, prefixPaddingMs: 0, silenceDurationMs: 1250 },
 };
+const streamingInput = { mode: "streaming", inputAudio: transcription.inputAudio };
 
 const turnDetection = {
   mode: "server-vad",
@@ -150,7 +156,7 @@ function generateAudio(
 }
 
 function generateStream(
-  source: typeof talk | typeof stt | typeof batch | typeof commit,
+  source: typeof talk | typeof stt | typeof inputOnly | typeof batch | typeof commit,
   settings: Record<string, unknown>,
   options: {
     parent?: Record<string, unknown>;
@@ -531,6 +537,7 @@ it("requires canonical resolved modes and valid numeric bounds", async () => {
 it.each([
   { source: talk, settings: realtime },
   { source: stt, settings: endpointing },
+  { source: inputOnly, settings: streamingInput },
   { source: batch, settings: batchPrompt },
   { source: commit, settings: commitStrategy },
 ])("checks manifest ownership, route and ancestry for case %#", async ({ source, settings }) => {
@@ -692,6 +699,33 @@ function projectedDefaults(outputs: Map<string, string>, source: ProfileSource):
   expect(generated.endsWith(suffix)).toBe(true);
   return JSON5.parse(generated.slice(prefix.length, -suffix.length));
 }
+
+it("projects only relay audio when the streaming provider owns segmentation", async () => {
+  const outputs = await generateStream(inputOnly, streamingInput);
+  expect(projectedDefaults(outputs, inputOnly)).toEqual({
+    inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
+  });
+});
+
+it.each([
+  { mode: "streaming" },
+  { ...streamingInput, inputAudio: { encoding: "pcm16", sampleRateHz: 24000, channels: 1 } },
+  { ...streamingInput, inputAudio: { encoding: "g711_ulaw", sampleRateHz: 16000, channels: 1 } },
+  { ...streamingInput, inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 2 } },
+  transcription,
+  { ...streamingInput, segmentation: endpointing.segmentation },
+  { ...streamingInput, language: "en" },
+])("rejects unsupported input or unconsumed streaming fields: %j", async (settings) => {
+  await expect(generateStream(inputOnly, settings)).rejects.toThrow("Unsupported audio defaults");
+});
+
+it("requires streaming mode and the complete input format to originate in the leaf", async () => {
+  for (const leaf of [{ mode: "streaming" }, { inputAudio: streamingInput.inputAudio }]) {
+    await expect(generateStream(inputOnly, leaf, { parent: streamingInput })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
+});
 
 it.each([
   'Keep punctuation and quoted words: "exact".',
