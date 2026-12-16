@@ -562,6 +562,7 @@ describe("resolveBuildAllSteps", () => {
       expect(result.exitCode).toBe(0);
       const writer = expectDefined(
         runner.calls().find((call) => call.args.includes("scripts/write-plugin-sdk-entry-dts.ts")),
+        "SDK writer invocation",
       );
       expect(writer.options.env).toMatchObject({
         GOMAXPROCS: workers,
@@ -624,6 +625,7 @@ describe("resolveBuildAllSteps", () => {
       expect((await runner.run("ciArtifacts", { env: { CI: "true" } })).exitCode).toBe(0);
       const writer = expectDefined(
         runner.calls().find((call) => call.args.includes("scripts/write-plugin-sdk-entry-dts.ts")),
+        "SDK writer invocation after memory change",
       );
       expect(writer.options.env).toMatchObject({
         GOMAXPROCS: "2",
