@@ -321,7 +321,7 @@ export function createOpenClawIdService(params: {
     const standby = live && registrationStandby(live.registration.status());
     if (standby) {
       await stopRuntime();
-      status = { state: "failed", reason: standby };
+      status = standby;
       return;
     }
     if (
@@ -357,7 +357,7 @@ export function createOpenClawIdService(params: {
         browser ? registrationStandby(browser.registration.status()) : null;
       const lost = lostDuringStartup();
       if (lost) {
-        status = { state: "failed", reason: lost };
+        status = lost;
         return;
       }
       admittedBrowser = browser?.browserMembership() ?? null;
@@ -394,7 +394,7 @@ export function createOpenClawIdService(params: {
       const lostAfterStart = lostDuringStartup();
       if (lostAfterStart) {
         await stopRuntime();
-        status = { state: "failed", reason: lostAfterStart };
+        status = lostAfterStart;
         return;
       }
       refreshBrowserChannels();
@@ -934,11 +934,9 @@ export function createOpenClawIdService(params: {
 
 export type OpenClawIdService = ReturnType<typeof createOpenClawIdService>;
 
-function registrationStandby(lease: RegistrationLeaseState) {
+function registrationStandby(lease: RegistrationLeaseState): OpenClawIdStatus | null {
   if (lease.state === "held") {
     return null;
   }
-  return lease.state === "stale"
-    ? "This Gateway's state is older than its published registration; remote access stays off"
-    : "Waiting for this claw's registration; another Gateway run may hold it";
+  return { state: "standby", reason: lease.state === "stale" ? "stale" : "held_elsewhere" };
 }

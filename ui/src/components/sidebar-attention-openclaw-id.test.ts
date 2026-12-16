@@ -153,6 +153,32 @@ it.each(["keys_missing", "key_mismatch"] as const)(
   },
 );
 
+it.each([
+  [
+    "held_elsewhere",
+    "Another copy of this claw is running",
+    "stop the Gateway on the old computer",
+  ],
+  ["stale", "This copy of the claw is out of date", "Stop this Gateway"],
+] as const)("explains a %s standby copy ahead of key warnings", async (reason, label, fix) => {
+  setup(async () => ({ ...status, status: { state: "standby", reason } }));
+  await waitForFast(() =>
+    expect(store?.entries).toMatchObject([
+      {
+        type: "attention",
+        kind: "openClawIdStandby",
+        severity: "error",
+        requiresAction: true,
+        dismissal: null,
+        label,
+      },
+    ]),
+  );
+  const detail = store?.entries[0]?.type === "attention" ? store.entries[0].detail : "";
+  expect(detail).toContain("test.claw.example");
+  expect(detail).toContain(fix);
+});
+
 it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
   const h = setup(async () => current);

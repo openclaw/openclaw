@@ -1683,6 +1683,7 @@ function liveFixture(stateDir: string) {
   let approved: BindingApproval | undefined;
   const run = Symbol("run");
   let instance: symbol | null = Symbol("instance");
+  let stale = false;
   let mapped = peer(19);
   let server = peer(18);
   let remote: Awaited<ReturnType<LiveAuthorityInputs["publication"]["read"]>> = null;
@@ -1702,7 +1703,9 @@ function liveFixture(stateDir: string) {
       subscribe: () => () => {},
       stop: async () => {},
       status: () =>
-        instance ? { state: "held", holder: "synthetic", remainingMs: 1 } : { state: "acquiring" },
+        instance
+          ? { state: "held", holder: "synthetic", remainingMs: 1 }
+          : { state: stale ? "stale" : "acquiring" },
     }),
     serverKey: () => server,
     ownerPeers: () => [mapped],
@@ -1790,6 +1793,9 @@ function liveFixture(stateDir: string) {
     },
     release: () => {
       instance = null;
+    },
+    stale: (value: boolean) => {
+      stale = value;
     },
     map: (value: IrohEndpointKey) => {
       mapped = value;
@@ -2007,6 +2013,19 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       admitted: [peer(19)],
     });
     expect(session.isCurrent()).toBe(false);
+    const starts = tunnel.start.mock.calls.length;
+    f.release();
+    await service.reconcileRuntimePolicy();
+    expect(service.status()).toEqual({ state: "standby", reason: "held_elsewhere" });
+    f.stale(true);
+    await service.reconcileRuntimePolicy();
+    expect(service.status()).toEqual({ state: "standby", reason: "stale" });
+    expect(tunnel.start.mock.calls.length).toBe(starts);
+    f.stale(false);
+    f.rotate();
+    await service.reconcileRuntimePolicy();
+    expect(service.status()).toMatchObject({ state: "on" });
+    expect(tunnel.start.mock.calls.length).toBe(starts + 1);
 
     const stored = (await readStoredClaw())!;
     expect(stored.client_trust?.subjects[0]?.devices[0]?.keys).toEqual(signer.keys);

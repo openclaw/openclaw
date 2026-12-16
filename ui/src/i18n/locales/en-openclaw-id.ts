@@ -138,6 +138,12 @@ const enOpenClawId = {
     keysMismatch: "Remote access is off: a key file has the wrong key",
     keysRefusedDetail:
       "If you have the original key files, restore them on the computer running OpenClaw and restart the Gateway. Or use your recovery kit to move to new keys on that computer.",
+    standbyHeldElsewhere: "Another copy of this claw is running",
+    standbyHeldElsewhereDetail:
+      "A Gateway on another computer is serving {hostname}, so remote access is off here. Two copies of one claw drift apart: chats, schedules and settings change in one and not the other, and scheduled work can run twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer; this one takes over automatically once it stops.",
+    standbyStale: "This copy of the claw is out of date",
+    standbyStaleDetail:
+      "Another copy of {hostname} has made changes this one doesn't have, usually because this copy was restored from an older backup. Remote access stays off here so people and devices removed since then can't get back in. Stop this Gateway and keep using the current copy. Running both makes chats, schedules and settings drift apart.",
     bindingSuperseded: "Newer keys are in use for this claw",
     bindingSupersededDetail:
       "Moving the Claw or restoring a backup can leave its keys out of sync with OpenClaw ID. If you didn’t move the keys, use your recovery kit to move to new keys on the computer running the Claw.",

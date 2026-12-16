@@ -7,7 +7,9 @@ export type OpenClawIdStatus =
   | { state: "unconfigured"; missing: Array<keyof GatewayOpenClawIdConfig> }
   | { state: "on"; tunnel: TunnelSupervisorStatus }
   | { state: "keys_refused"; key: "endpoint" | "gateway"; reason: BoundKeyRefusal }
-  | { state: "failed"; reason: string };
+  | { state: "failed"; reason: string }
+  /** V2 only: another run holds this claw's registration, or this copy's state is older than Discovery's. */
+  | { state: "standby"; reason: "held_elsewhere" | "stale" };
 
 export function openClawIdTunnelStatus(tunnel: TunnelSupervisorStatus): OpenClawIdStatus {
   return tunnel.state === "key_refused"
