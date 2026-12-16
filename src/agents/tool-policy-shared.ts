@@ -50,6 +50,17 @@ export function readToolAllowlistIntersection(
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
 }
 
+export function copyToolAllowlist(names: readonly string[]): string[] {
+  const copy = [...names];
+  const restrictions = readToolAllowlistIntersection(names);
+  return restrictions
+    ? attachToolAllowlistIntersection(
+        copy,
+        restrictions.map((list) => list.slice()),
+      )
+    : copy;
+}
+
 export function formatToolExecutionGatedMessage(
   toolName: string,
   allowNames: readonly string[],
