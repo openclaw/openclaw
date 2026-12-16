@@ -74,6 +74,8 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:openai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
+      interruptResponse: true,
     },
   ],
   [
