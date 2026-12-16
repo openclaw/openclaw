@@ -214,6 +214,81 @@ async function refresh(providers: Record<string, ModelProviderConfig>, selected:
   );
 }
 
+it.each([
+  ["retained URL", manualProvider.baseUrl, native.api],
+  ["inherited API", manualProvider.baseUrl, undefined],
+  ["same route", native.baseUrl, native.api],
+] as const)("keeps thinking fields on the saved route for %s", async (_, baseUrl, api) => {
+  const rootId = "fixture-alias";
+  const cap = { xhigh: null };
+  const authored = { ...cap, high: "low" };
+  const listed = { xhigh: "xhigh", max: "max" };
+  const declared = providerEntry(native.baseUrl, {
+    ...(api ? { api } : {}),
+    models: [
+      modelDefinition("capped", { thinkingLevelMap: cap }),
+      modelDefinition("pinned", { baseUrl: native.baseUrl, thinkingLevelMap: cap }),
+      modelDefinition("explicit", { api: native.api, thinkingLevelMap: authored }),
+      modelDefinition("added", { metadataSource: "models-add", thinkingLevelMap: cap }),
+      modelDefinition("plain"),
+    ],
+  });
+  const catalog = {
+    ...native,
+    models: declared.models.map(({ id }) =>
+      modelDefinition(id, {
+        thinkingLevelMap: listed,
+        compat: { defaultThinkingLevel: "high" },
+        catalogReasoningEfforts: true,
+      }),
+    ),
+  };
+  discoverProviders.mockResolvedValue([discovery(catalog, [rootId])]);
+  const saved = { ...native, baseUrl };
+  await fs.writeFile(rootPath, JSON.stringify({ providers: { [rootId]: saved } }));
+  await replacePersistedPluginModelCatalogs({
+    agentDir,
+    pluginCatalogWrites: {
+      "plugins/catalog-owner/catalog.json": JSON.stringify({
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        providers: { fixture: saved },
+      }),
+    },
+  });
+
+  const providers = { fixture: declared, [rootId]: declared };
+  await ensureModels(configForProviders(providers), agentDir, context());
+  const contents = await fs.readFile(rootPath, "utf8");
+  const [plugin] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+  assert(plugin);
+  const registry = readCatalog(providers, contents);
+  const same = baseUrl === native.baseUrl;
+  const merged = { ...cap, max: "max" };
+  for (const [provider, source] of [
+    [rootId, contents],
+    ["fixture", plugin.contents],
+  ] as const) {
+    const entry: ModelProviderConfig = JSON.parse(source).providers[provider];
+    expect(entry.baseUrl).toBe(baseUrl);
+    for (const [id, expected] of [
+      ["capped", same ? merged : cap],
+      ["pinned", merged],
+      ["explicit", same ? merged : authored],
+      ["added", cap],
+      ["plain", same ? listed : undefined],
+    ] as const) {
+      const row = entry.models.find((model) => model.id === id);
+      assert(row);
+      expect(row.thinkingLevelMap).toEqual(expected);
+      expect(row.catalogReasoningEfforts).toBe(same && id === "plain" ? true : undefined);
+      expect(row.compat?.defaultThinkingLevel).toBe(same || id === "pinned" ? "high" : undefined);
+      const model = registry.find(provider, id);
+      expect(model?.baseUrl).toBe(id === "pinned" ? native.baseUrl : baseUrl);
+      expect(model?.thinkingLevelMap).toEqual(expected);
+    }
+  }
+});
+
 it("reuses a learned custom window only on the same route and respects an explicit cap", async () => {
   const requests: string[] = [];
   await using server = await startCompletionServer((req, res) => {

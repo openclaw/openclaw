@@ -15,6 +15,23 @@ const catalogBase: ModelCatalogEntry = {
 };
 
 describe("catalog-derived effort provenance overlays", () => {
+  it("omits an entirely excluded inherited map without losing accepted wire values", () => {
+    const entry = overlayCatalogMetadata(
+      { ...catalogBase, thinkingLevelMap: { xhigh: "high", max: "max" } },
+      {
+        id: catalogBase.id,
+        name: catalogBase.name,
+        provider: catalogBase.provider,
+        compat: { thinkingLevels: ["off", "high"] },
+      },
+    );
+    expect(entry).not.toHaveProperty("thinkingLevelMap");
+    expect(entry.compat?.thinkingLevels).toEqual(["off", "high"]);
+    expect(entry.compat?.supportedReasoningEfforts).toEqual(
+      catalogBase.compat?.supportedReasoningEfforts,
+    );
+  });
+
   it("keeps the marker when the configured overlay declares no effort metadata", () => {
     const entry = overlayCatalogMetadata(catalogBase, {
       id: catalogBase.id,

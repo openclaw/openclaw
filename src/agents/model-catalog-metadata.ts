@@ -69,6 +69,14 @@ export function mergeConfiguredThinkingLevelMap(
   base: ThinkingFacts,
   configured: ThinkingFacts,
 ): ThinkingLevelMap | undefined {
+  const levels = configured.compat?.thinkingLevels;
+  let inherited = base.thinkingLevelMap;
+  if (levels?.length && inherited) {
+    const entries = Object.entries(inherited).filter(
+      ([level, value]) => value === null || levels.includes(level),
+    );
+    inherited = entries.length ? Object.fromEntries(entries) : undefined;
+  }
   const exclusionsOnly =
     ownsThinkingProfile(base.compat) && !ownsThinkingProfile(configured.compat);
   const overlay =
@@ -77,7 +85,7 @@ export function mergeConfiguredThinkingLevelMap(
           Object.entries(configured.thinkingLevelMap).filter(([, value]) => value === null),
         )
       : configured.thinkingLevelMap;
-  return base.thinkingLevelMap || overlay ? { ...base.thinkingLevelMap, ...overlay } : undefined;
+  return inherited || overlay ? { ...inherited, ...overlay } : undefined;
 }
 
 export function overlayCatalogMetadata(
@@ -101,6 +109,7 @@ export function overlayCatalogMetadata(
     contextWindowDefault: _baseContextWindowDefault,
     inference: _baseInference,
     catalogReasoningEfforts: baseCatalogReasoningEfforts,
+    thinkingLevelMap: _thinkingLevelMap,
     ...selectionNeutralBase
   } = routeBase;
   const overlayDeclaresEfforts = hasDeclaredModelReasoningEfforts(overlay);

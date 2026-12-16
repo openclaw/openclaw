@@ -28,6 +28,7 @@ function mergeSecrets(
   existingProviders: Providers,
 ) {
   return merge.mergeWithExistingProviderSecrets({
+    declarations: nextProviders,
     nextProviders,
     existingProviders,
     secretRefManagedProviders: new Set(),
@@ -103,6 +104,29 @@ describe("models-config merge", () => {
     const added = resolve(model({ metadataSource: "models-add", thinkingLevelMap: authored }));
     expect(added.thinkingLevelMap).toEqual(authored);
   });
+
+  it.each([undefined, { high: "high" }, { xhigh: null }])(
+    "publishes only allowed inherited translations with a configured ladder and map %j",
+    (thinkingLevelMap) => {
+      const listed = model({
+        thinkingLevelMap: { off: null, high: "strong", xhigh: "xhigh", max: "max" },
+      });
+      const declared = model({
+        compat: { thinkingLevels: ["off", "high"] },
+        ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+      });
+      const merged = merge.mergeProviderModels(
+        provider({ models: [listed] }),
+        provider({ models: [declared] }),
+      );
+      expect(merged.models[0]?.thinkingLevelMap).toEqual({
+        off: null,
+        high: "strong",
+        ...thinkingLevelMap,
+      });
+      expect(listed.thinkingLevelMap?.max).toBe("max");
+    },
+  );
 
   it("drops catalog effort provenance when config authors effort metadata", () => {
     const discovered = model({

@@ -149,7 +149,7 @@ export function normalizeResolvedModel(params: {
   };
   const pluginNormalized = runtimeHooks.normalizeProviderResolvedModelWithPlugin({
     ...hookParams,
-    context: { ...modelContext, phase: "configured" },
+    context: { ...modelContext },
   }) as Model | undefined;
   const pluginModel = pluginNormalized ?? normalizedInputModel;
   let transportNormalized = runtimeHooks.applyProviderResolvedTransportWithPlugin?.({

@@ -9,7 +9,10 @@ import type {
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
-import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "./model-compat-catalog.js";
 import {
   hasDeclaredModelReasoningEfforts,
   resolveCatalogOwnedModelCompat,
@@ -194,9 +197,7 @@ export function mergeProviderModels(
     } = implicitModel;
     const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     const thinkingLevelMap =
-      catalogRouteMatches &&
-      explicitModel.thinkingLevelMap &&
-      explicitModel.metadataSource !== "models-add"
+      catalogRouteMatches && explicitModel.metadataSource !== "models-add"
         ? mergeConfiguredThinkingLevelMap(implicitModel, explicitModel)
         : (explicitModel.thinkingLevelMap ?? (catalogRouteMatches ? inheritedMap : undefined));
     return Object.assign(
@@ -379,7 +380,25 @@ function isWritableProviderConfig(entry: ProviderConfig): boolean {
   return Boolean(entry.baseUrl?.trim() && (entry.apiKey === undefined || entry.apiKey));
 }
 
+export function modelForChangedRoute(
+  model: ProviderConfig["models"][number],
+  declared?: ProviderConfig["models"][number],
+) {
+  const {
+    thinkingLevelMap: _map,
+    catalogReasoningEfforts: _efforts,
+    compat: _compat,
+    ...inventory
+  } = model;
+  return {
+    ...inventory,
+    ...(declared?.thinkingLevelMap ? { thinkingLevelMap: declared.thinkingLevelMap } : {}),
+    ...(declared?.compat ? { compat: declared.compat } : {}),
+  };
+}
+
 export function mergeWithExistingProviderSecrets(params: {
+  declarations: Record<string, ProviderConfig>;
   nextProviders: Record<string, ProviderConfig>;
   existingProviders: Record<string, ExistingProviderConfig>;
   secretRefManagedProviders: ReadonlySet<string>;
@@ -419,6 +438,16 @@ export function mergeWithExistingProviderSecrets(params: {
       })
     ) {
       preserved.baseUrl = existing.baseUrl;
+      if (newEntry.baseUrl !== existing.baseUrl && newEntry.models?.length) {
+        const declared = new Map(params.declarations[key]?.models?.map((row) => [row.id, row]));
+        const target = { baseUrl: existing.baseUrl };
+        preserved.models = newEntry.models.map((model) => {
+          const source = { api: model.api ?? newEntry.api, baseUrl: newEntry.baseUrl };
+          return model.baseUrl || modelTransportRoutesPhysicallyMatch(source, target)
+            ? model
+            : modelForChangedRoute(model, declared.get(model.id));
+        });
+      }
     }
     mergedProviders[key] = { ...newEntry, ...preserved };
   }

@@ -588,7 +588,7 @@ export function applyConfiguredProviderOverrides(params: {
       base.compat?.thinkingFormat === undefined
         ? matchingStaticCatalog?.thinkingLevelMap
         : base?.thinkingLevelMap;
-    thinkingLevelMap = metadataOverrideModel?.thinkingLevelMap
+    thinkingLevelMap = metadataOverrideModel
       ? mergeConfiguredThinkingLevelMap(
           { thinkingLevelMap: baseMap, compat: matchingCatalog ? catalogCompat : base?.compat },
           metadataOverrideModel,
