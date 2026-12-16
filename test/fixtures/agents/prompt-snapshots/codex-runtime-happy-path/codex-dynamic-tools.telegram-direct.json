@@ -1662,7 +1662,7 @@
               "type": "string"
             },
             "runMode": {
-              "description": "Run mode for action=\"run\": omitted defaults to \"due\"; use \"force\" to trigger now.",
+              "description": "Run now (default \"force\") or only when scheduled (\"due\").",
               "enum": [
                 "due",
                 "force"
