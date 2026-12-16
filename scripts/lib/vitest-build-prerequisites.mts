@@ -336,6 +336,7 @@ const runtimeConsumers: readonly {
     "src/gateway/server.chat-recovered-output.test.ts",
     "src/gateway/server.chat.canonical-publication.test.ts",
     "src/gateway/server.cli-watchdog.test.ts",
+    "src/gateway/server.claude-codex-native-tools.product-proof.test.ts",
     "src/gateway/server.codex-failure-recovery.test.ts",
     "src/gateway/server.message-buffer-caption.test.ts",
     "src/gateway/server.xai-fallback.test.ts",

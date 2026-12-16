@@ -943,6 +943,7 @@ async function prepareCliRunContextWithinReadFence(
   const { mcpGrant, projectNativeToolAuthority, exclusiveTools } = mcp.prepareCliMcpGrant(params, {
     context: mcpContextBase,
     tools: projectedTools,
+    runtimeToolsAllowPolicy,
     promptBuildRestrictsTools,
     hostOwnedTools,
     nativeAuthorityAllowed: localTurnPrefix,
