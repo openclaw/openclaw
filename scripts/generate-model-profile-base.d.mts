@@ -31,6 +31,7 @@ export type ProfileSource = readonly [
         classId: string;
         mode?: never;
         segmentation?: "endpointing" | "commit-strategy" | "provider";
+        inputAudio?: true;
       }
     | {
         provider: string;
