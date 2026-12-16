@@ -10,6 +10,20 @@ sidebarTitle: "Threads and sessions"
 
 How forum topics map to sessions, agents, and ACP bindings.
 
+## Find configured topics
+
+List the topic IDs configured for one Telegram account. Replace `work` with the account ID.
+
+```bash
+openclaw directory groups list --channel telegram --account work --query ":topic:"
+openclaw directory peers list --channel telegram --account work --query ":topic:"
+```
+
+The first command reads group forums. The second reads private bot topics.
+Use the returned address, such as `-1001:topic:23`, as the message target.
+These results cover explicit, enabled topic entries. Wildcard rules do not identify individual topics.
+Telegram's Bot API cannot list every topic in a chat.
+
 ## Forum topics and sessions
 
 <AccordionGroup>
