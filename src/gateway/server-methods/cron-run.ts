@@ -32,7 +32,7 @@ export const cronRunHandler = scopedCronJobHandler(
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
         options,
-        { callerScope, jobId },
+        { callerScope, jobId, allowPersonalRun: true },
         {
           modelJobPolicy: { config: cfg, jobId },
         },

@@ -381,9 +381,13 @@ it("edits the requester’s personal automations from any conversation without b
           job: { description: "Updated through CLI" },
         });
         await save(tools, "CLI watch");
-        await expect(
-          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: original.id }),
-        ).rejects.toThrow();
+        expect(
+          await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+            action: "run",
+            runMode: "due",
+            jobId: original.id,
+          }),
+        ).toMatchObject({ isError: false });
       },
       "cli",
     );
@@ -460,9 +464,16 @@ it("edits the requester’s personal automations from any conversation without b
         jobId: uiJob.id,
         job: { payload: { kind: "agentTurn", message: "Edited dashboard watch", toolsAllow: [] } },
       });
-      await expect(
-        tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: uiJob.id }),
-      ).rejects.toThrow();
+      expect(
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: uiJob.id }),
+      ).toMatchObject({
+        details: { ok: true, enqueued: true },
+      });
+      expect(
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "runs", jobId: uiJob.id }),
+      ).toMatchObject({
+        details: { entries: [{ jobId: uiJob.id, status: "ok" }] },
+      });
     },
     "embedded",
     true,
@@ -475,7 +486,34 @@ it("edits the requester’s personal automations from any conversation without b
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
+  const command = await cronService.add(
+    {
+      name: "Command watch",
+      enabled: false,
+      schedule: { kind: "every", everyMs: 60000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "command", argv: ["fixture-command"] },
+    },
+    { createdActor: { type: "human", source: "profile", id: alice } },
+  );
+  expect(command.ownerProfileId).toBe(alice);
   await cronService.update(original.id, { ownerProfileId: bob });
+  await turn(
+    alice,
+    privateChat,
+    async (tools) => {
+      for (const jobId of [original.id, command.id]) {
+        for (const action of ["run", "runs"]) {
+          await expect(tools.invoke(AUTOMATIONS_TOOL_NAME, { action, jobId })).rejects.toThrow(
+            /not found/i,
+          );
+        }
+      }
+    },
+    "embedded",
+    true,
+  );
   await turn(bob, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",

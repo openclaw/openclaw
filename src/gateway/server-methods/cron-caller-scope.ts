@@ -125,6 +125,7 @@ export function resolveCronMutationCommitGuard(
     jobId: string;
     allowCurrentJob?: boolean;
     allowPersonalEdit?: boolean;
+    allowPersonalRun?: boolean;
     acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
@@ -184,6 +185,7 @@ export function resolveCronMutationCommitGuard(
             callerScope,
             defaultAgentId: context.cron.getDefaultAgentId(),
             allowCurrentJob: jobScope.allowCurrentJob,
+            allowPersonalRun: jobScope.allowPersonalRun,
           }))
       ) {
         throw new TypeError(`unknown cron job id: ${jobScope.jobId}`);
@@ -444,6 +446,7 @@ export function cronJobMatchesCallerScope(params: {
   callerScope: CronCallerScope | undefined;
   defaultAgentId?: string;
   allowCurrentJob?: boolean;
+  allowPersonalRun?: boolean;
 }): boolean {
   if (!params.callerScope) {
     return true;
@@ -462,6 +465,13 @@ export function cronJobMatchesCallerScope(params: {
     cronCallerRunsJob(params.job, params.callerScope, params.defaultAgentId)
   ) {
     return true;
+  }
+  if (params.allowPersonalRun && params.callerScope.personalProfileId) {
+    return (
+      params.job.ownerProfileId === params.callerScope.personalProfileId &&
+      params.job.schedule.kind !== "stream" &&
+      cronPersonalJobMatches(params.job, params.callerScope)
+    );
   }
   if (usesOnlyPersonalJobs(params.callerScope)) {
     return false;

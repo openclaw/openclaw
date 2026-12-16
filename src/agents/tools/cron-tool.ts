@@ -633,8 +633,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             }
             case "run": {
               const id = requireCronJobIdParam(params);
-              const runMode =
-                params.runMode === "due" || params.runMode === "force" ? params.runMode : "due";
+              const runMode = params.runMode === "due" ? "due" : "force";
               const waitTimeoutMs = Math.min(
                 parsedGatewayOpts.timeoutMs ?? 60_000,
                 CRON_RUN_MAX_WAIT_MS,

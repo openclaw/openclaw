@@ -92,7 +92,13 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       const matchedJob =
         job &&
         filterCronRunLogJobsByAgent([job], p.agentId, defaultAgentId).length > 0 &&
-        cronJobMatchesCallerScope({ job, callerScope, defaultAgentId, allowCurrentJob: true }) &&
+        cronJobMatchesCallerScope({
+          job,
+          callerScope,
+          defaultAgentId,
+          allowCurrentJob: true,
+          allowPersonalRun: true,
+        }) &&
         cronJobIsVisible(job, visibility, defaultAgentId)
           ? job
           : undefined;
