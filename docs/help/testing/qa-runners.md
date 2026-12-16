@@ -265,39 +265,48 @@ gh workflow run package-acceptance.yml --ref main \
     candidate's post-update doctor cleans legacy plugin dependency debris
     without a harness-side postinstall repair.
 - `pnpm test:parallels:npm-update`
-  - Runs the native packaged-install update smoke across Parallels guests.
-    Each selected platform first installs the requested baseline package,
-    then runs the installed `openclaw update` command in the same guest and
-    verifies the installed version, update status, gateway readiness, and
-    one local agent turn.
-  - Use `--platform macos`, `--platform windows`, or `--platform linux`
-    while iterating on one guest. Use `--json` for the summary artifact
-    path and per-lane status.
-  - The OpenAI lane uses `openai/gpt-5.6-luna` for the live agent-turn proof by
-    default. Pass `--model <provider/model>` or set
-    `OPENCLAW_PARALLELS_OPENAI_MODEL` to validate another OpenAI model.
-  - Wrap long local runs in a host timeout so Parallels transport stalls
-    cannot consume the rest of the testing window:
+  - Installs a baseline, runs `openclaw update` in the same guest and verifies
+    version, update status, Gateway readiness and an agent turn with bundled plugins.
+  - Supply `OPENAI_API_KEY` by default, `ANTHROPIC_API_KEY` with
+    `--provider anthropic`, or `MINIMAX_API_KEY` with `--provider minimax`.
+    Release checks run both OpenAI and Anthropic.
+  - Use dedicated guests. Restores discard changes.
+    Finish builds first. Never overlap guest families with the aggregate runner
+    or another job on the same guest.
+  - Use GNU timeout (`gtimeout` on some Macs) for noninteractive runs. Verify host
+    and guest jobs stopped before reuse. Use `--platform macos|windows|linux`
+    and `--json` for results.
 
     ```bash
-    timeout --foreground 150m pnpm test:parallels:npm-update -- --json
-    timeout --foreground 90m pnpm test:parallels:npm-update -- --platform windows --json
+    timeout --kill-after=30s 150m pnpm test:parallels:npm-update --json
+    timeout --kill-after=30s 90m pnpm test:parallels:npm-update --platform windows \
+      --package-spec "openclaw@${BASELINE:?set baseline}" --update-target "${TARGET:?set version}" --json
     ```
 
-  - The script writes nested lane logs under
-    `/tmp/openclaw-parallels-npm-update.*`. Inspect `windows-update.log`,
-    `macos-update.log`, or `linux-update.log` before assuming the outer
-    wrapper is hung.
-  - Windows update can spend 10 to 15 minutes in post-update doctor and
-    package update work on a cold guest; that is still healthy when the
-    nested npm debug log is advancing.
-  - Do not run this aggregate wrapper in parallel with individual Parallels
-    macOS, Windows, or Linux smoke lanes. They share VM state and can
-    collide on snapshot restore, package serving, or guest gateway state.
-  - The post-update proof runs the normal bundled plugin surface because
-    capability facades such as speech, image generation, and media
-    understanding load through bundled runtime APIs even when the agent
-    turn itself only checks a simple text response.
+  - Use `--model <provider/model>` or `OPENCLAW_PARALLELS_OPENAI_MODEL`
+    to override the OpenAI model. Inspect `windows-update.log`, `macos-update.log`
+    or `linux-update.log` under `.artifacts/parallels/openclaw-parallels-npm-update.*`
+    by default. Cold Windows updates can take 10–15 minutes.
+- For smoke checks, run `pnpm test:parallels:macos`,
+  `pnpm test:parallels:windows` or `pnpm test:parallels:linux` with `--help`. A fresh install alone cannot prove an update.
+  Run `pnpm test:parallels:windows:prepare inventory`. Use `verify` for existing
+  baselines. On disposable guests, `prepare` can restore a snapshot and discard
+  changes. Run `verify` before selecting `pre-openclaw-native-e2e-*` with `--snapshot-hint`.
+
+  For macOS Discord checks, set `OPENAI_API_KEY`, `OPENCLAW_PARALLELS_DISCORD_TOKEN`
+  (dedicated QA bot), `QA_GUILD_ID` and `QA_CHANNEL_ID` on the host.
+  [Invite the bot](/channels/discord/setup) with view, send and history
+  permissions in the approved channel. The harness configures the guest.
+
+  ```bash
+  timeout --kill-after=30s 75m pnpm test:parallels:macos \
+    --discord-token-env OPENCLAW_PARALLELS_DISCORD_TOKEN \
+    --discord-guild-id "${QA_GUILD_ID:?required}" --discord-channel-id "${QA_CHANNEL_ID:?required}" --json
+  ```
+
+  Require `discord=pass`. Verify the guest message on the host and the host
+  reply in the guest using fresh markers. Confirm message cleanup and stop
+  the test guest.
 
 - `pnpm openclaw qa aimock`
   - Starts only the local AIMock provider server for direct protocol smoke
