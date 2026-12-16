@@ -7,7 +7,10 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
+import {
+  operatorRefusalText,
+  refuseMissingCronPinnedAccount,
+} from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
@@ -197,6 +200,98 @@ it.each([
     );
   },
 );
+
+it.each([
+  {
+    cause: "github-not-linked",
+    action: "inspect this PR",
+    legacy:
+      "I did not inspect this PR. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  },
+  {
+    cause: "creator-read-shared-audience",
+    action: "search your sessions",
+    legacy:
+      "I did not search your sessions. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
+  },
+] as const)(
+  "uses the shared legacy hash input for a wrapped $cause refusal",
+  ({ cause, action, legacy }) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      delivery: { mode: "none" },
+      failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
+    });
+    const details = cronScriptFailureMetadata("trigger", "internal_error");
+    const diagnostic = " | Synthetic delivery detail";
+    const current = operatorRefusalText(cause, action);
+    apply({ status: "error", error: triggerError(legacy + diagnostic), ...details });
+    const signature = job.state.failureAlertIncident?.signature;
+    apply({ status: "error", error: triggerError(current + diagnostic), ...details });
+    expect(job.state.failureAlertIncident?.signature).toBe(signature);
+    expect(job.state.lastError).toBe(triggerError(current + diagnostic));
+    const alerts = () => deferredNotifications.filter((entry) => entry.kind === "failure-alert");
+    expect(alerts()).toHaveLength(1);
+
+    // A new route can alert immediately without restarting the failure count.
+    job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098681" };
+    apply({ status: "error", error: triggerError(current + diagnostic), ...details });
+    expect(alerts()).toHaveLength(2);
+    expect(alerts().at(-1)?.payload.text).toContain("failed 3 times in a row");
+
+    apply({ status: "error", error: triggerError(current + " | Changed diagnostic"), ...details });
+    expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+      `${sha256Hex(triggerError(legacy + " | Changed diagnostic"))}@3`,
+    );
+    apply({
+      status: "error",
+      error: triggerError(operatorRefusalText(cause, "check this item")),
+      ...details,
+    });
+    expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+      `${sha256Hex(triggerError(legacy.replace(action, "check this item")))}@4`,
+    );
+  },
+);
+
+const sandboxRefusal = operatorRefusalText(
+  "automation-script-source-unsupported",
+  "authorize this script",
+);
+it.each([
+  {
+    name: "unrecognized message",
+    error: triggerError("OpenClaw did not authorize this script. Provider unavailable."),
+  },
+  { name: "extra indentation", error: triggerError(" " + sandboxRefusal) },
+  {
+    name: "non-trigger wrapper",
+    error: `cron script payload failed (internal_error): ${sandboxRefusal}`,
+  },
+  { name: "missing type", error: triggerError(sandboxRefusal), metadata: {} },
+  {
+    name: "payload detail",
+    error: triggerError(sandboxRefusal),
+    metadata: cronScriptFailureMetadata("payload", "internal_error"),
+  },
+  {
+    name: "different trigger code",
+    error: triggerError(sandboxRefusal),
+    metadata: cronScriptFailureMetadata("trigger", "invalid_input"),
+  },
+  { name: "independent reason", error: triggerError(sandboxRefusal), reason: "billing" as const },
+])("does not alias a wrapped refusal with $name", ({ error, metadata, reason }) => {
+  const { job, apply } = outcomeFixture(startedAt);
+  apply({
+    status: "error",
+    error,
+    ...(metadata ?? cronScriptFailureMetadata("trigger", "internal_error")),
+    ...(reason ? { errorClassification: { kind: "reason", reason } } : {}),
+  });
+  expect(job.state.lastError).toBe(error);
+  expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+    `${sha256Hex(reason ?? error)}@0`,
+  );
+});
 
 it("retains the last meaningful result across quiet checks and execution failures", () => {
   const { job, apply } = outcomeFixture(startedAt);

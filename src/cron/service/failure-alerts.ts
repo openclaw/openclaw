@@ -60,6 +60,7 @@ const REJECTED_API_KEY_HINT =
 const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
+const INTERNAL_TRIGGER_FAILURE_PREFIX = formatCronTriggerFailure("internal_error", "");
 const PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronTriggerFailure(
   "internal_error",
   SCHEDULED_PARENT_UNAVAILABLE_ERROR,
@@ -567,6 +568,32 @@ function failureIncident(params: {
   };
 }
 
+function streakErrorHashInput(
+  error: string | undefined,
+  detail: CronFailureNotificationDetail | undefined,
+): string | undefined {
+  // The typed trigger incident is already stable. Preserve legacy streak inputs without
+  // changing the error stored in job state or history.
+  if (
+    detail?.kind === "script-failure" &&
+    detail.source === "trigger" &&
+    detail.code === "internal_error" &&
+    error?.startsWith(INTERNAL_TRIGGER_FAILURE_PREFIX)
+  ) {
+    if (error === PARENT_UNAVAILABLE_TRIGGER_ERROR) {
+      return LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR;
+    }
+    const message = error.slice(INTERNAL_TRIGGER_FAILURE_PREFIX.length).trimEnd();
+    if (message === message.trimStart()) {
+      const legacyMessage = operatorRefusalHashInput(message);
+      if (legacyMessage !== undefined && legacyMessage !== message) {
+        return formatCronTriggerFailure("internal_error", legacyMessage);
+      }
+    }
+  }
+  return operatorRefusalHashInput(error);
+}
+
 function recordErrorStreak(
   incident: FailureAlertIncident,
   job: CronJob,
@@ -575,17 +602,11 @@ function recordErrorStreak(
   const count = job.state.consecutiveErrors ?? 0;
   const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
   const [streakCause, streakStart] = streak.split("@");
-  const detail = result.failureNotificationDetail;
-  // A command can reach its condition trigger with a paused parent. Its typed incident is
-  // already stable; preserve only the old streak preimage for that exact error.
-  const error =
-    detail?.kind === "script-failure" &&
-    detail.source === "trigger" &&
-    detail.code === "internal_error" &&
-    result.error === PARENT_UNAVAILABLE_TRIGGER_ERROR
-      ? LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR
-      : result.error;
-  const cause = sha256Hex(job.state.lastErrorReason ?? operatorRefusalHashInput(error) ?? "");
+  const cause = sha256Hex(
+    job.state.lastErrorReason ??
+      streakErrorHashInput(result.error, result.failureNotificationDetail) ??
+      "",
+  );
   const kept = Number(streakStart);
   const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
   incident.signature = `${notified}~${cause}@${base}`;
