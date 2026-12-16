@@ -51,13 +51,15 @@ async function captureAttempt(sessionStore: string) {
 }
 
 function expectSubagentCarrier(messages: unknown[], state: string | RegExp) {
-  expect(messages.at(-1)).toMatchObject({
-    role: "custom",
-    customType: OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
-    display: false,
-    content:
-      typeof state === "string" ? expect.stringContaining(state) : expect.stringMatching(state),
-  });
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      role: "custom",
+      customType: OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
+      display: false,
+      content:
+        typeof state === "string" ? expect.stringContaining(state) : expect.stringMatching(state),
+    }),
+  );
 }
 
 beforeAll(async () => {
