@@ -6,6 +6,7 @@ import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
+import { expectedSessionPlacement } from "../lib/sessions/patch.ts";
 import {
   mountRoster,
   owners,
@@ -364,6 +365,30 @@ function pinRow(key: string, fields: Partial<GatewaySessionRow> = {}): GatewaySe
   return { key, sessionId: key, agentId: "main", kind: "direct", ...fields };
 }
 
+it("keeps stored placement for moves from off-page personal pins", async () => {
+  const ordinary = pinRow("agent:main:dashboard:ordinary");
+  const promoted = pinRow("agent:main:dashboard:promoted", {
+    sidebarRoot: true,
+    spawnedBy: "agent:main:dashboard:old",
+  });
+  const { sidebar } = await mountRoster(undefined, [], undefined, [ordinary, promoted]);
+  sidebar.sidebarEntries = [ordinary, promoted].map((row) => `session:${row.key}`);
+  await settleRoster(sidebar);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  for (const row of [ordinary, promoted]) {
+    const pin = await vi.waitFor(() =>
+      expectDefined(owner.reconciledSidebarZone().sessionRows.get(row.key), "off-page pin"),
+    );
+    expect(pin.isChild).toBe(false);
+    expect(expectedSessionPlacement(pin)).toEqual({
+      expectedSidebarRoot: row === promoted,
+      expectedSidebarParentKey: null,
+      expectedArchived: false,
+      expectedCategory: null,
+    });
+  }
+});
+
 it("loads a chosen child of an off-page pinned chat without treating it as a worker", async () => {
   const parent = "agent:main:dashboard:outside";
   const child = pinRow("agent:main:dashboard:moved", {
@@ -456,9 +481,9 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   const project = vi.spyOn(owner.getSessionNavigationState(), "toSidebarSession");
   owner.shouldPublishSessionData();
   const next = read();
-  expect(
-    project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
-  ).toHaveLength(0);
+  expect(project.mock.calls.filter(([row]) => roots.some((r) => r.key === row.key))).toHaveLength(
+    0,
+  );
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
   }
@@ -471,9 +496,9 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   try {
     read();
     expect(status).not.toHaveBeenCalled();
-    expect(
-      project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
-    ).toHaveLength(0);
+    expect(project.mock.calls.filter(([row]) => roots.some((r) => r.key === row.key))).toHaveLength(
+      0,
+    );
   } finally {
     readNavigation.mockRestore();
   }
@@ -485,9 +510,7 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
     const projectPin = vi.spyOn(selected, "toSidebarSession");
     read();
     expect(
-      projectPin.mock.calls.filter(
-        ([row]) => row.sidebarRoot && roots.some((root) => root.key === row.key),
-      ),
+      projectPin.mock.calls.filter(([row]) => roots.some((root) => root.key === row.key)),
     ).toHaveLength(0);
   } finally {
     route.mockRestore();

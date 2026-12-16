@@ -428,7 +428,7 @@ export function projectSidebarSessionReference({
     mainSessionKeys,
   );
   const { visibility, rosterKeys, involvedKeys } = scope;
-  const scopedRow = { ...row, agentId, sidebarRoot: true };
+  const scopedRow = { ...row, agentId };
   const own = navigationState.toSidebarSession(scopedRow);
   const listed = scope.rowsByKey.get(row.key);
   const listedChildren = listed?.sidebarChildSessions ?? listed?.childSessions;
@@ -443,7 +443,7 @@ export function projectSidebarSessionReference({
     : new Map(scope.rowsByKey).set(row.key, scopedRow);
   const involvementParentKeys = new Set<string>();
   const projected = projectSessionTree({
-    roots: [scopedRow],
+    roots: [{ ...scopedRow, sidebarRoot: true }],
     grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,
