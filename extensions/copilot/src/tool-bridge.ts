@@ -8,6 +8,7 @@ import type {
 import {
   buildEmbeddedAttemptToolRunContext,
   extractToolErrorMessage,
+  getChannelAgentToolMeta,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
   isSubagentSessionKey,
@@ -374,6 +375,10 @@ function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
   return { agentId: input.agentId, sessionId: input.sessionId };
 }
 
+function isCoreOpenClawTool(tool: AnyAgentTool): boolean {
+  return !getPluginToolMeta(tool) && !getChannelAgentToolMeta(tool as never);
+}
+
 function convertOpenClawToolToSdkTool(
   sourceTool: AnyAgentTool,
   input: CopilotToolBridgeInput,
@@ -381,6 +386,7 @@ function convertOpenClawToolToSdkTool(
 ): SdkTool {
   const ownerKey = getPluginToolSideEffectOwnerKey(sourceTool);
   const ownerMutation = ownerKey ? { ownerKey } : undefined;
+  const coreTool = isCoreOpenClawTool(sourceTool);
   const notifyToolResult = (result: unknown, isError: boolean) => {
     try {
       input.attemptParams.onAgentToolResult?.({ toolName: sourceTool.name, result, isError });
@@ -415,6 +421,7 @@ function convertOpenClawToolToSdkTool(
       outcome: "failure",
       failure: { error: errorMessage },
       ...(ownerMutation ? { ownerMutation } : {}),
+      ...(coreTool ? { coreTool: true } : {}),
     });
     notifyToolResult(
       sanitizeToolResult(textResult(message, { status: "failed", error: errorMessage })),
@@ -513,6 +520,7 @@ function convertOpenClawToolToSdkTool(
       outcome: resultIsError ? "failure" : "success",
       ...(resultIsError ? { failure: { error: resultError ?? "tool returned an error" } } : {}),
       ...(ownerMutation ? { ownerMutation } : {}),
+      ...(coreTool ? { coreTool: true } : {}),
     });
     notifyToolResult(sanitizedResult, resultIsError);
     notifyToolCompleted({
@@ -548,6 +556,7 @@ async function executeCatalogTool(
   const sourceTool = params.tool as AnyAgentTool;
   const ownerKey = getPluginToolSideEffectOwnerKey(sourceTool);
   const ownerMutation = ownerKey ? { ownerKey } : undefined;
+  const coreTool = isCoreOpenClawTool(sourceTool);
   const startedAt = Date.now();
   let preparedArgs: unknown = params.input;
   let executionStarted = false;
@@ -578,6 +587,7 @@ async function executeCatalogTool(
       outcome: isError ? "failure" : "success",
       ...(error ? { failure: { error } } : {}),
       ...(ownerMutation ? { ownerMutation } : {}),
+      ...(coreTool ? { coreTool: true } : {}),
     });
     input.attemptParams?.onAgentToolResult?.({
       toolName: params.toolName,
@@ -608,6 +618,7 @@ async function executeCatalogTool(
         outcome: "failure",
         failure: { error: message },
         ...(ownerMutation ? { ownerMutation } : {}),
+        ...(coreTool ? { coreTool: true } : {}),
       });
       preparedArgs = terminal?.executedArguments ?? preparedArgs;
     }

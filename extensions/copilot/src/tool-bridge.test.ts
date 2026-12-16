@@ -639,6 +639,157 @@ describe("createCopilotToolBridge tool conversion", () => {
     });
   });
 
+  it("recovers native skills_read failures across thrown, returned-error, and catalog paths after a write", async () => {
+    const runDirectCase = async (mode: "throw" | "error-result") => {
+      const observer = createContractToolTerminalObserver(`copilot-native-skill-${mode}`);
+      const observeToolTerminal = vi.fn(observer);
+      const skillsRead = makeTool({
+        name: "skills_read",
+        execute:
+          mode === "throw"
+            ? vi.fn().mockRejectedValue(new Error('Skill "missing-skill" not found'))
+            : vi.fn(async () => ({
+                content: [{ type: "text", text: 'Skill "missing-skill" not found' }],
+                details: { status: "error", error: 'Skill "missing-skill" not found' },
+              })),
+      });
+      const writeTool = makeTool({
+        name: "write",
+        execute: vi.fn(async () => textToolResult("wrote note.txt")),
+      });
+      const bridge = await bridgeWithTools([skillsRead, writeTool], {
+        config: directConfig,
+        observeToolTerminal,
+      });
+      try {
+        await run(bridge, "skills_read", { name: "missing-skill" });
+        expect(observeToolTerminal).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({
+            toolName: "skills_read",
+            outcome: "failure",
+            coreTool: true,
+          }),
+        );
+        expect(observeToolTerminal.mock.results[0]?.value).toMatchObject({
+          lastToolError: { toolName: "skills_read" },
+        });
+
+        await run(bridge, "write", { path: "note.txt", content: "ok" });
+        expect(observeToolTerminal).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({
+            toolName: "write",
+            outcome: "success",
+            coreTool: true,
+          }),
+        );
+        expect(observeToolTerminal.mock.results[1]?.value?.lastToolError).toBeUndefined();
+      } finally {
+        bridge.cleanup?.();
+      }
+    };
+
+    await runDirectCase("throw");
+    await runDirectCase("error-result");
+
+    const catalogObserver = createContractToolTerminalObserver("copilot-native-skill-catalog");
+    const observeCatalog = vi.fn(catalogObserver);
+    const opts = await captureOptions(
+      { attemptParams: { ...searchAttempt, observeToolTerminal: observeCatalog } },
+      makeTools("tool_search"),
+    );
+    const executeCatalog = expectDefined(
+      opts.toolSearchCatalogExecutor,
+      "Copilot catalog executor",
+    );
+    const nativeCatalogSkill = makeTool({
+      name: "skills_read",
+      execute: vi.fn().mockRejectedValue(new Error('Skill "missing-skill" not found')),
+    });
+    await expect(
+      executeCatalog({
+        tool: nativeCatalogSkill,
+        toolName: "skills_read",
+        toolId: "openclaw:core:skills_read",
+        source: "openclaw",
+        sourceName: "core",
+        toolCallId: "catalog-skill-1",
+        parentToolCallId: "dispatch-1",
+        input: { name: "missing-skill" },
+        acceptResultBeforeProjection: async (result) => result,
+      }),
+    ).rejects.toThrow('Skill "missing-skill" not found');
+    expect(observeCatalog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolName: "skills_read",
+        outcome: "failure",
+        coreTool: true,
+      }),
+    );
+    const nativeWrite = makeTool({
+      name: "write",
+      execute: vi.fn(async () => textToolResult("wrote note.txt")),
+    });
+    await executeCatalog({
+      tool: nativeWrite,
+      toolName: "write",
+      toolId: "openclaw:core:write",
+      source: "openclaw",
+      sourceName: "core",
+      toolCallId: "catalog-write-1",
+      parentToolCallId: "dispatch-2",
+      input: { path: "note.txt", content: "ok" },
+      acceptResultBeforeProjection: async (result) => result,
+    });
+    expect(observeCatalog.mock.results[1]?.value?.lastToolError).toBeUndefined();
+  });
+
+  it("retains plugin-registered skills_read failures without a side-effect owner after a write", async () => {
+    const runPluginCase = async (mode: "throw" | "error-result") => {
+      const observer = createContractToolTerminalObserver(`copilot-plugin-skill-${mode}`);
+      const observeToolTerminal = vi.fn(observer);
+      const pluginSkillsRead = createOwnerBackedContractTool({
+        pluginId: "fixture-skills",
+        name: "skills_read",
+        result: textToolResult("ok"),
+        sideEffecting: false,
+      });
+      pluginSkillsRead.execute =
+        mode === "throw"
+          ? vi.fn().mockRejectedValue(new Error("plugin skills_read failed"))
+          : vi.fn(async () => ({
+              content: [{ type: "text", text: "plugin skills_read failed" }],
+              details: { status: "error", error: "plugin skills_read failed" },
+            }));
+      const writeTool = makeTool({
+        name: "write",
+        execute: vi.fn(async () => textToolResult("wrote note.txt")),
+      });
+      const bridge = await bridgeWithTools([pluginSkillsRead, writeTool], {
+        config: directConfig,
+        observeToolTerminal,
+      });
+      try {
+        await run(bridge, "skills_read", { name: "missing-skill" });
+        const firstObservation = observeToolTerminal.mock.calls[0]?.[0];
+        expect(firstObservation).toMatchObject({ toolName: "skills_read", outcome: "failure" });
+        expect(firstObservation).not.toHaveProperty("coreTool");
+        expect(firstObservation).not.toHaveProperty("ownerMutation");
+
+        await run(bridge, "write", { path: "note.txt", content: "ok" });
+        expect(observeToolTerminal.mock.results[1]?.value).toMatchObject({
+          lastToolError: { toolName: "skills_read", error: "plugin skills_read failed" },
+        });
+      } finally {
+        bridge.cleanup?.();
+      }
+    };
+
+    await runPluginCase("throw");
+    await runPluginCase("error-result");
+  });
+
   it("drains earlier calls after rejection and resumes parallel work after an exclusive call", async () => {
     const started = Array.from({ length: 5 }, () => createDeferred<void>());
     const gates = Array.from({ length: 5 }, () => createDeferred<void>());
