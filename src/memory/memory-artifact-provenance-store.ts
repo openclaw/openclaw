@@ -159,7 +159,7 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
         isMemoryArtifactObservationCurrent(current, recoverySequence);
       const inheritedQuarantines = current.inheritedQuarantines
         ?.filter((record) => isMemoryArtifactObservationCurrent(record, recoverySequence))
-        .map((record) => ({ ...record, observationSequence }));
+        .map((record) => Object.assign({}, record, { observationSequence }));
       const previous = current.pendingWrite?.previous;
       const {
         ownProvenanceAbsent: _absent,

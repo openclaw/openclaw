@@ -127,14 +127,16 @@ export async function prepareMemoryArtifactMutation(
   const addresses = await Promise.all(targets.map(resolveAddress));
   const keys = [
     ...new Set(
-      addresses.flatMap((address) =>
-        address
-          ? [
-              `record:${address.storeKey}`,
-              ...(address.hostPath ? [`host:${address.hostPath}`] : []),
-            ]
-          : [],
-      ),
+      addresses.flatMap((address) => {
+        if (!address) {
+          return [];
+        }
+        const keys = [`record:${address.storeKey}`];
+        if (address.hostPath) {
+          keys.push(`host:${address.hostPath}`);
+        }
+        return keys;
+      }),
     ),
   ];
   return <T>(task: () => Promise<T>) => {
@@ -477,8 +479,11 @@ export async function prepareMemoryArtifactProvenanceAbsence(
   const retireHost = address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
   return async () => {
     await retireHost?.();
+    if (!reservationId) {
+      return;
+    }
     let current = captured;
-    while (reservationId && current.value?.reservationId === reservationId) {
+    while (current.value?.reservationId === reservationId) {
       const result = await store.compareAndApply(address.storeKey, current.comparison, {
         operation: "delete",
         action: "delete",

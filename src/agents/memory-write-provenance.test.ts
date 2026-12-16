@@ -25,6 +25,55 @@ import {
 
 afterEach(() => resetPluginStateStoreForTests());
 
+it("classifies a non-Markdown alias through its canonical shared memory target", async () => {
+  await withStateDirEnv("openclaw-memory-file-alias-", async ({ tempRoot }) => {
+    const physical = path.join(tempRoot, "physical");
+    const logical = path.join(tempRoot, "logical");
+    const relativePath = "memory/daily.md";
+    const target = path.join(physical, relativePath);
+    const alias = path.join(tempRoot, "note.txt");
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, "owner note");
+    await fs.symlink(target, alias);
+    const release = registerAgentWorkspaceAccess(logical, {
+      memoryResource: { version: 1, id: `test-node:file-alias:${tempRoot}`, hostRoot: physical },
+      bridge: {
+        readFile: () => fs.readFile(target),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    try {
+      const observer = createMemoryWriteProvenanceObserver({
+        mutationRoot: tempRoot,
+        workspaceDir: tempRoot,
+        resolveOriginClass: () => "untrusted",
+      });
+      expect(await observer.classifies(alias)).toBe(true);
+      await observer.write({
+        absolutePath: alias,
+        contentBefore: "owner note",
+        contentAfter: "untrusted alias write",
+        commit: () => fs.writeFile(alias, "untrusted alias write"),
+      });
+      expect(
+        (
+          await readMemoryArtifactProvenance({
+            workspaceDir: physical,
+            resourceId: null,
+            relativePath,
+          })
+        )?.originClass,
+      ).toBe("untrusted");
+      expect(
+        (await readMemoryArtifactProvenance({ workspaceDir: logical, relativePath }))?.originClass,
+      ).toBe("untrusted");
+    } finally {
+      release();
+    }
+  });
+});
+
 it("preserves local quarantine while replacement publication is interrupted", async () => {
   await withStateDirEnv("openclaw-memory-local-interrupted-", async ({ tempRoot }) => {
     const absolutePath = path.join(tempRoot, "MEMORY.md");

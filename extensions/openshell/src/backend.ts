@@ -804,12 +804,7 @@ class OpenShellSandboxBackendImpl {
           : path.posix.dirname(target.relativePath),
       ],
     });
-    const resolution: MemoryResourceResolutionContext = {
-      resourceIds: await listAgentWorkspaceMemoryResourceIds(),
-      commands: new Map(),
-      replacedResourceIds: new Set(),
-    };
-    const destination = await this.resolveMemoryResource(remotePath, undefined, resolution);
+    const destination = await this.resolveMemoryResource(remotePath);
     if (!destination) {
       await this.uploadFileToRemote(localPath, remotePath);
       return;
