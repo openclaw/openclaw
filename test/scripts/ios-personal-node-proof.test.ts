@@ -575,6 +575,7 @@ with tempfile.TemporaryDirectory() as scratch:
     "oversize",
     "sample-timeout",
     "identity-transient",
+    "reparented",
   ])("bounds and sanitizes owned-process observations: %s", (mode) => {
     const result = spawnSync(
       "python3",
@@ -614,9 +615,10 @@ with tempfile.TemporaryDirectory() as scratch:
         if args[:2] == ["/bin/ps", "-axo"]:
             if mode == "ps-unavailable":
                 raise subprocess.CalledProcessError(1, args, output="PRIVATE_SENTINEL", stderr="PRIVATE_SENTINEL")
-            output = "303 999\n" if mode == "ended" and clock >= 230 else "101 9000\n202 101\n303 999\n"
+            output = "303 999\n" if mode == "ended" and clock >= 230 else "101 9000\n202 101\n303 999\n" + ("404 202\n" if mode == "reparented" else "")
         elif args[0] == "/bin/ps" and args[-1] == "pid=,ppid=,lstart=,stat=,pcpu=,rss=,comm=":
-            output = "101 9000 Tue Dec 15 23:00:00 2026 S 1.0 1200 /tool/node\n202 101 Tue Dec 15 23:00:01 2026 R 45.0 1800 /tool/node\n303 999 Tue Dec 15 23:00:02 2026 S 1.0 10 PRIVATE_SENTINEL\n"
+            output = "101 9000 Tue Dec 15 23:00:00 2026 S 1.0 1200 /tool/node\n" + "202 101 Tue Dec 15 23:00:01 2026 R 45.0 1800 /tool/node\n" + "303 999 Tue Dec 15 23:00:02 2026 S 1.0 10 PRIVATE_SENTINEL\n404 202 Tue Dec 15 23:00:03 2026 S 1.0 10 /tool/node\n"
+            if mode == "reparented": output = output.replace("202 101", "202 999")
         elif args[0] == "/bin/ps" and args[-1] == "args=":
             assert args[2] in ("101", "202")
             output = str(pathlib.Path(sys.argv[1]).resolve().parent / "lib/vitest-worker-compiler.mts") + " --PRIVATE_SENTINEL"
@@ -671,17 +673,23 @@ with tempfile.TemporaryDirectory() as scratch:
       expect(observed.events).toContain("unavailable");
       expect(observed.sampleTimes).toEqual([]);
     } else {
-      expect(observed.pids).toEqual([101, 202]);
-      expect(observed.resources).toEqual([
-        [101, "S", 1, 1200],
-        [202, "R", 45, 1800],
-      ]);
+      expect(observed.pids).toEqual(mode === "reparented" ? [101] : [101, 202]);
+      expect(observed.resources).toEqual(
+        mode === "reparented"
+          ? [[101, "S", 1, 1200]]
+          : [
+              [101, "S", 1, 1200],
+              [202, "R", 45, 1800],
+            ],
+      );
       if (mode !== "bad-version") {
-        expect(observed.roles).toEqual(["compiler", "preparation"]);
+        expect(observed.roles).toEqual(
+          mode === "reparented" ? ["preparation"] : ["compiler", "preparation"],
+        );
         expect(observed.nodeHashes).toEqual([observed.expectedHash]);
       }
       expect(observed.sampleTimes).toEqual(
-        ["eof", "ended", "bad-version"].includes(mode) ? [] : [240, 280],
+        ["eof", "ended", "bad-version", "reparented"].includes(mode) ? [] : [240, 280],
       );
       if (mode === "oversize") {
         expect(observed.stacks.map((sample) => [sample.truncated, sample.bytes])).toEqual([

@@ -189,7 +189,15 @@ def preparation_processes(root_pid):
             rows.append({"pid": int(fields[0]), "parent": int(fields[1]),
                          "started": " ".join(fields[2:7]), "state": fields[7], "cpuPercent": float(fields[8]),
                          "rssKiB": int(fields[9]), "command": Path(fields[10]).name})
-    return sorted(rows, key=lambda row: owned.index(row["pid"]))
+    if not any(row["pid"] == root_pid and row["parent"] == parents[root_pid] for row in rows):
+        return []
+    current = [root_pid]
+    for parent in current:
+        for row in rows:
+            if row["parent"] == parent and row["pid"] not in current:
+                current.append(row["pid"])
+    return sorted((row for row in rows if row["pid"] in current),
+                  key=lambda row: current.index(row["pid"]))
 
 
 def preparation_node_identity(pid):
