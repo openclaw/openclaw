@@ -13,9 +13,16 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveSessionStoreAgentIds, stateMigrations } from "./doctor-contract-api.js";
+import {
+  legacyConfigRules,
+  normalizeCompatibilityConfig,
+  resolveSessionStoreAgentIds,
+  stateMigrations,
+} from "./doctor-contract-api.js";
+import { normalizeVoiceCallConfig, resolveVoiceCallEffectiveConfig } from "./src/config.js";
 import { installVoiceCallStateRuntimeForTests } from "./src/manager.test-harness.js";
 import { loadActiveCallsFromStore } from "./src/manager/store.js";
+import { resolvePreferredTtsVoice } from "./src/tts-provider-voice.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
@@ -29,6 +36,52 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
 function pluginConfig(config: Record<string, unknown>, id = "voice-call") {
   return { plugins: { entries: { [id]: { config } } } };
 }
+
+describe("Voice Call speaker migration", () => {
+  it.each([
+    ["openai", { voiceId: "legacy" }, { speakerVoice: "legacy" }],
+    [
+      "microsoft",
+      { voiceId: "old", voice: "new", rate: "+4%" },
+      { speakerVoice: "new", rate: "+4%" },
+    ],
+    ["edge", { voice: " ", voiceId: "other" }, { speakerVoice: "other" }],
+    ["elevenlabs", { voice: "old", voiceId: "other" }, { speakerVoiceId: "old" }],
+    ["openai", { speakerVoice: "kept", voiceId: "old" }, { speakerVoice: "kept" }],
+    ["elevenlabs", { speakerVoiceId: "kept", voice: "old" }, { speakerVoiceId: "kept" }],
+    ["xai", { voiceId: "eve" }, { speakerVoiceId: "eve" }],
+    ["google", { voiceName: "Kore" }, { speakerVoice: "Kore" }],
+  ] as const)(
+    "maps %s aliases to the provider's declared speaker field (%j)",
+    (id, previous, expected) => {
+      const input = { tts: { providers: { [id]: previous } } };
+      const cfg = pluginConfig(input);
+      const original = structuredClone(cfg);
+      const rule = expectDefined(legacyConfigRules[0], "speaker rule");
+      expect(rule.match(input)).toBe(true);
+      const { config, changes } = normalizeCompatibilityConfig({ cfg });
+      expect(changes).toHaveLength(1);
+      expect(config).toEqual(pluginConfig({ tts: { providers: { [id]: expected } } }));
+      expect(cfg).toEqual(original);
+      expect(rule.match(config.plugins?.entries?.["voice-call"]?.config)).toBe(false);
+      expect(normalizeCompatibilityConfig({ cfg: config })).toEqual({ config, changes: [] });
+    },
+  );
+
+  it("repairs a number override before the default voice is merged", () => {
+    const input = {
+      tts: { provider: "openai", providers: { openai: { speakerVoice: "coral", speed: 1 } } },
+      numbers: { "+12": { tts: { providers: { openai: { voiceId: "alloy" } } } } },
+    };
+    const { config, changes } = normalizeCompatibilityConfig({ cfg: pluginConfig(input) });
+    expect(changes.join(" ")).not.toContain("+12");
+    const defaults = normalizeVoiceCallConfig(config.plugins?.entries?.["voice-call"]?.config);
+    const route = resolveVoiceCallEffectiveConfig(defaults, "+12").config;
+    expect(resolvePreferredTtsVoice(defaults)).toBe("coral");
+    expect(resolvePreferredTtsVoice(route)).toBe("alloy");
+    expect(route.tts?.providers?.openai).toEqual({ speakerVoice: "alloy", speed: 1 });
+  });
+});
 
 function migrationParams(stateDir: string, store?: string, home = stateDir) {
   const env = { ...process.env, HOME: home, OPENCLAW_STATE_DIR: stateDir };

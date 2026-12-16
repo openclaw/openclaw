@@ -8,6 +8,7 @@ import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import { stageBundledPluginSourceRoot } from "../plugins/test-helpers/vitest-plugin-host-graph.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
@@ -135,6 +136,60 @@ it("preserves included prompt policy bytes when the two permission keys conflict
     expect(await fs.readFile(configPath, "utf8")).toBe(original);
     expect(await fs.readFile(includePath, "utf8")).toBe(included);
   }));
+
+it.each([
+  { repair: true, enabled: false },
+  { repair: undefined, enabled: true },
+])("preserves Voice Call speakers on upgrade (repair=$repair)", ({ repair, enabled }) =>
+  withMigrationHome(
+    async (home) => {
+      const apiKey = { source: "env", provider: "default", id: "VOICE_CALL_MIGRATION_TEST_KEY" };
+      const config = {
+        provider: "mock",
+        tts: {
+          provider: "openai",
+          providers: {
+            openai: { apiKey, voiceId: "coral" },
+            elevenlabs: { voice: "first", voiceId: "second" },
+          },
+        },
+        numbers: {
+          "+12": { tts: { providers: { openai: { voice: "alloy" } } } },
+        },
+      };
+      const { configPath, original } = await writeFixture(home, {
+        gateway: { mode: "local" },
+        plugins: { allow: ["voice-call"], entries: { "voice-call": { enabled, config } } },
+      });
+      expect((await readConfigFileSnapshot()).valid).toBe(true);
+      await runDoctor(configPath, repair);
+      const saved = await readConfigFileSnapshot();
+      expect(saved.valid).toBe(true);
+      expect(saved.sourceConfig.plugins?.entries?.["voice-call"]).toEqual({
+        enabled,
+        config: {
+          provider: "mock",
+          tts: {
+            provider: "openai",
+            providers: {
+              openai: { apiKey, speakerVoice: "coral" },
+              elevenlabs: { speakerVoiceId: "first" },
+            },
+          },
+          numbers: { "+12": { tts: { providers: { openai: { speakerVoice: "alloy" } } } } },
+        },
+      });
+      expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
+      await runDoctor(configPath, repair);
+      expect((await readConfigFileSnapshot()).raw).toBe(saved.raw);
+    },
+    {
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("voice-call"),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+    },
+  ),
+);
 
 it("backs up and persists inherited Talk SecretRefs for an unmarked published updater", () =>
   withMigrationHome(async (home) => {

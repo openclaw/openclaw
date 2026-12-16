@@ -156,7 +156,14 @@ describe("legacy migrate provider-shaped config", () => {
     };
     migrateAtPaths([
       ["messages.tts", legacy, expected],
-      ["plugins.entries.voice-call.config.tts", legacy, expected],
+      [
+        "plugins.entries.voice-call.config.tts",
+        legacy,
+        {
+          ...expected,
+          providers: { microsoft: { lang: "en-US", rate: "+4%", voice: "en-US-AvaNeural" } },
+        },
+      ],
       ["channels", blocked, blocked],
       ["plugins.entries.custom.config.tts", legacy, legacy],
     ]);
@@ -179,7 +186,14 @@ describe("legacy migrate provider-shaped config", () => {
           provider: "openai",
           openai: { voice: "alloy", voiceName: "cedar" },
           providers: { elevenlabs: { voiceId: "voice-1", speakerVoiceId: "canonical-voice" } },
-          personas: { narrator: providerTts("google", { voiceName: "Kore" }) },
+          personas: {
+            narrator: providerTts("google", { voiceName: "Kore" }),
+            assistant: providerTts("google", {
+              speakerVoice: "Puck",
+              voiceName: "Kore",
+              voice: "Aoede",
+            }),
+          },
         },
         {
           provider: "openai",
@@ -187,7 +201,10 @@ describe("legacy migrate provider-shaped config", () => {
             elevenlabs: { speakerVoiceId: "canonical-voice" },
             openai: { speakerVoice: "alloy" },
           },
-          personas: { narrator: providerTts("google", { speakerVoice: "Kore" }) },
+          personas: {
+            narrator: providerTts("google", { speakerVoice: "Kore" }),
+            assistant: providerTts("google", { speakerVoice: "Puck" }),
+          },
         },
       ],
       ["agents.defaults.tts", agentTts, agentTts],
@@ -203,7 +220,7 @@ describe("legacy migrate provider-shaped config", () => {
       [
         "plugins.entries.voice-call.config.tts",
         speaker("xai", "voiceId", "eve"),
-        speaker("xai", "speakerVoiceId", "eve"),
+        speaker("xai", "voiceId", "eve"),
       ],
     ]);
   });

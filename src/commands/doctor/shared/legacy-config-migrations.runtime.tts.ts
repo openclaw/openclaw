@@ -280,11 +280,15 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
         'agents.entries.*.tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
       channels:
         'supported channel TTS speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-      plugins:
-        'plugins.entries.voice-call.config.tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
     }),
     apply: (raw, changes) => {
-      for (const [tts, pathLabel] of visitKnownTtsConfigLocations(raw)) {
+      // A plugin can accept both aliases for a single field. Let its Doctor
+      // contract select the field before validating the repaired config.
+      for (const [tts, pathLabel] of visitKnownTtsConfigLocations({
+        tts: raw.tts,
+        agents: raw.agents,
+        channels: raw.channels,
+      })) {
         for (const [config, path] of visitLegacyTtsSpeakerConfigs(tts, pathLabel)) {
           for (const [legacyKey, canonicalKey] of [
             ["voice", "speakerVoice"],

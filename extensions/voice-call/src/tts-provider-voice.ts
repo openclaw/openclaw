@@ -3,7 +3,12 @@ import type { VoiceCallTtsConfig } from "./config.js";
 
 export function resolvePreferredTtsVoice(config: { tts?: VoiceCallTtsConfig }): string | undefined {
   const providerId = config.tts?.provider;
-  const candidate = providerId ? config.tts?.providers?.[providerId] : undefined;
+  return preferredProviderVoice(providerId ? config.tts?.providers?.[providerId] : undefined);
+}
+
+export function preferredProviderVoice(
+  candidate: Record<string, unknown> | undefined,
+): string | undefined {
   return (
     normalizeOptionalString(candidate?.speakerVoice) ??
     normalizeOptionalString(candidate?.speakerVoiceId) ??
