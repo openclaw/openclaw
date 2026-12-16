@@ -148,6 +148,63 @@ it("keeps mixed aggregate media out of command text and preserves voice modality
   expect(ctx?.media?.map((fact) => fact.kind)).toEqual(["audio", "image", "document"]);
 });
 
+it("stamps single-message mediaId without leaking current messageId onto replyMedia and preserves IsForwarded across bursts", async () => {
+  const singleCtx = await build({
+    message: {
+      message_id: 501,
+      chat: directChat,
+      from: { id: 42, is_bot: false, first_name: "Ada" },
+      text: undefined,
+      caption: "spoken note",
+      voice: { ...file, duration: 2 },
+      reply_to_message: {
+        ...reply(directChat, { message_id: 400, voice: { ...file, duration: 1 } }),
+        from: sender,
+      },
+    },
+    allMedia: [{ kind: "audio", path: "/tmp/voice-501.ogg", contentType: "audio/ogg" }],
+    replyMedia: [{ kind: "audio", path: "/tmp/reply-400.ogg", contentType: "audio/ogg" }],
+  });
+  expect(singleCtx).toMatchObject({
+    SourceModality: "voice",
+    IsForwarded: false,
+  });
+  expect(singleCtx?.media?.[0]).toMatchObject({ path: "/tmp/voice-501.ogg", messageId: "501" });
+  expect(singleCtx?.media?.[1]).toMatchObject({ path: "/tmp/reply-400.ogg", source: "quote" });
+  expect(singleCtx?.media?.[1]?.messageId).not.toBe("501");
+
+  const burstCtx = await build({
+    message: {
+      message_id: 601,
+      chat: groupChat,
+      text: undefined,
+      voice: { ...file, duration: 2 },
+    },
+    allMedia: [
+      { kind: "audio", path: "/tmp/fwd-601.ogg", contentType: "audio/ogg", sourceMessageId: "601" },
+    ],
+    options: {
+      messageIdOverride: "602",
+      bufferedMessages: [
+        {
+          message_id: 601,
+          chat: groupChat,
+          date: 1700000000,
+          forward_origin: { type: "hidden_user", date: 1699999900, sender_user_name: "Original" },
+        } as never,
+        {
+          message_id: 602,
+          chat: groupChat,
+          date: 1700000001,
+          text: "trailing caption",
+        } as never,
+      ],
+    },
+  });
+  expect((burstCtx as Record<string, unknown> | null)?.IsForwarded).toBe(true);
+  expect(burstCtx?.SourceModality).toBeUndefined();
+});
+
 it.each([
   [false, true, "😭", false, "😭"],
   [true, false, undefined, false, "<media:sticker>"],

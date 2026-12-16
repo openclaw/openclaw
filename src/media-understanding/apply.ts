@@ -179,6 +179,11 @@ export async function applyMediaUnderstanding(params: {
     if (outputs.length > 0) {
       const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
       if (audioOutputs.length > 0) {
+        if (audioAttachmentIndexes.size > 0 && Array.isArray(ctx.media)) {
+          ctx.media = ctx.media.map((fact, index) =>
+            audioAttachmentIndexes.has(index) && fact ? { ...fact, transcribed: true } : fact,
+          );
+        }
         const transcript = formatAudioTranscripts(audioOutputs);
         ctx.Transcript = transcript;
         if (originalUserText) {

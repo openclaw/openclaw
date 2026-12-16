@@ -202,6 +202,9 @@ export async function buildTelegramInboundContextPayload(
   const bufferedMessages = options?.bufferedMessages ?? [];
   const hasMultiMessageBatch = bufferedMessages.length > 1;
   const shouldRenderBufferedBody = hasMultiMessageBatch && options?.ingressBuffer !== "text-batch";
+  const isForwarded = Boolean(
+    msg.forward_origin || bufferedMessages.some((buffered) => buffered.forward_origin != null),
+  );
   const forwardOrigin = shouldRenderBufferedBody ? null : normalizeForwardedContext(msg);
   const contextVisibilityMode = resolveChannelContextVisibilityMode({
     cfg,
@@ -441,18 +444,26 @@ export async function buildTelegramInboundContextPayload(
     topicConfig,
   });
   const replyHead = visibleReplyChain[0];
-  const toInboundMedia = (media: TelegramMediaRef, index?: number) => ({
-    ...(media.path ? { path: media.path, url: media.path } : {}),
-    contentType: media.contentType,
-    ...(media.fileName ? { fileName: media.fileName } : {}),
-    kind: media.kind,
-    transcribed: index !== undefined && audioTranscribedMediaIndex === index,
-  });
-  const currentMediaFacts = allMedia.map(toInboundMedia);
+  const toInboundMedia = (media: TelegramMediaRef, index?: number, defaultMessageId?: string) => {
+    const mediaMessageId = media.sourceMessageId ?? defaultMessageId;
+    return {
+      ...(media.path ? { path: media.path, url: media.path } : {}),
+      contentType: media.contentType,
+      ...(media.fileName ? { fileName: media.fileName } : {}),
+      kind: media.kind,
+      transcribed: index !== undefined && audioTranscribedMediaIndex === index,
+      ...(mediaMessageId ? { messageId: mediaMessageId } : {}),
+    };
+  };
+  const singleMessageMediaId = !hasMultiMessageBatch ? String(msg.message_id) : undefined;
+  const currentMediaFacts = allMedia.map((media, index) =>
+    toInboundMedia(media, index, singleMessageMediaId),
+  );
   const toReplyChainMediaFact = (entry: TelegramReplyChainEntry) =>
     entry.mediaPath || entry.mediaKind || entry.mediaType
       ? {
           ...(entry.mediaPath ? { path: entry.mediaPath, url: entry.mediaPath } : {}),
+          ...(entry.messageId ? { messageId: entry.messageId } : {}),
           ...resolveReplyChainMediaType(entry),
         }
       : undefined;
@@ -561,7 +572,7 @@ export async function buildTelegramInboundContextPayload(
       ),
       commandBody,
       inboundHistory,
-      sourceModality: msg.voice ? "voice" : undefined,
+      sourceModality: !hasMultiMessageBatch && msg.voice ? "voice" : undefined,
     },
     channelContext: {
       chat: {
@@ -671,6 +682,7 @@ export async function buildTelegramInboundContextPayload(
         : undefined,
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
+      IsForwarded: isForwarded,
       TopicName: isForum && topicName ? topicName : undefined,
       ThreadLabel: !isGroup && threadSpec.scope === "dm" ? topicName : undefined,
     },

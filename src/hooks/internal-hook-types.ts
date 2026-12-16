@@ -1,5 +1,6 @@
 import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
+import type { InboundSourceModality } from "../auto-reply/templating.js";
 import type { CliDeps } from "../cli/outbound-send-deps.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -89,6 +90,14 @@ export type MessageReceivedHookContext = {
   media?: MessageHookMediaFact[];
   originalMedia?: MessageHookMediaFact[];
   mediaStagingPending?: boolean;
+  chatId?: string;
+  chatType?: string;
+  threadId?: string | number;
+  isGroup?: boolean;
+  isForum?: boolean;
+  sourceModality?: InboundSourceModality;
+  isForwarded?: boolean;
+  senderIsOwner?: boolean;
   metadata?: Record<string, unknown>;
 };
 
@@ -107,8 +116,17 @@ type MessageEnrichedBodyHookContext = Pick<
   MessageReceivedHookContext,
   | "timestamp"
   | "channelId"
+  | "accountId"
   | "conversationId"
   | "messageId"
+  | "chatId"
+  | "chatType"
+  | "threadId"
+  | "isGroup"
+  | "isForum"
+  | "sourceModality"
+  | "isForwarded"
+  | "senderIsOwner"
   | "media"
   | "originalMedia"
   | "mediaStagingPending"

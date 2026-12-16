@@ -1,3 +1,4 @@
+import type { InboundSourceModality } from "../auto-reply/templating.js";
 import type { MessageHookMediaFact } from "../hooks/message-hook-media.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { PluginConversationBinding } from "./conversation-binding.types.js";
@@ -130,11 +131,18 @@ type PluginHookInboundMessageFacts = {
   media?: PluginHookMediaFact[];
   originalMedia?: PluginHookMediaFact[];
   mediaStagingPending?: boolean;
+  chatId?: string;
+  chatType?: string;
+  isForum?: boolean;
+  sourceModality?: InboundSourceModality;
+  isForwarded?: boolean;
+  senderIsOwner?: boolean;
   metadata?: PluginHookInboundMessageMetadata;
 };
 
 export type PluginHookMessageReceivedEvent = PluginHookInboundMessageFacts & {
   from: string;
+  isGroup?: boolean;
 };
 
 export type PluginHookMessageSendingEvent = {

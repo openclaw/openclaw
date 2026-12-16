@@ -98,6 +98,7 @@ function deriveInboundMessageHookContextBase(
   overrides?: {
     content?: string;
     messageId?: string;
+    senderIsOwner?: boolean;
   },
 ) {
   const content =
@@ -114,7 +115,23 @@ function deriveInboundMessageHookContextBase(
     ctx.To ??
     ctx.From ??
     internalSessionConversationId(channelId, ctx.SessionKey);
-  const isGroup = Boolean(ctx.GroupSubject || ctx.GroupChannel);
+  const normalizedChatType = normalizeLowercaseStringOrEmpty(ctx.ChatType ?? "");
+  const isGroup =
+    normalizedChatType === "group" ||
+    normalizedChatType === "channel" ||
+    Boolean(ctx.GroupSubject || ctx.GroupChannel);
+  const isForwarded =
+    typeof ctx.IsForwarded === "boolean"
+      ? ctx.IsForwarded
+      : ctx.ForwardedFrom || ctx.ForwardedFromId || ctx.ForwardedDate
+        ? true
+        : undefined;
+  const senderIsOwner =
+    typeof overrides?.senderIsOwner === "boolean"
+      ? overrides.senderIsOwner
+      : typeof ctx.SenderIsOwner === "boolean"
+        ? ctx.SenderIsOwner
+        : undefined;
   const media = normalizeMediaFacts(ctx.media);
   const hookMedia = projectMessageHookMediaFacts(media);
   const compact = (values: Array<string | undefined>) => {
@@ -175,7 +192,13 @@ function deriveInboundMessageHookContextBase(
     originatingTo: ctx.OriginatingTo,
     guildId: ctx.GroupSpace,
     channelName: ctx.GroupChannel,
+    chatId: normalizeOptionalString(ctx.ChatId),
+    chatType: normalizeOptionalString(ctx.ChatType),
     isGroup,
+    isForum: typeof ctx.IsForum === "boolean" ? ctx.IsForum : undefined,
+    sourceModality: ctx.SourceModality,
+    isForwarded,
+    senderIsOwner,
     groupId: isGroup ? conversationId : undefined,
     topicName: ctx.TopicName,
     ...(hasLocation
@@ -248,6 +271,7 @@ export function deriveInboundMessageHookContext(
   overrides?: {
     content?: string;
     messageId?: string;
+    senderIsOwner?: boolean;
   },
 ): CanonicalInboundMessageHookContext {
   return deriveInboundMessageHookContextBase(ctx, overrides);
@@ -404,6 +428,14 @@ function projectPluginInboundMessageFacts(canonical: CanonicalInboundMessageHook
     runId: canonical.runId,
     ...(canonical.location ? { location: { ...canonical.location } } : {}),
     ...(canonical.providerUpdate ? { providerUpdate: { ...canonical.providerUpdate } } : {}),
+    ...(canonical.chatId !== undefined ? { chatId: canonical.chatId } : {}),
+    ...(canonical.chatType !== undefined ? { chatType: canonical.chatType } : {}),
+    ...(typeof canonical.isForum === "boolean" ? { isForum: canonical.isForum } : {}),
+    ...(canonical.sourceModality !== undefined ? { sourceModality: canonical.sourceModality } : {}),
+    ...(typeof canonical.isForwarded === "boolean" ? { isForwarded: canonical.isForwarded } : {}),
+    ...(typeof canonical.senderIsOwner === "boolean"
+      ? { senderIsOwner: canonical.senderIsOwner }
+      : {}),
     ...projectHookMediaState(canonical),
     metadata: {
       ...projectInboundMessageMetadata(canonical),
@@ -471,6 +503,7 @@ export function toPluginMessageReceivedEvent(
   const event: PluginHookMessageReceivedEvent = {
     ...facts,
     from: canonical.from,
+    ...(typeof canonical.isGroup === "boolean" ? { isGroup: canonical.isGroup } : {}),
     metadata: {
       ...facts.metadata,
       threadId: canonical.threadId,
@@ -511,6 +544,16 @@ export function toInternalMessageReceivedContext(
     accountId: canonical.accountId,
     conversationId: canonical.conversationId,
     messageId: canonical.messageId,
+    ...(canonical.chatId !== undefined ? { chatId: canonical.chatId } : {}),
+    ...(canonical.chatType !== undefined ? { chatType: canonical.chatType } : {}),
+    ...(canonical.threadId !== undefined ? { threadId: canonical.threadId } : {}),
+    ...(typeof canonical.isGroup === "boolean" ? { isGroup: canonical.isGroup } : {}),
+    ...(typeof canonical.isForum === "boolean" ? { isForum: canonical.isForum } : {}),
+    ...(canonical.sourceModality !== undefined ? { sourceModality: canonical.sourceModality } : {}),
+    ...(typeof canonical.isForwarded === "boolean" ? { isForwarded: canonical.isForwarded } : {}),
+    ...(typeof canonical.senderIsOwner === "boolean"
+      ? { senderIsOwner: canonical.senderIsOwner }
+      : {}),
     ...projectHookMediaState(canonical),
     metadata: {
       ...projectInboundMessageMetadata(canonical),
@@ -554,8 +597,19 @@ function toInternalInboundMessageHookContextBase(canonical: CanonicalInboundMess
     bodyForAgent: canonical.bodyForAgent,
     timestamp: canonical.timestamp,
     channelId: canonical.channelId,
+    ...(canonical.accountId !== undefined ? { accountId: canonical.accountId } : {}),
     conversationId: canonical.conversationId,
     messageId: canonical.messageId,
+    ...(canonical.chatId !== undefined ? { chatId: canonical.chatId } : {}),
+    ...(canonical.chatType !== undefined ? { chatType: canonical.chatType } : {}),
+    ...(canonical.threadId !== undefined ? { threadId: canonical.threadId } : {}),
+    ...(typeof canonical.isGroup === "boolean" ? { isGroup: canonical.isGroup } : {}),
+    ...(typeof canonical.isForum === "boolean" ? { isForum: canonical.isForum } : {}),
+    ...(canonical.sourceModality !== undefined ? { sourceModality: canonical.sourceModality } : {}),
+    ...(typeof canonical.isForwarded === "boolean" ? { isForwarded: canonical.isForwarded } : {}),
+    ...(typeof canonical.senderIsOwner === "boolean"
+      ? { senderIsOwner: canonical.senderIsOwner }
+      : {}),
     senderId: canonical.senderId,
     senderName: canonical.senderName,
     senderUsername: canonical.senderUsername,

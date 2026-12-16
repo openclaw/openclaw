@@ -8,6 +8,7 @@ import {
   toInternalMessageTranscribedContext,
 } from "../../hooks/message-hook-mappers.js";
 import type { FinalizedMsgContext } from "../templating.js";
+import { resolveInboundHookSenderIsOwner } from "./message-hook-owner.js";
 
 export function emitPreAgentMessageHooks(params: {
   ctx: FinalizedMsgContext;
@@ -22,7 +23,9 @@ export function emitPreAgentMessageHooks(params: {
     return;
   }
 
-  const canonical = deriveInboundMessageHookContext(params.ctx);
+  const canonical = deriveInboundMessageHookContext(params.ctx, {
+    senderIsOwner: resolveInboundHookSenderIsOwner(params.ctx, params.cfg),
+  });
   for (const [action, mapContext] of [
     ["transcribed", toInternalMessageTranscribedContext],
     ["preprocessed", toInternalMessagePreprocessedContext],

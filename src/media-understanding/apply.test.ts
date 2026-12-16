@@ -538,6 +538,28 @@ describe("applyMediaUnderstanding", () => {
     expect(ctx.Transcript).toBe("fallback transcript");
   });
 
+  it("stamps media[].transcribed=true only for real audio transcriptions, not tooSmall placeholders", async () => {
+    const realCtx = await createAudioCtx({ fileName: "voice.ogg" });
+    await applyAudio(
+      realCtx,
+      vi.fn(async () => ({ text: "spoken note" })),
+      { cfg: createGroqAudioConfig({ maxBytes: undefined }) },
+    );
+    expect(realCtx.media?.[0]?.transcribed).toBe(true);
+
+    const { MediaUnderstandingSkipError } =
+      await import("../../packages/media-understanding-common/src/errors.js");
+    const tinyCtx = await createAudioCtx({ fileName: "tiny.ogg" });
+    await applyAudio(
+      tinyCtx,
+      vi.fn(async () => {
+        throw new MediaUnderstandingSkipError("tooSmall", "audio too small");
+      }),
+      { cfg: createGroqAudioConfig({ maxBytes: undefined }) },
+    );
+    expect(tinyCtx.media?.[0]?.transcribed).not.toBe(true);
+  });
+
   it("skips audio STT for attachments marked transcribed by channel preflight", async () => {
     const transcribeAudio = vi.fn(async () => ({ text: "duplicate transcript" }));
     const ctx = await createAudioCtx({ fileName: "voice.ogg", body: "preflight transcript" });

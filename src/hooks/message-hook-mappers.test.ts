@@ -417,3 +417,76 @@ it("projects normalized location and stable provider update identity", () => {
     providerUpdate: event.providerUpdate,
   });
 });
+
+it("projects transport provenance facts and derives isGroup from ChatType for untitled groups", () => {
+  const quoteAudio = {
+    path: "/tmp/quoted.ogg",
+    contentType: "audio/ogg",
+    messageId: "99",
+    source: "quote" as const,
+  };
+  const currentAudio = {
+    path: "/tmp/voice.ogg",
+    contentType: "audio/ogg",
+    transcribed: true,
+    messageId: "100",
+  };
+  const canonical = deriveInboundMessageHookContext(
+    makeInboundCtx({
+      ChatType: "group",
+      ChatId: "-100123456",
+      GroupSubject: undefined,
+      GroupChannel: undefined,
+      IsForum: true,
+      SourceModality: "voice",
+      IsForwarded: false,
+      media: [quoteAudio, currentAudio],
+    } as Partial<FinalizedMsgContext>),
+    { senderIsOwner: true } as never,
+  );
+
+  expect(canonical.isGroup).toBe(true);
+  const received = toPluginMessageReceivedEvent(canonical);
+  const transcribed = toInternalMessageTranscribedContext(canonical, {});
+  const preprocessed = toInternalMessagePreprocessedContext(canonical, {});
+
+  for (const payload of [received, transcribed, preprocessed]) {
+    expect(payload).toMatchObject({
+      sourceModality: "voice",
+      isForwarded: false,
+      senderIsOwner: true,
+      media: [
+        {
+          path: "/tmp/quoted.ogg",
+          contentType: "audio/ogg",
+          kind: "audio",
+          messageId: "99",
+          source: "quote",
+        },
+        {
+          path: "/tmp/voice.ogg",
+          contentType: "audio/ogg",
+          kind: "audio",
+          transcribed: true,
+          messageId: "100",
+        },
+      ],
+    });
+  }
+  expect(preprocessed).toMatchObject({
+    accountId: "acc-1",
+    chatId: "-100123456",
+    chatType: "group",
+    threadId: 42,
+    isGroup: true,
+    isForum: true,
+  });
+  expect(transcribed).toMatchObject({
+    accountId: "acc-1",
+    chatId: "-100123456",
+    chatType: "group",
+    threadId: 42,
+    isGroup: true,
+    isForum: true,
+  });
+});

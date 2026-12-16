@@ -117,8 +117,9 @@ shutdown. Typed `session_end` drain behavior belongs to [Plugin hooks](/plugins/
 #### Message context
 
 `message:received` contains `from`, `content`, `channelId`, and optional
-`timestamp`, `accountId`, `conversationId`, `messageId`, `media`, `originalMedia`,
-`mediaStagingPending`, and `metadata`. Content prefers a nonblank command body,
+`timestamp`, `accountId`, `conversationId`, `messageId`, `chatId`, `chatType`,
+`threadId`, `isGroup`, `isForum`, `sourceModality`, `isForwarded`,
+`senderIsOwner`, `media`, `originalMedia`, `mediaStagingPending`, and `metadata`. Content prefers a nonblank command body,
 then raw body, then generic body. It does not select `BodyForAgent`; the fallback
 body is surface-defined rather than stripped of all enrichment by the mapper.
 
@@ -131,16 +132,18 @@ can also include `mediaRemoteHost`, `mediaStagingPending`, and corresponding
 `originalMediaUrls`, and `originalMediaTypes`. Prefer the structured media arrays.
 
 `message:transcribed` and `message:preprocessed` contain `channelId`, `cfg`, and
-optional `from`, `to`, `body`, `bodyForAgent`, `timestamp`, `conversationId`,
-`messageId`, `senderId`, `senderName`, `senderUsername`, `provider`, `surface`,
-and the structured media fields. Transcribed adds required `transcript` text;
-preprocessed adds optional `transcript`, `isGroup`, and `groupId`.
-`bodyForAgent` is the enriched body prepared for the agent. `mediaPath` and
-`mediaType` remain deprecated first-attachment aliases. These contexts do not
-promise `accountId` or the received event's `metadata` object.
+optional `from`, `to`, `body`, `bodyForAgent`, `timestamp`, `accountId`,
+`conversationId`, `messageId`, `chatId`, `chatType`, `threadId`, `isGroup`,
+`isForum`, `sourceModality`, `isForwarded`, `senderIsOwner`, `senderId`,
+`senderName`, `senderUsername`, `provider`, `surface`, and the structured
+media fields. Transcribed adds required `transcript` text; preprocessed adds
+optional `transcript` and `groupId`. `bodyForAgent` is the enriched body
+prepared for the agent. `mediaPath` and `mediaType` remain deprecated
+first-attachment aliases. These contexts do not promise the received event's
+`metadata` object.
 
 Each structured media fact can contain `path`, `url`, `contentType`, `kind`,
-`transcribed`, `messageId`, and `workspaceDir`. Facts preserve source order.
+`transcribed`, `messageId`, `source`, and `workspaceDir`. Facts preserve source order.
 When `mediaStagingPending` is true, `media` is withheld and `originalMedia`
 describes the original attachments; do not treat remote paths as local files.
 

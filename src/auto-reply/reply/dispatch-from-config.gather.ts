@@ -69,6 +69,7 @@ import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { ReplySessionBinding } from "./get-reply.types.js";
 import { finalizeInboundContext, isFinalizedInboundContext } from "./inbound-context.js";
 import { hasInboundAudio } from "./inbound-media.js";
+import { resolveInboundHookSenderIsOwner } from "./message-hook-owner.js";
 import { bindReplyDispatcherConversationContext } from "./reply-dispatcher.js";
 import {
   resolveReplyOperationRunState,
@@ -544,9 +545,11 @@ export async function gatherDispatchRequest(
   const messageIdForHook =
     ctx.MessageSidFull ?? ctx.MessageSid ?? ctx.MessageSidFirst ?? ctx.MessageSidLast;
   const hookCtx = { ...ctx };
+  const senderIsOwnerForHook = resolveInboundHookSenderIsOwner(ctx, cfg);
   const buildHookState = (sourceCtx: FinalizedMsgContext) => {
     const nextHookContext = deriveInboundMessageHookContext(sourceCtx, {
       messageId: messageIdForHook,
+      senderIsOwner: senderIsOwnerForHook,
     });
     const inboundClaim = toPluginInboundClaimPair(nextHookContext, {
       commandAuthorized: ctx.CommandAuthorized,

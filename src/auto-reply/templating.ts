@@ -177,6 +177,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ForwardedFromChatType?: string;
   ForwardedFromMessageId?: number;
   ForwardedDate?: number;
+  IsForwarded?: boolean;
+  SenderIsOwner?: boolean;
   ThreadStarterBody?: string;
   ThreadHistoryBody?: string;
   ThreadHistoryBodyForReusedSession?: { sessionKey: string; body: string };

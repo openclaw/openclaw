@@ -435,8 +435,15 @@ export function createTelegramMessagePipeline({
             maxBytes,
             ttlHours: cfg.attachments?.ttlHours,
           });
+          const sourceMessageId =
+            node?.messageId ??
+            ("message_id" in sourceMessage && typeof sourceMessage.message_id === "number"
+              ? String(sourceMessage.message_id)
+              : undefined);
           if (retainedMedia) {
-            return retainedMedia;
+            return sourceMessageId && !retainedMedia.sourceMessageId
+              ? { ...retainedMedia, sourceMessageId }
+              : retainedMedia;
           }
           const media = await resolveMedia({
             ctx: {
@@ -454,6 +461,7 @@ export function createTelegramMessagePipeline({
             path: media.path,
             kind: media.kind,
             fileUniqueId: media.fileUniqueId,
+            ...(sourceMessageId ? { sourceMessageId } : {}),
             ...(media.contentType ? { contentType: media.contentType } : {}),
             ...(media.fileName ? { fileName: media.fileName } : {}),
             ...(media.stickerMetadata ? { stickerMetadata: media.stickerMetadata } : {}),

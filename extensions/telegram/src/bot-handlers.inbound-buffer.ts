@@ -206,7 +206,14 @@ export function createTelegramInboundBuffers({
                     : (previous) => ((previous.text?.length ?? 0) >= 4000 ? "" : "\n"),
                 )
               : undefined;
-            const allMedia = batched ? entries.flatMap((entry) => entry.allMedia) : first.allMedia;
+            const allMedia = batched
+              ? entries.flatMap((entry) =>
+                  entry.allMedia.map((media) => ({
+                    ...media,
+                    sourceMessageId: media.sourceMessageId ?? String(entry.msg.message_id),
+                  })),
+                )
+              : first.allMedia;
             const dispatchDedupeClaims = batched
               ? mergeDispatchDedupeClaims(...entries.map((entry) => entry.dispatchDedupeClaims))
               : first.dispatchDedupeClaims;
