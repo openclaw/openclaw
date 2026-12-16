@@ -227,6 +227,7 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
       status: "resolved",
       selector: "extended-stable",
       version: "2026.6.33",
+      nodeEngine: ">=22.19.0",
       packageSpec: "openclaw@2026.6.33",
     });
     fixture.primeNpmChannelTag("latest", "9999.0.0");

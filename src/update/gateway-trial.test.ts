@@ -69,6 +69,16 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+
+// mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
+vi.mock("./prepare-git.js", () => {
+  throw new Error("Gateway readiness loaded Git release preparation");
+});
+// mock-isolation: Package preparation is independent and must stay out of boot maintenance too.
+vi.mock("./prepare-package.js", () => {
+  throw new Error("Gateway readiness loaded package release preparation");
+});
+
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {

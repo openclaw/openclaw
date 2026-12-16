@@ -38,6 +38,10 @@ skipped so an older compatible commit can still be selected. Local rebases and
 reference build inputs can change the manifest; their resulting Node requirements
 are checked before installation and building.
 
+When Bun runs a Git update, the updater selects a compatible Node for pnpm and
+build scripts. If the first Node on the updater's `PATH` is incompatible, it
+checks later entries and system installations. This leaves the Gateway on Bun.
+
 Git `--dry-run` reports the selected target's Node requirement when its manifest
 is available locally, or explains why compatibility could not be checked. It does
 not fetch missing objects or predict the result of local rebases and build-tested

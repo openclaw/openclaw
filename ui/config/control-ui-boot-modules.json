@@ -567,7 +567,6 @@
   "ui/src/components/settings-sidebar-lazy.tsx",
   "ui/src/components/sidebar-attention-dismissals.ts",
   "ui/src/components/sidebar-attention-entries.ts",
-  "ui/src/components/sidebar-attention-items.ts",
   "ui/src/components/sidebar-attention-store.ts",
   "ui/src/components/sidebar-attention-update.ts",
   "ui/src/components/sidebar-attention.tsx",
