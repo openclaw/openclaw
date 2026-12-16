@@ -689,7 +689,7 @@ A message's attachments (all photos of an album, all items of a forwarded burst)
 
     `own` means user reactions to bot-sent messages only (best-effort). Reaction events respect Telegram access controls (`dmPolicy`, `allowFrom`, `groupPolicy`, `groupAllowFrom`); unauthorized senders are dropped.
 
-    Telegram does not provide topic metadata in reaction updates. Ordinary non-forum groups stay chat-scoped. Forum, channel Direct Messages, and private-chat topic reactions recover the originating topic from recently seen messages, so topic config, topic agents, and conversation bindings still apply. Forum and channel Direct Messages reactions are skipped with a warning if the topic is unknown. A private-chat reaction without a known topic stays on the base DM session; with `requireTopic`, it is dropped instead.
+    Telegram does not provide topic metadata in reaction updates. Ordinary non-forum groups stay chat-scoped. Forum, channel Direct Messages, and private-chat topic reactions recover the originating topic from recently seen messages, so topic config, topic agents, and conversation bindings still apply. Forum and channel Direct Messages reactions are skipped with a warning if the topic is unknown or belongs to a different scope. A private-chat reaction without a known topic stays on the base DM session; with `requireTopic`, it is dropped instead.
 
     `allowed_updates` for polling/webhook include `message_reaction` automatically.
 
