@@ -414,7 +414,12 @@ const profileSources = /** @type {const} */ ([
   [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
-    { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
+    {
+      provider: "volcengine",
+      task: "speech-synthesis",
+      speed: [0.2, 3],
+      outputFormats: ["mp3", "opus"],
+    },
   ],
   [
     "DEEPGRAM_REALTIME_TRANSCRIPTION",
