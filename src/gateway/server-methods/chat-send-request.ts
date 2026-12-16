@@ -24,6 +24,7 @@ import type {
 import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
+import { isCommandOnlyInput } from "../../auto-reply/reply/bash-command-input.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
 import {
   captureChatWorkContext,
@@ -362,7 +363,7 @@ export function normalizeChatSendRequest(params: {
     takeDictationAudio &&
     (isAbortRequestText(inboundMessage) ||
       isBtwRequestText(inboundMessage) ||
-      inboundMessage.trimStart().startsWith("/"))
+      isCommandOnlyInput(inboundMessage))
   ) {
     return reject("Dictation audio cannot be used with a chat command.");
   }

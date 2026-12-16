@@ -1,4 +1,5 @@
 import { shouldForwardModelCommandToServer } from "../../../../src/auto-reply/commands-registry.shared.js";
+import { isCommandOnlyInput } from "../../../../src/auto-reply/reply/bash-command-input.js";
 import {
   captureChatWorkContext,
   formatChatWorkContext,
@@ -145,7 +146,7 @@ export async function handleSendChat(
       recoveryRunId ||
       requestedEditId ||
       host.chatAttachments.length ||
-      rawMessage.trimStart().startsWith("/"))
+      isCommandOnlyInput(rawMessage))
   ) {
     setChatError(host, t("chat.composer.dictationAudioBlocked"));
     return false;

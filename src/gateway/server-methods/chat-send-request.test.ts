@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { validateChatSendParams } from "../../../packages/gateway-protocol/src/index.js";
 import { ChatSendParamsSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
+import { pcm16WavHeader, DICTATION_SAMPLE_RATE_HZ } from "../../shared/pcm16-wav.js";
 import { applyChatSendParticipation, normalizeChatSendRequest } from "./chat-send-request.js";
 import {
   compareChatSendSubmittedInput,
@@ -66,6 +67,26 @@ const participationCeiling = {
   profileId: "guest",
   sessionKey: "agent:main:main",
 };
+it("refuses recorded bang commands without mistaking Markdown images for commands", async () => {
+  const client = humanClient();
+  client.connect.client.mode = "webchat";
+  const dictationAudio = Buffer.from([
+    ...pcm16WavHeader(2, DICTATION_SAMPLE_RATE_HZ),
+    1,
+    2,
+  ]).toString("base64");
+  await expectError(
+    { message: " !help", dictationAudio },
+    "Dictation audio cannot be used with a chat command.",
+    client,
+  );
+  const image = await normalizeValue(
+    { message: "![example](example.png)", dictationAudio },
+    client,
+  );
+  expect(image.takeDictationAudio?.()).toBe(dictationAudio);
+});
+
 it("keeps participating sends text-only without consuming a recording", async () => {
   const request = await normalizeValue({ message: "hello" });
   const takeDictationAudio = vi.fn(() => "clip");

@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isCommandOnlyInput } from "../../../../../src/auto-reply/reply/bash-command-input.js";
 import { isSendOnlyParticipant } from "../../../app/operator-access.ts";
 import {
   normalizeChatSendShortcut,
@@ -137,7 +138,7 @@ export function createChatComposerContext(
     !props.modelSwitching &&
     !props.goalDraftMode &&
     !props.suggestionComposer &&
-    !visibleDraft.trimStart().startsWith("/") &&
+    !isCommandOnlyInput(visibleDraft) &&
     (session?.placement?.state ?? "local") === "local" &&
     !isSendOnlyParticipant(session) &&
     recordingRoute?.available === true &&
