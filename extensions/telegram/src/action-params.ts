@@ -9,6 +9,7 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
+import { parseTelegramThreadId } from "./outbound-params.js";
 import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 
@@ -50,6 +51,19 @@ export function readTelegramThreadId(params: Record<string, unknown>) {
     readTelegramPositiveIntegerParam(params, "messageThreadId") ??
     readTelegramPositiveIntegerParam(params, "threadId")
   );
+}
+
+export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
+  const raw = params.threadId;
+  if (typeof raw !== "string" || !raw.includes(":")) {
+    return readTelegramThreadId(params);
+  }
+  const id = parseTelegramThreadId(raw);
+  const target = readStringParam(params, "target", { required: true });
+  if (!id || id < 0 || parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId) {
+    throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
+  }
+  return readTelegramThreadId({ ...params, threadId: id });
 }
 
 export function readTelegramThreadControlTarget(

@@ -13,10 +13,12 @@ import {
 import { observeSessionMaintenanceCompletion } from "../config/sessions/session-accessor.sqlite-maintenance-completion.test-support.js";
 import { prepareSessionEntryReplacementDatabase } from "../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import type * as ConfigSessionTypes from "../config/sessions/types.js";
+import { resolveGatewaySessionDisplayName } from "../gateway/session-utils-display.js";
 import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import {
   cleanupSessionLifecycleArtifacts,
@@ -406,6 +408,185 @@ describe("session-store-runtime", () => {
       expect((await getSessionEntryAsync(latest))?.topicName).toBe(
         attributed ? "Updated budget" : "Budget",
       );
+    },
+  );
+
+  function seedMirroredTopic(sessionKey: string) {
+    return seedSessionEntry(sessionKey, {
+      sessionId: "private-title",
+      updatedAt: 123,
+      topicName: "Budget",
+      displayName: "Budget",
+      delivery: normalizeSessionDeliveryState({
+        origin: {
+          provider: "telegram",
+          chatType: "direct",
+          accountId: "alerts",
+          from: "telegram:direct:456",
+          to: "telegram:456",
+          threadId: 77,
+          label: "Budget",
+        },
+      }),
+    });
+  }
+
+  it.each([
+    { sender: undefined, legacy: false },
+    { sender: "Alex", legacy: false },
+    { sender: "Budget", legacy: false },
+    { sender: "Forecast", legacy: false },
+    { sender: "Budget", legacy: false, nameOnly: true },
+    { sender: undefined, legacy: true },
+  ])(
+    "keeps private titles out of other accounts before and after renames ($sender, $legacy, $nameOnly)",
+    async ({ sender, legacy, nameOnly }) => {
+      const sessionKey = "agent:main:main:thread:456:77";
+      const scope = { sessionKey, storePath };
+      const ctx = {
+        Provider: "telegram",
+        AccountId: "alerts",
+        From: "telegram:direct:456",
+        To: "telegram:456",
+        ChatType: "direct",
+        MessageThreadId: 77,
+        ConversationLabel: nameOnly ? undefined : sender,
+        SenderName: nameOnly ? sender : undefined,
+      };
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      if (legacy) {
+        await seedMirroredTopic(sessionKey);
+      } else {
+        await recordSessionMetaFromInbound({ ...scope, ctx: { ...ctx, ThreadLabel: "Budget" } });
+      }
+      const checkTitle = async (title: string) => {
+        const other = await read("work");
+        expect(other?.topicName).toBeUndefined();
+        expect(resolveGatewaySessionDisplayName(sessionKey, other)).toBe(sender);
+        const owner = await read("alerts");
+        expect(owner?.topicName).toBe(title);
+        expect(resolveGatewaySessionDisplayName(sessionKey, owner)).toBe(title);
+        return owner;
+      };
+      const before = await checkTitle("Budget");
+      await recordSessionMetaFromInbound({
+        ...scope,
+        createIfMissing: false,
+        keepDeliveryRoute: true,
+        ctx: { ...ctx, ThreadLabelSource: "explicit", ThreadLabel: "Forecast" },
+      });
+      const renamed = await checkTitle("Forecast");
+      expect(renamed?.updatedAt).toBe(before?.updatedAt);
+      expect(renamed?.delivery).toMatchObject({
+        kind: "external",
+        context: { accountId: "alerts" },
+        origin: { accountId: "alerts", to: ctx.To, threadId: 77 },
+      });
+      expect(sessionDeliveryOrigin(renamed)?.label).toBe(legacy ? undefined : (sender ?? ctx.From));
+      await recordSessionMetaFromInbound({
+        ...scope,
+        ctx: { ...ctx, ThreadLabelSource: "quoted", ThreadLabel: "Budget" },
+      });
+      await checkTitle("Forecast");
+    },
+  );
+
+  it("drops only the old mirrored label when a legacy route changes before a rename", async () => {
+    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+    await seedMirroredTopic(scope.sessionKey);
+    await updateLastRoute({
+      ...scope,
+      channel: "telegram",
+      to: "telegram:456",
+      accountId: "work",
+      createIfMissing: false,
+    });
+    const switched = await getSessionEntryAsync({
+      ...scope,
+      readConsistency: "latest",
+      threadTitleFor: { channel: "telegram", accountId: "work", peerId: "456", threadId: 77 },
+    });
+    expect(switched?.topicName).toBeUndefined();
+    expect(sessionDeliveryOrigin(switched)?.label).not.toBe("Budget");
+  });
+
+  it.each([undefined, "Work forecast"])(
+    "keeps the new delivery when clearing a mirrored title (%s)",
+    async (title) => {
+      const sessionKey = "agent:main:main:thread:456:77";
+      const scope = { sessionKey, storePath };
+      await seedMirroredTopic(sessionKey);
+      const recorded = await recordSessionMetaFromInbound({
+        ...scope,
+        ctx: {
+          Provider: "telegram",
+          AccountId: "work",
+          From: "telegram:direct:456",
+          To: "telegram:456",
+          ChatType: "direct",
+          MessageThreadId: 77,
+          ThreadLabel: title,
+          ConversationLabel: "Taylor",
+        },
+      });
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      expect(recorded).not.toHaveProperty("otherThreadTitles");
+      const entry = await read("work");
+      expect(entry?.delivery).toMatchObject({
+        context: { accountId: "work" },
+        origin: { accountId: "work", label: "Taylor", threadId: 77 },
+      });
+      expect(entry?.topicName).toBe(title);
+      expect(resolveGatewaySessionDisplayName(sessionKey, entry)).toBe(title ?? "Taylor");
+      expect(entry).not.toHaveProperty("otherThreadTitles");
+      expect(
+        await getSessionEntryAsync({ ...scope, readConsistency: "latest" }),
+      ).not.toHaveProperty("otherThreadTitles");
+      expect((await read("alerts"))?.topicName).toBe("Budget");
+      await recordSessionMetaFromInbound({
+        ...scope,
+        createIfMissing: false,
+        keepDeliveryRoute: true,
+        ctx: {
+          Provider: "telegram",
+          AccountId: "alerts",
+          ChatType: "direct",
+          To: "telegram:456",
+          MessageThreadId: 77,
+          ThreadLabel: "Invoices",
+          ThreadLabelSource: "explicit",
+        },
+      });
+      expect(await read("work")).toEqual(entry);
+      expect(await read("alerts")).toMatchObject({
+        topicName: "Invoices",
+        topicNameSource: "explicit",
+        delivery: entry?.delivery,
+      });
+      expect((await read("unrelated"))?.topicName).toBeUndefined();
+      const changed = await updateLastRoute({
+        ...scope,
+        channel: "telegram",
+        to: "telegram:456",
+        accountId: "work",
+        threadId: 77,
+      });
+      expect(changed).not.toHaveProperty("otherThreadTitles");
+      await upsertSessionEntry({ ...scope, entry: { ...changed!, label: "Operator label" } });
+      expect(await read("alerts")).toMatchObject({
+        label: "Operator label",
+        topicName: "Invoices",
+      });
     },
   );
 

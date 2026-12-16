@@ -332,7 +332,6 @@ export type ChannelDirectoryAdapter = {
     onRegistered?: () => Promise<void>;
     notice?: (params: { operatorId: string }) => Promise<string | undefined>;
   }>;
-  /** Settle a displayed notice without repeating discovery or replaying its cursor. */
   acknowledgeThreadNotice?: (params: {
     cfg: OpenClawConfig;
     accountId: string;

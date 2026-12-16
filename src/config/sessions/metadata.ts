@@ -170,9 +170,10 @@ export function prepareSessionMetaPatch(params: {
     clearAvatar: params.ctx.ConversationAvatar === "",
     origin: params.keepDeliveryRoute
       ? undefined
-      : deriveSessionOrigin(params.ctx, {
-          skipSystemEventOrigin: params.skipSystemEventOrigin,
-        }),
+      : deriveSessionOrigin(
+          privateTitle?.name ? { ...params.ctx, ThreadLabel: undefined } : params.ctx,
+          { skipSystemEventOrigin: params.skipSystemEventOrigin },
+        ),
     internalTurn:
       params.ctx.InternalTurnSource !== undefined ||
       sourceChannel === INTERNAL_MESSAGE_CHANNEL ||

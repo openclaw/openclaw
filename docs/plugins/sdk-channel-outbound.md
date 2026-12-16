@@ -28,8 +28,17 @@ affected action in `threading.deliveryThreadIds`. For example, register
 `{ send: readTopicId, sticker: readTopicId }` if both actions deliver to a
 topic. A sticker action that only uses the channel address should omit
 that entry. Each parser receives the action arguments and returns the ID
-or `undefined` when absent. Core uses the same destination for policy and
-delivery. Keep automatic replies in `threading.resolveAutoThreadId`.
+or `undefined` when absent. Match the transport's precedence for delivery.
+For example, a Telegram poll with `messageThreadId: 88` and `threadId: 77`
+goes to topic 88. For explicit controls such as closing a forum topic,
+register the native aliases and reject conflicting IDs before choosing an
+account.
+
+When `threading.resolveCurrentChannelId` projects topics into conversation
+addresses, OpenClaw also calls `threading.resolveAutoThreadId` before
+account selection for delivery actions. It can receive an unset account
+ID. The inherited topic then participates in binding, policy and delivery.
+Use `topLevel: true` or `threadId: null` to suppress inheritance.
 
 ## Durable ingress monitors
 

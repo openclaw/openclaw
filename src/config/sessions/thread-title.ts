@@ -38,6 +38,23 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
     : undefined;
 }
 
+export function deliveryWithoutMirroredTitle(
+  entry?: Pick<SessionEntry, "topicName" | "topicNameRoute" | "delivery">,
+) {
+  const delivery = entry?.delivery;
+  if (
+    delivery?.kind !== "external" ||
+    entry?.topicNameRoute !== undefined ||
+    !entry?.topicName ||
+    delivery.origin.label !== entry.topicName
+  ) {
+    return delivery;
+  }
+  const origin = { ...delivery.origin };
+  delete origin.label;
+  return { ...delivery, origin };
+}
+
 export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRoute" | "delivery">) {
   if (entry?.topicNameRoute !== undefined) {
     return entry.topicNameRoute ?? undefined;

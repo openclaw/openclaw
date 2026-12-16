@@ -559,6 +559,7 @@ export const dispatchTelegramMessage = async (
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
         const sessionKey = dispatchContext.ctxPayload.SessionKey;
+        loadFreshSessionEntry.clear();
         const current = sessionKey
           ? (await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)).entry
           : undefined;
