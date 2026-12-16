@@ -319,6 +319,7 @@ export function resolveRequesterConversationToolPolicy(
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
+          groupParentId: params.requesterOrigin?.groupParentId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
           accountId: requester.accountId,
