@@ -136,6 +136,9 @@ export const OPENAI_REALTIME_VOICES = [
   "cedar",
 ] as const;
 
+export const OPENAI_REALTIME_DEFAULT_VOICE: OpenAIRealtimeVoice =
+  OPENAI_REALTIME_CONVERSATION_DEFAULTS.voice;
+
 export function normalizeOpenAIRealtimeVoice(value: unknown): OpenAIRealtimeVoice | undefined {
   const normalized = normalizeOptionalLowercaseString(value);
   return OPENAI_REALTIME_VOICES.find((voice) => voice === normalized);
