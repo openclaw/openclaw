@@ -467,7 +467,10 @@ struct OnboardingAISetupView: View {
     }
 
     private var isConnecting: Bool {
-        self.model.activeAuthOption != nil || self.model.phase == .testing || self.model.manualTesting
+        if self.model.isPreparingLlama {
+            return self.model.authBusy && self.model.providerAuthCancellation == nil
+        }
+        return self.model.activeAuthOption != nil || self.model.phase == .testing || self.model.manualTesting
     }
 
     private func failure(for row: OnboardingAIPicker.Row) -> OnboardingAISetupModel.Failure? {

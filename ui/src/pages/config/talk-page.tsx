@@ -2,10 +2,11 @@ import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { ModelAuthStatusResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
-import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
+import { loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -381,9 +382,14 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   const catalogScope = createMemo(() => catalogSource.read().connection);
   const [modelDefaultResetIntent, setModelDefaultResetIntent] =
     createSignal<ModelDefaultResetIntent | null>(null);
-  const [modelKeyProviders, setModelKeyProviders] = createSignal<readonly string[] | undefined>(
-    undefined,
-  );
+  const [modelCapabilities, setModelCapabilities] =
+    createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
+  const [setupFailed, setSetupFailed] = createSignal(false);
+  const [mediaCapabilities, setMediaCapabilities] =
+    createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
+  const [mediaSetupFailed, setMediaSetupFailed] = createSignal(false);
+  let streamingOwner: string | undefined;
+  let mediaOwner: string | undefined;
   let lastCatalogConfigRevision: string | null | undefined;
 
   const refreshOnFocus = () => {
@@ -407,7 +413,9 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       return;
     }
     catalogState.connection = connection;
-    setModelKeyProviders(undefined);
+    streamingOwner = mediaOwner = undefined;
+    setModelCapabilities(undefined);
+    setMediaCapabilities(undefined);
     catalogState.value = { kind: client && connected ? "loading" : "unavailable" };
     if (!client || !connected) {
       catalogState.read = catalogState.value;
@@ -418,7 +426,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function loadCatalog(client: GatewayClient, connection: CatalogConnection) {
-    loadModelKeyProviders(client, connection);
     const read = (async (): Promise<TalkCatalogState> => {
       const result = await client.request<TalkCatalogResult>("talk.catalog", {});
       return {
@@ -434,16 +441,17 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalogSource.publish();
     void read.then(
       (value) => {
-        if (catalogState.connection !== connection) {
+        if (catalogState.connection !== connection || catalogState.read !== read) {
           return;
         }
+        loadModelCapabilities(client, connection, value);
         catalogState.value = value;
         catalogState.read = value;
         catalogSource.publish();
         acknowledgeModelDefaultReset(connection);
       },
       () => {
-        if (catalogState.connection !== connection) {
+        if (catalogState.connection !== connection || catalogState.read !== read) {
           return;
         }
         catalogState.value = { kind: "unavailable" };
@@ -453,23 +461,55 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     );
   }
 
-  function loadModelKeyProviders(client: GatewayClient, connection: CatalogConnection) {
-    const agentId = context.gateway.snapshot.assistantAgentId;
-    if (!agentId) {
-      return;
-    }
-    void loadModelAuthStatus(client, { agentId }).then(
-      (modelAuth) => {
-        if (catalogState.connection === connection && modelAuth.providerCapabilities) {
-          setModelKeyProviders(
-            modelAuth.providerCapabilities.map(({ provider }) =>
-              canonicalModelAuthProviderId(provider),
-            ),
-          );
+  function loadModelCapabilities(
+    client: GatewayClient,
+    connection: CatalogConnection,
+    loaded: TalkCatalogState,
+    retry?: "streaming" | "media",
+  ) {
+    const group = loaded.kind === "ready" ? loaded.transcription : undefined;
+    const streaming = group?.keyOwnerAgentId || context.gateway.snapshot.assistantAgentId;
+    const media = group?.mediaOwnerAgentId || streaming;
+    const targets = retry ? [retry === "media" ? media : streaming] : [streaming, media];
+    for (const agentId of new Set(targets)) {
+      if (agentId === streaming && (retry || agentId !== streamingOwner)) {
+        streamingOwner = agentId ?? undefined;
+        setModelCapabilities(undefined);
+        setSetupFailed(!streaming);
+      }
+      if (agentId === media && (retry || agentId !== mediaOwner)) {
+        mediaOwner = agentId ?? undefined;
+        setMediaCapabilities(undefined);
+        setMediaSetupFailed(!media);
+      }
+      if (!agentId) {
+        continue;
+      }
+      const publish = (capabilities: ModelAuthStatusResult["providerCapabilities"]) => {
+        if (catalogState.connection !== connection || catalogState.value !== loaded) {
+          return;
         }
-      },
-      () => {},
-    );
+        if (agentId === streaming) {
+          setModelCapabilities((previous) => capabilities ?? previous);
+          setSetupFailed(!capabilities && !modelCapabilities());
+        }
+        if (agentId === media) {
+          setMediaCapabilities((previous) => capabilities ?? previous);
+          setMediaSetupFailed(!capabilities && !mediaCapabilities());
+        }
+      };
+      void loadModelAuthStatus(client, { agentId, refresh: Boolean(retry) }).then(
+        (result) => publish(result.providerCapabilities),
+        () => publish(undefined),
+      );
+    }
+  }
+
+  function retrySetup(target: "streaming" | "media") {
+    const connection = catalogState.connection;
+    if (connection?.client && connection.connected && catalogState.value.kind === "ready") {
+      loadModelCapabilities(connection.client, connection, catalogState.value, target);
+    }
   }
 
   function acknowledgeModelDefaultReset(connection: CatalogConnection) {
@@ -634,7 +674,11 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalog,
     catalogScope,
     modelDefaultResetIntent,
-    modelKeyProviders,
+    modelCapabilities,
+    setupFailed,
+    mediaCapabilities,
+    mediaSetupFailed,
+    retrySetup,
     changeModel,
     changeVoice,
     changeProvider,
@@ -724,7 +768,12 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
           <TalkTranscriptionSection
             configObject={props.configObject ?? {}}
             catalog={transcriptionCatalog(catalog())}
-            modelKeyProviders={settings.modelKeyProviders()}
+            modelCapabilities={settings.modelCapabilities()}
+            mediaCapabilities={settings.mediaCapabilities()}
+            retryMediaSetup={
+              settings.mediaSetupFailed() ? () => settings.retrySetup("media") : undefined
+            }
+            retrySetup={settings.setupFailed() ? () => settings.retrySetup("streaming") : undefined}
             configBusy={configBusy()}
             showTalkRows={parts.talk}
             showVoiceNotes={parts.voiceNotes}

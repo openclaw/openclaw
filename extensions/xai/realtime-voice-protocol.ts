@@ -13,7 +13,6 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { XAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
-  XAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS,
   type XaiRealtimeSessionUpdate,
   type XaiRealtimeVoiceBridgeConfig,
@@ -157,7 +156,7 @@ export abstract class XaiRealtimeVoiceProtocol {
 
   protected buildSessionUpdate(): XaiRealtimeSessionUpdate {
     const cfg = this.config;
-    const { voice, turnDetection } = XAI_REALTIME_CONVERSATION_DEFAULTS;
+    const { voice, inputTranscriptionModel, turnDetection } = XAI_REALTIME_CONVERSATION_DEFAULTS;
     const format = toOpenAICompatibleRealtimeAudioFormat(this.audioFormat);
     return {
       type: "session.update",
@@ -174,7 +173,7 @@ export abstract class XaiRealtimeVoiceProtocol {
         audio: {
           input: {
             format,
-            transcription: { model: XAI_REALTIME_INPUT_TRANSCRIPTION_MODEL },
+            transcription: { model: inputTranscriptionModel },
           },
           output: { format },
         },
