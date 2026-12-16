@@ -1321,6 +1321,30 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `transcript ownership retains feedback for a newer or unidentified question`() =
+    runTest {
+      for ((turnId, keepsQuestion) in listOf("turn-a" to false, "turn-b" to true, null to true)) {
+        val row = TransitionRow(this, "transcript turn $turnId")
+        assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
+        with(row) {
+          relay(consultToolCall("call-1"), WearRealtimeTalkStatus.THINKING)
+          agentRunEnds("run-1", "final", "Done", WearRealtimeTalkStatus.THINKING)
+          relay(consultResult("call-1", turnId = "turn-a"), WearRealtimeTalkStatus.THINKING)
+          submitReturns("call-1", WearRealtimeTalkStatus.THINKING)
+          val event = turnId?.let { """, "talkEvent":{"type":"transcript.done","turnId":"$it","final":true}""" }.orEmpty()
+          relay("""{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Question","final":true$event}""", WearRealtimeTalkStatus.THINKING)
+          relay(
+            """{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.ended","turnId":"turn-a","final":true}}""",
+            if (keepsQuestion) WearRealtimeTalkStatus.THINKING else WearRealtimeTalkStatus.LISTENING,
+          )
+          relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
+          playbackEnds(WearRealtimeTalkStatus.LISTENING)
+        }
+        assertTrue(row.controller.stop("watch-a"))
+      }
+    }
+
+  @Test
   fun `an admitted response shows working without an agent consult`() =
     runTest {
       val row = TransitionRow(this, "direct provider response")
@@ -1328,7 +1352,6 @@ class WearRealtimeTalkControllerTest {
       with(row) {
         relay(USER_TURN, WearRealtimeTalkStatus.THINKING)
         relay("""{"relaySessionId":"relay-1","type":"responseStarted","turnId":"direct-1"}""", WearRealtimeTalkStatus.THINKING)
-        relay(USER_TURN, WearRealtimeTalkStatus.THINKING)
         relay("""{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.ended","turnId":"older"}}""", WearRealtimeTalkStatus.THINKING)
         relay("""{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.ended","turnId":"direct-1"}}""", WearRealtimeTalkStatus.LISTENING)
         relay("""{"relaySessionId":"relay-1","type":"responseStarted","turnId":"direct-2"}""", WearRealtimeTalkStatus.THINKING)

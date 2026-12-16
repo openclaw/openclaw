@@ -478,8 +478,9 @@ internal class WearRealtimeTalkController(
           else -> return
         }
       val preview = upsertConversation(role, text, final)
+      val transcriptTurnId = (obj["talkEvent"] as? JsonObject)?.get("turnId").asStringOrNull()
       updateProgress(preview) {
-        if (role == WearRealtimeTalkRole.USER && final) it.userTranscriptFinalized() else it
+        if (role == WearRealtimeTalkRole.USER && final) it.userTranscriptFinalized(transcriptTurnId) else it
       }
     }
   }

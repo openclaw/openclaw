@@ -32,8 +32,12 @@ internal data class WearRealtimeTalkProgress(
   val answeringConsults: Set<RealtimeAgentConsult> = emptySet(),
   val pendingReply: WearRealtimeReply? = null,
 ) {
-  fun userTranscriptFinalized(): WearRealtimeTalkProgress =
-    if (outputState == WearRealtimeOutputState.Playing || pendingReply != null) this else copy(pendingReply = WearRealtimeReply.Transcript)
+  fun userTranscriptFinalized(turnId: String? = null): WearRealtimeTalkProgress =
+    when {
+      outputState == WearRealtimeOutputState.Playing -> this
+      turnId != null && pendingReply is WearRealtimeReply.Admitted && pendingReply.turnId == turnId -> this
+      else -> copy(pendingReply = WearRealtimeReply.Transcript)
+    }
 
   fun consultOpened(consult: RealtimeAgentConsult): WearRealtimeTalkProgress =
     copy(
