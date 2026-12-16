@@ -4,7 +4,8 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { defaultPrepareModel } from "./session-observer-model.js";
+import { defaultPrepareModel, type SessionObserverRead } from "./session-observer-model.js";
+import * as observerReads from "./session-observer-read.js";
 import {
   advanceAndFlush as advance,
   broadcastDigest as lastDigest,
@@ -733,3 +734,175 @@ it("disables model work when digest persistence reports a missing entry", async 
   await harness.observer.disposeAsync();
   clearTimeout(unrelatedTimer);
 });
+
+it.for(["timer", "resolved", "rejected"] as const)(
+  "parks cancellation at notification behind an unrelated event: %s",
+  async (mode) => {
+    const { save, terminal } = exactCancellation();
+    let registered = false;
+    const model = createDeferred<ReturnType<typeof message>>();
+    const h = createHarness({
+      subscribe: mode !== "timer",
+      broadSubscribe: true,
+      ...(mode === "timer" ? { config: { agents: { defaults: { utilityModel: "" } } } } : {}),
+      completeModel: vi.fn(() => model.promise),
+      observedCancellationSave: (event) =>
+        registered && event === terminal ? save.promise : undefined,
+    });
+    const entered = createDeferred();
+    const release = createDeferred();
+    let busy: Promise<void> | undefined;
+    let delivery: Promise<void> | undefined;
+    try {
+      if (mode === "timer") {
+        await preamble(h, "Current progress");
+        await preamble(h, "Obsolete progress");
+      } else {
+        await startAndAddToolNotes(h.observer, { count: 5 });
+        await advance(12_000);
+        expect(h.completeModel).toHaveBeenCalledOnce();
+      }
+      const blockedReader: SessionObserverRead = {
+        assertCurrent() {},
+        async withRead(consume) {
+          entered.resolve();
+          await release.promise;
+          return consume({ sessionId: "other-session", updatedAt: 0 });
+        },
+        async persist() {
+          return true;
+        },
+      };
+      const capture = observerReads.captureSessionObserverRead;
+      vi.spyOn(observerReads, "captureSessionObserverRead").mockImplementation(
+        (deps, key, agentId) =>
+          key === "agent:main:other" ? blockedReader : capture(deps, key, agentId),
+      );
+      busy = h.observer.handleEventAsync(
+        observerEvent({
+          runId: "other-run",
+          sessionKey: "agent:main:other",
+          stream: "item",
+          data: { kind: "preamble", phase: "end", progressText: "Other" },
+        }),
+      );
+      await entered.promise;
+      h.readSession.mockClear();
+      h.broadcastToConnIds.mockClear();
+      h.persistDigest.mockClear();
+      delivery = h.observer.handleEventAsync(terminal);
+      registered = true;
+      if (mode === "resolved") {
+        model.resolve(message("Obsolete model"));
+      }
+      if (mode === "rejected") {
+        model.reject(new Error("Late model failure"));
+      }
+      await advance(mode === "timer" ? 2_100 : 0);
+      expect(h.readSession).not.toHaveBeenCalled();
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      expect(h.persistDigest).not.toHaveBeenCalled();
+      release.resolve();
+      await busy;
+      await delivery;
+      h.readSession.mockClear();
+      h.broadcastToConnIds.mockClear();
+      h.persistDigest.mockClear();
+      save.reject(new Error("Unconfirmed save"));
+      await advance(0);
+      expect(h.readSession).not.toHaveBeenCalled();
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      expect(h.persistDigest).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      save.resolve();
+      model.resolve(message("Cleanup"));
+      await Promise.allSettled([busy, delivery].filter((value) => value !== undefined));
+    }
+  },
+);
+
+it.for([255, 256])(
+  "retains accepted cancellation through %i unrelated dormant runs",
+  async (count) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const h = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+      observedCancellationSave,
+    });
+    try {
+      await emitEvent(h, "item", { kind: "preamble", phase: "end", progressText: "Before stop" });
+      await advance(0);
+      await h.observer.handleEventAsync(terminal);
+      for (let i = 0; i < count; i++) {
+        await emitEvent(
+          h,
+          "item",
+          { kind: "preamble", phase: "end", progressText: "Other" },
+          { runId: `other-${i}`, sessionKey: `agent:main:other-${i}` },
+        );
+      }
+      await advance(0);
+      h.observer.setConnectionVisibility("conn-1", false);
+      h.broadcastToConnIds.mockClear();
+      save.resolve();
+      await advance(0);
+      await h.observer.handleEventAsync(terminal);
+      await advance(0);
+      const saved = h.persistDigest.mock.calls
+        .map(([input]) => input.digest)
+        .filter((digest) => digest.runId === terminal.runId);
+      expect(saved.map((digest) => digest.health)).toEqual(["on-track", "failed"]);
+      expect(saved[1]).toMatchObject({ revision: 2, headline: "Before stop" });
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+    } finally {
+      save.resolve();
+    }
+  },
+);
+
+it.for(["hidden", "mixed", "rejoined"] as const)(
+  "filters cancellation delivery by direct viewer visibility: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const h = createHarness({
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+      observedCancellationSave,
+    });
+    try {
+      if (mode === "mixed") {
+        h.sessionEventSubscribers.subscribe("visible");
+        h.observer.setConnectionVisibility("visible", true);
+      }
+      await emitEvent(h, "item", { kind: "preamble", phase: "end", progressText: "Before stop" });
+      await advance(0);
+      await h.observer.handleEventAsync(terminal);
+      h.observer.setConnectionVisibility("conn-1", false);
+      if (mode === "rejoined") {
+        h.observer.setConnectionVisibility("conn-1", true);
+      }
+      h.broadcastToConnIds.mockClear();
+      save.resolve();
+      await advance(0);
+      await h.observer.handleEventAsync(terminal);
+      await advance(0);
+      expect(h.persistDigest.mock.calls.map(([input]) => input.digest.health)).toEqual([
+        "on-track",
+        "failed",
+      ]);
+      if (mode === "hidden") {
+        expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      } else {
+        expect(h.broadcastToConnIds).toHaveBeenCalledOnce();
+        expect(h.broadcastToConnIds.mock.calls[0]?.[2]).toEqual(
+          new Set([mode === "mixed" ? "visible" : "conn-1"]),
+        );
+      }
+    } finally {
+      save.resolve();
+    }
+  },
+);

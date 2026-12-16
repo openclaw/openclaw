@@ -29,6 +29,7 @@ export function createSessionObserverWork(params: {
     settledError?: boolean,
     reader?: SessionObserverRead,
   ) => SessionObserverEventSteps;
+  acceptEvent: (event: SessionObserverEvent) => void;
   canPublish: (state: SessionObserverState, session: SessionEntry | undefined) => boolean;
   beginClose: () => void;
   finishClose: () => void;
@@ -98,6 +99,7 @@ export function createSessionObserverWork(params: {
         (sessionKey && agentId
           ? captureSessionObserverRead(params.deps, sessionKey, agentId)
           : undefined));
+    params.acceptEvent(event);
     return enqueue(async () => {
       const state = outputOnly ? getRunState(event) : undefined;
       if (outputOnly && !state) {
@@ -125,13 +127,21 @@ export function createSessionObserverWork(params: {
                 return;
               }
               if (disposal || !pending.stillCurrent()) {
+                pending.discard();
                 return;
               }
-              await enqueue(async () => {
-                if (!disposal && pending.stillCurrent()) {
+              try {
+                await enqueue(async () => {
+                  if (disposal || !pending.stillCurrent()) {
+                    pending.discard();
+                    return;
+                  }
                   await advance();
-                }
-              });
+                });
+              } catch (error) {
+                pending.discard();
+                throw error;
+              }
             });
             return;
           }

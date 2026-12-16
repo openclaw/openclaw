@@ -44,6 +44,7 @@ export function createSessionObserverLifecycle(params: {
 }) {
   const states = new Map<string, SessionObserverState>();
   const dormantRuns = new Map<string, DormantSessionObserverRun>();
+  const pendingTerminalRuns = new Map<string, DormantSessionObserverRun>();
   const revisionFloors = new Map<string, SessionObserverRevisionFloor>();
   const supersededRuns = new Map<string, number>();
   const disabledRuns = new Set<string>();
@@ -159,6 +160,7 @@ export function createSessionObserverLifecycle(params: {
     markSessionObserverRunSuperseded(supersededRuns, runId, Date.now());
     params.clearPendingTerminalError(runId);
     dormantRuns.delete(runId);
+    pendingTerminalRuns.delete(runId);
     disabledRuns.delete(runId);
   };
 
@@ -177,7 +179,7 @@ export function createSessionObserverLifecycle(params: {
       retireRun(state.runId);
       dropState(state);
     }
-    for (const run of dormantRuns.values()) {
+    for (const run of [...dormantRuns.values(), ...pendingTerminalRuns.values()]) {
       if (
         resolveSessionSubscriptionKey(run.sessionKey, run.agentId) === scopeKey &&
         !matches(run)
@@ -276,6 +278,7 @@ export function createSessionObserverLifecycle(params: {
     mayUseModel,
     admissionRoute,
     dormantRuns,
+    pendingTerminalRuns,
     revisionFloors,
     supersededRuns,
     disabledRuns,
@@ -291,6 +294,7 @@ export function createSessionObserverLifecycle(params: {
         dropState(state);
       }
       dormantRuns.clear();
+      pendingTerminalRuns.clear();
       revisionFloors.clear();
       supersededRuns.clear();
       disabledRuns.clear();

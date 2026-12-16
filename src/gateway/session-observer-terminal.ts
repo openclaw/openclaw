@@ -22,26 +22,29 @@ export function createSessionObserverTerminalPublisher(params: {
   persistDigest: NonNullable<SessionObserverDeps["persistDigest"]>;
   work: Pick<ReturnType<typeof createSessionObserverWork>, "withCurrent" | "closing" | "resetting">;
   runStillCurrent: (runId: string, sessionKey: string, agentId: string) => () => boolean;
-  broadcast: (digest: SessionObserverDigest, agentId: string) => void;
+  broadcast: (digest: SessionObserverDigest, agentId: string, visibleOnly: boolean) => void;
   onError: (runId: string, error: unknown) => void;
 }) {
   return async (source: {
     event?: SessionObserverEvent;
     state?: SessionObserverState;
     reader?: SessionObserverRead;
+    retained?: DormantSessionObserverRun;
+    stillCurrent?: () => boolean;
   }) => {
     const runId = source.event?.runId ?? source.state?.runId;
     if (!runId) {
       return;
     }
-    const dormant = params.dormantRuns.get(runId);
+    const dormant = source.retained ?? params.dormantRuns.get(runId);
     const reader = source.state?.reader ?? dormant?.reader ?? source.reader;
     const sessionKey = source.event?.sessionKey ?? source.state?.sessionKey ?? dormant?.sessionKey;
     const agentId = source.event?.agentId ?? source.state?.agentId ?? dormant?.agentId;
     if (!sessionKey || !agentId) {
       return;
     }
-    const stillCurrent = params.runStillCurrent(runId, sessionKey, agentId);
+    const runCurrent = params.runStillCurrent(runId, sessionKey, agentId);
+    const stillCurrent = () => runCurrent() && source.stillCurrent?.() !== false;
     if (!stillCurrent()) {
       return;
     }
@@ -72,7 +75,7 @@ export function createSessionObserverTerminalPublisher(params: {
           !params.work.resetting.has(resolveSessionSubscriptionKey(sessionKey, agentId)) &&
           isSameSessionObserverLifecycle(digest, session)
         ) {
-          params.broadcast(digest, agentId);
+          params.broadcast(digest, agentId, Boolean(save));
         }
       });
     } catch (error) {

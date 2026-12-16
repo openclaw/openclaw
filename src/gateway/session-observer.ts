@@ -96,7 +96,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state.activeController?.abort();
     },
   });
-  const { states, dormantRuns, revisionFloors, supersededRuns, disabledRuns } = lifecycle;
+  const { states, dormantRuns, pendingTerminalRuns, revisionFloors, supersededRuns, disabledRuns } =
+    lifecycle;
   const companionReader = createSessionObserverCompanionSnapshotReader({
     getConfig: deps.getConfig,
     readSession,
@@ -108,6 +109,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     companionReader,
     states,
     handleEventSteps,
+    acceptEvent: retainCancellation,
     canPublish: (state, session) =>
       audienceLifecycle.stateIsCurrent(state) && lifecycle.acceptPublication(state, session),
     beginClose: () => {
@@ -184,8 +186,12 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     persistDigest,
     work,
     runStillCurrent,
-    broadcast: (digest, agentId) => {
-      const recipients = audience.recipients(digest.sessionKey, agentId);
+    broadcast: (digest, agentId, visibleOnly) => {
+      const recipients = new Set(
+        [...audience.recipients(digest.sessionKey, agentId)].filter(
+          (connId) => !visibleOnly || visibleConnections.has(connId),
+        ),
+      );
       if (recipients.size > 0) {
         broadcastDigest(digest, recipients, agentId);
       }
@@ -211,6 +217,42 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     );
     lifecycle.dropState(state);
   };
+  function retainCancellation(event: SessionObserverEvent) {
+    if (
+      event.stream !== "lifecycle" ||
+      event.data.phase !== "end" ||
+      event.data.status !== "cancelled" ||
+      event.data.aborted !== true ||
+      event.data.stopReason !== "rpc" ||
+      terminalRuns.has(event.runId) ||
+      pendingTerminalRuns.has(event.runId) ||
+      work.closing ||
+      work.disposed
+    ) {
+      return;
+    }
+    const sessionKey = event.sessionKey?.trim();
+    const agentId = event.agentId?.trim();
+    if (!sessionKey || !agentId) {
+      return;
+    }
+    const active = states.get(resolveSessionSubscriptionKey(sessionKey, agentId));
+    const owner = active ?? dormantRuns.get(event.runId);
+    if (
+      !owner ||
+      owner.runId !== event.runId ||
+      owner.sessionKey !== sessionKey ||
+      owner.agentId !== agentId ||
+      (event.sessionId !== undefined && event.sessionId !== owner.sessionId)
+    ) {
+      return;
+    }
+    pendingTerminalRuns.set(event.runId, active ? createDormantSessionObserverRun(active) : owner);
+    dormantRuns.delete(event.runId);
+    if (active) {
+      lifecycle.dropState(active);
+    }
+  }
   const suspendState = (state: SessionObserverState) =>
     state.terminalHealth ? retireTerminalState(state) : parkState(state);
   const retireInactiveState = (state: SessionObserverState) =>
@@ -462,7 +504,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     if (terminal || lifecyclePhase === "start") {
       clearPendingTerminalError(event.runId);
     }
-    if (terminalRuns.has(event.runId)) {
+    if (terminalRuns.has(event.runId) || (!terminal && pendingTerminalRuns.has(event.runId))) {
       return;
     }
     if (supersededRuns.has(event.runId)) {
@@ -471,6 +513,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         contextlessTerminalRuns.delete(event.runId);
         supersededRuns.delete(event.runId);
         dormantRuns.delete(event.runId);
+        pendingTerminalRuns.delete(event.runId);
         disabledRuns.delete(event.runId);
       }
       return;
@@ -488,7 +531,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           break;
         }
       }
-      knownRun ??= dormantRuns.get(event.runId);
+      knownRun ??= pendingTerminalRuns.get(event.runId) ?? dormantRuns.get(event.runId);
     }
     const sessionKey = eventSessionKey || knownRun?.sessionKey;
     if (!sessionKey) {
@@ -513,25 +556,37 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         return;
       }
       if (active) {
-        // End this run's live progress now, not when its primary save settles.
-        // The dormant lifecycle survives audience changes but not replacement or reset.
-        parkState(active);
+        pendingTerminalRuns.set(event.runId, createDormantSessionObserverRun(active));
+        dormantRuns.delete(event.runId);
+        lifecycle.dropState(active);
       }
-      const dormant = dormantRuns.get(event.runId);
+      const retained = pendingTerminalRuns.get(event.runId);
       const current = runStillCurrent(event.runId, sessionKey, agentId);
-      yield {
-        cancellation: primary,
-        stillCurrent: () =>
-          !work.closing &&
-          current() &&
-          dormantRuns.get(event.runId) === dormant &&
-          !work.resetting.has(scope),
-        discard: () => {
-          if (dormant && dormantRuns.get(event.runId) === dormant) {
-            dormantRuns.delete(event.runId);
-          }
-        },
+      const stillCurrent = () =>
+        !work.closing &&
+        current() &&
+        pendingTerminalRuns.get(event.runId) === retained &&
+        !work.resetting.has(scope);
+      const discard = () => {
+        if (retained && pendingTerminalRuns.get(event.runId) === retained) {
+          pendingTerminalRuns.delete(event.runId);
+        }
       };
+      yield { cancellation: primary, stillCurrent, discard };
+      work.background(async () => {
+        try {
+          await synthesizeTerminalDigest({ event, reader, retained, stillCurrent });
+        } finally {
+          discard();
+          disabledRuns.delete(event.runId);
+        }
+      });
+      return;
+    }
+    const retained = pendingTerminalRuns.get(event.runId);
+    if (retained) {
+      pendingTerminalRuns.delete(event.runId);
+      rememberSessionObserverDormantRun(dormantRuns, revisionFloors, retained);
     }
     const isPreamble = event.stream === "item" && event.data.kind === "preamble";
     if (!agentId) {
@@ -605,7 +660,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state = undefined;
     }
     if (!state) {
-      const superseded = [...dormantRuns.values()]
+      const superseded = [...dormantRuns.values(), ...pendingTerminalRuns.values()]
         .filter(
           (run) =>
             resolveSessionSubscriptionKey(run.sessionKey, run.agentId) === scopeKey &&
@@ -631,6 +686,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           markSessionObserverRunSuperseded(supersededRuns, run.runId, event.ts);
           clearPendingTerminalError(run.runId);
           dormantRuns.delete(run.runId);
+          pendingTerminalRuns.delete(run.runId);
         }
       }
     }
