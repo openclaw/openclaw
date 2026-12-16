@@ -1022,63 +1022,89 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun missedNotificationReplyFailureCanBeRetriedAfterReconnect() =
-    withFlow { flow ->
-      val app = RuntimeEnvironment.getApplication() as WearApplication
-      shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-      val manager = app.getSystemService(NotificationManager::class.java)
-      val session = checkNotNull(flow.state.selectedSession).key
-      WearReplyNotifier(app).show(
-        WearInboundEvent(
-          sourceNodeId = "phone-a",
-          sequence = 1,
-          event = WearEventType.Chat,
-          payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"$session","gatewayRoute":"gateway-a","message":{"role":"assistant","content":"Question"}}"""),
-        ),
-      )
-
-      fun finishReply() {
-        flow.idle()
-        runBlocking {
-          app.processScope.coroutineContext[Job]!!
-            .children
-            .toList()
-            .joinAll()
+  fun missedNotificationReplyFailureCanBeRetriedAfterReconnect() {
+    for (missedAck in listOf(false, true)) {
+      withFlow { flow ->
+        val app = RuntimeEnvironment.getApplication() as WearApplication
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val session = checkNotNull(flow.state.selectedSession).key
+        if (missedAck) {
+          flow.stopObserving()
+          flow.dropSendAck = true
         }
+        WearReplyNotifier(app).show(
+          WearInboundEvent(
+            sourceNodeId = "phone-a",
+            sequence = 1,
+            event = WearEventType.Chat,
+            payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"$session","gatewayRoute":"gateway-a","message":{"role":"assistant","content":"Question"}}"""),
+          ),
+        )
+
+        fun finishReply() {
+          flow.idle()
+          runBlocking {
+            app.processScope.coroutineContext[Job]!!
+              .children
+              .toList()
+              .joinAll()
+          }
+        }
+
+        val input = Intent()
+        RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, "My reply") })
+        manager.activeNotifications
+          .single()
+          .notification.actions
+          .single()
+          .actionIntent
+          .send(app, 0, input)
+        finishReply()
+        val original = flow.sentRunIds.single()
+        if (!missedAck) assertTrue(manager.activeNotifications.isEmpty())
+
+        flow.changeReachablePhone(null)
+        flow.dropTerminal("failedRunId")
+        flow.historyMessages = """[{"role":"user","content":"My reply","idempotencyKey":"$original:user"}]"""
+        flow.dropSendAck = false
+        flow.failedSendRunId = original
+        flow.sendErrorCode = "UNAVAILABLE"
+        flow.changeReachablePhone("phone-a")
+        if (missedAck) flow.restartProxyClient()
+        if (!missedAck) {
+          flow.vm.refresh()
+          finishReply()
+          assertEquals(listOf("My reply"), flow.state.messages.map { it.text })
+        }
+
+        fun retryNotification() {
+          val failure = manager.activeNotifications.singleOrNull()?.notification
+          assertEquals("Reply not sent", failure?.extras?.getString(Notification.EXTRA_TITLE))
+          checkNotNull(failure)
+            .actions
+            .single { it.title.toString() == "Send again" }
+            .actionIntent
+            .send()
+          finishReply()
+        }
+
+        if (missedAck) {
+          flow.historyGate = CompletableDeferred()
+          retryNotification()
+          assertEquals(listOf(original, original), flow.sentRunIds)
+          flow.sendErrorCode = "chat-input-failed"
+        }
+        retryNotification()
+        val expectedSends = if (missedAck) 4 else 2
+        assertEquals(List(expectedSends) { "My reply" }, flow.sentMessages)
+        assertEquals(List(expectedSends) { session }, flow.sentSessionKeys)
+        assertEquals("gateway-a", flow.sentGatewayRoute)
+        assertEquals("A retry must start new work after the original run failed (missedAck=$missedAck)", 2, flow.sentRunIds.distinct().size)
+        assertTrue("Accepted retry must dismiss its failure notification", manager.activeNotifications.isEmpty())
       }
-
-      val input = Intent()
-      RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, "My reply") })
-      manager.activeNotifications
-        .single()
-        .notification.actions
-        .single()
-        .actionIntent
-        .send(app, 0, input)
-      finishReply()
-      val original = flow.sentRunIds.single()
-      assertTrue(manager.activeNotifications.isEmpty())
-
-      flow.changeReachablePhone(null)
-      flow.dropTerminal("failedRunId")
-      flow.historyMessages = """[{"role":"user","content":"My reply","idempotencyKey":"$original:user"}]"""
-      flow.changeReachablePhone("phone-a")
-      flow.vm.refresh()
-      finishReply()
-      assertEquals(listOf("My reply"), flow.state.messages.map { it.text })
-      val failure = manager.activeNotifications.singleOrNull()?.notification
-      assertEquals("Reply not sent", failure?.extras?.getString(Notification.EXTRA_TITLE))
-      checkNotNull(failure)
-        .actions
-        .single { it.title.toString() == "Send again" }
-        .actionIntent
-        .send()
-      finishReply()
-      assertEquals(listOf("My reply", "My reply"), flow.sentMessages)
-      assertEquals(listOf(session, session), flow.sentSessionKeys)
-      assertEquals("gateway-a", flow.sentGatewayRoute)
-      assertEquals(2, flow.sentRunIds.distinct().size)
     }
+  }
 
   @Test
   fun lostTerminalWithoutAssistantTextAllowsFollowUpInSameChat() {
@@ -3844,6 +3870,8 @@ class WearChatEventFlowTest {
     val rpcs = mutableListOf<WearRpcMethod>()
     var sendRequests = 0
     var sendFails = false
+    var dropSendAck = false
+    var failedSendRunId: String? = null
     var sendErrorCode = "internal_error"
     var sendAck: JsonObject? = null
     var gatewayConnected = true
@@ -3878,7 +3906,9 @@ class WearChatEventFlowTest {
     private var replyObserver: ActivityController<out ComponentActivity>? = null
     private var reachablePhone: String? = "phone-a"
     private var discoveryGate: CompletableDeferred<Unit>? = null
-    private val client =
+    private var client = createProxyClient()
+
+    private fun createProxyClient() =
       WearProxyClient(
         nodeResolver =
           WearNodeResolver {
@@ -3887,6 +3917,7 @@ class WearChatEventFlowTest {
           },
         transport = WearMessageTransport { nodeId, _, bytes -> respond(nodeId, bytes) },
       )
+
     var vm: WearViewModel
       private set
     val state: WearUiState get() = vm.state.value
@@ -3897,6 +3928,17 @@ class WearChatEventFlowTest {
       vm = owner.viewModel
       idle()
       assertTrue(state.connected)
+    }
+
+    fun stopObserving() {
+      owner.viewModelStore.clear()
+      idle()
+    }
+
+    fun restartProxyClient() {
+      client = createProxyClient()
+      clientField.set(app, lazyOf(client))
+      repositoryField.set(app, lazyOf(WearGatewayRepository(client)))
     }
 
     fun recreateViewModel() {
@@ -4200,7 +4242,7 @@ class WearChatEventFlowTest {
       val error =
         when (request.method) {
           WearRpcMethod.ChatHistory -> unavailable.copy(code = historyErrorCode).takeIf { historyFails }
-          WearRpcMethod.ChatSend -> WearRpcError(sendErrorCode, "Send result unavailable").takeIf { sendFails }
+          WearRpcMethod.ChatSend -> WearRpcError(sendErrorCode, "Send result unavailable").takeIf { sendFails || request.params["idempotencyKey"]?.jsonPrimitive?.content == failedSendRunId }
           WearRpcMethod.ChatAbort -> unavailable.takeIf { abortFails }
           WearRpcMethod.ProxyStatus -> unavailable.takeIf { statusFails }
           WearRpcMethod.SessionsList -> (if (lookupKey == null) unavailable else WearRpcError("gateway_changed", "Chat's Gateway is offline")).takeIf { sessionsFails }
@@ -4309,6 +4351,7 @@ class WearChatEventFlowTest {
                 put("status", "started")
               }
             sendGate?.await()
+            if (dropSendAck) return
             ack
           }
 
