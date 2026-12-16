@@ -32,7 +32,6 @@ import {
 import { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import {
   handleEmbeddedAttemptPromptError,
-  resolvePromptSubmissionSkipReason,
   submitEmbeddedAttemptPrompt,
 } from "./attempt-prompt-submit.js";
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
@@ -305,28 +304,15 @@ export async function runEmbeddedAttemptPromptPhase(
     }
 
     const prepareNotice = scheduledNoticePrompt(attempt.runId);
-    if (
-      prepareNotice &&
-      !skipPromptSubmission &&
-      !isRawModelRun &&
-      attempt.operation !== "settled-tool-finalization" &&
-      hookRunner?.hasHooks("llm_input") &&
-      !resolvePromptSubmissionSkipReason({
-        prompt: promptForModel,
-        messages: activeSession.messages,
-        imageCount: imageResult.images.length,
-      })
-    ) {
-      await prepareNotice();
-    }
     const reserveTokens = settingsManager.getCompactionReserveTokens();
     const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
     let state: PromptPreflightState = {
       contextBudgetStatus: promptState.contextBudgetStatus,
       promptError: terminal.promptError,
       promptErrorSource: terminal.promptErrorSource,
-      skipPromptSubmission: observeEmbeddedAttemptPrompt({
+      ...(await observeEmbeddedAttemptPrompt({
         ...promptContext,
+        beforePrompt: prepareNotice,
         cacheTrace,
         diagnosticTrace,
         hookAgentId: sessionAgentId,
@@ -347,7 +333,7 @@ export async function runEmbeddedAttemptPromptPhase(
         sessionMessages: activeSession.messages,
         skipPromptSubmission,
         transcriptLeafId,
-      }).skipPromptSubmission,
+      })),
     };
     publishDispatchState(state);
 
