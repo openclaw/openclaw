@@ -87,4 +87,65 @@ suite.define(() => {
       await expect.poll(storedSettings).not.toHaveProperty("accent");
     });
   });
+
+  it("keeps a personal accent on reload and resets to the new Gateway default", async () => {
+    await suite.withPage(settingsPageOptions, async ({ page }) => {
+      const defaults = (accent: string) => {
+        const prefs = { accent, themeMode: "light", locale: "en" };
+        return configSnapshot({ ui: { prefs } }, accent, true);
+      };
+      const gateway = await installMockGateway(page, {
+        presenceUsers: [{ id: "appearance-user", name: "Appearance User", self: true }],
+        methodResponses: { "config.get": defaults("#5b9cf6") },
+      });
+      const expectAppearance = async (accent: string) => {
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              const root = document.documentElement;
+              return {
+                accent: getComputedStyle(root).getPropertyValue("--accent").trim(),
+                mode: root.dataset.themeMode,
+              };
+            }),
+          )
+          .toEqual({ accent, mode: "light" });
+      };
+      const expectWrites = async (accent?: string | null) => {
+        const writes = await gateway.getRequests("users.prefs.set");
+        expect(writes.map((request) => request.params)).toEqual(
+          accent === undefined ? [] : [{ entries: { "ui.accent": accent } }],
+        );
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+        expect(await gateway.getRequests("themes.set")).toHaveLength(0);
+      };
+      const reload = async () => {
+        await page.reload();
+        await waitForControlUiSettingsTakeover(page);
+        await gateway.waitForRequest("config.get");
+        await gateway.waitForRequest("users.prefs.get");
+      };
+
+      await page.goto(`${suite.server.baseUrl}settings/appearance`);
+      await waitForControlUiSettingsTakeover(page);
+      await expectAppearance("#5b9cf6");
+      await page.locator('[data-accent-preset="coral"]').click();
+      await gateway.waitForRequest("users.prefs.set");
+      await expectAppearance("#ff8066");
+      await expectWrites("#ff8066");
+
+      await gateway.setMethodResponse("config.get", defaults("#52c99a"));
+      await reload();
+      await expectAppearance("#ff8066");
+      await expectWrites();
+      await page.locator('[data-accent-preset="default"]').click();
+      await gateway.waitForRequest("users.prefs.set");
+      await expectAppearance("#52c99a");
+      await expectWrites(null);
+
+      await reload();
+      await expectAppearance("#52c99a");
+      await expectWrites();
+    });
+  });
 });
