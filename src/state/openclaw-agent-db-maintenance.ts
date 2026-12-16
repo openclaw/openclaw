@@ -29,6 +29,7 @@ import { AGENT_FTS_SCHEMAS } from "./openclaw-agent-fts-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db.js";
 import type { OpenClawStateLeaseContext } from "./openclaw-state-lease.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-maintenance-context.js";
 
 const agentDbLog = createSubsystemLogger("state/agent-db");
 
@@ -145,7 +146,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       path: pathname,
       env,
       register: options.register,
-      integrityCheck: "quick",
+      integrityCheck: getOpenClawDatabaseMaintenanceScope()?.sqliteIntegrityCheck,
     });
     await runSqliteIntegrityOperationInWorker(operation, {
       busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
