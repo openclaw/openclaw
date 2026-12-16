@@ -275,10 +275,10 @@ describe("model fallback transcript dividers", () => {
       expect(items).toEqual([
         expect.objectContaining({
           label: "Context handoff fixture/a → fixture/b",
-          handoffDetail: "Context handoff done · 182.4k → 24.1k tokens",
           handoffMetric: "182.4k → 24.1k tokens",
         }),
       ]);
+      expect(items[0]).not.toHaveProperty("handoffDetail");
     });
 
     it("compares the prompt sizes without implying a share when the prompt grows", () => {
@@ -294,7 +294,6 @@ describe("model fallback transcript dividers", () => {
       ]);
       expect(items).toEqual([
         expect.objectContaining({
-          handoffDetail: "Context handoff done · 20k → 30k tokens",
           handoffMetric: "20k → 30k tokens",
         }),
       ]);

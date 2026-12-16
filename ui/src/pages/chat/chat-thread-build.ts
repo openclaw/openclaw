@@ -214,7 +214,7 @@ export function buildChatItems(
     selected?: true;
   };
   let transitions: Transition[] = [];
-  // Each handoff carries its hover detail, read when its reply was built.
+  // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
   const handoffs = new Map<string, ContextHandoffFact & { detail?: string; metric?: string }>();
   const settleHandoff = () => {
     const target = transitions.findLast((entry) => handoffs.has(entry.to));
@@ -229,8 +229,7 @@ export function buildChatItems(
         icon: "arrowLeftRight",
         label: t("chat.systemNotice.contextHandoff", { from, to }),
         modelChange: { from, to },
-        handoffDetail: handoff.detail,
-        ...(handoff.metric ? { handoffMetric: handoff.metric } : {}),
+        ...(handoff.metric ? { handoffMetric: handoff.metric } : { handoffDetail: handoff.detail }),
         ...(description ? { description } : {}),
         text: "",
       };
@@ -246,14 +245,10 @@ export function buildChatItems(
       ? undefined
       : { before: formatCompactTokenCount(lastPrompt), after: formatCompactTokenCount(after) };
   };
-  const handoffLabel = (idle: boolean, sizes: ReturnType<typeof handoffSizes>) => {
-    if (!sizes) {
-      return t(idle ? "chat.systemNotice.idleCompacted" : "chat.systemNotice.contextHandoffDone");
-    }
-    return idle
+  const idleLabel = (sizes: ReturnType<typeof handoffSizes>) =>
+    sizes
       ? t("chat.systemNotice.idleCompactedTokens", sizes)
-      : t("chat.systemNotice.contextHandoffDoneTokens", sizes);
-  };
+      : t("chat.systemNotice.idleCompacted");
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -273,15 +268,16 @@ export function buildChatItems(
           key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label: handoffLabel(true, handoffSizes(record!)),
+          label: idleLabel(handoffSizes(record!)),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
         const sizes = handoffSizes(record!);
         handoffs.set(handoff.route, {
           ...handoff,
-          detail: handoffLabel(false, sizes),
-          ...(sizes ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) } : {}),
+          ...(sizes
+            ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) }
+            : { detail: t("chat.systemNotice.contextHandoffDone") }),
         });
         const to = handoff.route;
         if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {

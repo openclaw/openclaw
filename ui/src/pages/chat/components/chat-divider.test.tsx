@@ -39,7 +39,6 @@ it("shows a handoff's prompt sizes on the line with one plain accessible label",
         text: "",
         label: "Context handoff workstation/first → workstation/second",
         modelChange: { from: "workstation/first", to: "workstation/second" },
-        handoffDetail: "Context handoff done · 256.8k → 23.3k tokens",
         handoffMetric: "256.8k → 23.3k tokens",
       }}
     />
