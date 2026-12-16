@@ -95,6 +95,7 @@ vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
 vi.mock("../../agents/workspace.js", () => ({
   resolveDefaultAgentWorkspaceDir: vi.fn().mockReturnValue("/tmp/openclaw-agent/workspace"),
 }));
+// mock-isolation: pins the auth-store display path to a fixture; real path resolution must not run.
 vi.mock("../../agents/auth-profiles/paths.js", () => ({
   resolveAuthStorePathForDisplayAsync: async (agentDir?: string) =>
     mocks.resolveAuthStorePathForDisplay(agentDir),
