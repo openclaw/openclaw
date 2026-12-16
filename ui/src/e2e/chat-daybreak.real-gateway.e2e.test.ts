@@ -825,10 +825,14 @@ suite.define(() => {
         const effortChoices = () =>
           picker
             .locator("[data-chat-thinking-option]")
-            .evaluateAll((buttons) =>
-              buttons.map(
-                (button) =>
-                  `${button.getAttribute("data-chat-thinking-option")}:${button.getAttribute("aria-pressed")}`,
+            .evaluateAll((controls) =>
+              controls.map(
+                (control) =>
+                  `${control.getAttribute("data-chat-thinking-option")}:${
+                    control instanceof HTMLInputElement
+                      ? control.checked
+                      : control.getAttribute("aria-pressed")
+                  }`,
               ),
             );
         await expect.poll(effortChoices).toEqual(["medium:true", "ultra:false"]);
@@ -892,7 +896,7 @@ suite.define(() => {
         await expect.poll(() => slider.inputValue()).toBe("2");
         await ultra.click();
         await expect.poll(async () => (await row()).thinkingLevel).toBe("ultra");
-        await expect.poll(() => ultra.getAttribute("aria-pressed")).toBe("true");
+        await expect.poll(() => ultra.isChecked()).toBe(true);
         await call("sessions.patch", { key, thinkingLevel: "medium" });
         reasoningEfforts = ["medium"];
         await choose("daybreak_blue");
