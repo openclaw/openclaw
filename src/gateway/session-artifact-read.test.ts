@@ -10,11 +10,9 @@ import { readCurrentProjectionSnapshot } from "../config/sessions/session-access
 import { resolveSqliteTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-read-scope.js";
 import { toDatabaseOptions } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
-import {
-  startSessionTranscriptIndexReconcile,
-  waitForSessionTranscriptIndexReconcile,
-} from "../config/sessions/session-transcript-reconcile.js";
+import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readArtifactSummariesFromProjection } from "./session-artifact-read.js";
@@ -129,6 +127,13 @@ it("incrementally scans appended messages and invalidates on branch switch or re
       // Extending the cache must not mutate the previously returned array.
       expect(first.value.artifacts).toEqual(firstSnapshot);
 
+      const reconcileProjection = () => {
+        runOpenClawAgentWriteTransaction(
+          (writer) => reconcileSessionTranscriptIndexInTransaction(writer.db, scope.sessionId),
+          toDatabaseOptions(resolved),
+        );
+      };
+
       // Branch switch off msg-5 drops the artifacts from the old branch.
       await appendTranscriptMessage(scope, {
         eventId: "branch-1",
@@ -138,8 +143,7 @@ it("incrementally scans appended messages and invalidates on branch switch or re
           content: [{ type: "file", title: "branch.txt", data: "aGk=" }],
         },
       });
-      startSessionTranscriptIndexReconcile(toDatabaseOptions(resolved));
-      await waitForSessionTranscriptIndexReconcile(toDatabaseOptions(resolved));
+      reconcileProjection();
       const branched = readSummaries();
       expect(branched.value.artifacts.map((artifact) => artifact.title)).toEqual(["branch.txt"]);
 
@@ -159,8 +163,7 @@ it("incrementally scans appended messages and invalidates on branch switch or re
           content: [{ type: "file", title: "after-reset.txt", data: "b2s=" }],
         },
       });
-      startSessionTranscriptIndexReconcile(toDatabaseOptions(resolved));
-      await waitForSessionTranscriptIndexReconcile(toDatabaseOptions(resolved));
+      reconcileProjection();
       const afterReset = readSummaries();
       expect(afterReset.value.artifacts.map((artifact) => artifact.title)).toEqual([
         "after-reset.txt",
