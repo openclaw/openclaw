@@ -88,6 +88,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_GPT_LIVE_API",
+    "extensions/openai/model-profiles/gpt-live-api.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-api",
+      mode: "delegation",
+    },
+  ],
+  [
     "OPENAI_GPT_LIVE_SUBSCRIPTION",
     "extensions/openai/model-profiles/gpt-live-subscription.yml",
     {
