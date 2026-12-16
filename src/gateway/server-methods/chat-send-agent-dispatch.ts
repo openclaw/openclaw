@@ -761,7 +761,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                 runId: clientRunId,
                 sessionId: admittedSessionId,
                 agentId,
-                cfg,
+                storePath,
               }).catch(() => {
                 context.logGateway.warn("Failed to save the dictation receipt.");
               });

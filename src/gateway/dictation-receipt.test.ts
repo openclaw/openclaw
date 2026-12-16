@@ -6,9 +6,12 @@ import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { confirmDictationReceipt } from "./dictation-receipt.js";
 
-it("confirms only the original dictated turn among identical transcripts", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const database = openOpenClawAgentDatabase({ agentId: "main" });
+it("confirms only the original dictated turn among identical transcripts in the admitted nondefault store", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const database = openOpenClawAgentDatabase({
+      agentId: "main",
+      path: state.statePath("shared.sqlite"),
+    });
     const scope = {
       agentId: "main",
       sessionKey: "agent:main:dictation",
@@ -26,7 +29,7 @@ it("confirms only the original dictated turn among identical transcripts", async
       ).toMatchObject({ ok: true });
     }
     for (const runId of ["missing", "first", "first"]) {
-      await confirmDictationReceipt({ ...scope, runId, cfg: {} });
+      await confirmDictationReceipt({ ...scope, runId });
     }
     const events = readTranscriptEventRows(database, scope.sessionId).map(
       ({ eventJson }): unknown => JSON.parse(eventJson),
