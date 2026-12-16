@@ -22,6 +22,7 @@ import { LruCache } from "../infra/lru-cache.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
+  buildWorkspaceMemoryPromptSection,
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
@@ -368,20 +369,20 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
   });
   params.onRenderedSkillsPrompt?.(renderedSkillsPrompt);
-  const memorySection =
-    isMinimal || params.includeMemorySection === false
-      ? []
-      : buildMemoryPromptSection(
-          {
-            availableTools,
-            citationsMode: params.memoryCitationsMode,
-            agentId: runtimeInfo?.agentId,
-            agentSessionKey: runtimeInfo?.sessionKey,
-            sandboxed: sandboxedRuntime,
-            projectKey: params.projectKey,
-          },
-          params.preparedMemoryPrompt,
-        );
+  const memoryParams = {
+    availableTools,
+    citationsMode: params.memoryCitationsMode,
+    agentId: runtimeInfo?.agentId,
+    agentSessionKey: runtimeInfo?.sessionKey,
+    sandboxed: sandboxedRuntime,
+    projectKey: params.projectKey,
+  };
+  const memorySection = [
+    ...(!isMinimal && params.includeMemorySection !== false
+      ? buildMemoryPromptSection(memoryParams, params.preparedMemoryPrompt)
+      : []),
+    ...buildWorkspaceMemoryPromptSection(memoryParams),
+  ];
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({

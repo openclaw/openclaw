@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as cliTestHelpers from "./templates-cli.test-helpers.js";
@@ -216,7 +216,12 @@ describe("templates cli", () => {
       status: "complete",
     });
     mocks.applyTemplateAddPlanStateless.mockClear();
-    await registryFixture("dependency");
+    const stateDir = tempDirs.make("blocked-template-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const blocked = await registryFixture("dependency");
     expect(await add(["--acknowledge-clawhub-risk", "--json"], registry.name)).toMatchObject({
       summary: { blockedActions: 1 },
       blockers: expect.arrayContaining([
@@ -224,6 +229,9 @@ describe("templates cli", () => {
       ]),
     });
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
+    expect(
+      existsSync(join(stateDir, "templates", "sources", blocked.integrity.slice(7) + ".tgz")),
+    ).toBe(false);
   });
 
   it.for(["family", "name", "digest", "version", "trust"] as const)(
@@ -477,7 +485,10 @@ async function registryFixture(
   const { root } = await cliTestHelpers.writePackageFixture(tempDirs);
   const manifestPath = join(root, "CLAW.md");
   const manifest = JSON.parse((await readFile(manifestPath, "utf8")).split("---")[1]!);
-  if (failure !== "dependency") {
+  if (failure === "dependency") {
+    await mkdir(join(root, "template-scripts"));
+    await writeFile(join(root, "template-scripts", "brief.py"), "print('brief')");
+  } else {
     manifest.skills = [];
     manifest.plugins = [];
   }

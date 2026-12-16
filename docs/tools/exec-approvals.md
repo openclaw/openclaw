@@ -78,8 +78,11 @@ not cover browser automation, the separate CUA driver, or third-party automation
 on the same machine. Do not combine ask-mode exec with unrestricted computer use
 for a model you do not trust. This is hardening, not an isolation boundary.
 
-- The **node host service** forwards `system.run` to the **macOS app** over local IPC.
-- The **macOS app** enforces approvals and executes the command in UI context.
+The macOS app handles approvals and execution for its built-in node. A separate
+headless node checks approvals and runs commands locally by default. See
+[macOS IPC](/platforms/mac/xpc) to route that node through the app and
+[macOS permissions](/platforms/mac/permissions#apple-events-automation) to
+check which app needs Automation access.
 
 ## Inspecting the effective policy
 
@@ -293,6 +296,39 @@ Running it again does not update a stale deployment source.
 Default is `full` for gateway/node hosts. A `sandbox` host defaults to
 `deny` instead.
 </ParamField>
+
+### Permanent exec grants (`allowAlways`)
+
+Set `allowAlways: false` in the host approvals document to offer only **Allow
+once** and **Deny** for new exec approvals. This is a host policy setting, not a
+`tools.exec` or per-command argument. It defaults to `true` when omitted.
+Resolution is per agent: `agents.<id>.allowAlways`, then
+`agents["*"].allowAlways`, then `defaults.allowAlways`. An explicit agent value
+can override the wildcard or default in either direction.
+
+Combine it with `security: "allowlist"` and `ask: "on-miss"` to keep approved
+commands running automatically while requiring a one-time decision for misses.
+For example, merge this field into your existing defaults without replacing
+other settings or allowlists:
+
+```json
+{ "defaults": { "allowAlways": false } }
+```
+
+The restriction applies to new command grants and automation standing grants,
+including typed and RPC decisions. Existing grants and manual allowlist rules
+remain usable until revoked; one-time approval does not add a reusable rule.
+Operators can still edit policy and allowlists deliberately. MCP tool grants
+and other approval kinds are unchanged. Setting `true` does not override
+`ask: "always"`, one-shot transports, or commands that cannot be persisted safely.
+
+Configure each execution host separately using [Approvals CLI](/cli/approvals).
+Gateway/headless hosts and the macOS companion use this setting; Windows
+companion host-native rules are a separate policy surface. Update both the
+Gateway and the execution host before enabling this setting. Changing the
+effective value invalidates pending execution approvals, including one-time
+approvals. A pending automation approval cannot mint a new standing grant
+after the host disables permanent grants.
 
 ### `exec.ask`
 
@@ -687,6 +723,16 @@ checked immediately before the process spawns.
 Mutable file operands and commands that require explicit review (heredocs,
 strict inline eval, audit suppression) keep prompting per occurrence.
 Non-automation approvals are unchanged.
+
+When a login or interactive shell runs one plain command that names a local
+script, such as `bash -lc ./report.sh`, new prompts pin that script's bytes.
+Payloads with shell syntax (pipes, `&&`, redirects, substitutions) are not
+pinned and behave as before. Pinned prompts offer
+allow-once and deny only, so they cannot mint a new grant, and a script changed
+while the prompt is open is refused. Standing grants and exact-command Always
+allow rules saved for that form before it was pinned keep running without a
+prompt and without the file check. To require a fresh review, revoke the grant
+(see below) or remove the rule from the allowlist.
 
 ### Grant lifetime
 

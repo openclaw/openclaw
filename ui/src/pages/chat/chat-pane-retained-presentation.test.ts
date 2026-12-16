@@ -93,7 +93,7 @@ describe("chat pane retained presentation lifecycle", () => {
     },
   );
 
-  it("shows model fallback only in full chat, not in the Home dock", async () => {
+  it("shows fallback recovery only in full chat, not in the Home dock", async () => {
     const key = "agent:main:main";
     const fixture = createMountedPanes([{ key, agentId: "main", kind: "direct", updatedAt: 1 }]);
     const page = fixture.mount(key);
@@ -102,16 +102,18 @@ describe("chat pane retained presentation lifecycle", () => {
     await Promise.all([page.updateComplete, dock.updateComplete]);
     for (const pane of [page, dock]) {
       pane.state.fallbackStatus = {
+        phase: "cleared",
         selected: "example/primary",
-        active: "example/backup",
+        active: "example/primary",
+        previous: "example/backup",
         attempts: [],
         occurredAt: Date.now(),
       };
     }
     await Promise.all([page.updateComplete, dock.updateComplete]);
-    expect(page.element.querySelector(".compaction-indicator--fallback")).not.toBeNull();
+    expect(page.element.querySelector(".compaction-indicator--fallback-cleared")).not.toBeNull();
     expect(dock.element.querySelector(".agent-chat__composer-shell")).not.toBeNull();
-    expect(dock.element.querySelector(".compaction-indicator--fallback")).toBeNull();
+    expect(dock.element.querySelector(".compaction-indicator--fallback-cleared")).toBeNull();
   });
 
   it("hands native drafts and typing to the focused region without changing the work session", async ({
@@ -165,7 +167,8 @@ describe("chat pane retained presentation lifecycle", () => {
     expect(context.agentSelection.state.selectedId).toBe("main");
   });
 
-  it("restores draft attachments and memory fallbacks after LRU eviction", () => {
+  it("restores the draft and fallback after eviction during prompt recall", async () => {
+    vi.stubGlobal("sessionStorage", undefined);
     const source = createTestChatPane({
       client: {} as GatewayBrowserClient,
       sessions: {} as SessionCapability,
@@ -174,7 +177,16 @@ describe("chat pane retained presentation lifecycle", () => {
     source.pane.presentationId = "p1:first";
     source.pane.sessionKey = "agent:main:first";
     source.state.sessionKey = "agent:main:first";
-    source.state.chatMessage = "draft kept across eviction";
+    const draft = "Ask @Sam tomorrow";
+    const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+    source.state.handleChatDraftChange(draft, mentions);
+    source.state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+    await source.state.handleChatInputHistoryKey({
+      key: "ArrowUp",
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    expect(source.state.chatMessage).toBe("Earlier prompt");
     source.state.chatAttachments = [
       { id: "attachment", mimeType: "image/png", dataUrl: "data:image/png;base64,AAA" },
     ];
@@ -209,7 +221,11 @@ describe("chat pane retained presentation lifecycle", () => {
     destination.pane.presented = false;
     destination.pane.presented = true;
 
-    expect(destination.state.chatMessage).toBe("draft kept across eviction");
+    expect(destination.state.chatMessage).toBe(draft);
+    expect(destination.state.chatMentions).toEqual(mentions);
+    expect(Object.values(destination.state.chatComposerFallbackByScope)).toContainEqual(
+      expect.objectContaining({ message: draft, mentions }),
+    );
     expect(destination.state.chatAttachments).toEqual(source.state.chatAttachments);
     expect(destination.state.chatComposerFallbackByScope).toEqual(
       source.state.chatComposerFallbackByScope,

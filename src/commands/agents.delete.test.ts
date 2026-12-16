@@ -309,6 +309,17 @@ describe("agents delete command", () => {
     expectSessionStore(cfg, sessions);
   });
 
+  it("waits for the Gateway deletion receipt beyond the normal RPC deadline", async ({ state }) => {
+    await state.setup();
+    gatewayMocks.callGateway.mockResolvedValue({ removedBindings: 0, removed: [], failed: [] });
+    await removeAgent();
+    expect(gatewayMocks.callGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ method: "agents.delete", timeoutMs: null }),
+    );
+    expect(runtime.log).toHaveBeenCalledWith("Deleted agent: ops");
+    expectNoLocalMutation();
+  });
+
   it.for(["remote target", "established WebSocket"] as const)(
     "never replays deletion locally after a failed %s",
     async (kind, { state }) => {

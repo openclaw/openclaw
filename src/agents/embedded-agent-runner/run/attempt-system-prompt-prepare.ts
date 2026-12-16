@@ -30,13 +30,17 @@ import {
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
+import type { PreparedModelProfile } from "../../model-profile.types.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
 import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
 import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
-import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
+import {
+  callableAgentToolNames,
+  type buildConfiguredAgentSystemPrompt,
+} from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
@@ -64,6 +68,7 @@ type PromptTools = NonNullable<Parameters<typeof buildConfiguredAgentSystemPromp
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
+  modelProfile?: PreparedModelProfile;
   attempt: Omit<
     EmbeddedRunAttemptParams,
     | "workspaceDir"
@@ -280,9 +285,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     agentId: params.setup.sessionAgentId,
   };
   const promptContributionContext = { ...providerPromptContext, trigger: attempt.trigger };
+  const preparedProfile = params.modelProfile ? { modelProfile: params.modelProfile } : undefined;
   const promptContribution = attempt.runtimePlan
-    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(promptContributionContext)
+    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(
+        promptContributionContext,
+        preparedProfile,
+      )
     : resolveProviderSystemPromptContribution({
+        ...preparedProfile,
         provider: attempt.provider,
         config: attempt.config,
         workspaceDir: params.setup.effectiveWorkspace,
@@ -298,7 +308,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     sandboxed: boolean,
   ) => {
     const toolContext = {
-      toolNames: tools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(tools),
       capabilityToolNames,
       sandboxed,
     };
@@ -453,6 +463,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const reportInputs: Parameters<typeof buildSystemPromptReport>[0] = {
     source: "run",
     generatedAt: Date.now(),
+    modelProfile: params.modelProfile ?? attempt.runtimePlan?.modelProfile,
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
     provider: attempt.provider,
@@ -483,6 +494,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     permissionChanged,
     usageRanking: params.getUsageRanking?.(),
   });
+  const transforms: Array<(prompt: string) => string> = [];
   let toolPromptPreparation = {
     ...readToolPromptInputs([...params.effectiveTools]),
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
@@ -494,6 +506,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
+    registerSystemPromptTransform: (transform: (prompt: string) => string) => {
+      transforms.push(transform);
+    },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
@@ -574,7 +589,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const permissionNotice = permissionChanged
           ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
           : undefined;
-        const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
+        const refresh: SystemPromptRefresh = (currentSystemPrompt, separateNotice) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
           }
@@ -582,10 +597,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           currentWatchedSessions = refreshedWatchedSessions;
           runGrantedToolsListed =
             !params.codeModeActive && refreshedToolSchemaDirectoryPrompt !== undefined;
-          const systemPrompt = nextSystemPrompt.refreshSystemPrompt(
-            currentSystemPrompt,
-            permissionNotice,
+          const composed = transforms.reduce(
+            (prompt, transform) => transform(prompt),
+            nextSystemPrompt.systemPrompt,
           );
+          const systemPrompt =
+            permissionNotice && !separateNotice ? `${composed}\n\n${permissionNotice}` : composed;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({
@@ -600,6 +617,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           return systemPrompt;
         };
         refresh.freshlyRendered = !params.isRawModelRun;
+        refresh.permissionNotice = params.isRawModelRun ? undefined : permissionNotice;
         return refresh;
       })();
       toolPromptPreparation = {

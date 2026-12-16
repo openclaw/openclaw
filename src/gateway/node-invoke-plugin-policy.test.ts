@@ -377,7 +377,7 @@ describe("applyPluginNodeInvokePolicy", () => {
     expect(await invokeDemoPolicy(context, null, options)).toMatchObject({
       ok: false,
       code,
-      details: { nodeCommandDispatched: false },
+      details: { nodeCommandDispatched: false, policyDenied: false },
     });
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -454,9 +454,33 @@ describe("applyPluginNodeInvokePolicy", () => {
         ok: false,
         details: { nodeCommandDispatched: dispatched, ...(!dispatched && { source: "policy" }) },
       });
+      expect(result).toHaveProperty("details.policyDenied", !dispatched);
       expect(invoke).toHaveBeenCalledTimes(dispatched ? 1 : 0);
     },
   );
+
+  it.each([
+    { name: "dispatched the command", dispatched: true, unavailable: false },
+    { name: "was unavailable", dispatched: false, unavailable: true },
+  ])("does not let a policy that $name mark itself as a denial", async (scenario) => {
+    setDangerousDemoCommandRegistry([
+      createDemoPolicy(async (ctx) => {
+        if (scenario.dispatched) {
+          await ctx.invokeNode();
+        }
+        return {
+          ok: false,
+          message: "policy failed",
+          details: { policyDenied: true },
+          ...(scenario.unavailable && { unavailable: true }),
+        };
+      }),
+    ]);
+
+    const result = await invokeDemoPolicy(createContext().context);
+
+    expect(result).toHaveProperty("details.policyDenied", false);
+  });
 
   it("routes approvals for a synthetic requester", async (testContext) => {
     const visibleConnIds = new Set(["conn-owner-approval", "conn-requester"]);
@@ -508,9 +532,22 @@ describe("applyPluginNodeInvokePolicy", () => {
       },
     },
     {
-      name: "keeps payload fields on UTF-16 boundaries",
-      input: { title: `${"a".repeat(79)}🚀tail`, description: `${"b".repeat(255)}🚀tail` },
-      expected: { title: "a".repeat(79), description: "b".repeat(255) },
+      name: "shortens long payload fields in the middle on UTF-16 boundaries",
+      input: {
+        title: `${"a".repeat(30)}🚀${"c".repeat(53)}`,
+        description: `${"b".repeat(511)}🚀tail`,
+      },
+      expected: {
+        title: `${"a".repeat(30)}…[25 chars hidden]…${"c".repeat(30)}`,
+        description: `${"b".repeat(246)}…[25 chars hidden]…${"b".repeat(240)}🚀tail`,
+      },
+    },
+    {
+      name: "keeps the file name of a long padded path visible",
+      input: { title: `Write file: /home/u/${"./".repeat(130)}notes/report.txt` },
+      expected: {
+        title: "Write file: /home/u/./././././…[236 chars hidden]…./././././././notes/report.txt",
+      },
     },
   ])("$name", async ({ input, expected }, testContext) => {
     const fixture = createPolicyApprovalFixture(testContext);

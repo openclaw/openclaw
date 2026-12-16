@@ -36,17 +36,22 @@ internal class WearAudioFocusController(
 
   @Volatile private var hasFocus = false
 
+  @Volatile private var requestPending = false
+
   fun request(): Boolean {
     if (hasFocus) return true
-    hasFocus =
+    val granted =
       audioManager.requestAudioFocus(focusRequest) ==
-      AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    hasFocus = granted
+    if (granted) requestPending = true
     return hasFocus
   }
 
   fun abandon() {
-    if (!hasFocus) return
+    if (!requestPending) return
     audioManager.abandonAudioFocusRequest(focusRequest)
+    requestPending = false
     hasFocus = false
   }
 }

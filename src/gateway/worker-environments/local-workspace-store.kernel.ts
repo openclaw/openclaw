@@ -260,18 +260,53 @@ export function assertLocalWorkspacePersistentExecutionCurrentInDatabase(
 }
 
 export const localWorkspaceReadOperations = {
-  "localWorkspace.readBacking": (input: { id: string }, db: EngineConnection) => ({
-    type: "localWorkspace.readBacking" as const,
-    row: tableExists(db, table)
+  "localWorkspace.readBacking": (input: { id: string }, db: EngineConnection) => {
+    const row = tableExists(db, table)
       ? executeSqliteQueryTakeFirstSync(
           db,
           query(db)
             .selectFrom(table)
-            .select(["session_key", "projection_path", "baseline_ref"])
+            .select(["session_key", "projection_path", "baseline_ref", "pending_ref"])
+            .select((eb) =>
+              eb
+                .case()
+                .when(
+                  eb.and([eb("pending_target", "=", "canonical"), eb("journal_json", "is", null)]),
+                )
+                .then(eb.ref("checkpoint_json"))
+                .else(null)
+                .end()
+                .as("pending"),
+            )
             .where("worktree_id", "=", input.id),
         )
-      : undefined,
-  }),
+      : undefined;
+    // Parse in the storage worker so previews never transfer the checkpoint's tree.
+    const checkpoint =
+      row?.pending && row.pending_ref
+        ? (JSON.parse(row.pending) as LocalWorkspaceCheckpointReceipt) // SAFETY: Owner-written checkpoint.
+        : undefined;
+    return {
+      type: "localWorkspace.readBacking" as const,
+      row: row && {
+        session_key: row.session_key,
+        projection_path: row.projection_path,
+        baseline_ref: row.baseline_ref,
+        pending:
+          row.pending_ref &&
+          checkpoint?.kind === "scan" &&
+          checkpoint.previousRoot === row.baseline_ref
+            ? {
+                ref: row.pending_ref,
+                fileResolutions: checkpoint.fileResolutions,
+                baseManifestRef: checkpoint.baseManifestRef,
+                currentManifestRef: checkpoint.currentManifestRef,
+                buildCacheInputs: checkpoint.buildCacheInputs,
+              }
+            : undefined,
+      },
+    };
+  },
   "localWorkspace.sweepCandidates": (input: { epoch: number }, db: EngineConnection) => ({
     type: "localWorkspace.sweepCandidates" as const,
     candidates: readLocalWorkspaceSweepCandidates(db, input.epoch),

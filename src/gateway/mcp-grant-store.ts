@@ -91,6 +91,7 @@ export type McpLoopbackRequestContext = {
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];
+  toolsAllowCatalogOnly?: true;
   webSearchDisabled?: true;
   excludedToolNames?: string[];
   toolSurfacePresentation?: AgentToolSurfacePresentation;
@@ -140,6 +141,13 @@ type McpLoopbackToolAuth = {
 
 type McpLoopbackClientGrantOwner = { bearerToken: string };
 
+export const MCP_WORKSPACE_BINDING_ARGUMENT = "__openclaw_workspace_binding";
+
+type McpWorkspace = Readonly<{ workspaceDir: string; cwd: string; isCurrent: () => boolean }>;
+type McpWorkspaceBinding = McpWorkspace & { rows: WeakMap<object, object> };
+
+export type McpWorkspaceBindingOwner = Readonly<{ binding: string; revoke: () => void }>;
+
 const mintedClientGrantOwners = new WeakMap<McpLoopbackClientGrant, McpLoopbackClientGrantOwner>();
 
 type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
@@ -170,6 +178,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   bundledTools?: readonly AnyAgentTool[];
   preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
+  workspaceBindings?: Map<string, McpWorkspaceBinding>;
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   assertCaptureCurrent?: () => void;
@@ -265,6 +274,7 @@ export function mintMcpLoopbackClientGrant(
     | "token"
     | "owner"
     | "activeCaptureKey"
+    | "workspaceBindings"
     | "assertCaptureCurrent"
     | "admissionClosed"
     | "toolPolicyConfig"
@@ -367,7 +377,12 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   admissionClosed?: AbortSignal;
   assertCurrent?: () => void;
-}): false | { captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean } {
+}):
+  | false
+  | {
+      captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean;
+      prepareWorkspaceBinding: () => (workspace: McpWorkspace) => McpWorkspaceBindingOwner;
+    } {
   const captureKey = params.captureKey.trim();
   if (!captureKey) {
     throw new Error("activateMcpLoopbackClientGrantCapture: captureKey is required");
@@ -379,6 +394,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   let activeGrant = {
     ...grant,
     activeCaptureKey: captureKey,
+    workspaceBindings: new Map<string, McpWorkspaceBinding>(),
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
@@ -393,7 +409,26 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   replaceMcpLoopbackClientGrant(activeGrant);
   const admission = grant.admittedRunContext;
   const authority = admission && getAdmittedRunDelegatedAuthority(admission);
+  const assertWorkspaceEligible = () => {
+    if (!authority || !isMcpLoopbackClientGrantCurrent(activeGrant, authority)) {
+      throw new Error("This task cannot bind another workspace. Start a new turn.");
+    }
+    if (activeGrant.preparedSandbox) {
+      throw new Error(
+        "This task’s sandbox cannot use a host worktree. Use OpenClaw’s managed worktree action.",
+      );
+    }
+  };
   return {
+    prepareWorkspaceBinding: () => {
+      assertWorkspaceEligible();
+      return (workspace) => {
+        assertWorkspaceEligible();
+        const binding = crypto.randomUUID();
+        activeGrant.workspaceBindings.set(binding, { ...workspace, rows: new WeakMap() });
+        return { binding, revoke: () => activeGrant.workspaceBindings.delete(binding) };
+      };
+    },
     captureNativeToolAuthority: (toolNames) => {
       if (
         !authority ||
@@ -431,6 +466,7 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    workspaceBindings: _workspaceBindings,
     userTurnEntryId: _userTurnEntryId,
     getCurrentUserMessages: _getCurrentUserMessages,
     assertCaptureCurrent: _assertCaptureCurrent,
@@ -460,6 +496,7 @@ export function transferMcpLoopbackClientGrant(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    workspaceBindings: _workspaceBindings,
     assertCaptureCurrent: _assertCaptureCurrent,
     admissionClosed: _admissionClosed,
     ...inactiveSource
@@ -503,6 +540,11 @@ export function resolveMcpLoopbackClientGrant(params: {
       bundledTools?: readonly AnyAgentTool[];
       preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
+      resolveWorkspace: (
+        binding: string,
+      ) =>
+        | { context: McpLoopbackRequestContext; row: object; isCurrent: () => boolean }
+        | undefined;
       toolAuth?: McpLoopbackToolAuth;
       row: object;
     }
@@ -580,6 +622,48 @@ export function resolveMcpLoopbackClientGrant(params: {
     skillsSnapshot: grant.skillsSnapshot,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
+    resolveWorkspace: (binding) => {
+      const workspace = grant.workspaceBindings?.get(binding);
+      if (!workspace || !isCurrent()) {
+        return undefined;
+      }
+      const workspaceIsCurrent = () => {
+        if (!isCurrent() || grant.workspaceBindings?.get(binding) !== workspace) {
+          return false;
+        }
+        if (!workspace.isCurrent()) {
+          grant.workspaceBindings?.delete(binding);
+          return false;
+        }
+        return true;
+      };
+      if (!workspaceIsCurrent()) {
+        return undefined;
+      }
+      let row = workspace.rows.get(grant);
+      if (!row) {
+        row = {};
+        workspace.rows.set(grant, row);
+      }
+      return {
+        context: structuredClone({
+          ...grant.context,
+          workspaceDir: workspace.workspaceDir,
+          cwd: workspace.cwd,
+          ...(grant.context.sessionPermissionPolicy
+            ? {
+                sessionPermissionPolicy: {
+                  ...grant.context.sessionPermissionPolicy,
+                  root: workspace.workspaceDir,
+                },
+              }
+            : {}),
+          sessionProjectMoveEligible: false,
+        }),
+        row,
+        isCurrent: workspaceIsCurrent,
+      };
+    },
     ...(grant.toolAuth ? { toolAuth: grant.toolAuth } : {}),
     row: grant,
   };

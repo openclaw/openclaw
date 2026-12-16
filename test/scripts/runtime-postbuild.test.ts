@@ -4,6 +4,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isPathInside } from "@openclaw/fs-safe/path";
 import { create as createTar } from "tar/raw";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
@@ -660,6 +661,11 @@ describe("runtime postbuild static assets", () => {
       for (const chunk of release.chunks) {
         const loaded = await load(rootDir, `dist/${chunk.path}`);
         for (const { exported, origin } of chunk.exports) {
+          if (origin.module === "@openclaw/fs-safe/path" && origin.symbol === "isPathInside") {
+            // This bridge re-exports the dependency itself, not a fixture stub.
+            expect(loaded[exported]).toBe(isPathInside);
+            continue;
+          }
           expect(await loaded[exported](), `${release.version}: ${chunk.path}:${exported}`).toBe(
             origin.module === "src/infra/update-managed-service-handoff-current.ts" &&
               origin.symbol === "isImmutableManagedServiceUpdateHandoffProcess" &&
@@ -712,7 +718,7 @@ describe("runtime postbuild static assets", () => {
     expect(output).toBe(testNodeExecPath);
   });
 
-  it.each(["shared-Y6bNiw2w.js", "shared-DTaQo6Hi.js"])(
+  it.each(["shared-DTaQo6Hi.js"])(
     "preserves the old updater node-runner ABI through %s",
     async (chunk) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");

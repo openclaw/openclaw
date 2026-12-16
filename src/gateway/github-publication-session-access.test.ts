@@ -42,6 +42,7 @@ import {
 } from "./github-publication-requester.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -634,33 +635,21 @@ describe("local checkout publication", () => {
         }),
       }),
     );
-    const status = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "parent-status",
-        method: "sessions.github.status",
-        params: { ...scope, requestId: result[1].requestId },
-      },
-      context,
-      client: requester.client,
-      isWebchatConnect: () => false,
-      respond: status,
-    });
+    const { request: statusRequest, respond: status } = startExactAuthorizationRequest(
+      "sessions.github.status",
+      { ...scope, requestId: result[1].requestId },
+      { context, client: requester.client },
+      "parent-status",
+    );
+    await statusRequest;
     expect(status.mock.calls[0]).toMatchObject([true, { result: result[1] }]);
-    const replay = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "parent-retry",
-        method: "sessions.github.publish",
-        params: { ...scope, idempotencyKey: "local-checkout" },
-      },
-      context,
-      client: requester.client,
-      isWebchatConnect: () => false,
-      respond: replay,
-    });
+    const { request: replayRequest, respond: replay } = startExactAuthorizationRequest(
+      "sessions.github.publish",
+      { ...scope, idempotencyKey: "local-checkout" },
+      { context, client: requester.client },
+      "parent-retry",
+    );
+    await replayRequest;
     expect(replay.mock.calls[0]).toEqual(result);
     expect(source.effects).toEqual(["push", "pull_request"]);
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
@@ -837,19 +826,13 @@ describe("local checkout publication", () => {
     expect(loadSessionEntryReadOnly(scope)?.spawnedCwd).toBe(root);
     expect(await readPublicationWorktreeState(source)).toEqual(before);
 
-    const deleted = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "delete-source-task",
-        method: "sessions.delete",
-        params: { key: task.sessionKey },
-      },
-      context,
-      client: f.maintainerSource.client,
-      isWebchatConnect: () => false,
-      respond: deleted,
-    });
+    const { request: deletedRequest, respond: deleted } = startExactAuthorizationRequest(
+      "sessions.delete",
+      { key: task.sessionKey },
+      { context, client: f.maintainerSource.client },
+      "delete-source-task",
+    );
+    await deletedRequest;
     expect(deleted.mock.calls[0]).toMatchObject([true, { deleted: true }, undefined]);
     expect(
       loadSessionEntryReadOnly({ agentId: "main", sessionKey: task.sessionKey }),
@@ -860,19 +843,14 @@ describe("local checkout publication", () => {
       undefined,
       { message: expect.stringContaining("original publication task is unavailable") },
     ]);
-    const retainedStatus = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "deleted-task-status",
-        method: "sessions.github.status",
-        params: { ...scope, requestId: result[1].requestId },
-      },
-      context,
-      client: requester.client,
-      isWebchatConnect: () => false,
-      respond: retainedStatus,
-    });
+    const { request: retainedStatusRequest, respond: retainedStatus } =
+      startExactAuthorizationRequest(
+        "sessions.github.status",
+        { ...scope, requestId: result[1].requestId },
+        { context, client: requester.client },
+        "deleted-task-status",
+      );
+    await retainedStatusRequest;
     expect(retainedStatus.mock.calls[0]).toMatchObject([true, { result: result[1] }]);
     expect(source.effects).toEqual(effects);
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);

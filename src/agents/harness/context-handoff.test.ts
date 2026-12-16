@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
@@ -6,6 +6,7 @@ import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-f
 import {
   type ContextHandoffRecord,
   handoffMaxBytes,
+  mayUseSwitchView,
   selectSwitchView as selectView,
   withContextHandoff,
 } from "./context-handoff.js";
@@ -463,4 +464,188 @@ it("replays the whole history on a warm return to a model whose run was served i
   clock += 10 * 60_000;
   const cold = [...away, userTurn("question 44")];
   expect(viewOf(cold, B, away.length)?.switched).toBe(true);
+});
+
+describe("idle return", () => {
+  const MINUTE = 60_000;
+  // A reply whose request read a large prompt.
+  const large = (message: AgentMessage, input = 160_000) =>
+    Object.assign(message, { usage: { ...Reflect.get(message, "usage"), input } });
+  const idleView = (
+    messages: AgentMessage[],
+    pendingStart: number,
+    now: number,
+    cacheExpiresAt?: number,
+  ) =>
+    selectView({
+      messages,
+      pendingStart,
+      route: A,
+      maxBytes: 20_000,
+      now,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+      idleReturn: { minPromptTokens: 150_000, ...(cacheExpiresAt ? { cacheExpiresAt } : {}) },
+    });
+  const session = () => {
+    const history = [
+      userTurn("GOAL: keep the session cheap"),
+      ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+    ];
+    large(history.at(-1)!);
+    return history;
+  };
+
+  it("opens a bounded view on a cold return and keeps it byte-stable on later turns", () => {
+    const history = session();
+    const returning = userTurn("back after a few days");
+    const cold = clock + 2 * 24 * 60 * MINUTE;
+    const first = idleView([...history, returning], history.length, cold)!;
+    expect(first).toMatchObject({ switched: false, idle: true });
+    expect(first.omitted).toBeGreaterThan(0);
+    expect(first.record).toEqual({ omitted: first.omitted, idle: true });
+    expect(JSON.stringify(first.messages[0])).not.toContain("Previous:");
+    expect(first.messages.at(-1)).toBe(returning);
+
+    // Only the served request's replies record the view, as the prompt phase stamps them.
+    const answer = withContextHandoff(reply(A, "welcome back"), first.record!);
+    const next = [...history, returning, answer, ...exchange(A, 100)];
+    const pending = userTurn("and another thing");
+    const later = idleView([...next, pending], next.length, cold + MINUTE)!;
+    expect(later.switched).toBe(false);
+    expect(later.idle).toBeUndefined();
+    expect(later.record).toBeUndefined();
+    expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
+    expect(later.messages.slice(first.messages.length)).toEqual([
+      answer,
+      ...next.slice(-2),
+      pending,
+    ]);
+    expect(mayUseSwitchView(next, A)).toBe(true);
+    expect(mayUseSwitchView(history, A)).toBe(false);
+  });
+
+  it("keeps the full history on a warm return", () => {
+    const history = session();
+    const pending = [...history, userTurn("quick follow-up")];
+    expect(idleView(pending, history.length, clock + MINUTE)).toBeUndefined();
+    // A keep-warm prewarm extended the cache past the reply's own lifetime.
+    const now = clock + 30 * MINUTE;
+    expect(idleView(pending, history.length, now, now + MINUTE)).toBeUndefined();
+    expect(idleView(pending, history.length, now, now - MINUTE)?.idle).toBe(true);
+  });
+
+  it("keeps the history a compaction just kept", () => {
+    const history = session();
+    // The held summary was applied before this request: its retry sends the summary and the
+    // kept tail, whose last reply still reports the prompt before compaction.
+    const summary: AgentMessage = {
+      role: "compactionSummary",
+      summary: "SUMMARY: keep the session cheap",
+      tokensBefore: 160_000,
+      timestamp: clock++,
+    };
+    // The kept tail includes a reply that recorded an earlier idle view.
+    const kept = history.slice(1);
+    kept[kept.length - 3] = withContextHandoff(kept.at(-3)!, { omitted: 12, idle: true });
+    const compacted = [summary, ...kept];
+    const later = clock + 24 * 60 * MINUTE;
+    expect(idleView([...compacted, userTurn("back")], compacted.length, later)).toBeUndefined();
+    expect(idleView([...compacted, userTurn("soon")], compacted.length, clock)).toBeUndefined();
+    expect(mayUseSwitchView(compacted, A)).toBe(true);
+    // A large reply after the compaction still opens a view on a later cold return.
+    const after = [...compacted, userTurn("more"), large(reply(A, "answer after compaction"))];
+    expect(idleView([...after, userTurn("back")], after.length, clock + 2 * later)?.idle).toBe(
+      true,
+    );
+  });
+
+  it("measures the threshold by the final request's prompt, not the turn's billed total", () => {
+    const history = session();
+    // Several iterations billed 160k in total; the final request sent 100k.
+    Object.assign(history.at(-1)!, {
+      usage: {
+        ...Reflect.get(history.at(-1)!, "usage"),
+        contextUsage: { state: "available", promptTokens: 100_000, totalTokens: 101_000 },
+      },
+    });
+    const later = clock + 24 * 60 * MINUTE;
+    expect(idleView([...history, userTurn("hi")], history.length, later)).toBeUndefined();
+    // Without a measurement the billed prompt still decides.
+    Object.assign(history.at(-1)!, {
+      usage: { ...Reflect.get(history.at(-1)!, "usage"), contextUsage: undefined },
+    });
+    expect(idleView([...history, userTurn("hi")], history.length, later)?.idle).toBe(true);
+  });
+
+  it("keeps the full history when the last prompt was small", () => {
+    const history = session();
+    large(history.at(-1)!, 120_000);
+    const later = clock + 24 * 60 * MINUTE;
+    expect(idleView([...history, userTurn("hi")], history.length, later)).toBeUndefined();
+  });
+
+  it.each(["small prompt", "warm cache"] as const)(
+    "keeps a same-model history with a %s without classifying its earlier answers",
+    (reason) => {
+      const history = session();
+      if (reason === "small prompt") {
+        large(history.at(-1)!, 120_000);
+      }
+      let contentReads = 0;
+      const recorded = history.map((message) =>
+        message.role === "assistant"
+          ? {
+              ...message,
+              get content() {
+                contentReads++;
+                return message.content;
+              },
+            }
+          : message,
+      );
+      const now = clock + 30 * MINUTE;
+      expect(
+        selectView({
+          messages: [...history, userTurn("quick follow-up")],
+          recorded,
+          pendingStart: history.length,
+          route: A,
+          maxBytes: 20_000,
+          now,
+          cacheLifetimeMs: lifetime,
+          entryId: () => undefined,
+          pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+          idleReturn: {
+            minPromptTokens: 150_000,
+            cacheExpiresAt: reason === "warm cache" ? now + MINUTE : undefined,
+          },
+        }),
+      ).toBeUndefined();
+      expect(contentReads).toBe(0);
+    },
+  );
+
+  it("keeps the full history when the last turn waits on its tools", () => {
+    const history = [...session(), userTurn("spawn the workers")];
+    history.push(large(reply(A, "spawning", "call-1")));
+    history.push(toolResult("call-1", "spawned"));
+    const later = clock + 24 * 60 * MINUTE;
+    expect(idleView([...history, userTurn("done?")], history.length, later)).toBeUndefined();
+  });
+
+  it("repeats the decision on the request's later tool rounds", () => {
+    const history = session();
+    const returning = userTurn("back");
+    const first = idleView([...history, returning], history.length, clock + 24 * 60 * MINUTE)!;
+    // The first round ran a tool, which warmed the cache again; the next round keeps the view.
+    const round = [
+      withContextHandoff(reply(A, "checking", "call-1"), first.record!),
+      toolResult("call-1", "ok"),
+    ];
+    const next = idleView([...history, returning, ...round], history.length, clock)!;
+    expect(next.idle).toBe(true);
+    expect(next.messages).toEqual([...first.messages, ...round]);
+  });
 });

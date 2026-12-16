@@ -25,6 +25,7 @@ export {
 } from "../plugins/provider-live-catalog-cache.js";
 
 export {
+  applyProviderManifestModelDefaults,
   buildManifestModelProviderConfig,
   buildManifestProviderCatalogFamily,
   buildSingleProviderApiKeyCatalog,

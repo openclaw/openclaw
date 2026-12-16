@@ -1287,12 +1287,16 @@ function createCiLintCommands(
         `--core-stripe=${stripe}/5`,
       ]),
     ),
-    ...fullExtensionStripes.map((stripe) =>
-      command(`lint full extension stripe ${stripe}`, [
-        "--only=extensions",
-        `--extension-stripe=${stripe}/${extensionStripeCount}`,
-      ]),
-    ),
+    ...(fullExtensionStripes.length
+      ? [
+          command(`lint full extension stripe ${fullExtensionStripes.join(", ")}`, [
+            "--only=extensions",
+            ...fullExtensionStripes.map(
+              (stripe) => `--extension-stripe=${stripe}/${extensionStripeCount}`,
+            ),
+          ]),
+        ]
+      : []),
     ...(fullGroups.length
       ? [
           command(
@@ -1310,14 +1314,19 @@ function createCiLintCommands(
           ),
         )
       : []),
-    ...(extensionRoots || files.length
-      ? selection.extensionStripes.map((stripe) =>
+    ...((extensionRoots || files.length) && selection.extensionStripes.length
+      ? [
           command(
-            `lint extension ${extensionRoots ? "package" : "file"} stripe ${stripe}`,
-            ["--only=extensions", `--extension-stripe=${stripe}/${extensionStripeCount}`],
+            `lint extension ${extensionRoots ? "package" : "file"} stripe ${selection.extensionStripes.join(", ")}`,
+            [
+              "--only=extensions",
+              ...selection.extensionStripes.map(
+                (stripe) => `--extension-stripe=${stripe}/${extensionStripeCount}`,
+              ),
+            ],
             extensionRoots ? ["--extension-roots-json", JSON.stringify(extensionRoots)] : fileScope,
           ),
-        )
+        ]
       : []),
     ...(files.length && groups.length
       ? [

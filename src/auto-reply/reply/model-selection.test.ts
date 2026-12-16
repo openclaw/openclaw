@@ -4,6 +4,7 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { getContextWindowCaches } from "../../agents/context-cache.js";
 import { loadProviderScopedThinkingCatalog } from "../../agents/model-catalog.runtime.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
@@ -426,6 +427,37 @@ describe("catalog and thinking selection", () => {
       expect(resolveModelProfileClasses).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    [20_000_000_001, "medium"],
+    [undefined, undefined],
+  ] as const)("refreshes the selected profile with the hydrated total %s", async (total, size) => {
+    const provider = "fixture-provider";
+    const model = "fixture-model";
+    const row = { provider, id: model, name: "Fixture", reasoning: false };
+    const allowed = { ...row, parameterCount: 1_000_000_000 };
+    vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([
+      { ...row, parameterCount: total },
+    ]);
+    const state = await createInitialState({}, provider, model, {
+      hasModelDirective: true,
+      preparedModelCatalog: preparedCatalog([allowed]),
+    });
+    const early = prepareCandidateModelProfile({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      runtime: "openclaw",
+      selectedModel: allowed,
+    });
+    const admission = await state.resolvePreparedThinkingDefault(
+      { provider, model, agentRuntime: "openclaw" },
+      early,
+    );
+    expect(admission.preparedModelProfile).toBeDefined();
+    expect(admission.preparedModelProfile?.modelProfile.resolved.context.modelSizeClass).toBe(size);
+    expect(early.modelProfile.resolved.context.modelSizeClass).toBe("tiny");
+  });
 
   it.each(["high", undefined] as const)(
     "keeps the hydrated scope when its profile default is %s",

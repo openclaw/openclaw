@@ -15,6 +15,7 @@ enum TalkCustodyCase: Equatable, Sendable {
 
 private actor TalkReplyWire {
     enum Scenario: Equatable, Sendable {
+        case gatewayPCM(truncated: Bool)
         case terminalAck
         case terminalSendFailure
         case startupRefusals
@@ -111,6 +112,10 @@ private actor TalkReplyWire {
         case "talk.config":
             return #"{"config":{"talk":{"resolved":{"provider":"fixture","config":{}},"interruptOnSpeech":false}}}"#
         case "talk.speak":
+            if case let .gatewayPCM(truncated) = self.scenario {
+                let silence = Data(repeating: 0, count: truncated ? 1 : 4800).base64EncodedString()
+                return #"{"provider":"elevenlabs","audioBase64":"\#(silence)","outputFormat":"pcm_24000"}"#
+            }
             // Capture the real TTS wire request without starting desktop audio.
             return #"{"provider":"fixture","audiobase64":""}"#
         case "chat.send":
@@ -309,6 +314,11 @@ private actor TalkReplyWire {
 
 private actor TalkReplySink {
     private var requestedTexts: [String] = []
+    private(set) var usedSystemVoice = false
+
+    func recordSystemVoice() {
+        self.usedSystemVoice = true
+    }
 
     func recordRequest(_ text: String) {
         self.requestedTexts.append(text)
@@ -377,9 +387,18 @@ private func makeTalkReplyFixture(
         stopPCM: { nil },
         stopMP3: { nil },
         stopBuffered: { nil },
-        stopSystem: {},
+        stopSystem: { await sink.recordSystemVoice() },
         stopMLX: {})
-    let runtime = TalkModeRuntime(state: { nil }, controller: { nil }, dependencies: dependencies, gateway: gateway)
+    let preview: AppState? = if case .gatewayPCM = scenario {
+        await AppState(preview: true)
+    } else {
+        nil
+    }
+    let runtime = TalkModeRuntime(
+        state: { nil },
+        controller: { preview?.voiceRuntime.talkController },
+        dependencies: dependencies,
+        gateway: gateway)
     await runtime._test_enableForReply()
     return (runtime, gateway, wire, sink)
 }
@@ -483,6 +502,15 @@ struct TalkModeRuntimeReplyTests {
             #expect(await wire.requestedHistoryInputRunIDs() == [[TalkReplyWire.runID], nil])
             #expect(await sink.snapshot().isEmpty)
             #expect(await runtime.recognitionGeneration == 1)
+        }
+    }
+
+    @Test(.serialized, arguments: [false, true])
+    func `Gateway PCM falls back to system speech only when no sample is complete`(truncated: Bool) async throws {
+        try await withTalkReplyFixture(.gatewayPCM(truncated: truncated)) { runtime, _, sink in
+            await runtime.sendAndSpeak("synthetic")
+            #expect(await sink.snapshot() == ["Matching reply"])
+            #expect(await sink.usedSystemVoice == truncated)
         }
     }
 

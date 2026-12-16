@@ -129,7 +129,7 @@ describe("attachment frame admission", () => {
     expect(listStoredChatOutboxes(restored)[0]?.queue[0]).toMatchObject(expectedRow);
     expect(restored.chatError).toBe(sizeLimitError);
 
-    await retryQueuedChatMessage(restored, original.id);
+    await retryQueuedChatMessage(restored, original.id, { source: "user" });
 
     expectRequestCounts(source.request, { "chat.send": 0 });
     const failed = queuedAttachmentBatch(restored);
@@ -174,7 +174,7 @@ describe("structured Goal admission", () => {
       reloadChatDocumentStorage([attachment]);
       const restored = makeChatHost({ client: source.client, currentSessionId: "incarnation-a" });
       await resumeStoredChatOutboxes(restored);
-      await retryQueuedChatMessage(restored, stored.id);
+      await retryQueuedChatMessage(restored, stored.id, { source: "user" });
       expect(send).toHaveBeenCalledTimes(2);
       expect(send.mock.calls[1]?.[0]).toMatchObject({
         intent: captured,
@@ -345,7 +345,7 @@ describe("structured Goal admission", () => {
     ).toBe(true);
     host.currentSessionId = "incarnation-b";
     host.chatDisplayedLeafEntryId = "leaf-b";
-    await retryQueuedChatMessage(host, queued.id);
+    await retryQueuedChatMessage(host, queued.id, { source: "user" });
     const requests = host.request.mock.calls.filter(([method]) => method === "chat.send");
     expect(requests).toHaveLength(2);
     expect(requests[1]?.[1]).toEqual(original);

@@ -33,11 +33,31 @@ installer metadata, not a local edit. Tracked changes and other non-ignored
 untracked files still prevent installation of an exact commit.
 
 After a successful Git rebuild, the shell installers verify the rebuilt CLI
-and remove that checkout's previous release-forwarding marker. An explicit
-reinstall then runs the selected checkout. Failed builds or CLI verification
-keep the marker; the resident launcher and retained releases are left intact.
+and normally remove the forwarding marker so the command runs the selected
+checkout. If a running macOS Gateway starts through that checkout, the installer
+keeps the marker so the next start still uses the verified release and its
+rollback path. A failed build or CLI check leaves the marker, launcher, and
+retained releases intact.
 The next `openclaw update` reattaches the source checkout to that launcher before
 publishing its trial, while preserving the selected release as the rollback target.
+
+On macOS, when the last successful update switched the running Gateway from
+this checkout to a Git release, `install.sh` uses the service's Node runtime
+to update the Gateway to the requested commit. The previous release remains
+available for rollback. The installer checks the running build before rebuilding
+the terminal CLI. The update needs a Git upstream.
+
+If the update reply is lost or the CLI rebuild fails, retry with the same
+commit from the same checkout. The installer records the checkout before
+asking the Gateway to switch. If the requested build is already running,
+the installer can finish rebuilding the CLI without another update. A trial
+between two releases cannot identify the original checkout for a new switch.
+Use `openclaw update` from the active installation to change revisions.
+
+For a running Git release, the installer stops before checkout if it cannot
+resolve the requested npm tag. You can retry with a full Git commit SHA.
+If the old command cannot report status, the installer checks launchd and
+saved service files. It can rebuild a missing CLI when no Gateway is installed.
 
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
