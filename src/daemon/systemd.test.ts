@@ -1954,6 +1954,13 @@ describe("systemd service install and uninstall", () => {
           }
           return nativeExit(kind === "inherited-state" ? "OPENCLAW_STATE_DIR=/other/state\n" : "");
         }
+        if (
+          name !== "openclaw.service" &&
+          args.includes("show") &&
+          args.includes("openclaw.service")
+        ) {
+          return failure("Unit openclaw.service could not be found.");
+        }
         if (args.includes("show") && args.includes(name)) {
           if (args.includes("--property=ExecMainStartTimestamp")) {
             const changedAt = (await fs.stat(legacy)).ctimeMs;
