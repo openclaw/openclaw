@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -412,6 +413,30 @@ export function loadWorkspaceSkillSourceEntries(
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
   const pluginOrders = new Map(roots.map((root) => [root.dir, -1]));
   const pluginFiles: RankedPluginFile[] = [];
+  const agentRoots = plan.roots.filter((root) => root.tier === "workshop");
+  const agentIdentities = new Map(
+    agentRoots.length > 1 && agentRoots.some((root) => root.pluginId === "skill-workshop")
+      ? agentRoots.map((root) => {
+          let identity = path.resolve(root.dir);
+          try {
+            const stat = fs.statSync(root.dir, { bigint: true });
+            identity =
+              stat.ino !== 0n && stat.ino !== 0xffffffffffffffffn
+                ? `${stat.dev}:${stat.ino}`
+                : fs.realpathSync.native(root.dir);
+          } catch {}
+          return [root, identity] as const;
+        })
+      : [],
+  );
+  const agentOwners = new Map<string, string | undefined>();
+  for (const [root, identity] of agentIdentities) {
+    if (!agentOwners.has(identity)) {
+      agentOwners.set(identity, root.pluginId);
+    } else if (agentOwners.get(identity) !== root.pluginId) {
+      agentOwners.set(identity, undefined);
+    }
+  }
   const addPluginRead = (result: SkillSourceRead, directOrder?: number) => {
     const position = (dir: string, sourceOrder: number) => ({
       dir,
@@ -437,7 +462,12 @@ export function loadWorkspaceSkillSourceEntries(
 
   for (const [index, root] of plan.roots.entries()) {
     const { tier, order, ...policy } = root;
-    const input = { ...policy, config };
+    const identity = agentIdentities.get(root);
+    const input = {
+      ...policy,
+      config,
+      ...(identity === undefined ? {} : { pluginId: agentOwners.get(identity) }),
+    };
     const plugin = tier === "extra" && pluginOrders.has(root.dir);
     const sourceOrder = order ?? index;
     const result = readSource(batch, [plugin ? "plugin" : "root", input], () => {
