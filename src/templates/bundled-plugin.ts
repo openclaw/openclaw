@@ -12,7 +12,7 @@ import {
   resolveEffectiveEnableState,
 } from "../plugins/config-state.js";
 import { PLUGIN_ARTIFACT_ADAPTER_IDENTITY } from "../plugins/install-artifact-inspection.js";
-import { preparePluginFromPath } from "../plugins/install-package.js";
+import { installPluginFromPath, preparePluginFromPath } from "../plugins/install-package.js";
 import {
   resolveDefaultPluginExtensionsDir,
   resolvePluginInstallDir,
@@ -89,6 +89,8 @@ export async function preflightBundledTemplatePlugin(params: {
   snapshot: TemplateDirectorySnapshot;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
+  /** False for previews that cannot install: skips npm and the dependency-tree scan. */
+  prepareDependencies?: boolean;
 }): Promise<TemplatePackagePreflightResult> {
   const { dependency, config, env } = params;
   try {
@@ -109,6 +111,10 @@ export async function preflightBundledTemplatePlugin(params: {
       extensionsDir: isolated.dir,
       config,
       installPolicyRequest: { kind: "plugin-archive", source: policySource },
+      onInstallPolicyWarning: async (warning) => {
+        warnings.push(warning);
+        return { status: "approved" };
+      },
       onPluginArtifactInspect: async (artifact) => {
         inspected = inspectTemplatePluginCapabilities(
           artifact.stagedArtifactDir,
@@ -119,13 +125,10 @@ export async function preflightBundledTemplatePlugin(params: {
         );
       },
     };
-    const probe = await preparePluginFromPath({
-      ...request,
-      onInstallPolicyWarning: async (warning) => {
-        warnings.push(warning);
-        return { status: "approved" };
-      },
-    });
+    const probe =
+      params.prepareDependencies === false
+        ? await installPluginFromPath({ ...request, dryRun: true })
+        : await preparePluginFromPath(request);
     if (!probe.ok) {
       return { ok: false, code: probe.code ?? "bundled_plugin_invalid", message: probe.error };
     }
