@@ -182,7 +182,9 @@ struct ChatActivityRefreshTests {
         let key = "agent:main:subagent:route"
         let data = Data(#"{"key":"agent:main:subagent:route","sessionId":"one","lastRunId":"old","status":"done"}"#
             .utf8)
-        let row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
+        var row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
+        row.startedAt = 100
+        row.endedAt = 150
         model.activityChildren.receive(.init(rows: [row], isComplete: true))
         let priorRequest = model.activityChildrenRequest
         for id in ["old", "new"] {
@@ -211,6 +213,24 @@ struct ChatActivityRefreshTests {
         children.receive(.init(rows: [row], isComplete: true))
         #expect(children.roster.first?.state == .waiting)
         row.hasActiveSubagentRun = false
+        children.receive(.init(rows: [row], isComplete: true))
+        #expect(children.roster.first?.state == .done)
+    }
+
+    @Test(arguments: ["active", "paused"])
+    func `a complete child read can settle a delegation after registry cleanup`(state: String) {
+        var children = ChatActivityChildren()
+        var row = OpenClawChatSessionEntry(
+            key: "subagent:route", sessionId: "same", parentSessionKey: "parent", status: "done",
+            hasActiveSubagentRun: state == "active", subagentRunState: state, startedAt: 100)
+        children.receive(.init(rows: [row], isComplete: true))
+        row.endedAt = 150
+        row.subagentRunState = nil
+        row.hasActiveSubagentRun = nil
+        children.observe(page: [row], parentKey: "parent", advertised: [])
+        #expect(children.roster.first?.isWorking == true)
+        children.receive(.init(rows: [row], isComplete: false))
+        #expect(children.roster.first?.isWorking == true)
         children.receive(.init(rows: [row], isComplete: true))
         #expect(children.roster.first?.state == .done)
     }
