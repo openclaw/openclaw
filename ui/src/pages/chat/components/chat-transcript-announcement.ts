@@ -5,9 +5,9 @@ import type { readModelFallbackNotice } from "../../../../../src/shared/model-fa
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
@@ -16,12 +16,12 @@ import {
   isInterSessionMessage,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
+import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
 import {
   messageAttachmentSlots,
   messageImageSlots,
-  projectMessageMedia,
-  rendersMediaInOrder,
+  messageMediaLayout,
 } from "./chat-message-media-projection.ts";
 
 registerChatComposerEnglish();
@@ -101,13 +101,9 @@ function withoutMediaDirectives(message: unknown): unknown {
   return stripped;
 }
 
-function assistantMessageAttachmentLabels(message: unknown, prose: string): string[] {
-  const projection = projectMessageMedia(message, normalizeMessage(message).content);
-  const renderInOrder = rendersMediaInOrder({
-    role: "assistant",
-    markdown: prose || null,
-    asyncQuestions: false,
-    orderedContent: projection.orderedContent,
+function assistantMessageAttachmentLabels(message: unknown): string[] {
+  const { projection, renderInOrder } = messageMediaLayout(prepareChatMessageRender(message), {
+    asyncQuestions: Boolean(readAsyncQuestions(message)),
   });
   const label = (name: string | undefined) =>
     `${t("chat.attachments.attachedFile")}: ${name?.trim() || t("chat.imageLightbox.untitled")}`;
@@ -154,7 +150,7 @@ type MessageAnnouncement = Omit<AnnouncementPart, "key">;
 
 function assistantMessageAnnouncement(message: unknown): MessageAnnouncement | null {
   const text = extractTextCached(withoutMediaDirectives(message))?.trim() ?? "";
-  const attachments = assistantMessageAttachmentLabels(message, text);
+  const attachments = assistantMessageAttachmentLabels(message);
   const failures = assistantMessageAttachmentFailures(message);
   return text || attachments.length || failures.length ? { text, attachments, failures } : null;
 }

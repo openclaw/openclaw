@@ -4,8 +4,12 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { formatBytes } from "../../../lib/agents/display.ts";
 import type { MessageContentItem, MessageImageSource } from "../../../lib/chat/chat-types.ts";
+import type { ChatMessageRenderPreparation } from "../../../lib/chat/message-display.ts";
 import { readTranscriptMediaEntries } from "../../../lib/chat/message-extract.ts";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import {
+  normalizeMessage,
+  normalizeRoleForGrouping,
+} from "../../../lib/chat/message-normalizer.ts";
 import {
   isAudioTranscriptMediaPath,
   isImageMediaPath,
@@ -328,6 +332,34 @@ export function rendersMediaInOrder(params: {
     (!params.disclosure?.expanded || Boolean(params.disclosure.message)) &&
     params.orderedContent.some((item) => item.type !== "text")
   );
+}
+
+export function messageMediaLayout(
+  preparation: Pick<
+    ChatMessageRenderPreparation,
+    "message" | "normalizedMessage" | "displayMarkdown"
+  >,
+  options: {
+    userMarkdown?: string;
+    asyncQuestions: boolean;
+    disclosure?: GroupedMessageOptions["assistantMessageDisclosure"];
+  },
+) {
+  const role = normalizeRoleForGrouping(preparation.normalizedMessage.role);
+  const markdown =
+    (role === "user" ? options.userMarkdown : undefined) ?? (preparation.displayMarkdown || null);
+  const projection = projectMessageMedia(
+    preparation.message,
+    preparation.normalizedMessage.content,
+  );
+  const renderInOrder = rendersMediaInOrder({
+    role,
+    markdown,
+    asyncQuestions: options.asyncQuestions,
+    disclosure: options.disclosure,
+    orderedContent: projection.orderedContent,
+  });
+  return { role, markdown, projection, renderInOrder };
 }
 
 export function omittedMediaReason(sizeBytes: number | undefined): string {

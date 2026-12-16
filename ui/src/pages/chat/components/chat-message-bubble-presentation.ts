@@ -33,6 +33,7 @@ import {
 } from "./chat-message-media-markdown.ts";
 import {
   messageImageSlots,
+  messageMediaLayout,
   projectMessageMedia,
   rendersMediaInOrder,
 } from "./chat-message-media-projection.ts";
@@ -303,6 +304,11 @@ export function prepareGroupedMessage(
 
   const toolCards = (opts.showToolCalls ?? true) ? extractToolCardsCached(message) : [];
   const hasToolCards = toolCards.some((card) => opts.toolCardOverrides?.get(card) !== null);
+  const media = messageMediaLayout(selected, {
+    userMarkdown: opts.messageActions?.markdown,
+    asyncQuestions: Boolean(asyncQuestions),
+    disclosure,
+  });
   const {
     images,
     attachments: visibleAttachments,
@@ -311,7 +317,7 @@ export function prepareGroupedMessage(
     orderedContent,
     supplementalImages,
     supplementalAttachments,
-  } = projectMessageMedia(message, normalizedMessage.content);
+  } = media.projection;
   const hasImages = images.length > 0;
   const videoPreviews =
     normalizedRole === "user"
@@ -345,9 +351,7 @@ export function prepareGroupedMessage(
   );
   const reasoningMarkdown =
     opts.showReasoning && role === "assistant" ? extractThinkingCached(message) : null;
-  const markdown =
-    (normalizedRole === "user" ? opts.messageActions?.markdown : undefined) ??
-    (displayMarkdown || null);
+  const { markdown } = media;
   const markdownRenderOptions = messageMarkdownRenderOptions(role, selected, markdown, opts);
 
   const jsonResult = markdown && !opts.isStreaming ? parseMarkdownJson(markdown) : null;
@@ -417,13 +421,7 @@ export function prepareGroupedMessage(
     (!hasImages || singleImageTool) &&
     singleToolCard?.outputText?.trim() === markdown?.trim();
   const bodyMarkdown = standaloneToolPayload ? null : markdown;
-  const renderInOrder = rendersMediaInOrder({
-    role: normalizedRole,
-    markdown,
-    asyncQuestions: Boolean(asyncQuestions),
-    disclosure,
-    orderedContent,
-  });
+  const { renderInOrder } = media;
   const imageRenderOptions = createMessageMediaOptions(
     message,
     messageKey,

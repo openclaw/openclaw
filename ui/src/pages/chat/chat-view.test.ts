@@ -661,6 +661,16 @@ describe("chat transcript rendering", () => {
       ).toEqual(["Attached file: report.pdf", "Attached file: report.pdf"]);
     });
 
+    it("counts cards from the displayed content when top-level text carries the prose", async () => {
+      const text = "Here is the report.";
+      expect(
+        await announceReplies(
+          { text, content: [file("/media/a/report.pdf"), file("/media/a/report.pdf")] },
+          { text, content: [file("/media/a/report.pdf"), file("/media/b/report.pdf")] },
+        ),
+      ).toEqual(["Attached file: report.pdf Here is the report.", "Attached file: report.pdf"]);
+    });
+
     it("announces a second distinct file that has the same name", async () => {
       const first = [{ type: "text", text: "Two reports." }, file("/media/a/report.pdf")];
       expect(await announce(first, [...first, file("/media/b/report.pdf")])).toEqual([
