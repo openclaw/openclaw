@@ -131,11 +131,11 @@ export async function prepareMemoryArtifactMutation(
         if (!address) {
           return [];
         }
-        const keys = [`record:${address.storeKey}`];
+        const addressKeys = [`record:${address.storeKey}`];
         if (address.hostPath) {
-          keys.push(`host:${address.hostPath}`);
+          addressKeys.push(`host:${address.hostPath}`);
         }
-        return keys;
+        return addressKeys;
       }),
     ),
   ];
