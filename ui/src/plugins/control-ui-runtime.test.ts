@@ -305,9 +305,10 @@ it.each(["absent", "withdrawn", "failed"])(
     request.mockResolvedValueOnce(
       catalog(outcome === "absent" ? [peer, slow] : [peer, slow, pluginDescriptor("two")]),
     );
-    initializeWith((host, owner) => {
+    initializeWith(async (host, owner) => {
       if (owner.descriptor.pluginId === "slow") {
-        return pending.promise;
+        await pending.promise;
+        return;
       }
       if (owner.descriptor.revision === "two") {
         if (outcome === "failed") {
