@@ -595,6 +595,48 @@ it.each(["revoked", "unavailable"] as const)(
   },
 );
 
+it("retries a saved native stream while the Gateway context is not ready after a restart", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const context = createContext();
+    const cron = createCron(path.join(stateDir, "cron", "jobs.json"));
+    context.cron = cron;
+    context.resolveGatewayContext = () => context;
+    let ready = false;
+    const clock = createGatewaySchedulerClock(Date.now());
+    const fixture = createCronStreamWatcherFixture({
+      resolveGatewayContext: () => (ready ? context : undefined),
+      scheduler: createTestGatewayScheduler(clock.clock),
+    });
+    try {
+      const profile = ensureProfileForEmail("stream-operator@example.test");
+      const captured = await recoveryFixture(stateDir, profile.id, {
+        context,
+        device: pairedOperator(),
+      });
+      const created: CronStoredJob = await cron.add(job(), {
+        operatorSource: source(captured.snapshot),
+        streamOperatorSource: captured.snapshot,
+      });
+      await expect(fixture.watchers.start(created)).rejects.toSatisfy(
+        isOperatorAuthorityUnavailable,
+      );
+      expect(fixture.recordFailure).not.toHaveBeenCalled();
+      expect(cron.getJob(created.id)?.enabled).toBe(true);
+      await settle();
+      expect(fixture.watchers.inspect(created.id)).toMatchObject({
+        state: "backoff",
+        restartTimerPending: true,
+      });
+      ready = true;
+      await clock.advanceTo(expectDefined(clock.armedAtMs, "retry after the Gateway is ready"));
+      expect(fixture.fake.spawn).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.watchers.stopAll("shutdown");
+      cron.stop();
+    }
+  });
+});
+
 it("refuses OCID recovery without the original private process source", async () => {
   const fake = fakeSupervisor();
   const fixture = createCronStreamWatcherFixture({ getProcessSupervisor: () => fake.supervisor });
