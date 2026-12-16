@@ -311,7 +311,9 @@ type ChannelDirectoryListParams = {
 export type ChannelThreadListing = {
     parent: string;
     entries: readonly ChannelDirectoryEntry[];
-    resolveImport?: (entries: readonly {id: string; name?: string}[]) => Promise<ChannelDirectoryEntry[]>;
+    resolveImport?: (
+      entries: readonly { id: string; name?: string }[],
+    ) => Promise<ChannelDirectoryEntry[]>;
     resolve: (conversation: { target: string; threadId?: string }) =>
       | {
           target: string;

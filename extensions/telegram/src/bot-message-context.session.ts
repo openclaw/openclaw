@@ -373,13 +373,13 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
-  // Quoting the original creation after cache eviction must not replace a saved rename
-  // in the prompt or session. Read the title and timestamp together only on this path.
-  const quoted = topicNameSource === "quoted";
-  const prior = quoted
+  // A replayed creation or a quote can outlive the cached edit. Only an actual edit
+  // supersedes a saved private title. Fetch it together with the timestamp.
+  const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
+  const prior = useSavedTitle
     ? await sessionRuntime.getSessionEntryAsync({ ...scope, readConsistency: "latest" })
     : undefined;
-  const previousTimestamp = quoted
+  const previousTimestamp = useSavedTitle
     ? prior?.updatedAt
     : await sessionRuntime.readSessionUpdatedAtAsync(scope);
   const ambientTranscriptWatermarkKey =

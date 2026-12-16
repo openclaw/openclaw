@@ -353,6 +353,7 @@ export const dispatchTelegramMessage = async (
           !entry?.label?.trim() &&
           entry?.topicNameSource !== "explicit" &&
           intent !== "explicit" &&
+          intent !== "created" &&
           (intent === "automatic" ||
             (topicNameBeforeLabel === "New Thread" && entry?.topicNameSource !== "quoted") ||
             (!intent && !topicNameBeforeLabel && !entry?.systemSent));
@@ -563,6 +564,7 @@ export const dispatchTelegramMessage = async (
           current?.topicNameSource === "explicit" ||
           (!isDmTopic && observed?.nameSource !== "automatic") ||
           observed?.nameSource === "explicit" ||
+          observed?.nameSource === "created" ||
           (observed?.nameSource !== "quoted" &&
             observed?.name !== undefined &&
             observed.name !== topicNameBeforeLabel)

@@ -111,13 +111,18 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       name: snapshot?.get(id)?.name,
     })),
     async resolveImport(entries) {
-      if (inbox || (direct && (await resolveTelegramThreadParent({cfg,accountId}, chatId))?.scope !== "dm")) {
+      if (
+        inbox ||
+        (direct && (await resolveTelegramThreadParent({ cfg, accountId }, chatId))?.scope !== "dm")
+      ) {
         throw new Error("Select a Telegram forum or a private bot chat before importing topics.");
       }
-      return entries.map(({id: value, name}) => {
+      return entries.map(({ id: value, name }) => {
         const id = parseTelegramTopicImport(value, chatId, group?.username);
         if (!id || !allowed(id)) {
-          throw new Error("Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.");
+          throw new Error(
+            "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
+          );
         }
         return { kind: direct ? "user" : "group", id: address(id), name };
       });
