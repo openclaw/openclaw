@@ -1869,7 +1869,9 @@ once more. If npm stops with `ECONNRESET`, `EIDLETIMEOUT` or `read ETIMEDOUT`, t
 updater clears the partial install and runs the same npm command for the same
 version, within the original update deadline. npm reuses the downloads it already
 finished. Other npm failures, such as a missing package or a failed integrity check,
-are not repeated. The current version keeps running throughout.
+are not repeated. This covers the OpenClaw package from the npm registry and the
+dependencies npm installs, not a package given by URL or dependencies installed by
+Bun. The current version keeps running throughout.
 
 ### Replacing the package directory
 

@@ -141,12 +141,15 @@ export async function preparePackage(params: {
     }
     await params.onStep?.("install", "in_progress");
     if (bun) {
+      const published = JSON.stringify(manifest);
       delete manifest.devDependencies;
       delete manifest.workspaces;
       for (const name of ["prepublish", "preprepare", "prepare", "postprepare"]) {
         delete manifest.scripts?.[name];
       }
-      await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      if (JSON.stringify(manifest) !== published) {
+        await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      }
       await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
       const lifecycleNode = await resolveNodeRuntimeExecutableAsync({
         env,
