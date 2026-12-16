@@ -31,6 +31,16 @@ const profileSources = /** @type {const} */ ([
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   [
+    "GOOGLE_BATCH_TRANSCRIPTION",
+    "extensions/google/model-profiles/batch-transcription.yml",
+    {
+      provider: "google",
+      task: "transcription",
+      classId: "openclaw:google-batch-transcription",
+      mode: "batch",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
@@ -56,6 +66,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   ["OPENAI", "extensions/openai/model-profiles/openai.yml"],
+  [
+    "OPENAI_BATCH_TRANSCRIPTION",
+    "extensions/openai/model-profiles/batch-transcription.yml",
+    {
+      provider: "openai",
+      task: "transcription",
+      classId: "openclaw:openai-batch-transcription",
+      mode: "batch",
+    },
+  ],
   [
     "OPENAI_SPEECH",
     "extensions/openai/model-profiles/speech.yml",
@@ -83,7 +103,17 @@ const profileSources = /** @type {const} */ ([
       segmentation: "endpointing",
     },
   ],
+  [
+    "AMAZON_BEDROCK_CLAUDE",
+    "extensions/amazon-bedrock/model-profiles/claude.yml",
+    {
+      provider: "amazon-bedrock",
+      classId: "openclaw:amazon-bedrock-claude-cache",
+      fallback: "cacheRetention",
+    },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  ["ANTHROPIC_OPUS_SONNET_5", "extensions/anthropic/model-profiles/opus-sonnet-5.yml"],
   [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
@@ -96,6 +126,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "microsoft", task: "speech-synthesis" },
   ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
+  [
+    "DEEPINFRA_ANTHROPIC",
+    "extensions/deepinfra/model-profiles/anthropic.yml",
+    { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
+  ],
   [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
@@ -112,6 +147,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/deepseek/model-profiles/v4-flash.yml",
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
+  [
+    "DEEPSEEK_V4_PRO",
+    "extensions/deepseek/model-profiles/v4-pro.yml",
+    { provider: "deepseek", model: "deepseek-v4-pro" },
+  ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -126,6 +166,8 @@ const profileSources = /** @type {const} */ ([
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
+  ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
   [
     "INWORLD_SPEECH",
     "extensions/inworld/model-profiles/speech.yml",
@@ -135,6 +177,7 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
+  ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml"],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",

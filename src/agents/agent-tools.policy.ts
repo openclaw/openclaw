@@ -457,6 +457,7 @@ export function resolveGroupToolPolicy(params: {
   requireConfiguredAccount?: boolean;
   senderPolicyMode?: "always" | "never";
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -523,6 +524,7 @@ export function resolveGroupToolPolicy(params: {
       accountId,
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,
+      senderAliases: params.senderAliases,
       senderName: params.senderName,
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
@@ -541,6 +543,7 @@ export function resolveGroupToolPolicy(params: {
     accountId,
     senderPolicyMode: params.senderPolicyMode,
     senderId: params.senderId,
+    senderAliases: params.senderAliases,
     senderName: params.senderName,
     senderUsername: params.senderUsername,
     senderE164: params.senderE164,

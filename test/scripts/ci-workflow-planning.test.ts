@@ -95,6 +95,50 @@ function runBundledManifest(
   return result;
 }
 
+it("skips UI inventories while planning a Node-only PR", () => {
+  const probe = path.join(tempDirs.make("ci-ui-inventory-probe-"), "probe.mjs");
+  writeFileSync(
+    probe,
+    `import cp from 'node:child_process';
+     import { syncBuiltinESMExports } from 'node:module';
+     const spawn = cp.spawnSync;
+     let queries = 0;
+     cp.spawnSync = (...args) => {
+       if (args[0] === 'git' && args[1].some((arg) => arg.endsWith('ui/src'))) queries++;
+       return spawn(...args);
+     };
+     syncBuiltinESMExports();
+     process.on('exit', () => console.log('ui-inventory-queries:' + queries));`,
+  );
+  const uiPlan = pathToFileURL(path.resolve("scripts/lib/ci-ui-test-plan.mts")).href;
+  const manifest = runBundledManifest({
+    historicalCompatibility: false,
+    eventName: "pull_request",
+    changedPaths: ["src/utils.test.ts"],
+    selectedTestTargets: ["src/utils.test.ts"],
+    uiTestGroupsSource: `export {
+      createUiTestShardGroups,
+      createUiRealGatewayTestShards,
+    } from ${JSON.stringify(uiPlan)};`,
+    uiRealGatewayShards: false,
+    changedPlannerSource: `
+      export const hasUiE2eAffectingChange = () => false;
+      export const createChangedNodeTestShards = () => [];
+    `,
+    scopeEnv: {
+      NODE_OPTIONS: `--import=${pathToFileURL(probe).href}`,
+      OPENCLAW_CI_RUN_UI_TESTS: "false",
+      OPENCLAW_CI_RUN_WINDOWS: "false",
+    },
+  });
+  const queries = [...manifest.output.matchAll(/ui-inventory-queries:(\d+)/gu)].map((match) =>
+    Number(match[1]),
+  );
+  expect(new Set(queries)).toEqual(new Set([0]));
+  expect(manifest.outputs.run_ui_tests).toBe("false");
+  expect(manifest.outputs.run_ui_e2e).toBe("false");
+});
+
 const volumeFullPlan = (
   changedPaths: string[],
   runnerBackend?: "blacksmith",

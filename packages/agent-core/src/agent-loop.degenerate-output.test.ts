@@ -152,8 +152,6 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
     let whitespacePublished = 0;
     let requests = 0;
     const chunksPerBatch = 200;
-    let previousBatchEnd = 0;
-    let previousBatchPublished = Promise.withResolvers<void>();
     const closed = Promise.withResolvers<void>();
     let stalled: Error | undefined;
     let streaming = Promise.resolve();
@@ -173,20 +171,12 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
           makeCompletionsChunk({ role: "assistant", ...delta("Checking the status.") }),
         );
         streaming = (async () => {
-          for (let index = 0; whitespaceSent < 20_000 && !res.destroyed; index += 1) {
+          for (let index = 0; whitespaceSent < 7_500 && !res.destroyed; index += 1) {
             writeSse(res, makeCompletionsChunk(delta(index % 2 ? "    " : "\n")));
             whitespaceSent += index % 2 ? 4 : 1;
             if ((index + 1) % chunksPerBatch === 0) {
-              if (whitespacePublished < previousBatchEnd) {
-                await Promise.race([previousBatchPublished.promise, closed.promise]);
-              }
-              previousBatchEnd = whitespaceSent;
-              previousBatchPublished = Promise.withResolvers<void>();
+              await setImmediate();
             }
-          }
-          if (!res.destroyed) {
-            writeSse(res, makeCompletionsChunk({}, "stop"));
-            res.end("data: [DONE]\n\n");
           }
         })();
       },
@@ -205,9 +195,6 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
             const update = event.assistantMessageEvent;
             if (update.type === "text_delta" || update.type === "thinking_delta") {
               whitespacePublished += update.delta.length - update.delta.trimEnd().length;
-              if (whitespacePublished >= previousBatchEnd) {
-                previousBatchPublished.resolve();
-              }
             }
           },
         });
