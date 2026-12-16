@@ -4,6 +4,7 @@ import {
   deferOpenClawAgentPostCommitPublication,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-read.js";
 import {
@@ -257,6 +258,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     }
   }
   const upsertedKeys = new Set(projected.upsertedEntries.map((upsert) => upsert.sessionKey));
+  let transcriptInventoryUnchanged = false;
   for (const removal of validatedRemovals) {
     if (upsertedKeys.has(removal.sessionKey)) {
       continue;
@@ -270,18 +272,26 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         postimages: options.postimages,
       });
     } else {
-      deleteSessionEntryRows(database, removal.sessionKey, {
+      const preserved = deleteSessionEntryRows(database, removal.sessionKey, {
         deleteOwnedWindows: removal.removal.deleteOwnedWindows === true,
         deliveryCleanupKeys: removal.removal.deliveryCleanupKeys,
         validatedEntry: entry,
         postimages: options.postimages,
       });
+      transcriptInventoryUnchanged =
+        preserved &&
+        validatedRemovals.length === 1 &&
+        upsertedKeys.size === 0 &&
+        isInternalSessionEffectsKey(removal.sessionKey) &&
+        !removal.archiveTranscript &&
+        removalPlans.every((plan) => plan.snapshot.sessionKey === removal.sessionKey);
     }
     removedSessionKeys.push(removal.sessionKey);
     afterCount -= 1;
   }
   return {
     archivedTranscripts,
+    ...(transcriptInventoryUnchanged ? { transcriptInventoryUnchanged: true } : {}),
     beforeCount,
     afterCount:
       options.allowCanonicalRepair ||

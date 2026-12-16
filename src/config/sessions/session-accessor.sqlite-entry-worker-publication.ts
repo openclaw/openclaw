@@ -48,12 +48,19 @@ import { retainSessionTranscriptWorkerPublication } from "./session-transcript-a
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
 import type { SessionEntry } from "./types.js";
 
+function removedSessionFacts(transcriptInventoryUnchanged?: boolean): SessionRowFacts {
+  return transcriptInventoryUnchanged
+    ? { kind: "removed", transcriptInventoryUnchanged: true }
+    : { kind: "removed" };
+}
+
 export function publishSessionEntryWorkerInvalidations(
   params: {
     agentId: string;
     storePath: string;
     databaseIdentity: string;
     removedSessionKeys?: ReadonlySet<string>;
+    transcriptInventoryUnchanged?: boolean;
   },
   changedKeys: readonly string[],
   beforePublicNotifications?: () => void,
@@ -73,7 +80,9 @@ export function publishSessionEntryWorkerInvalidations(
       agentId: params.agentId,
       storePath: params.storePath,
       sessionKey,
-      ...(removed ? { facts: { kind: "removed" as const } } : { factsInvalidated: true }),
+      ...(removed
+        ? { facts: removedSessionFacts(params.transcriptInventoryUnchanged) }
+        : { factsInvalidated: true }),
     };
     bindPreparedSessionEntryPublication(change, {
       kind: "marker",
@@ -531,12 +540,7 @@ export function retainSessionEntryWorkerPublication(params: {
             return undefined;
           }
           if (replacement?.previous.has(sessionKey) && !replacement.current.has(sessionKey)) {
-            return {
-              kind: "removed",
-              ...(replacement.transcriptInventoryUnchanged
-                ? { transcriptInventoryUnchanged: true }
-                : {}),
-            };
+            return removedSessionFacts(replacement.transcriptInventoryUnchanged);
           }
           const currentEntry = readCurrent(sessionKey);
           return currentEntry?.projection
