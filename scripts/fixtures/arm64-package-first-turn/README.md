@@ -4,8 +4,8 @@ One credential-free synthetic check for [#192547](https://github.com/openclaw/op
 The branch-only `arm64-package-first-turn` performance mode schedules one standard
 GitHub-hosted ARM64 job. It consumes the exact existing CI package recorded in
 `candidate.json`; it does not build or publish another OpenClaw package.
-`artifactDigest` identifies the ZIP through the GitHub artifact API; `tgzSha256`
-is the locally measured digest of its npm tarball.
+`artifactDigest` is checked against the downloaded ZIP bytes and the GitHub
+artifact API; `tgzSha256` is the measured digest of its npm tarball.
 
 The consumer installs that tarball with normal npm lifecycle scripts and optional
 dependencies into a pinned Node 24.22.1 Linux ARM64 image. Installed build-info,
@@ -67,12 +67,12 @@ Only the external fixtures are bundled using installed esbuild 0.28.2 and
 ws 8.23.0. No bundled dependency source is committed.
 
 This run qualifies the exact merged package source
-`4910d1510d1a4c15e14460db1062933ba435b2ba` after
-[#224975](https://github.com/openclaw/openclaw/pull/224975). All four required
+`96f801ec04d9ee392a91c74a353da2f2f5f9d321` after
+[#225090](https://github.com/openclaw/openclaw/pull/225090). All five required
 fix commits are recorded in `candidate.json`. The original-order fixture remains
-unchanged from signed `8169859dc6d500c3a05ca4c8c7ef92c851f16205`; only package
+unchanged from signed `de785f3ebe29c800061fbbd5d81575eb1aa6f41d`; only package
 bindings and branch admission change. Intervening changes beyond the earlier
-`ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d` package prevent this single run from
+`4910d1510d1a4c15e14460db1062933ba435b2ba` package prevent this single run from
 isolating any individual fix's performance effect.
 
 The existing external sampler additionally retains the first positive command

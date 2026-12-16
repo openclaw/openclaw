@@ -1,34 +1,35 @@
 {
   "schema": 1,
   "repository": "openclaw/openclaw",
-  "commit": "4910d1510d1a4c15e14460db1062933ba435b2ba",
-  "version": "2026.12.12",
-  "buildId": "2026.12.12-4910d1510d1a-2026-12-16T15-47-23.357Z",
+  "commit": "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
+  "version": "2026.12.13",
+  "buildId": "2026.12.13-96f801ec04d9-2026-12-16T17-16-29.136Z",
   "buildInfo": {
-    "version": "2026.12.12",
-    "commit": "4910d1510d1a4c15e14460db1062933ba435b2ba",
-    "builtAt": "2026-12-16T15:47:23.357Z",
+    "version": "2026.12.13",
+    "commit": "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
+    "builtAt": "2026-12-16T17:16:29.136Z",
     "modelCatalogUpdatedAt": "2026-12-16T09:56:59.000Z",
-    "buildId": "2026.12.12-4910d1510d1a-2026-12-16T15-47-23.357Z"
+    "buildId": "2026.12.13-96f801ec04d9-2026-12-16T17-16-29.136Z"
   },
-  "tgzSha256": "5b58c7c69e6a5298bea371a7f08b04a437838a4daa9ef3c635cf29380085269b",
-  "tgzBytes": 155384420,
+  "tgzSha256": "849c2cd4a0b3102794308fa1269f1d9a61ab08965ebb26b16ef22164d5c13bc1",
+  "tgzBytes": 155339959,
   "producer": {
-    "runId": 49836202018,
+    "runId": 49856279043,
     "runAttempt": 1,
-    "artifactId": 17019052586,
-    "artifactName": "package-under-test-49836202018-1",
-    "artifactDigest": "sha256:fd081b7045a9a1986b5430bbe2c9500ed4070ddcb02950b617117c4e05747616",
-    "artifactBytes": 155385194,
-    "url": "https://github.com/openclaw/openclaw/actions/runs/49836202018",
-    "toolingCommit": "cf4660edf4a678afbebe69c3a7b495bbc337d876",
+    "artifactId": 17027566968,
+    "artifactName": "package-under-test-49856279043-1",
+    "artifactDigest": "sha256:59beb8099972d0c833e97a475fa361b8f40cdc1cdd3b6595909a7f7935a17505",
+    "artifactBytes": 155340733,
+    "url": "https://github.com/openclaw/openclaw/actions/runs/49856279043",
+    "toolingCommit": "e37f880c647d628cebd48c00f7473fb33beb8b5e",
     "packageFileName": "openclaw-current.tgz"
   },
   "requiredAncestors": [
     "a702c827f433a6be030ded86f8a1e0028b4b6eb4",
     "baeb8b1f1c3eef63ee2c18e665eeb3b3775d72d1",
     "56b2108db3e81a900fbcd31dd4dff83388076e2e",
-    "4910d1510d1a4c15e14460db1062933ba435b2ba"
+    "4910d1510d1a4c15e14460db1062933ba435b2ba",
+    "96f801ec04d9ee392a91c74a353da2f2f5f9d321"
   ],
   "requiredFiles": [
     "dist/entry.js",
@@ -42,15 +43,15 @@
   "packagedFiles": {
     "dist/entry.js": {
       "bytes": 13641,
-      "sha256": "1f34ae28b1ceedbd39ac9b2645dd0eb9b9a42166d3a02b4e8973439d58b95267"
+      "sha256": "f38814d21f42f5909f637d109f6a4ac92aa64adffe6dd0f56171111edf35c85d"
     },
     "dist/control-ui/index.html": {
       "bytes": 59046,
-      "sha256": "579d94771055a877ca5d0f3d4ee2b7219e21ba76e2386dbfd2934df733c6a954"
+      "sha256": "b301db3adeb2e3ed7aebf1a078257a2b050d11fe9a4f4e999a348e84387d20e1"
     },
     "dist/extensions/openai/index.js": {
       "bytes": 3385,
-      "sha256": "63fb1d27dfd3dfce8ff2ff2b6da430555745a88e7eb0b00b94ccadebeed36c16"
+      "sha256": "79d1559c8685517eb4e1c09bb8331ddf90d64344dadfdffcdf91f2b691c5651e"
     },
     "dist/extensions/openai/model-catalog-config.js": {
       "bytes": 374,
@@ -66,15 +67,15 @@
     },
     "dist/infra/sqlite-readonly-location.worker.js": {
       "bytes": 24944,
-      "sha256": "324cec31e95721e33328cfb59cb7b6378ecc99f603a6225a27cf2988a5831f8d"
+      "sha256": "08d98a441bfa8c8234b0e1f5c91f7e1d13b91e3fbaa5a9904ec5a76b259b83d0"
     }
   },
   "comparison": {
-    "productPr": "https://github.com/openclaw/openclaw/pull/224975",
-    "finalCommit": "4910d1510d1a4c15e14460db1062933ba435b2ba",
-    "finalDelta": "The package source is the exact merged fourth-fix commit.",
-    "priorPackageCommit": "ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d",
+    "productPr": "https://github.com/openclaw/openclaw/pull/225090",
+    "finalCommit": "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
+    "finalDelta": "The package source is the exact merged fifth-fix commit.",
+    "priorPackageCommit": "4910d1510d1a4c15e14460db1062933ba435b2ba",
     "limitation": "Intervening unrelated source changes prevent an isolated performance comparison.",
-    "fixtureBase": "8169859dc6d500c3a05ca4c8c7ef92c851f16205"
+    "fixtureBase": "de785f3ebe29c800061fbbd5d81575eb1aa6f41d"
   }
 }
