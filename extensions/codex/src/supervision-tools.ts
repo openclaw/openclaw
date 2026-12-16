@@ -591,9 +591,8 @@ async function resolveEndpointForThread(params: {
   throw new Error(`Codex thread not found: ${params.threadId}`);
 }
 
-function findInProgressTurnId(thread: Record<string, unknown>): string | undefined {
-  const turns = asRecordArray(thread.turns);
-  for (const turn of turns.toReversed()) {
+function findInProgressTurnId(newestFirst: Record<string, unknown>[]): string | undefined {
+  for (const turn of newestFirst) {
     if (turn.status === "inProgress" && typeof turn.id === "string") {
       return turn.id;
     }
@@ -607,7 +606,7 @@ async function resolveInProgressTurnId(params: {
   thread: Record<string, unknown>;
   threadId: string;
 }): Promise<string | undefined> {
-  const inline = findInProgressTurnId(params.thread);
+  const inline = findInProgressTurnId(asRecordArray(params.thread.turns).toReversed());
   if (inline) {
     return inline;
   }
@@ -616,9 +615,9 @@ async function resolveInProgressTurnId(params: {
       threadId: params.threadId,
       limit: 10,
       sortDirection: "desc",
-      itemsView: "summary",
+      itemsView: "notLoaded",
     });
-    return isRecord(response) ? findInProgressTurnId({ turns: response.data }) : undefined;
+    return isRecord(response) ? findInProgressTurnId(asRecordArray(response.data)) : undefined;
   } catch (error) {
     if (error instanceof CodexSupervisionPolicyError) {
       throw error;
@@ -870,7 +869,7 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
       request: writeRequest,
       endpoint,
       threadId,
-      includeTurns: true,
+      includeTurns: false,
     });
     await requireCurrentEndpoint(options, "write-controls", endpoint);
     if (statusType(thread) !== "active") {

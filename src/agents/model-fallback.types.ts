@@ -4,8 +4,28 @@ import type { RateLimitAccountResets } from "./auth-profiles/usage-state.js";
 import type { FailoverReason } from "./failover/signal.js";
 
 export const MODEL_FALLBACK_SKIPPED_CODE = "MODEL_FALLBACK_SKIPPED";
+export const PROVIDER_REFUSAL_FAILOVER_CODE = "PROVIDER_REFUSAL";
+export const OPENAI_CYBER_REFUSAL_FAILOVER_CODE = "OPENAI_CYBER_POLICY_REFUSAL";
+export const PROVIDER_REFUSAL_FAILOVER_LABEL = "provider safety filter declined";
+
+/** Codes of a replay-safe safety refusal; OpenAI cyber keeps its published code. */
+export function isProviderRefusalFailoverCode(code: string | undefined): boolean {
+  return code === PROVIDER_REFUSAL_FAILOVER_CODE || code === OPENAI_CYBER_REFUSAL_FAILOVER_CODE;
+}
 
 export type ModelCandidate = ProviderModelRef;
+
+/** A safety refusal, or a later turn starting on the fallback that answered one. */
+export function isProviderRefusalFallbackAttempt(attempt: {
+  code?: string;
+  error?: string;
+}): boolean {
+  return (
+    isProviderRefusalFailoverCode(attempt.code) ||
+    (attempt.code === MODEL_FALLBACK_SKIPPED_CODE &&
+      attempt.error?.includes(PROVIDER_REFUSAL_FAILOVER_LABEL) === true)
+  );
+}
 
 export type ModelFallbackAvailability =
   | { kind: "active"; models: string[]; source: "explicit" | "inherited" }
@@ -40,6 +60,8 @@ export type ModelFallbackAttemptProvenance = {
   stage: "initial" | "fallback";
   selectionChanged?: boolean;
   fallbackReason?: FailoverReason;
+  /** The previous candidate was passed over because of a provider safety refusal. */
+  fallbackAfterRefusal?: true;
 };
 
 export type ModelFallbackResultClassification =

@@ -748,6 +748,10 @@ export function listUpdateCompatibilityChunkPaths(
   ].toSorted();
 }
 
+export function isExternalUpdateCompatibilityExport(origin: UpdateCompatibilityOrigin): boolean {
+  return origin.module === PATH_GUARD.module && origin.symbol === PATH_GUARD.symbol;
+}
+
 export function isInlineUpdateCompatibilityExport(origin: UpdateCompatibilityOrigin): boolean {
   return (
     origin.module === "src/infra/update-managed-service-handoff-current.ts" &&
@@ -909,7 +913,7 @@ export function writeUpdateCompatibilityChunks(params: {
         continue;
       }
       const origin = origins.get(`${entry.origin.module}:${entry.origin.symbol}`)!;
-      if (origin.module === PATH_GUARD.module && origin.symbol === PATH_GUARD.symbol) {
+      if (isExternalUpdateCompatibilityExport(origin)) {
         lines.push(
           `export { ${origin.symbol} as ${entry.exported} } from ${JSON.stringify(origin.module)};`,
         );

@@ -672,23 +672,33 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<GatewayServiceUninstallResult> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
-  const selectedName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
-  const fragment = await execSystemctlUser(
-    env,
-    ["show", "--property=FragmentPath", "--value", selectedName],
-    5000,
-  );
-  if (
-    fragment.code !== 0 &&
-    !(fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment)))
-  ) {
-    throw systemdInspectionError(
-      fragment,
-      "The systemd service file could not be inspected.",
-      "user",
+  let selectedName = `${resolveSystemdServiceName(env)}.service`;
+  let fragmentPath = "";
+  const candidates = new Set([selectedName, installed?.unitName ?? selectedName]);
+  for (const unitName of candidates) {
+    const fragment = await execSystemctlUser(
+      env,
+      ["show", "--property=FragmentPath", "--value", unitName],
+      5000,
     );
+    if (
+      fragment.code !== 0 &&
+      !(
+        fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment))
+      )
+    ) {
+      throw systemdInspectionError(
+        fragment,
+        "The systemd service file could not be inspected.",
+        "user",
+      );
+    }
+    selectedName = unitName;
+    fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+    if (fragmentPath) {
+      break;
+    }
   }
-  const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
   const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
   const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
   const profileUnit =
@@ -707,7 +717,8 @@ export async function uninstallSystemdService({
   const unitPath =
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
-      : (legacy?.unitPath ?? installed?.unitPath ?? resolveSystemdUnitPath(env));
+      : (legacy?.unitPath ??
+        (installed?.unitName === unitName ? installed.unitPath : resolveSystemdUnitPath(env)));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;

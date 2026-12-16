@@ -109,28 +109,28 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   min-width: 0;
   font-size: 12px;
   line-height: 16px;
-}
 
-.session-diff-mobile__branch > svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-}
+  & > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--muted);
+  }
 
-.session-diff-mobile__branch > span {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
+  & > span {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
 
-.session-diff-mobile__branch > span > * {
-  min-width: 0;
-  overflow: hidden;
-  direction: rtl;
-  text-align: match-parent;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  & > span > * {
+    min-width: 0;
+    overflow: hidden;
+    direction: rtl;
+    text-align: match-parent;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .session-diff-mobile__counts {
