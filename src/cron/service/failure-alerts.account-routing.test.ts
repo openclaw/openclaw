@@ -257,6 +257,7 @@ it.each(["announce", "none"] as const)(
           const patch = { delivery: { ...target, mode: "announce" as const } };
           const preview = await assertValidCronUpdatePatch({
             cfg: fixture.cfg,
+            defaultAgentId: fixture.cron.getDefaultAgentId(),
             currentJob,
             patch,
           });
@@ -314,7 +315,12 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
 
 it("retargets a declared report without replacing retained alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
-    const policy = { after: 4, cooldownMs: 60_000, includeSkipped: true, accountId: "slack-alerts" };
+    const policy = {
+      after: 4,
+      cooldownMs: 60_000,
+      includeSkipped: true,
+      accountId: "slack-alerts",
+    };
     for (const failureAlert of [
       policy,
       { ...policy, channel: "slack", to: "slack:C456" },
