@@ -6,6 +6,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
+import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
@@ -342,6 +343,17 @@ export async function initializeDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    const target = session.notifySessionTarget;
+    if (target && session.resumesYieldedRun === undefined) {
+      session.wakeOwners = [
+        createExecRequestOwner({
+          agentId: record.agentId,
+          sessionKey: record.sessionKey,
+          sessionId: target.sessionId,
+          storePath: target.storePath,
+        }),
+      ];
+    }
     const run = bind(session, record, current);
     if (task && restoreTask) {
       restoredTasks.set(task, restoreTask);

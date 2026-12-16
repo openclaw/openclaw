@@ -125,7 +125,7 @@ export function bindExecRequestTurn(
 
 export type ExecRequestCustody = Readonly<OwnedEvent>;
 
-function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+export function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
   const controller = new AbortController();
   return {
     identity: Object.freeze({ ...identity }),
