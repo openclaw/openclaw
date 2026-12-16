@@ -34,7 +34,7 @@ import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const MISSING_REQUESTER_NOTICE =
-  "I did not resume this run after the Gateway restarted. " +
+  "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
   "Send a new message to start the task with your current permissions.";
 
