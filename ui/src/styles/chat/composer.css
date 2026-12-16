@@ -3755,7 +3755,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 @keyframes chat-model-picker-in {
   from {
-    opacity: 0;
     transform: translateY(8px) scale(0.97);
   }
 }
