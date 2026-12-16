@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { waitForCatalogPublication } from "./models-auth-catalog.test-support.js";
 import {
   catalogTransportModels,
   catalogReply,
@@ -130,12 +131,19 @@ module.exports = { id, register(plugin) {
   await gateway.server.startupSettled;
   const { client } = gateway;
   const rpc = catalogSessionRpc(client);
-  const refresh = () =>
+  const list = (refresh = false) =>
     client.request<ModelsListResult>("models.list", {
       agentId: "main",
       provider,
       view: "all",
-      refresh: true,
+      refresh,
+    });
+  const refresh = () =>
+    waitForCatalogPublication({
+      signal,
+      start: () => list(true),
+      read: list,
+      ready: (result) => !result.pendingProviders?.includes(provider),
     });
   expect((await refresh()).models).toContainEqual(
     expect.objectContaining({ provider, id: model, available: true }),
