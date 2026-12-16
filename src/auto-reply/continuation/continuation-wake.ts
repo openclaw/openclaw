@@ -158,6 +158,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
   });
   const bound = pending.filter((event) => event.recipientAuthority);
   const stale: SystemEvent[] = [];
+  const heldMissingPrincipal: SystemEvent[] = [];
   const occurrences: SystemEvent[] = [];
   let adopted = false;
   const releaseUnadopted = () => {
@@ -193,6 +194,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
             log.warn(
               `[continuation:wake-held-missing-principal] session=${wake.sessionKey} deliveryId=${event.sessionDeliveryAckId ?? "none"}`,
             );
+            heldMissingPrincipal.push(event);
             continue;
           }
           if (event.expectedSessionId && event.expectedSessionId !== entry?.sessionId) {
@@ -272,12 +274,13 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
       },
     );
   } finally {
-    for (const event of stale) {
+    for (const event of [...stale, ...heldMissingPrincipal]) {
       try {
-        // The recipient no longer owns the session: retire the row, never deliver it.
+        // Retire stale or legacy-unprovable rows out of pending (keepFailedReceipt preserves payload durably
+        // so subsequent drain ticks do not retry them).
         await settleStaleSystemEventAuthority({ event, sessionKey: queueKey, stage: "wake" });
       } catch (error) {
-        // An unsettled stale row replays later; the current claims below must settle now.
+        // An unsettled row replays later; the current claims below must settle now.
         settlementFailure ??= { error };
       }
     }

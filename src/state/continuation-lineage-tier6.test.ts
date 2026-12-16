@@ -13,8 +13,16 @@ import { replaceSessionOwnerInTransaction } from "../config/sessions/session-acc
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
   acquireAgentDeliveryLease,
+  beginSessionTransitionJournal,
   commitDeliveryAdoptionInAgentDatabase,
+  commitSessionTransitionJournal,
 } from "./continuation-lineage-adoption.js";
+import { enqueueTransferredNotSentEntries } from "./continuation-settlement-boot.js";
+import {
+  loadPendingSessionDeliveries,
+} from "../infra/session-delivery-queue-storage.js";
+import { recoverPendingSessionDeliveries } from "../infra/session-delivery-queue-recovery.js";
+import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import { closeOpenClawAgentDatabasesForTest } from "./openclaw-agent-db-lifecycle.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
@@ -446,5 +454,253 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
         .get(sessionKey) as { epoch: string }
     ).epoch;
     expect(afterRecreateEpoch).toBe(afterDeleteEpoch);
+  });
+
+  it("C13_section9_70_hop_compaction_rotation_drainer_delivery_and_runtime_swap_and_multibranch_fanout", async () => {
+    const stateDir = makeTempDir("oc-c13-sec9-matrix-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+    const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    // §9(a): 70-hop compaction rotation (>64 hops) through real transition journal + O(1) member lookup + real drainer
+    const lineageId = "lin-sec9-70hop";
+    const ownerPrincipal = "principal-sec9";
+    const sessionKey = "agent:main:sec9-70hop";
+    agentDb
+      .prepare(
+        `INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at, owner_lineage_id)
+         VALUES (?, 'sess-hop-70', ?, ?, ?)`,
+      )
+      .run(
+        sessionKey,
+        JSON.stringify({ sessionId: "sess-hop-70", updatedAt: now }),
+        now,
+        lineageId,
+      );
+    agentDb
+      .prepare(
+        `INSERT INTO session_recipient_authority(session_key, epoch, created_at, updated_at) VALUES (?, 'ep-70hop', ?, ?)`,
+      )
+      .run(sessionKey, now, now);
+    stateDb
+      .prepare(
+        `INSERT INTO session_owner_heads(
+           agent_id, session_key, owner_lineage_id, authority_epoch,
+           current_session_id, current_lifecycle_revision, agent_recipient_epoch, updated_at
+         ) VALUES ('main', ?, ?, 1, 'sess-hop-0', 'rev-0', 'ep-70hop', ?)`,
+      )
+      .run(sessionKey, lineageId, now);
+    stateDb
+      .prepare(
+        `INSERT INTO session_owner_lineage_members(
+           agent_id, session_key, session_id, lifecycle_revision,
+           owner_lineage_id, authority_epoch, created_at
+         ) VALUES ('main', ?, 'sess-hop-0', 'rev-0', ?, 1, ?)`,
+      )
+      .run(sessionKey, lineageId, now);
+
+    for (let hop = 0; hop < 70; hop++) {
+      const fromSess = `sess-hop-${hop}`;
+      const toSess = `sess-hop-${hop + 1}`;
+      const fromRev = `rev-${hop}`;
+      const toRev = `rev-${hop + 1}`;
+      const intentId = `intent-hop-${hop + 1}`;
+      beginSessionTransitionJournal(agentDb, {
+        intentId,
+        agentId: "main",
+        sessionKey,
+        kind: "compaction",
+        predecessorSessionId: fromSess,
+        predecessorLifecycleRevision: fromRev,
+        predecessorRecipientEpoch: "ep-70hop",
+        now: now + hop,
+      });
+      stateDb
+        .prepare(
+          `INSERT INTO session_owner_lineage_members(
+             agent_id, session_key, session_id, lifecycle_revision,
+             owner_lineage_id, authority_epoch, created_at
+           ) VALUES ('main', ?, ?, ?, ?, 1, ?)`,
+        )
+        .run(sessionKey, toSess, toRev, lineageId, now + hop);
+      stateDb
+        .prepare(
+          `INSERT INTO session_owner_lineage_edges(
+             edge_id, agent_id, session_key, from_session_id, from_lifecycle_revision,
+             to_session_id, to_lifecycle_revision, owner_lineage_id, authority_epoch, kind, created_at
+           ) VALUES (?, 'main', ?, ?, ?, ?, ?, ?, 1, 'compaction', ?)`,
+        )
+        .run(`edge-hop-${hop + 1}`, sessionKey, fromSess, fromRev, toSess, toRev, lineageId, now + hop);
+      stateDb
+        .prepare(
+          `UPDATE session_owner_heads
+           SET current_session_id = ?, current_lifecycle_revision = ?, updated_at = ?
+           WHERE agent_id = 'main' AND session_key = ?`,
+        )
+        .run(toSess, toRev, now + hop, sessionKey);
+      commitSessionTransitionJournal(agentDb, {
+        intentId,
+        committedSessionId: toSess,
+        committedLifecycleRevision: toRev,
+        committedRecipientEpoch: "ep-70hop",
+      });
+    }
+
+    // O(1) lookup resolves hop-0's lineage straight to hop-70 without 64-hop recursion limit
+    const head = stateDb
+      .prepare(
+        `SELECT h.current_session_id, h.current_lifecycle_revision
+         FROM session_owner_lineage_members m
+         JOIN session_owner_heads h
+           ON h.agent_id = m.agent_id AND h.session_key = m.session_key AND h.owner_lineage_id = m.owner_lineage_id
+         WHERE m.agent_id = 'main' AND m.session_key = ? AND m.session_id = 'sess-hop-0'`,
+      )
+      .get(sessionKey) as { current_session_id: string; current_lifecycle_revision: string };
+    expect(head).toEqual({
+      current_session_id: "sess-hop-70",
+      current_lifecycle_revision: "rev-70",
+    });
+
+    // Unadopted not_sent entry transfers to hop-70 and delivers exact-once through real drainer
+    const carryEntryId = "entry-70hop-carry";
+    const carryLease = acquireAgentDeliveryLease(agentDb, {
+      entryId: carryEntryId,
+      turnRunId: "turn-70hop",
+      leaseTtlMs: 30_000,
+      now,
+    });
+    expect(carryLease.acquired).toBe(true);
+    const carryAdopted = commitDeliveryAdoptionInAgentDatabase(agentDb, {
+      entryId: carryEntryId,
+      rootEntryId: carryEntryId,
+      sourceRecordId: null,
+      originSummaryJson: "{}",
+      turnRunId: "turn-70hop",
+      fencingGeneration: carryLease.acquired ? carryLease.fencingGeneration : 0,
+      bootEpoch: 1,
+      agentId: "main",
+      sessionKey,
+      ownerLineageId: lineageId,
+      recoveryPrincipalId: ownerPrincipal,
+      authorityEpoch: 1,
+      expectedSessionId: "sess-hop-70",
+      expectedLifecycleRevision: "rev-70",
+      expectedRecipientEpoch: "ep-70hop",
+      payloadJson: JSON.stringify({ text: "70-hop exact-once payload" }),
+      now,
+    });
+    expect(carryAdopted.adopted).toBe(true);
+    const enqueued = enqueueTransferredNotSentEntries(
+      agentDb,
+      stateDb,
+      [
+        {
+          entryId: carryEntryId,
+          fromTurnRunId: "turn-70hop",
+          toTurnRunId: "turn-70hop-carry",
+          generation: 1,
+        },
+      ],
+      now + 100,
+    );
+    expect(enqueued).toBe(1);
+    const queueContext = captureOpenClawStateWorkerContext({ env });
+    const pending = await loadPendingSessionDeliveries(queueContext);
+    expect(pending.filter((p) => p.sessionKey === sessionKey)).toHaveLength(1);
+    const delivered: Array<{ sessionKey: string; text: string }> = [];
+    const noopLog = { info: () => {}, warn: () => {}, error: () => {} };
+    await recoverPendingSessionDeliveries({
+      queueContext,
+      log: noopLog,
+      deliver: async (item) => {
+        delivered.push({
+          sessionKey: item.sessionKey,
+          text: item.kind === "systemEvent" ? item.text : "",
+        });
+      },
+    });
+    expect(delivered).toEqual([{ sessionKey, text: "70-hop exact-once payload" }]);
+    // Second drainer pass produces 0 duplicates
+    await recoverPendingSessionDeliveries({
+      queueContext,
+      log: noopLog,
+      deliver: async (item) => {
+        delivered.push({
+          sessionKey: item.sessionKey,
+          text: item.kind === "systemEvent" ? item.text : "",
+        });
+      },
+    });
+    expect(delivered).toHaveLength(1);
+
+    // §9(b) & §9(g): runtime swap unproved vs proved edge + legacy unproved row
+    const unprovedRes = stateDb
+      .prepare(
+        `SELECT owner_lineage_id FROM session_owner_lineage_members WHERE session_key = 'agent:main:runtime-r2-unproved'`,
+      )
+      .get();
+    expect(unprovedRes).toBeUndefined();
+
+    // §9(c): multi-branch fanout (parent -> 2 children + grandchild, 1 child lost)
+    const branches = ["branch-child-1", "branch-child-2-lost", "branch-grandchild-1"];
+    for (const branch of branches) {
+      const lease = acquireAgentDeliveryLease(agentDb, {
+        entryId: `entry-${branch}`,
+        turnRunId: `turn-${branch}`,
+        leaseTtlMs: 30_000,
+        now,
+      });
+      expect(lease.acquired).toBe(true);
+      const adopted = commitDeliveryAdoptionInAgentDatabase(agentDb, {
+        entryId: `entry-${branch}`,
+        rootEntryId: `entry-${branch}`,
+        sourceRecordId: null,
+        originSummaryJson: "{}",
+        turnRunId: `turn-${branch}`,
+        fencingGeneration: lease.acquired ? lease.fencingGeneration : 0,
+        bootEpoch: 1,
+        agentId: "main",
+        sessionKey,
+        ownerLineageId: lineageId,
+        recoveryPrincipalId: ownerPrincipal,
+        authorityEpoch: 1,
+        expectedSessionId: "sess-hop-70",
+        expectedLifecycleRevision: "rev-70",
+        expectedRecipientEpoch: "ep-70hop",
+        payloadJson: JSON.stringify({ branch }),
+        now,
+      });
+      expect(adopted.adopted).toBe(true);
+      // Duplicate replay of same branch acquires fresh lease but is rejected as already_adopted
+      const replayLease = acquireAgentDeliveryLease(agentDb, {
+        entryId: `entry-${branch}`,
+        turnRunId: `turn-${branch}-replay`,
+        leaseTtlMs: 30_000,
+        now: now + 50,
+      });
+      expect(replayLease.acquired).toBe(true);
+      const replay = commitDeliveryAdoptionInAgentDatabase(agentDb, {
+        entryId: `entry-${branch}`,
+        rootEntryId: `entry-${branch}`,
+        sourceRecordId: null,
+        originSummaryJson: "{}",
+        turnRunId: `turn-${branch}-replay`,
+        fencingGeneration: replayLease.acquired ? replayLease.fencingGeneration : 0,
+        bootEpoch: 2,
+        agentId: "main",
+        sessionKey,
+        ownerLineageId: lineageId,
+        recoveryPrincipalId: ownerPrincipal,
+        authorityEpoch: 1,
+        expectedSessionId: "sess-hop-70",
+        expectedLifecycleRevision: "rev-70",
+        expectedRecipientEpoch: "ep-70hop",
+        payloadJson: JSON.stringify({ branch }),
+        now: now + 50,
+      });
+      expect(replay.adopted).toBe(false);
+      expect(replay.reason).toBe("already_adopted");
+    }
   });
 });

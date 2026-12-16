@@ -1134,7 +1134,8 @@ it("C13_item1_legacy_f9fcd3a5_entry_without_recoveryPrincipalId_parses_and_stays
     });
     await withinTest(settleContinuationWakesForTest(), signal);
 
-    // Legacy equal-epoch fast path is OFF: MUST NOT adopt under current owner and MUST NOT acknowledge!
+    // Legacy equal-epoch fast path is OFF: MUST NOT adopt under current owner, MUST NOT acknowledge,
+    // AND MUST durably park the row out of pending so subsequent drain ticks do NOT retry it!
     const db = openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
       .db as import("node:sqlite").DatabaseSync;
     const adoptions = db
@@ -1143,6 +1144,18 @@ it("C13_item1_legacy_f9fcd3a5_entry_without_recoveryPrincipalId_parses_and_stays
     expect(adoptions).toHaveLength(0);
     expect(ackedRows.has(row)).toBe(false);
     expect(prompts).toEqual([]);
+    // Pending queue is empty and durable pending row was parked out of pending via settleStaleSystemEventAuthority
+    expect(await rowPending(row)).toBe(false);
+    const queueKey = resolveSystemEventQueueKey(AGENT_ID, sessionKey);
+    expect(peekSystemEventEntries(queueKey)).toHaveLength(0);
+    // Second drain/recovery tick does not retry or deliver
+    await recoverPendingProducedSessionDeliveries({
+      deps: {},
+      queueContext: captureOpenClawStateWorkerContext(),
+    });
+    await withinTest(settleContinuationWakesForTest(), signal);
+    expect(prompts).toEqual([]);
+    expect(peekSystemEventEntries(queueKey)).toHaveLength(0);
   });
 });
 
