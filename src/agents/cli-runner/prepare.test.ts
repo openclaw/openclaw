@@ -709,11 +709,22 @@ describe("prepareCliRunContext", () => {
       const executeV2: CliBackendExecuteV2 = async function* () {
         yield { type: "result", result: "current" };
       };
+      const reads: string[] = [];
       setRawCliBackendForPrepareTest({
         ...buildDefaultTestCliBackend(),
-        prepareExecution: async () => ({ execute, ...(withV2 ? { executeV2 } : {}) }),
+        prepareExecution: async () => ({
+          get executeV2() {
+            reads.push("executeV2");
+            return withV2 ? executeV2 : undefined;
+          },
+          get execute() {
+            reads.push("execute");
+            return execute;
+          },
+        }),
       });
       const context = await fixture.prepare();
+      expect(reads).toEqual(withV2 ? ["executeV2"] : ["executeV2", "execute"]);
       expect(context.executionTarget).toEqual({
         kind: "plugin",
         execute: withV2 ? executeV2 : execute,
