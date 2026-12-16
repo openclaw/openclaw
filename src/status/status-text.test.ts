@@ -62,19 +62,6 @@ import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.
 import { buildStatusText, buildStatusReplyParts } from "./status-text.js";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), usage: vi.fn() }));
-vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
 vi.mock(import("../infra/session-cost-usage.js"), async (original) => ({
   ...(await original()),
   loadSessionCostSummariesFromCache: mocks.cost,

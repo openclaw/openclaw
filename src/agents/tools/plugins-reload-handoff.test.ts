@@ -491,7 +491,7 @@ it.for([
               sessionId: params.sessionId,
               sessionKey: params.sessionKey,
               sessionTarget: params.sessionTarget,
-              permissionMode: params.permissionMode,
+              permissionMode: admittedRunContext.executionGrant?.permissionMode,
               workspaceDir: params.workspaceDir,
               bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
               cwd: params.cwd,

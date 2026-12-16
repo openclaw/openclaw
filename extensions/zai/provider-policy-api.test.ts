@@ -71,6 +71,19 @@ describe("zai provider thinking policy", () => {
     },
   );
 
+  it.each(["glm-5.3-flash-preview", " GLM-5.3-FLASH ", "glm-5.3-flashx-legal-v2"])(
+    "keeps %s on the unprepared family policy",
+    (modelId) => {
+      const profile = resolveThinkingProfile({
+        ...selected,
+        modelId,
+        modelProfileDefaultThinkingLevel: "low",
+      });
+      expect(profile.defaultLevel).toBe("max");
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+    },
+  );
+
   it("exposes GLM 5.3 effort levels for preview models", () => {
     expect(resolveThinkingProfile({ provider: "zai", modelId: "glm-5.3-preview" })).toEqual({
       levels: [

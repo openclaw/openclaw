@@ -62,6 +62,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", canonicalModelId: "gemini-3.5-flash", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_3_6_FLASH",
+    "extensions/google/model-profiles/gemini-3-6-flash.yml",
+    { provider: "google", canonicalModelId: "gemini-3.6-flash", defaultThinkingLevels: ["medium"] },
+  ],
+  [
     "GOOGLE_GEMINI_3_7_FLASH",
     "extensions/google/model-profiles/gemini-3-7-flash.yml",
     { provider: "google", canonicalModelId: "gemini-3.7-flash", defaultThinkingLevels: ["medium"] },
@@ -231,6 +236,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "xai", model: "grok-4.3", scope: "catalog" },
   ],
   [
+    "XAI_GROK_FRONTIER",
+    "extensions/xai/model-profiles/grok-frontier.yml",
+    { provider: "xai", model: ["grok-4.5", "grok-4.6", "grok-4.7"], scope: "catalog" },
+  ],
+  [
     "MISTRAL_REALTIME_TRANSCRIPTION",
     "extensions/mistral/model-profiles/realtime-transcription.yml",
     {
@@ -365,7 +375,12 @@ const profileSources = /** @type {const} */ ([
   [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    {
+      provider: "zai",
+      canonicalModelId: "glm-5.2",
+      defaultThinkingLevels: ["off", "low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "BASETEN_DEEPSEEK_V41_FLASH",
@@ -423,6 +438,11 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_ZAI_GLM_53",
+    "extensions/mistral/model-profiles/zai-glm-5-3.yml",
+    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     {
@@ -446,9 +466,10 @@ const profileSources = /** @type {const} */ ([
     "ZAI_GLM_53",
     "extensions/zai/model-profiles/glm-5-3.yml",
     {
-      selector: {
-        canonicalModelId: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
-      },
+      provider: "zai",
+      canonicalModelId: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+      defaultThinkingLevels: ["low", "high", "max"],
+      fallback: "defaultThinkingLevel",
     },
   ],
   [
@@ -1210,22 +1231,29 @@ export async function generateModelProfileModules(sources = profileSources) {
           `Unsupported default thinking level for ${resolved.profileId}: ${JSON.stringify(value)}`,
         );
       }
-      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly) {
+      const byModel = "defaultThinkingLevels" in manifestDefault && "fallback" in manifestDefault;
+      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly || byModel) {
         const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
         if (outputs.has(target)) {
           throw new Error(`Duplicate model profile output ${target} from ${source}`);
         }
-        outputs.set(
-          target,
-          await formatDefaultTable(
-            target,
-            [
-              header,
-              `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
-              "",
-            ].join("\n"),
-          ),
-        );
+        const symbol = `${exportStem}_${suffix}`;
+        let declaration = `export const ${symbol} = ${JSON.stringify(value)} as const;`;
+        if (byModel) {
+          // Match the host selector exactly. A family prefix here would silently
+          // change the fallback for unregistered models and previews.
+          const modelDefaults = pluginSelectors(manifestDefault, source).map((selector) => {
+            if (!("canonicalModelId" in selector)) {
+              throw new Error(`Expected exact models for profile fallback: ${source}`);
+            }
+            return [selector.canonicalModelId, value];
+          });
+          const levels = manifestDefault.defaultThinkingLevels
+            .map((level) => JSON.stringify(level))
+            .join(" | ");
+          declaration = `export const ${symbol}S: ReadonlyMap<string, ${levels}> = new Map(${JSON.stringify(modelDefaults)} as const);`;
+        }
+        outputs.set(target, await formatDefaultTable(target, [header, declaration, ""].join("\n")));
         // Config, transport and audio consumers run outside model selection.
         // Publishing their scalar as a selectable chat profile would change routing.
         if (audio || manifestDefault.pluginOnly) {

@@ -1239,3 +1239,94 @@ it("waits for activation of an old pending trial instead of expiring its prepara
   expect(await waitForReleaseUpdateFailure()).toBeUndefined();
   expect(readTrial).toHaveBeenCalledTimes(2);
 });
+
+it("logs deduplicated preparation progress before a tagged update finishes preparing", async () => {
+  install.kind = "package";
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  localRun.status = "running";
+  localRun.phase = "activating";
+  vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
+    createUpdateRunRecordFixture("run-cli", {
+      ...localRun,
+      steps: [{ step: "prepare:install", status: "completed" }],
+      after: { version: VERSION },
+    }),
+  );
+  const loggedDuringPrepare: string[] = [];
+  let observedRunId = "";
+  prepareReply.mockImplementationOnce(async (params) => {
+    observedRunId = params.runId;
+    const emit = (phase: UpdateRunRecord["phase"], steps: UpdateRunRecord["steps"] = []) =>
+      params.onProgress?.(
+        createUpdateRunRecordFixture(params.runId, { status: "running", phase, steps }),
+      );
+    emit("staging");
+    emit("staging", [{ step: "prepare:install", status: "in_progress" }]);
+    emit("staging", [{ step: "prepare:install", status: "completed" }]);
+    emit("staging", [{ step: "notice:ack", status: "completed" }]);
+    emit("validating", [{ step: "prepare:install", status: "completed" }]);
+    emit("activating", [{ step: "prepare:install", status: "completed" }]);
+    loggedDuringPrepare.push(...log.mock.calls.map(([message]) => String(message)));
+    return { status: "pending" };
+  });
+  runsGet.push(
+    () => ({
+      run: {
+        status: "running",
+        phase: "activating",
+        steps: [{ step: "prepare:install", status: "completed" }],
+      },
+    }),
+    () => ({
+      run: { status: "succeeded", phase: "finished", after: { version: VERSION }, steps: [] },
+    }),
+  );
+
+  await runReleaseUpdateCli({
+    json: false,
+    restart: true,
+    runningRoot: "/tmp/openclaw-package",
+    yes: true,
+    tag: "./openclaw-next.tgz",
+  });
+
+  expect(loggedDuringPrepare).toEqual([
+    `Update run: ${observedRunId}`,
+    "staging: staging",
+    "staging: prepare:install",
+    "staging",
+    "validating: prepare:install",
+    "activating: prepare:install",
+  ]);
+  const allLogged = log.mock.calls.map(([message]) => String(message));
+  expect(allLogged.filter((line) => line === "activating: prepare:install")).toHaveLength(1);
+  expect(json).not.toHaveBeenCalled();
+});
+
+it("does not log preparation progress for --tag --json", async () => {
+  install.kind = "package";
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  prepareReply.mockImplementationOnce(async (params) => {
+    params.onProgress?.(
+      createUpdateRunRecordFixture("run-cli", {
+        status: "running",
+        phase: "staging",
+        steps: [{ step: "prepare:install", status: "in_progress" }],
+      }),
+    );
+    return { status: "current", version: VERSION, pluginsChanged: false };
+  });
+
+  await runReleaseUpdateCli({
+    json: true,
+    restart: false,
+    runningRoot: "/tmp/openclaw-package",
+    yes: true,
+    tag: "./openclaw-next.tgz",
+  });
+
+  expect(log).not.toHaveBeenCalled();
+  expect(json).toHaveBeenCalledTimes(1);
+});

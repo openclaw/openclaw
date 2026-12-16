@@ -1513,6 +1513,7 @@ against the current SQLite owners before the import can rename profiles.
     | `cron.failureDestination`                                                                        | destination fields on `cron.failureAlert`                                     |
     | `gateway.controlUi.chatMessageMaxWidth`, presentation-only `ui.prefs` keys                       | removed (text scale, chat width, and live sidebar activity are browser-local) |
     | `agents.list`                                                                                    | keyed `agents.entries`                                                        |
+    | `bindings[].match.peer.kind: "dm"` | `"direct"` for route and ACP bindings. Only the exact lowercase value changes. Existing `"direct"` and `"group"` matches keep their peer IDs. |
     | top-level `defaultModel`                                                                         | `agents.defaults.model`                                                      |
     | `session.maintenance.pruneDays`, `session.resetByType.dm`                                        | `session.maintenance.pruneAfter`, `session.resetByType.direct`               |
     | top-level `tui`                                                                                  | removed (the TUI footer uses the compact default)                            |
