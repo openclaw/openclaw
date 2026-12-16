@@ -12,7 +12,6 @@ import {
   executeFileLogIO,
   prepareFileLogTarget,
   resolveDefaultFileLogTarget,
-  resolveExistingDefaultFileLogTarget,
   rotateLogFile,
   type DefaultFileLogRoot,
   type FileLogIORequest,
@@ -524,15 +523,6 @@ export const fileLogTransport = resolveGlobalSingleton(
           : {}),
       }),
       resolveTarget,
-      resolveExistingTarget: (target: FileLogTargetPreparation): string | undefined => {
-        const root = target.defaultRoot;
-        if (!root) {
-          return target.file;
-        }
-        return root.directory === undefined
-          ? resolveExistingDefaultFileLogTarget(target.file, root.options)
-          : path.join(root.directory, target.file);
-      },
       drainSync: drainFileLogQueueSync,
       enqueue: enqueueFileLog,
       flush: flushFileLogQueue,

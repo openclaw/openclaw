@@ -2,14 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { isLiveStateRead } from "./artifact-preserving-state-reads.js";
-import { createAgentDatabaseLeaseStaleReasonReader } from "./openclaw-agent-db-lease-provenance.js";
-import { readAgentDatabaseLeases } from "./openclaw-agent-db-lease-rows.js";
+import { readActiveOpenClawAgentDatabaseLeasesInDatabase } from "./openclaw-agent-db-lease-rows.js";
 import { OpenClawAgentDatabaseLeaseActiveError } from "./openclaw-agent-db-lease.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type {
@@ -18,14 +15,13 @@ import type {
 } from "./openclaw-state-db-contract.js";
 import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { withOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-connection.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
 export async function readActiveOpenClawAgentDatabaseLeasesReadOnly(
   options: OpenClawStateDatabaseOptions = {},
   admitSchema?: OpenClawStateSchemaReadAdmission,
   signal = resolveSqliteInspectionSignal(),
-): Promise<ReturnType<typeof readAgentDatabaseLeases>> {
+): Promise<ReturnType<typeof readActiveOpenClawAgentDatabaseLeasesInDatabase>> {
   signal?.throwIfAborted();
   const pathname = path.resolve(options.path ?? resolveOpenClawStateSqlitePath(options.env));
   try {
@@ -76,17 +72,6 @@ export async function readActiveOpenClawAgentDatabaseLeasesReadOnly(
       closeAdmission?.();
     }
   });
-}
-
-export function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: EngineConnection) {
-  const read = () => {
-    if (!tableExists(database, "agent_database_leases")) {
-      return [];
-    }
-    const staleReasonFor = createAgentDatabaseLeaseStaleReasonReader();
-    return readAgentDatabaseLeases(database).filter((row) => !staleReasonFor(row));
-  };
-  return isPostgresSqlConnection(database) ? read() : runWithSqliteBusyTimeout(database, 250, read);
 }
 
 export async function assertNoOpenClawAgentDatabaseLeasesReadOnly(

@@ -533,31 +533,6 @@ export function hasRetainedDoctorSessionSources(report: DoctorSessionSqliteRepor
   return retainedArchivePlans.has(report);
 }
 
-export function assertRetainedDoctorSessionTargetsCurrent(
-  reports: readonly DoctorSessionSqliteReport[],
-  cfg: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-): void {
-  const retained = reports.flatMap((report) => retainedArchivePlans.get(report)?.owners ?? []);
-  if (retained.length === 0) {
-    return;
-  }
-  const { targets } = resolveDoctorSessionSqliteTargets({
-    cfg,
-    env,
-    allAgents: true,
-    mode: "import",
-  });
-  const selected = targets.map(createMigrationTargetInput);
-  if (
-    retained.some(
-      ({ owner }) => !selected.some((target) => isDeepStrictEqual(target, owner.target)),
-    )
-  ) {
-    throw new Error("No current import target matches a retained legacy session store.");
-  }
-}
-
 export async function settleRetainedDoctorSessionSources(
   report: DoctorSessionSqliteReport,
   completedPluginIds: readonly string[],
