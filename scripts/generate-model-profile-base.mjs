@@ -185,6 +185,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
   ],
   [
+    "MISTRAL_MEDIUM_3_5",
+    "extensions/mistral/model-profiles/medium-3-5.yml",
+    { provider: "mistral", model: "mistral-medium-3-5", scope: "catalog" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
