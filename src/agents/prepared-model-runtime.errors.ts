@@ -74,21 +74,16 @@ export function isPreparedModelRuntimeMissingOwnerError(
   return error instanceof PreparedModelRuntimeOwnerNotPublishedError && !error.admissionBlocked;
 }
 
-export class PreparedModelRuntimeInputSupersededError extends PreparedModelRuntimePublicationSupersededError {
-  readonly agentDir: string;
-
-  constructor(agentDir: string) {
-    super(`prepared model runtime publication was superseded for ${agentDir}`);
-    this.agentDir = agentDir;
-  }
-}
+export class PreparedModelRuntimeInputSupersededError extends PreparedModelRuntimePublicationSupersededError {}
 
 export function assertPreparedModelRuntimeInputCurrent(
   input: PreparedModelRuntimeInput,
   isCurrent: (() => boolean) | undefined,
 ): void {
   if (isCurrent && !isCurrent()) {
-    throw new PreparedModelRuntimeInputSupersededError(input.agentDir);
+    throw new PreparedModelRuntimeInputSupersededError(
+      `prepared model runtime publication was superseded for ${input.agentDir}`,
+    );
   }
 }
 

@@ -522,7 +522,8 @@ describe("auth publication generation recovery", () => {
   it.for(["before", "after", "worker-only"] as const)(
     "keeps workspace plugins and publishes current credentials across overlapping updates (%s)",
     async (phase, { signal }) => {
-      const agents = ["default", "worker"];
+      const agents =
+        phase === "worker-only" ? ["default", "middle", "worker"] : ["default", "worker"];
       const config = {};
       mocks.configuredAgentIds = agents;
       await refresh(config, { gatewayLifecycle: true, catalogMode: "static" });
@@ -530,6 +531,7 @@ describe("auth publication generation recovery", () => {
       const before = await Promise.all(inputs.map((input) => prepare(input)));
       const capture = createEnteredGate();
       expect(before[0]?.pluginRegistry).not.toBe(before[1]?.pluginRegistry);
+      mocks.resolveAmbientCredentials.mockClear();
       if (phase === "after") {
         mocks.resolveAmbientCredentials.mockImplementationOnce(() => ({}));
       }
@@ -556,6 +558,9 @@ describe("auth publication generation recovery", () => {
         capture.release();
       }
       const current = await waiting;
+      if (phase === "worker-only") {
+        expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(agents.length + 1);
+      }
       for (const [i, snapshot] of current.entries()) {
         expect(snapshot.isCurrent()).toBe(true);
         expect(before[i]?.isCurrent()).toBe(false);
