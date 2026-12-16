@@ -46,3 +46,16 @@ export function possibleSessionParent(source: MoveRow, target: MoveRow): boolean
     resolveUiSessionRowAgentId(source, "") === resolveUiSessionRowAgentId(target, "")
   );
 }
+
+export function needsGroupPromotion(session: {
+  key: string;
+  sidebarRoot?: boolean;
+  isChild?: boolean;
+  pinnable?: boolean;
+}): boolean {
+  return (
+    !isSubagentSessionKey(session.key) &&
+    !session.sidebarRoot &&
+    (session.isChild === true || session.pinnable === false)
+  );
+}

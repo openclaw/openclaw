@@ -27,7 +27,7 @@ import {
   type SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
 import { sidebarSessionHasArchiveDescendants } from "./session-menu-descendants.ts";
-import { possibleSessionParent } from "./session-move-target.ts";
+import { needsGroupPromotion, possibleSessionParent } from "./session-move-target.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer-types.ts";
 
 export type { SessionOrganizerDependencies } from "./session-organizer-types.ts";
@@ -509,6 +509,18 @@ export class SessionOrganizer {
       returnSection === sectionId &&
       this.deps.isOrdinaryPinRoot(session);
     event.stopPropagation();
+    if (
+      !category &&
+      !pinned &&
+      !personalReturn &&
+      session?.archived &&
+      needsGroupPromotion(session)
+    ) {
+      if (drop) {
+        this.finishSessionDrag();
+      }
+      return;
+    }
     if (
       pinned
         ? !session || !canToggleSessionPin(session)

@@ -361,6 +361,7 @@ it("retains the existing filing drag on an archived subsession without offering 
     const event = new Event(type, { bubbles: true, cancelable: true });
     Object.defineProperty(event, "dataTransfer", { value: transfer });
     el.dispatchEvent(event);
+    return event.defaultPrevented;
   };
   drag(source, "dragstart");
   await sidebar.updateComplete;
@@ -372,6 +373,13 @@ it("retains the existing filing drag on an archived subsession without offering 
     );
     return sidebar.querySelector('[data-session-section="category:Projects"]')!;
   });
+  const other = sidebar.querySelector('[data-session-section="ungrouped"]')!;
+  expect(drag(other, "dragover")).toBe(false);
+  expect(sidebar.sessionOrganizer.sessionDropTarget).toBeNull();
+  expect(drag(other, "drop")).toBe(false);
+  await sidebar.updateComplete;
+  expect(patches).toHaveLength(0);
+  drag(source, "dragstart");
   drag(section, "dragover");
   drag(section, "drop");
   await expect
