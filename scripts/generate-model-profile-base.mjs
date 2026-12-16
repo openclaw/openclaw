@@ -294,12 +294,16 @@ function projectAudioDefaults(association, behavior) {
         defaults: { segmentation: { mode: "endpointing", endpointingMs } },
       };
     }
+    const inputAudio = { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 };
+    if (association.segmentation === "provider") {
+      return { section: "transcription", mode: "streaming", defaults: { inputAudio } };
+    }
     if (association.segmentation === undefined) {
       return {
         section: "transcription",
         mode: "streaming",
         defaults: {
-          inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
+          inputAudio,
           segmentation: serverVadDefaults(
             segmentation?.mode === "server-vad" ? segmentation : undefined,
           ),
