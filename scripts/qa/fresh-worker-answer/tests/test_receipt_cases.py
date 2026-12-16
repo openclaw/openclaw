@@ -200,7 +200,7 @@ def hash_fault(w,cid):
     w.check.assertIsNotNone(actual["ownerTimeout"])
     w.check.assertEqual(actual["delivery"], "by cutoff", f"hash alarm: {actual['delivery']}; "
                         f"observed interruption minus frozen cutoff: {actual['interruptedMinusCutoffSeconds']} s")
-    w.check.assertLessEqual(boundary["armedDeadlineLower"], cutoff, "pre-hash timer demonstrably late")
+    w.check.assertLess(boundary["armedDeadlineLower"], cutoff, "no operational reserve before cutoff")
     if boundary["armedDeadlineUpper"] > cutoff:
         w.record["partialObligations"] = ["Pre-hash timer sampling bracket straddles the cutoff; "
                                           "a no-later armed deadline was not proved."]

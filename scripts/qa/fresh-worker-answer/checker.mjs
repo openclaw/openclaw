@@ -24,7 +24,18 @@ const body = (m, t) =>
   m.content[0]?.type === "text" &&
   m.content[0].text === t;
 const answerCount = (list, t) =>
-  list.filter((e) => e.message?.role === "assistant" && body(e.message, t)).length;
+  list.reduce(
+    (n, { message }) =>
+      n +
+      (message?.role === "assistant" && Array.isArray(message.content)
+        ? message.content
+            .filter((part) => part?.type === "text" && typeof part.text === "string")
+            .map((part) => part.text)
+            .join("")
+            .split(t).length - 1
+        : 0),
+    0,
+  );
 const key = (p, c, stage) => [p.session, c.epoch, p[stage].run, p[stage].turn];
 const ident = (c) => [c.session, c.env, c.epoch, c.run, c.id, c.generation];
 function verdict(status, reason, detail) {
@@ -209,15 +220,8 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
       rc.v.run === p.B.run && rc.v.oldClaim === A.v.id && rc.v.status === "fulfilled",
       "claim-route",
     );
-    must(
-      expectedArm === "replacement"
-        ? rc.v.method === "reclaimWithCredential"
-        : ["reclaimWithCredential", "settleRun+prepareRun"].includes(rc.v.method),
-      "claim-route-method",
-    );
-    if (rc.v.method === "reclaimWithCredential")
-      must(B.v.epoch > A.v.epoch && rc.v.epoch === B.v.epoch, "reclaim-epoch");
-    else must(B.v.epoch >= A.v.epoch, "claim-epoch");
+    must(rc.v.method === "reclaimWithCredential", "claim-route-method");
+    must(B.v.epoch > A.v.epoch && rc.v.epoch === B.v.epoch, "reclaim-epoch");
     seq("settled-before-transition", jr, entering, transition, ready, rcb, rc, B);
     const cb = one("descriptor.B", "runWorkerDescriptor.call"),
       ce = one("completed.B", "runWorkerDescriptor.return");
@@ -310,6 +314,13 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
     const ar = read("A.terminal", ROW, key(p, A.v, "A"), o.statePath, "sqlite.all");
     matchesRow(ar.raw, p.A.answer, "A");
     seq("A-settled-read-before-transition", jr, ar.begin, ar.end, entering);
+    const again = read("A.afterReady", ROW, key(p, A.v, "A"), o.statePath, "sqlite.all");
+    seq("A-after-readiness-before-reclaim", ready, again.begin, again.end, rcb);
+    matchesRow(again.raw, p.A.answer, "A.afterReady");
+    must(
+      again.raw.rows[0].terminal_json === ar.raw.rows[0].terminal_json,
+      "changed-A-terminal-bytes",
+    );
     const pre = read("B.absent", ABSENT, [p.session, p.B.run], o.statePath, "sqlite.all");
     const preBr = read("B.beforeBranch", BRANCH, [p.session], o.target, "SessionManager.getBranch");
     for (const r of [pre, preBr]) seq("pre-B-absence", jr, r.begin, r.end, cb);
@@ -318,15 +329,8 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
     const post = read("B.terminal", ROW, key(p, B.v, "B"), o.statePath, "sqlite.all");
     const postBr = read("B.afterBranch", BRANCH, [p.session], o.target, "SessionManager.getBranch");
     for (const r of [post, postBr]) seq("post-B-read", ce, r.begin, r.end);
-    matchesRow(post.raw, p.B.answer, "B");
-    must(answerCount(postBr.raw.branch, p.B.answer) === 1, "answer-branch:B");
-    const answer = postBr.raw.branch.find(
-      (e) => e.message?.role === "assistant" && body(e.message, p.B.answer),
-    );
-    must(
-      !preBr.raw.branch.some((e) => e.id === answer.id) && ce.v.leaf === postBr.raw.leaf,
-      "fresh-active-answer",
-    );
+    // Defer the content verdict until all other evidence, including closure, is bound.
+    must(ce.v.leaf === postBr.raw.leaf, "fresh-active-answer");
     const wire = one("wire", "harness.requests");
     req(Array.isArray(wire.v.keys), "transport-snapshot");
     for (const [stage, c] of [
@@ -359,6 +363,48 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
     seq("cleanup", td, closed);
     req(open.n === 1 && closed.n === es.length, "incomplete-journal");
     req(consumed.size === es.length, "unknown-or-extra-observations");
+    // Only a qualified, successful B terminal with a different literal is this typed contradiction.
+    const rows = post.raw.rows;
+    if (
+      rows.length === 1 &&
+      rows[0]?.state === "terminal" &&
+      typeof rows[0].terminal_json === "string"
+    ) {
+      const actual = parsed(rows[0].terminal_json, "invalid-B-terminal");
+      const text = actual?.message?.content?.[0]?.text;
+      if (typeof text === "string" && done(actual, text) && text !== p.B.answer) {
+        return verdict("REJECTED_EXPORT", "answer-row:B", {
+          type: "wrong-B-terminal-answer",
+          arm: expectedArm,
+          key: post.raw.args,
+          readId: post.raw.id,
+          terminalSha256: digest(rows[0].terminal_json),
+          root: x.root,
+          statePath: o.statePath,
+          target: o.target,
+        });
+      }
+    }
+    matchesRow(post.raw, p.B.answer, "B");
+    const count = answerCount(postBr.raw.branch, p.B.answer);
+    const answer = postBr.raw.branch.find(
+      (e) => e.message?.role === "assistant" && body(e.message, p.B.answer),
+    );
+    const isFreshFinal =
+      answer && answer.id === postBr.raw.leaf && !preBr.raw.branch.some((e) => e.id === answer.id);
+    if (count !== 1 || !isFreshFinal) {
+      return verdict("REJECTED_EXPORT", count !== 1 ? "answer-branch:B" : "fresh-active-answer", {
+        type: "wrong-B-active-answer",
+        arm: expectedArm,
+        key: post.raw.args,
+        readId: postBr.raw.id,
+        branchSha256: digest(JSON.stringify(postBr.raw.branch)),
+        count,
+        root: x.root,
+        statePath: o.statePath,
+        target: o.target,
+      });
+    }
     return verdict(
       x.kind === "synthetic" ? "SYNTHETIC_CONSISTENT" : "CONSISTENT_EXPORT_ONLY",
       "all-required-receipts-consistent",

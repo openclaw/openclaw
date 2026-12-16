@@ -20,7 +20,7 @@ from dataclasses import dataclass
 SCENARIO = "cloud-worker-settled-owner-answer"
 SELECTOR = "src/worker/worker.fresh-owner-settled-answer.test.ts"
 PIN = "e033ae5c1b813ddfb172e321def784129d4bc927"
-CANDIDATE = "5263af3e1a03a48f280416116be278cac9cf2d347726b41dc315ca0b954ebbb9"
+CANDIDATE = "cbac0e1b46b068ffa05d9c2df8f1fe5f249170b3aeb956f8161c170bde7bd4ec"
 IMAGE = "sha256:d8e19ba36e1441fcd3f8a6d3d84c1eeb713ed5f1f46476918b9c3c1c6e765ead"
 REPO_DIGEST = "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea"
 PNPM_HASH = "8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942"
@@ -300,7 +300,7 @@ def adapter_child(grant, clock, return_fd, worker):
              "releaseRef":grant.release_ref,"releaseSha256":grant.release_hash,"selector":SELECTOR,
              "sourcePin":PIN,"outputDir":str(grant.output_dir),"suiteOutputRoot":str(grant.suite)}
     with (grant.output_dir/"request.json").open("x") as f:json.dump(request,f)
-    rc,terminal_hash,cleanup_end=run_released_scenario(grant,owner)
+    rc,terminal_hash,cleanup_end=worker.run_released_scenario(grant,owner)
     payload=json.dumps({**request,"coordinatorPid":os.getpid(),"terminalSha256":terminal_hash},
                        separators=(",",":")).encode()+b"\n"
     os.set_blocking(3,False)

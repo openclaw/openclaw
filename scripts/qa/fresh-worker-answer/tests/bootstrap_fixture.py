@@ -1,4 +1,4 @@
-"""Private fixture I/O. No test calls the real adapter child, pnpm, Podman or a provider."""
+"""Private fixture I/O. The frozen compatibility cases substitute the adapter child; no fixture invokes live workload operations."""
 from contextlib import ExitStack, contextmanager
 import dataclasses
 import json
@@ -269,7 +269,7 @@ class World:
         return self.job.accept_request(server,self.tag)
 
     @contextmanager
-    def adapter_boundary(self, code=0, frame="valid"):
+    def adapter_boundary(self, code=0, frame="valid", *, terminal_fields=None):
         # Substitute the OS process-creation boundary, not Job.launch_adapter/Job.poll/Job.deliver.
         # The real kernel PID exits with code; no test child can enter target_adapter.adapter_child.
         channel = []
@@ -287,7 +287,7 @@ class World:
                     put(g.output_dir/"request.json", {"invocationId":g.invocation_id})
                     put(terminal, dict(nativeRunId=g.invocation_id, targetId=g.target_id, jobId=g.job_id,
                         releaseRef=g.release_ref, releaseSha256=g.release_hash, outputDir=str(g.output_dir),
-                        receiptHashes={}, exitCode=code))  # only nonzero cases are offered to the real producer
+                        receiptHashes={}, exitCode=code, **(terminal_fields or {})))
                     result = dict(invocationId=g.invocation_id,jobId=g.job_id,targetId=g.target_id,
                         releaseRef=g.release_ref,releaseSha256=g.release_hash,outputDir=str(g.output_dir),
                         selector=a.SELECTOR,sourcePin=a.PIN,coordinatorPid=os.getpid(),terminalSha256=a.file_hash(terminal))
@@ -317,8 +317,8 @@ class World:
         with mock.patch.object(os,"pipe2",pipe), mock.patch.object(os,"fork",fork):
             yield
 
-    def launch(self, code=0, frame="valid"):
-        with self.adapter_boundary(code,frame):
+    def launch(self, code=0, frame="valid", *, terminal_fields=None):
+        with self.adapter_boundary(code,frame,terminal_fields=terminal_fields):
             self.job.launch_adapter()
         ready(self.job.child_fd)
         # Do not waitpid here: Job.poll must obtain and persist the actual wait.

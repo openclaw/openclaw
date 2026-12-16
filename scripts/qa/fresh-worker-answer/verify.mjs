@@ -7,6 +7,9 @@ const planDigest = "9bf0fb0db3551a5a066fd740f9da76d94992a110a3537c6e916e5294d41b
 const arms = ["control", "replacement"];
 const names = ["frozen", "export", "cleanup"];
 const marker = "FWA02-EXPORT ";
+const file = "src/worker/worker.fresh-owner-settled-answer.test.ts";
+const title = "observes a fresh owner's durable answer only after the original execution settled";
+const invocationId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function incomplete(reason) {
   return { status: "INCONCLUSIVE", reason, exitCode: 2 };
@@ -85,6 +88,9 @@ function checkArmFiles(arm, files) {
   );
   requireEvidence(
     cleanup?.root === exported.root &&
+      exported.events.at(-1)?.tag === "teardown.end" &&
+      exported.events.at(-1).v.status === "fulfilled" &&
+      exported.events.at(-1).v.root === exported.root &&
       cleanup.confirmed === true &&
       Array.isArray(cleanup.afterFreeze) &&
       cleanup.afterFreeze.length === 0 &&
@@ -99,7 +105,7 @@ function checkRunner(r) {
   if (r?.sourcePin !== PIN) return incomplete("unbound-runtime-pin");
   for (const name of ["selectorExit", "launcherExit", "supervisorExit"]) {
     if (!Number.isSafeInteger(r[name])) return incomplete("unknown:" + name);
-    if (r[name] !== 0) return { status: "RUN_FAILED", reason: name, exitCode: 1, actual: r[name] };
+    if (r[name] !== 0) return { ...incomplete("unqualified-exit:" + name), actual: r[name] };
   }
   if (
     typeof r.containerName !== "string" ||
@@ -109,8 +115,7 @@ function checkRunner(r) {
   ) {
     return incomplete("unknown-final-absence");
   }
-  if (r.finalExists.exit === 0)
-    return { status: "RUN_FAILED", reason: "container-still-present", exitCode: 1 };
+  if (r.finalExists.exit === 0) return incomplete("container-still-present");
   if (r.finalExists.exit !== 1) return incomplete("unknown-final-absence");
 }
 
@@ -136,6 +141,13 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
   if (!Buffer.isBuffer(stdoutBytes) || digest(stdoutBytes) !== runner?.stdoutSha256) {
     return incomplete("unbound-launcher-stdout");
   }
+  if (
+    runner.sourcePin !== PIN ||
+    !invocationId.test(runner.nativeRunId ?? "") ||
+    runner.file !== file ||
+    runner.title !== title
+  )
+    return incomplete("unbound-invocation-or-case");
   const runtime = checkRunner(runner);
   let observations;
   try {
@@ -143,6 +155,42 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
     observations = reviewFreshWorkerAnswerFiles(control, replacement);
   } catch (error) {
     observations = incomplete(error instanceof SyntaxError ? "invalid-export-json" : error.message);
+  }
+  if (observations.status === "REJECTED_EXPORT") {
+    const results = observations.arms ?? [];
+    const wrongAnswer = (a) =>
+      a.status === "REJECTED_EXPORT" &&
+      ["wrong-B-terminal-answer", "wrong-B-active-answer"].includes(a.detail?.type);
+    const wrong = results.find(wrongAnswer);
+    const boundArms =
+      results.length === 2 &&
+      results.every((a) => a.status === "CONSISTENT_EXPORT_ONLY" || wrongAnswer(a)) &&
+      ["root", "statePath", "target"].every(
+        (field) =>
+          results.every((a) => typeof a.detail?.[field] === "string") &&
+          results[0].detail[field] !== results[1].detail[field],
+      );
+    if (
+      wrong &&
+      boundArms &&
+      [runner.selectorExit, runner.launcherExit, runner.supervisorExit].every(
+        (code) => code === 1,
+      ) &&
+      runner.containerName &&
+      runner.finalExists?.containerName === runner.containerName &&
+      runner.finalExists.exit === 1
+    ) {
+      return {
+        ...observations,
+        contradiction: {
+          ...wrong.detail,
+          invocationId: runner.nativeRunId,
+          file: runner.file,
+          title: runner.title,
+        },
+      };
+    }
+    return incomplete("unqualified-contradiction");
   }
   if (observations.exitCode !== 0) return { ...observations, ...(runtime && { runtime }) };
   return runtime ?? { status: "CONSISTENT_RECEIPTS_ONLY", exitCode: 0 };

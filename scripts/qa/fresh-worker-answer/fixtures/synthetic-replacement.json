@@ -221,6 +221,45 @@
       }
     },
     {
+      "n": 15,
+      "tag": "A.afterReady.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/A.afterReady",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite"
+      }
+    },
+    {
+      "n": 16,
+      "tag": "A.afterReady.end",
+      "src": "sqlite.all",
+      "v": {
+        "id": "read/A.afterReady",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite",
+        "status": "fulfilled",
+        "rows": [
+          {
+            "state": "terminal",
+            "terminal_json": "{\"type\":\"done\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"FWA02 answer A\"}]}}"
+          }
+        ]
+      }
+    },
+    {
       "tag": "claim-route.begin",
       "src": "placement-helper",
       "v": {
@@ -229,10 +268,10 @@
         "run": "fresh-answer-B",
         "method": "reclaimWithCredential"
       },
-      "n": 15
+      "n": 17
     },
     {
-      "n": 16,
+      "n": 18,
       "tag": "claim-route.B",
       "src": "placement-helper",
       "v": {
@@ -245,7 +284,7 @@
       }
     },
     {
-      "n": 17,
+      "n": 19,
       "tag": "placement.B",
       "src": "placement.get",
       "v": {
@@ -260,7 +299,7 @@
       }
     },
     {
-      "n": 18,
+      "n": 20,
       "tag": "B.absent.begin",
       "src": "reader.invoke",
       "v": {
@@ -274,7 +313,7 @@
       }
     },
     {
-      "n": 19,
+      "n": 21,
       "tag": "B.absent.end",
       "src": "sqlite.all",
       "v": {
@@ -290,7 +329,7 @@
       }
     },
     {
-      "n": 20,
+      "n": 22,
       "tag": "B.beforeBranch.begin",
       "src": "reader.invoke",
       "v": {
@@ -303,7 +342,7 @@
       }
     },
     {
-      "n": 21,
+      "n": 23,
       "tag": "B.beforeBranch.end",
       "src": "SessionManager.getBranch",
       "v": {
@@ -320,7 +359,7 @@
       }
     },
     {
-      "n": 22,
+      "n": 24,
       "tag": "descriptor.B",
       "src": "runWorkerDescriptor.call",
       "v": {
@@ -335,7 +374,7 @@
       }
     },
     {
-      "n": 23,
+      "n": 25,
       "tag": "enter.B",
       "src": "executor",
       "v": {
@@ -358,7 +397,7 @@
       }
     },
     {
-      "n": 24,
+      "n": 26,
       "tag": "admission.B",
       "src": "harness.admissions",
       "v": {
@@ -374,7 +413,7 @@
       }
     },
     {
-      "n": 25,
+      "n": 27,
       "tag": "return.B",
       "src": "executor",
       "v": {
@@ -395,7 +434,7 @@
       }
     },
     {
-      "n": 26,
+      "n": 28,
       "tag": "completed.B",
       "src": "runWorkerDescriptor.return",
       "v": {
@@ -405,7 +444,7 @@
       }
     },
     {
-      "n": 27,
+      "n": 29,
       "tag": "B.terminal.begin",
       "src": "reader.invoke",
       "v": {
@@ -421,7 +460,7 @@
       }
     },
     {
-      "n": 28,
+      "n": 30,
       "tag": "B.terminal.end",
       "src": "sqlite.all",
       "v": {
@@ -444,7 +483,7 @@
       }
     },
     {
-      "n": 29,
+      "n": 31,
       "tag": "B.afterBranch.begin",
       "src": "reader.invoke",
       "v": {
@@ -457,7 +496,7 @@
       }
     },
     {
-      "n": 30,
+      "n": 32,
       "tag": "B.afterBranch.end",
       "src": "SessionManager.getBranch",
       "v": {
@@ -502,7 +541,7 @@
       }
     },
     {
-      "n": 31,
+      "n": 33,
       "tag": "wire",
       "src": "harness.requests",
       "v": {
@@ -523,13 +562,13 @@
       }
     },
     {
-      "n": 32,
+      "n": 34,
       "tag": "teardown.begin",
       "src": "fixture",
       "v": {}
     },
     {
-      "n": 33,
+      "n": 35,
       "tag": "teardown.end",
       "src": "harness.close",
       "v": {

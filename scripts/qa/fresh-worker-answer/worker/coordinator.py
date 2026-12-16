@@ -19,7 +19,7 @@ from .selector_mapper import selector_observation
 
 HERE = Path(__file__).resolve().parent
 mono = time.monotonic
-CANDIDATE_MANIFEST = "5263af3e1a03a48f280416116be278cac9cf2d347726b41dc315ca0b954ebbb9"
+CANDIDATE_MANIFEST = "cbac0e1b46b068ffa05d9c2df8f1fe5f249170b3aeb956f8161c170bde7bd4ec"
 
 
 def boot():
@@ -48,9 +48,10 @@ def custody(root, released_index, *, end=None):
     pins = HERE / "candidate.sha256"
     need(sha(pins) == CANDIDATE_MANIFEST, "candidate manifest drift")
     expected = {n:h for h,n in (line.split("  ", 1) for line in pins.read_text().splitlines())}
-    modified = {"docs/help/testing/qa-runners.md", "extensions/qa-lab/src/scenario-catalog.test.ts"}
+    modified = {"docs/help/testing/qa-runners.md","extensions/qa-lab/src/scenario-catalog.test.ts",
+                "scripts/run-vitest.mts","test/vitest/vitest.pattern-file.ts","test/vitest/vitest.pattern-file.test.ts"}
     staged = set(observe("diff", "--cached", "--no-renames", "--name-status").splitlines())
-    need(len(expected) == 11 and staged == {("M" if n in modified else "A")+"\t"+n for n in expected}
+    need(len(expected) == 15 and staged == {("M" if n in modified else "A")+"\t"+n for n in expected}
          and not observe("diff", "--name-only") and not observe("ls-files", "--others", "--exclude-standard"),
          "unreviewed staged, unstaged or untracked file")
     for n,h in expected.items():
@@ -287,20 +288,33 @@ class _DeadlineAlarm(BaseException):
 def until(end):
     # Ordinary diagnostic handlers must not consume a one-shot deadline alarm.
     def expired(*_):raise _DeadlineAlarm()
+    sampled=mono()
     delay,interval=signal.getitimer(signal.ITIMER_REAL)
-    now=mono()
-    outer=now+delay if delay else math.inf
-    remaining=min(end,outer)-now
-    if remaining<=0:raise TimeoutError("no shared cleanup time remains")
+    outer=sampled+delay if delay else math.inf
+    # Userspace needs time to handle the interrupt and retain the observation.
+    # A late delivery is still late; the caller's evidence cutoff is not moved.
+    operational=end-.025
+    if mono()>=min(operational,outer):raise TimeoutError("no shared cleanup time remains")
+    if outer<=operational:
+        yield  # the earlier enclosing timer stays armed, including its handler
+        if mono()>=end:raise TimeoutError("late bounded operation")
+        return
     prev=signal.signal(signal.SIGALRM,expired)
-    signal.setitimer(signal.ITIMER_REAL,remaining)
     try:
-        try:yield
+        remaining=operational-mono()
+        if remaining<=0:raise TimeoutError("no shared cleanup time remains")
+        try:
+            signal.setitimer(signal.ITIMER_REAL,remaining)
+            yield
+            if mono()>=end:raise TimeoutError("late bounded operation")
         except _DeadlineAlarm:raise TimeoutError("shared cleanup deadline reached") from None
     finally:
         signal.setitimer(signal.ITIMER_REAL,0)
         signal.signal(signal.SIGALRM,prev)
-        if delay:signal.setitimer(signal.ITIMER_REAL,max(.000001,outer-mono()),interval)
+        if delay:
+            left=outer-mono()
+            if left>0:signal.setitimer(signal.ITIMER_REAL,left,interval)
+            else:signal.raise_signal(signal.SIGALRM)
 
 
 def bounded_command(argv,end,*,env,stdout,cwd=None,stderr=subprocess.DEVNULL,observation=None,before_stop=None):
@@ -351,9 +365,12 @@ def confirm_cleanup(r,end,record):
         q.update(returncode=rc,result={0:"present",1:"absent"}.get(rc,"unknown"))
     except Exception as exc:
         q.update(error=type(exc).__name__,end=mono(),result="unknown",returncode=None);raise
+    if r.get("containerNameConflict") is not False or (r.get("observedLimits") or {}).get("containerName")!=name:
+        q.update(result="unknown",reason="conflicting or uninspected container")
+        raise ValueError(q["reason"])
     need(q["result"]=="absent","independent absence not proved")
     checks=[p for p in r["probeReceipts"] if p["phase"]=="final.exists"]
-    need(len(checks)==1 and checks[0].get("returncode")==1 and "error" not in checks[0] and
+    need(len(checks)==1 and checks[0].get("name")==name and checks[0].get("returncode")==1 and "error" not in checks[0] and
          checks[0]["endMonotonic"]<=min(checks[0]["probeEndMonotonic"],end) and
          r["containerExistsAfterExit"]==1,"conflicting or unconfirmed monitor probe")
     need(r["processGroupAbsent"] is True and r["remainingChildren"]==[] and r["remainingIdentities"]==[] and
@@ -423,17 +440,19 @@ def post_exit(root,rd,out,r,end):
     q=out.get("independentFinalProbe") or {}
     checks=[p for p in r.get("probeReceipts",[]) if p["phase"]=="final.exists"]
     if (isinstance(name,str) and re.fullmatch(r"openclaw-vitest-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",name)
+        and r.get("containerNameConflict") is False and (r.get("observedLimits") or {}).get("containerName")==name
         and q.get("source")=="coordinator exact-name query" and q.get("name")==name and "error" not in q
         and type(q.get("returncode")) is int and q["returncode"] in (0,1)
         and q.get("result")=={0:"present",1:"absent"}[q["returncode"]]
         and q["endBudget"]==end<=r["cleanupEndMonotonic"] and q["end"]<=q["probeEnd"]
         and r["cleanupStartMonotonic"]<=q["start"]<=q["end"]<=end and 0<q["budget"]<=min(5,end-q["start"])
-        and len(checks)==1 and "error" not in checks[0] and type(checks[0].get("returncode")) is int
+        and len(checks)==1 and checks[0].get("name")==name and "error" not in checks[0] and type(checks[0].get("returncode")) is int
         and checks[0]["endMonotonic"]<=min(checks[0]["probeEndMonotonic"],end)
         and checks[0]["returncode"]==r.get("containerExistsAfterExit")==q["returncode"]):
         final={"containerName":name,"exit":q["returncode"]}
-    selector=selector_observation(rd,r,out)
-    receipt={"sourcePin":PIN,"stdoutSha256":st["sha256Observed"],"selectorExit":selector["exit"],
+    selector=selector_observation(rd,r,out,invocation=inv)
+    out["selectorObservation"]=selector
+    receipt={"nativeRunId":rid,"file":F,"title":TITLE,"sourcePin":PIN,"stdoutSha256":st["sha256Observed"],"selectorExit":selector["exit"],
              "launcherExit":r["wrapperExit"],"supervisorExit":out["monitorExit"],
              "containerName":name,"finalExists":final}
     fresh(rd/"worker-answer-runner.json",receipt)
@@ -443,8 +462,8 @@ def post_exit(root,rd,out,r,end):
          "coordinatorFinal":q,"monitorFinal":checks,"streamReceipt":sha(rd/"test-streams.json"),
          "launchClaim":sha(rd/"launch.claim"),"runnerReceipt":sha(rd/"worker-answer-runner.json")})
     script=root/"scripts/qa/fresh-worker-answer/verify.mjs"
-    need(sha(script)=="312d520c3f23d071a7e11dd243080a02d52d7ea7fd0557baaaed4ffc7bc8994c" and
-         sha(script.parent/"checker.mjs")=="2f9b7561ab014e1b884af5615fbe698cf8aae84068a36a3cb6a4a6d829d80ec3" and
+    need(sha(script)=="c11fec45f181b9e23980c8d08e018fc4546cbb465a3bd7f1819adcb3121d6e76" and
+         sha(script.parent/"checker.mjs")=="673e89dbe3a10b5d7129016cbb07bb65238cafa8b9f95deefb36c78dfb29b167" and
          sha(script.parent/"plan.json")==PLAN,"oracle drift")
     cmd=["/usr/bin/node",str(script),str(log),str(rd/"worker-answer-runner.json")]
     remaining=end-mono()-.85
@@ -458,21 +477,37 @@ def post_exit(root,rd,out,r,end):
          verdict["exitCode"]==rc,"invalid verifier result")
     out["oracleResult"]=verdict
 
-def outer_gate(rd,out,r):
-    need(out.get("monitorExit")==0 and not out.get("outerStop") and not out.get("outerCustodyUnknown"),"monitor exit or deadline")
+def classify_result(out, terminal):
+    verdict=out.get("oracleResult") or {}
+    if (out.get("outerGate") and out.get("oracleExit")==0 and
+        verdict.get("status")=="CONSISTENT_RECEIPTS_ONLY"):return 0
+    sel=out.get("selectorObservation") or {}
+    proof=verdict.get("contradiction") or {}
+    if (out.get("outerGate") is True and out.get("cleanupStatus")=="confirmed" and out.get("installClosed") is True
+        and out.get("failureGate") is True and out.get("oracleExit")==verdict.get("exitCode")==1
+        and verdict.get("status")=="REJECTED_EXPORT" and proof.get("type") in ("wrong-B-terminal-answer","wrong-B-active-answer")
+        and proof.get("invocationId")==out.get("nativeRunId")==terminal.get("nativeRunId")
+        and bool(out.get("nativeRunId")) and proof.get("file")==sel.get("file")==F
+        and proof.get("title")==sel.get("title")==TITLE and sel.get("provenance")=="direct Vitest child wait"
+        and sel.get("exit")==out.get("monitorExit")==terminal.get("wrapperExit")==terminal.get("stockContainerAgreedExit")==1):
+        return 1
+    return 2
+
+
+def outer_gate(rd,out,r,code=0):
+    need(out.get("monitorExit")==code and not out.get("outerStop") and not out.get("outerCustodyUnknown"),"monitor exit or deadline")
     need(out.get("terminalSource")=="terminal file" and r["monitorDisposition"]=="completed" and
          r["primaryError"] is None and not r["secondaryErrors"] and not r["deadlineReached"] and
          not r["stopReason"] and not r["signals"],"monitor did not finish naturally")
-    need(type(r["wrapperExit"]) is int and r["wrapperExit"]==0 and type(r["stockContainerAgreedExit"]) is int and
-         r["stockContainerAgreedExit"]==0 and r["innerSource"]=="stock attach/inspect/wait marker","inner/outer unknown or nonzero")
+    need(type(r["wrapperExit"]) is int and r["wrapperExit"]==code and type(r["stockContainerAgreedExit"]) is int and
+         r["stockContainerAgreedExit"]==code and r["innerSource"]=="stock attach/inspect/wait marker","inner/outer unknown or nonzero")
     n=r["observedLimits"];need(r["limitsVerified"] is True and n["memoryBytes"]==n["memorySwapBytes"]==8589934592 and
         n["cpus"]==4 and n["pids"]==512 and n["network"]=="none" and n["user"]=="1000:1000" and
+        n["imageId"]==IMAGE and n["containerName"]==r["containerName"] and r["containerNameConflict"] is False and
         n["labelVerified"] is True and n["readOnlyRoot"] is True and n["onlySnapshotWritable"] is True and
         n["privileged"] is False,"unqualified actual limits")
-    case=re.compile(r"^✓\s+.*?"+re.escape(F)+r"\s+>\s+"+re.escape(TITLE)+r"(?:\s+[\d.,]+\s*(?:ms|s))?$")
-    need(r["caseCountsFromVerbose"]=={F:{"passed":1,"failed":0,"skipped":0}} and
-         sum(bool(case.fullmatch(l)) for l in r["caseLines"])==1 and
-         any(re.fullmatch(r"Tests\s+1 passed \(1\)",l) for l in r["summary"]) and
+    selector=out.get("selectorObservation") or {}
+    need(selector.get("exit")==code and selector.get("file")==F and selector.get("title")==TITLE and
          r["vitestStartSeen"] and r["chromiumPreflight"] and r["drainComplete"] and r["logsClosed"] and
          not any("preparing " in l for l in r["stockReports"]),"not exactly one named passing test on source route")
     streams=data(rd/"test-streams.json")
@@ -602,23 +637,17 @@ def _run_on_admitted_worker(grant, phase_owner):
         try:
             with until(end-.75):
                 post_exit(root,rd,out,r,end)
-                outer_gate(rd,out,r)
+                verdict_code=out.get("selectorObservation",{}).get("exit")
+                need(type(verdict_code) is int and verdict_code in (0,1),"unknown selector result")
+                outer_gate(rd,out,r,verdict_code)
                 custody(root,grant.raw_index_sha256,end=end-.75)
                 phase_owner.require_current_release(grant)
                 need(not Path("/proc/thread-self/children").read_text().split(),"coordinator did not join all children")
+                out["failureGate"]=verdict_code==1 and not errors
         except BaseException as exc:errors.append("qualification: "+type(exc).__name__)
     out["errors"]=errors
     out["outerGate"]=not errors and out["installClosed"]
-    oracle=out.get("oracleResult") or {}
-    passed=out["outerGate"] and out.get("oracleExit")==0 and oracle.get("status")=="CONSISTENT_RECEIPTS_ONLY"
-    bound_failure=(out.get("oracleExit")==1 and oracle.get("exitCode")==1) or (
-        oracle.get("runtime",{}).get("status")=="RUN_FAILED" and oracle["runtime"].get("exitCode")==1)
-    # A joined stock test assertion is distinct from a failed or unknown monitor/probe.
-    assertion=(r.get("wrapperExit")==1 and r.get("stockContainerAgreedExit")==1 and
-               r.get("innerSource")=="stock attach/inspect/wait marker" and r.get("vitestStartSeen") and
-               r.get("caseCountsFromVerbose",{}).get(F,{}).get("failed")==1 and
-               r.get("monitorDisposition")=="completed" and not r.get("deadlineReached"))
-    code=0 if passed else 1 if bound_failure or assertion else 2
+    code=classify_result(out,r)
     def seal_terminal():
         out["exitCode"]=code
         out["receiptHashes"]={n:sha(rd/n) for n in

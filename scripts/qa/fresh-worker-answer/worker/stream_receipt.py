@@ -33,3 +33,18 @@ class Logs:
    self.line(k,self.buf[k]);self.files[k].close();file=self.c/(self.phase+'.'+k+'.log')
    out[k]=dict(bytesObserved=self.bytes[k],sha256Observed=self.hashes[k].hexdigest(),bytesRetained=file.stat().st_size,sha256Retained=hashlib.sha256(file.read_bytes()).hexdigest(),sensitiveLinesMasked=self.redacts[k])
   (self.c/(self.phase+'-streams.json')).write_text(json.dumps(out,indent=2)+'\n')
+
+
+def reporter_capture(rd, terminal):
+    """Return intact UTF-8 lines from each complete retained stream, never from diagnostic previews."""
+    import json
+    records=json.loads((rd/"test-streams.json").read_bytes())
+    streams={}
+    for channel in ("stdout","stderr"):
+        raw=(rd/("test."+channel+".log")).read_bytes()
+        r=records[channel]; digest=hashlib.sha256(raw).hexdigest()
+        if not (r["bytesObserved"]==r["bytesRetained"]==len(raw)==terminal["streamBytes"][channel]
+                and r["sha256Observed"]==r["sha256Retained"]==digest and r["sensitiveLinesMasked"]==0):
+            raise ValueError(channel+" incomplete or altered")
+        streams[channel]=(digest,raw.decode("utf-8").replace("\r\n","\n").split("\n"))
+    return streams

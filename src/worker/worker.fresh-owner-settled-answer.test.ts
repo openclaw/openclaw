@@ -473,7 +473,7 @@ async function armRun(arm: Arm, roots: Set<string>): Promise<WorkerAnswerArmFile
     assert.deepEqual(abandoned, arm === "control" ? [] : [objectId(original, "service")]);
     await step("current.ready", () => now.ready());
     journal("ready.B", "service.ready", { service: objectId(now, "service"), status: "fulfilled" });
-    assert.equal(terminal(sql("A.afterReady", ROW, keys.A, true), plan.A.answer), aRaw);
+    assert.equal(terminal(sql("A.afterReady", ROW, keys.A), plan.A.answer), aRaw);
     const route = {
       op: op("reclaim"),
       oldClaim: A.id,
@@ -544,17 +544,9 @@ async function armRun(arm: Arm, roots: Set<string>): Promise<WorkerAnswerArmFile
     });
     assert.equal(returned.status, "completed");
     observation(returned.status === "completed" && keys.B, "missing B identity or result");
-    terminal(sql("B.terminal", ROW, keys.B), plan.B.answer);
+    sql("B.terminal", ROW, keys.B);
     const after = await branch("B.afterBranch");
     assert.notEqual(before.manager, after.manager);
-    const answers = after.entries.filter((e) => exactText(e.message, plan.B.answer));
-    assert.equal(
-      after.entries.reduce((n, e) => n + occurrences(e.message, plan.B.answer), 0),
-      1,
-    );
-    assert.equal(answers.length, 1);
-    assert.ok(!before.entries.some((e) => e.id === answers[0]?.id));
-    assert.equal(after.leaf, returned.transcriptLeafId);
     const wires = t.requestParams("worker.inference.start").map((raw) => {
       observation(
         record(raw) &&

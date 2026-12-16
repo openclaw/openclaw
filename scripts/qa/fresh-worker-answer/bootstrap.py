@@ -448,6 +448,7 @@ def publish_result(job):
         job.release_reason is None and job.clock.first_stop() is None)
     status=(0 if job.wait==0 and qa_wait==0 else 1 if job.wait==1 and qa_wait==1 else 2) if ok else 2
     evidence=None
+    closure="unconfirmed"
     if ok:
         try:
             with job.receipt_io() as end:
@@ -460,21 +461,34 @@ def publish_result(job):
                 require(len(entries)==1 and entries[0]["test"]["id"]==job.module.SCENARIO and
                         entries[0]["result"]["status"]=={0:"pass",1:"fail",2:"blocked"}[job.wait],
                         "producer evidence contradicts joined result")
+                terminal_raw=job.read_receipt(producer/g.invocation_id/"coordinator-terminal.json",end,1024*1024)
+                require(job.module.digest(terminal_raw)==job.joined["terminalSha256"], "joined terminal changed before summary")
+                terminal=json.loads(terminal_raw,object_pairs_hook=unique)
+                binding={"nativeRunId":g.invocation_id,"jobId":g.job_id,"targetId":g.target_id,
+                         "releaseRef":g.release_ref,"releaseSha256":g.release_hash,"outputDir":str(producer)}
+                require(isinstance(terminal,dict) and all(terminal.get(k)==v for k,v in binding.items()) and
+                        type(terminal.get("exitCode")) is int and terminal["exitCode"]==job.wait,
+                        "cleanup terminal does not bind this joined occurrence")
+                closed=terminal.get("cleanupStatus")=="confirmed" and terminal.get("installClosed") is True
                 confirmed_digest=job.module.digest(raw)
             evidence=confirmed_digest
+            if closed:
+                closure="confirmed"
+            else:
+                status=2
         except (OSError,ValueError,KeyError,TypeError,IndexError):
             status=2
     try:
         with job.receipt_io():
             if job.release_reason is not None or job.clock.first_stop() is not None:
-                status=2;evidence=None
+                status=2;evidence=None;closure="unconfirmed"
             summary={"releaseSha256":g.release_hash,"releaseRef":g.release_ref,"invocationId":g.invocation_id,
                      "jobId":g.job_id,"targetId":g.target_id,"qaPid":job.qa.pid if job.qa else None,
                      "qaWait":qa_wait,"adapterWait":job.wait,"frameSha256":job.module.digest(bytes(job.frame)),
                      "waitSaved":job.wait_saved,"adapterWaitObservedOnDisk":job.wait_observation_saved,
                      "qaWaitObservedOnDisk":job.qa_wait_saved,"joined":job.joined,"producerEvidenceSha256":evidence,
                      "bootstrapEvidence":"confirmed" if evidence is not None else "unconfirmed",
-                     "closure":"confirmed" if status==0 else "unconfirmed",
+                     "closure":closure,
                      "stopReason":job.release_reason,"exitCode":status}
             payload=json.dumps(summary,separators=(",",":")).encode()+b"\n"
             os.set_blocking(1,False)

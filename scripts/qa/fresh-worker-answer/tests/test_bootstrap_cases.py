@@ -331,7 +331,8 @@ def published(w,cid):
     for value in (1,2):
         with w.subworld(f"actual wait {value}") as sub:
             challenge=sub.native_request()
-            sub.launch(value);sub.job.deliver(challenge)
+            sub.launch(value,terminal_fields={"cleanupStatus":"confirmed","installClosed":True})
+            sub.job.deliver(challenge)
             rc,summary=sub.finish_publish()
             prod=read(sub.node_report)
             w.check.assertEqual((prod["nodeWait"],prod["code"],rc,summary["adapterWait"],summary["qaWait"]),

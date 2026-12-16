@@ -24,7 +24,15 @@ def prepare_frozen(root, c, pnpm):
     sec=json.loads(get('podman','--remote=false','info','--format','{{json .Host.Security}}')); assert sec['rootless']
     selector=json.loads((c/'stage.json').read_bytes())['fixture']; assert selector==ARGV[-1]
     srcs=['scripts/lib/vitest-isolated-build.mts','scripts/lib/vitest-build-prerequisites.mts','scripts/lib/vitest-process-env.mts','scripts/lib/vitest-runtime-selection.mts','test/vitest/vitest.ui-paths.mjs','test/vitest/vitest.startup-corpus-paths.mjs','test/vitest/vitest.pattern-file.ts','scripts/lib/vitest-cli-mode.mts','scripts/lib/vitest-isolated.mts','scripts/lib/vitest-isolated-entry.mts']
-    for f in srcs: assert get('git','rev-parse','HEAD:'+f)==get('git','hash-object',f)
+    pins=Path(__file__).with_name('candidate.sha256')
+    from .coordinator import CANDIDATE_MANIFEST
+    need(digest(pins)==CANDIDATE_MANIFEST,"candidate manifest changed")
+    candidate={n:h for h,n in (line.split("  ",1) for line in pins.read_text().splitlines())}
+    for f in srcs:
+        if f in candidate:
+            need(digest(root/f)==candidate[f] and get('git','rev-parse',':'+f)==get('git','hash-object',f),"changed planner source")
+        else:
+            need(get('git','rev-parse','HEAD:'+f)==get('git','hash-object',f),"base planner source drift")
     inventory=(root/srcs[1]).read_text().split('export function includesRuntimeConfig')[0]+(root/srcs[5]).read_text()
     assert Path(selector).name not in inventory
     bin=pnpm.resolve(strict=True); bh=digest(bin)

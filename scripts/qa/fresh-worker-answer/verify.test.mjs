@@ -65,6 +65,9 @@ function makeLog(control, replacement) {
 function receipt(bytes) {
   return {
     sourcePin: "e033ae5c1b813ddfb172e321def784129d4bc927",
+    nativeRunId: "fa631909-7446-40dc-995f-a07f31a156e8",
+    file: "src/worker/worker.fresh-owner-settled-answer.test.ts",
+    title: "observes a fresh owner's durable answer only after the original execution settled",
     stdoutSha256: hash(bytes),
     selectorExit: 0,
     launcherExit: 0,
@@ -226,7 +229,10 @@ test("the outer result needs three independently obtained exits and a final same
     base = receipt(log);
   for (const name of ["selectorExit", "launcherExit", "supervisorExit"]) {
     assert.equal(verifyFreshWorkerAnswer(log, { ...base, [name]: null }).reason, "unknown:" + name);
-    assert.equal(verifyFreshWorkerAnswer(log, { ...base, [name]: 7 }).status, "RUN_FAILED");
+    assert.equal(
+      verifyFreshWorkerAnswer(log, { ...base, [name]: 7 }).reason,
+      "unqualified-exit:" + name,
+    );
   }
   for (const finalExists of [
     null,
@@ -239,8 +245,8 @@ test("the outer result needs three independently obtained exits and a final same
     );
   }
   assert.equal(
-    verifyFreshWorkerAnswer(log, { ...base, finalExists: { ...base.finalExists, exit: 0 } }).status,
-    "RUN_FAILED",
+    verifyFreshWorkerAnswer(log, { ...base, finalExists: { ...base.finalExists, exit: 0 } }).reason,
+    "container-still-present",
   );
 });
 
@@ -270,4 +276,108 @@ test("unbound journal cannot certify a row contradiction", () => {
   const result = reviewFreshWorkerAnswerFiles(control, { ...replacement, frozen: control.frozen });
   assert.equal(result.exitCode, 2);
   assert.equal(result.arms[1].reason, "row-count:B");
+});
+
+test("readiness does not stand in for A's unchanged keyed terminal", () => {
+  for (const arm of ["control", "replacement"]) {
+    const pair = (change) =>
+      reviewFreshWorkerAnswerFiles(
+        armFiles("control", arm === "control" ? change : noop),
+        armFiles("replacement", arm === "replacement" ? change : noop),
+      );
+    assert.equal(
+      pair((x) => {
+        x.events = x.events.filter((e) => !e.tag.startsWith("A.afterReady"));
+      }).exitCode,
+      2,
+    );
+    const changed = pair((x) => {
+      event(x, "A.afterReady.end").v.rows[0].terminal_json += " ";
+    });
+    assert.ok(changed.arms.some((a) => a.reason === "changed-A-terminal-bytes"));
+    const late = pair((x) => {
+      const read = x.events.filter((e) => e.tag.startsWith("A.afterReady"));
+      x.events = x.events.filter((e) => !read.includes(e));
+      x.events.splice(x.events.indexOf(event(x, "claim-route.B")) + 1, 0, ...read);
+    });
+    assert.ok(late.arms.some((a) => a.reason === "order:A-after-readiness-before-reclaim"));
+    const substitute = pair((x) => {
+      event(x, "claim-route.begin").v.method = event(x, "claim-route.B").v.method =
+        "settleRun+prepareRun";
+    });
+    assert.ok(substitute.arms.some((a) => a.reason === "claim-route-method"));
+    const stale = pair((x) => {
+      event(x, "placement.B").v.epoch = event(x, "placement.A").v.epoch;
+    });
+    assert.ok(stale.arms.some((a) => a.reason === "reclaim-epoch"));
+  }
+});
+
+test("the literal cannot be hidden in longer or multipart assistant content", () => {
+  for (const tag of ["B.beforeBranch", "B.afterBranch"]) {
+    const replacement = r((x) => {
+      const read = event(x, tag + ".end").v,
+        branch = read.branch;
+      const entry = {
+        id: "embedded",
+        parentId: null,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "also FWA02 ans" },
+            { type: "text", text: "wer B inside" },
+          ],
+        },
+      };
+      branch.unshift(entry);
+      if (branch.length > 1) branch[1].parentId = entry.id;
+      read.leaf = branch.at(-1).id;
+    });
+    const result = reviewFreshWorkerAnswerFiles(c(), replacement);
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      result.arms[1].reason,
+      tag === "B.beforeBranch" ? "B-preexisting-answer" : "answer-branch:B",
+    );
+  }
+});
+
+test("a wrong keyed B answer is typed; an observation timeout or missing cleanup is not", () => {
+  const replacement = r((x) => {
+    const row = event(x, "B.terminal.end").v.rows[0];
+    const terminal = JSON.parse(row.terminal_json);
+    terminal.message.content[0].text = "different observed answer";
+    row.terminal_json = JSON.stringify(terminal);
+  });
+  const run = (files) => {
+    const bytes = makeLog(c(), files);
+    return verifyFreshWorkerAnswer(bytes, {
+      ...receipt(bytes),
+      nativeRunId: "fa631909-7446-40dc-995f-a07f31a156e8",
+      file: "src/worker/worker.fresh-owner-settled-answer.test.ts",
+      title: "observes a fresh owner's durable answer only after the original execution settled",
+      selectorExit: 1,
+      launcherExit: 1,
+      supervisorExit: 1,
+    });
+  };
+  const wrong = run(replacement);
+  assert.equal(wrong.exitCode, 1);
+  assert.equal(wrong.contradiction.type, "wrong-B-terminal-answer");
+  assert.deepEqual(wrong.contradiction.key, ["fault-session", 2, "fresh-answer-B", "fault-turn:1"]);
+  const frozen = JSON.stringify({
+    ...JSON.parse(replacement.frozen),
+    status: "incomplete",
+    error: "observation deadline",
+  });
+  const envelope = JSON.parse(replacement.export);
+  event(envelope, "teardown.begin").v.frozenSha256 = hash(frozen);
+  assert.equal(run({ ...replacement, frozen, export: JSON.stringify(envelope) }).exitCode, 2);
+  assert.equal(
+    run({
+      ...replacement,
+      cleanup: JSON.stringify({ ...JSON.parse(replacement.cleanup), confirmed: false }),
+    }).exitCode,
+    2,
+  );
 });

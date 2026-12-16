@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from worker.contract import F, TITLE
+from worker.stream_receipt import Logs
 from worker.selector_mapper import selector_observation
 
 
@@ -20,17 +21,15 @@ def exercise(check, group, base, case, result):
                   "caseCountsFromVerbose": base["caseCountsFromVerbose"], "summary": base["summary"]}
     with TemporaryDirectory() as tmp:
         rd = Path(tmp).resolve()
-        raw = ("\n".join(inputs["ownerLines"]) + "\n").encode("utf-8")
-        stderr = rd / "test.stderr.log"
-        stderr.write_bytes(raw)
-        capture = stderr.read_bytes()
-        sha = hashlib.sha256(capture).hexdigest()
-        streams = {"stderr": {"bytesObserved": len(raw), "bytesRetained": len(capture),
-                              "sha256Observed": hashlib.sha256(raw).hexdigest(),
-                              "sha256Retained": sha, "sensitiveLinesMasked": 0}}
-        (rd / "test-streams.json").write_text(json.dumps(streams), encoding="utf-8")
-        terminal = {"streamBytes": {"stderr": len(raw)}, "caseCountsFromVerbose": inputs["caseCountsFromVerbose"],
-                    "caseLines": inputs["caseLines"], "summary": inputs["summary"], "vitestStartSeen": True,
+        logs = Logs(rd, "test")
+        stderr = ("\n".join(inputs["ownerLines"]) + "\n").encode("utf-8")
+        stdout = ("\n".join([*inputs["caseLines"], *inputs["summary"]]) + "\n").encode("utf-8")
+        for channel,raw in [("stdout",stdout),("stderr",stderr)]:
+            logs.push(channel,raw[:7]);logs.push(channel,raw[7:])
+        logs.close()
+        sha = hashlib.sha256(stderr).hexdigest()
+        terminal = {"streamBytes": {"stderr": len(stderr), "stdout": len(stdout)},
+                    "caseCountsFromVerbose": inputs["caseCountsFromVerbose"], "vitestStartSeen": True,
                     "signals": [], "launchSignal": None, "primaryError": None, "secondaryErrors": [],
                     "monitorDisposition": "completed", "stopReason": None, "deadlineReached": False,
                     "wrapperExit": 0, "stockContainerAgreedExit": 0}

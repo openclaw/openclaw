@@ -1,6 +1,9 @@
 export type WorkerAnswerArmFiles = Readonly<{ frozen: string; export: string; cleanup: string }>;
 
 export type WorkerAnswerRunnerReceipt = Readonly<{
+  nativeRunId: string;
+  file: string;
+  title: string;
   sourcePin: string;
   stdoutSha256: string;
   selectorExit: number | null;
@@ -12,6 +15,17 @@ export type WorkerAnswerRunnerReceipt = Readonly<{
 
 type Diagnostic = {
   reason?: string;
+  contradiction?: {
+    type: "wrong-B-terminal-answer" | "wrong-B-active-answer";
+    invocationId: string;
+    file: string;
+    title: string;
+    arm: string;
+    key: ReadonlyArray<string | number>;
+    readId: string;
+    terminalSha256?: string;
+    branchSha256?: string;
+  };
   arms?: ReadonlyArray<{ status: string; reason: string }>;
   runtime?: { status: "INCONCLUSIVE" | "RUN_FAILED"; reason: string; exitCode: 1 | 2 };
 };

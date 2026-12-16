@@ -219,46 +219,85 @@
       }
     },
     {
+      "n": 15,
+      "tag": "A.afterReady.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/A.afterReady",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/control/state/openclaw-state.sqlite"
+      }
+    },
+    {
+      "n": 16,
+      "tag": "A.afterReady.end",
+      "src": "sqlite.all",
+      "v": {
+        "id": "read/A.afterReady",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/control/state/openclaw-state.sqlite",
+        "status": "fulfilled",
+        "rows": [
+          {
+            "state": "terminal",
+            "terminal_json": "{\"type\":\"done\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"FWA02 answer A\"}]}}"
+          }
+        ]
+      }
+    },
+    {
       "tag": "claim-route.begin",
       "src": "placement-helper",
       "v": {
         "op": "obtain-B",
         "oldClaim": "claim-a",
         "run": "fresh-answer-B",
-        "method": "settleRun+prepareRun"
+        "method": "reclaimWithCredential"
       },
-      "n": 15
+      "n": 17
     },
     {
-      "n": 16,
+      "n": 18,
       "tag": "claim-route.B",
       "src": "placement-helper",
       "v": {
         "run": "fresh-answer-B",
         "oldClaim": "claim-a",
         "status": "fulfilled",
-        "method": "settleRun+prepareRun",
-        "epoch": 1,
+        "method": "reclaimWithCredential",
+        "epoch": 2,
         "op": "obtain-B"
       }
     },
     {
-      "n": 17,
+      "n": 19,
       "tag": "placement.B",
       "src": "placement.get",
       "v": {
         "session": "fault-session",
         "env": "fault-environment",
-        "epoch": 1,
+        "epoch": 2,
         "run": "fresh-answer-B",
         "id": "claim-b",
-        "generation": 4,
+        "generation": 7,
         "state": "active",
         "owner": "worker"
       }
     },
     {
-      "n": 18,
+      "n": 20,
       "tag": "B.absent.begin",
       "src": "reader.invoke",
       "v": {
@@ -272,7 +311,7 @@
       }
     },
     {
-      "n": 19,
+      "n": 21,
       "tag": "B.absent.end",
       "src": "sqlite.all",
       "v": {
@@ -288,7 +327,7 @@
       }
     },
     {
-      "n": 20,
+      "n": 22,
       "tag": "B.beforeBranch.begin",
       "src": "reader.invoke",
       "v": {
@@ -301,7 +340,7 @@
       }
     },
     {
-      "n": 21,
+      "n": 23,
       "tag": "B.beforeBranch.end",
       "src": "SessionManager.getBranch",
       "v": {
@@ -318,7 +357,7 @@
       }
     },
     {
-      "n": 22,
+      "n": 24,
       "tag": "descriptor.B",
       "src": "runWorkerDescriptor.call",
       "v": {
@@ -327,52 +366,52 @@
         "session": "fault-session",
         "env": "fault-environment",
         "run": "fresh-answer-B",
-        "epoch": 1,
+        "epoch": 2,
         "turn": "fault-turn",
         "service": "service/1"
       }
     },
     {
-      "n": 23,
+      "n": 25,
       "tag": "enter.B",
       "src": "executor",
       "v": {
         "op": "exec/2",
         "key": [
           "fault-session",
-          1,
+          2,
           "fresh-answer-B",
           "fault-turn:1"
         ],
         "identity": [
           "fault-session",
           "fault-environment",
-          1,
+          2,
           "fresh-answer-B",
           "claim-b",
-          4
+          7
         ],
         "service": "service/1"
       }
     },
     {
-      "n": 24,
+      "n": 26,
       "tag": "admission.B",
       "src": "harness.admissions",
       "v": {
         "identity": [
           "fault-session",
           "fault-environment",
-          1,
+          2,
           "fresh-answer-B",
           "claim-b",
-          4
+          7
         ],
         "service": "service/1"
       }
     },
     {
-      "n": 25,
+      "n": 27,
       "tag": "return.B",
       "src": "executor",
       "v": {
@@ -393,7 +432,7 @@
       }
     },
     {
-      "n": 26,
+      "n": 28,
       "tag": "completed.B",
       "src": "runWorkerDescriptor.return",
       "v": {
@@ -403,7 +442,7 @@
       }
     },
     {
-      "n": 27,
+      "n": 29,
       "tag": "B.terminal.begin",
       "src": "reader.invoke",
       "v": {
@@ -411,7 +450,7 @@
         "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
         "args": [
           "fault-session",
-          1,
+          2,
           "fresh-answer-B",
           "fault-turn:1"
         ],
@@ -419,7 +458,7 @@
       }
     },
     {
-      "n": 28,
+      "n": 30,
       "tag": "B.terminal.end",
       "src": "sqlite.all",
       "v": {
@@ -427,7 +466,7 @@
         "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
         "args": [
           "fault-session",
-          1,
+          2,
           "fresh-answer-B",
           "fault-turn:1"
         ],
@@ -442,7 +481,7 @@
       }
     },
     {
-      "n": 29,
+      "n": 31,
       "tag": "B.afterBranch.begin",
       "src": "reader.invoke",
       "v": {
@@ -455,7 +494,7 @@
       }
     },
     {
-      "n": 30,
+      "n": 32,
       "tag": "B.afterBranch.end",
       "src": "SessionManager.getBranch",
       "v": {
@@ -500,7 +539,7 @@
       }
     },
     {
-      "n": 31,
+      "n": 33,
       "tag": "wire",
       "src": "harness.requests",
       "v": {
@@ -513,7 +552,7 @@
           ],
           [
             "fault-session",
-            1,
+            2,
             "fresh-answer-B",
             "fault-turn:1"
           ]
@@ -521,13 +560,13 @@
       }
     },
     {
-      "n": 32,
+      "n": 34,
       "tag": "teardown.begin",
       "src": "fixture",
       "v": {}
     },
     {
-      "n": 33,
+      "n": 35,
       "tag": "teardown.end",
       "src": "harness.close",
       "v": {

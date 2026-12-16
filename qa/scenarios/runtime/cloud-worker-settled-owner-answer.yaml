@@ -16,6 +16,7 @@ scenario:
     - src/worker/worker.fresh-owner-settled-answer.test.ts
     - src/worker/worker.runtime.ts
     - scripts/qa/fresh-worker-answer/run-scenario.ts
+    - scripts/qa/fresh-worker-answer/vitest.config.ts
   execution:
     kind: script
     path: scripts/qa/fresh-worker-answer/run-scenario.ts

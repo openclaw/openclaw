@@ -80,7 +80,7 @@ inside every shard.
     secret-store data, installed secret plugins, and opaque exec dependencies
     are not copied; those dependencies must already work in the QA environment.
 - **Chaos Claw: settled worker handoff.** The `cloud-worker-settled-owner-answer`
-  script scenario has one inner Vitest file. Both arms join the first worker
+  script scenario selects one inner Vitest file through its dedicated config; ordinary worker discovery excludes it. Both arms join the first worker
   and read its successful inference terminal before manual reclaim. One keeps
   the service; the other replaces it on the same open database. Each reads the
   fresh owner's answer from its own terminal and a newly opened transcript.

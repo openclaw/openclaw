@@ -3,6 +3,48 @@ from pathlib import Path
 from .stream_receipt import Logs
 
 
+class ContainerIdentity:
+    def __init__(self):
+        self.announced=None
+        self.inspected=None
+        self.conflict=False
+
+    def observe(self, name):
+        if self.announced is None:self.announced=name
+        elif self.announced!=name:self.conflict=True
+
+    def inspect(self, payload, image, root, scratch):
+        if self.conflict or not self.announced:raise ValueError("ambiguous container identity")
+        limits,owned=inspected_limits(payload,self.announced,image,root,scratch)
+        self.inspected=limits["containerName"]
+        return limits,owned
+
+
+def inspected_limits(data, name, image, root, scratch):
+    records=json.loads(data)
+    if len(records)!=1:raise ValueError("ambiguous inspection")
+    v=records[0];cf=v["Config"];hc=v["HostConfig"]
+    if cf["Labels"].get("io.openclaw.vitest-isolated")!=name:raise ValueError("ownership label mismatch")
+    cid=v.get("Id")
+    if not isinstance(cid,str) or not re.fullmatch(r"[0-9a-f]{64}",cid):raise ValueError("missing inspected container ID")
+    actual=v.get("Image","").removeprefix("sha256:")
+    if (v.get("Name","").removeprefix("/")!=name or not re.fullmatch("[0-9a-f]{64}",actual)
+        or "sha256:"+actual!=image):raise ValueError("inspected container or immutable image mismatch")
+    wr=[m for m in v["Mounts"] if m.get("RW")]
+    good=(len(wr)==1 and wr[0]["Destination"]=="/workspace" and
+         re.fullmatch(re.escape(str(scratch))+r"/vitest-isolated-[^/]+/source",wr[0]["Source"]))
+    period=hc.get("CpuPeriod") or hc.get("CPUPeriod"); quota=hc.get("CpuQuota") or hc.get("CPUQuota")
+    ncpu=hc.get("NanoCpus") or hc.get("NanoCPUs");cpu=ncpu/1e9 if ncpu else quota/period if quota and period else None
+    got=dict(containerName=name,containerId=cid,imageId="sha256:"+actual,memoryBytes=hc.get("Memory"),memorySwapBytes=hc.get("MemorySwap"),cpus=cpu,
+            pids=hc.get("PidsLimit"),network=hc.get("NetworkMode"),user=cf.get("User"),
+            readOnlyRoot=hc.get("ReadonlyRootfs"),privileged=hc.get("Privileged"),labelVerified=True,
+            mountCount=len(v["Mounts"]),onlySnapshotWritable=bool(good))
+    if not (good and got["memoryBytes"]==got["memorySwapBytes"]==8589934592 and cpu==4 and
+           got["pids"]==512 and got["network"]=="none" and got["user"]=="1000:1000" and
+           got["readOnlyRoot"] is True and got["privileged"] is False):
+     raise ValueError("missing or mismatched required limits: "+str(got))
+    return got,str(Path(wr[0]["Source"]).parent.relative_to(root))
+
 def supervise(root, c, shared):
     if not __debug__:
         raise RuntimeError("unoptimized supervisor required")
@@ -47,7 +89,7 @@ def supervise(root, c, shared):
     assert work["nativeRunId"]==read(c/"invocation.json")["nativeRunId"]
     runEnd=work["end"];assert work["start"]<=start<runEnd and runEnd==work["start"]+900
     cleanEnd=None;cleanStart=None;phase="launch"
-    p=None; rc=None; absent=None; cg=None; name=None; wrapInner=None
+    p=None; rc=None; absent=None; cg=None; identity=ContainerIdentity(); wrapInner=None
     s=selectors.DefaultSelector(); buf={}; byte={"stdout":0,"stderr":0}
     actualSnap=None; ownedRoot=None; observed=[]; entries=[]; summary=[]; faults=[]
     cases={k:{"passed":0,"failed":0,"skipped":0} for k in files}
@@ -146,7 +188,7 @@ def supervise(root, c, shared):
      begun=clock();until=min(end,shared.limit(),begun+5);budget=until-begun;left(until)
      pr=sp.Popen(['podman','--remote=false',*arg],env={k:v for k,v in env.items() if k in ['HOME','XDG_RUNTIME_DIR','LANG']}|{'PATH':'/usr/bin:/bin'},
          stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.PIPE)
-     enroll(pr,"probe"); item={"phase":where,"pid":pr.pid,"budget":budget,"start":round(begun-start,4),"startMonotonic":begun,"probeEndMonotonic":until};probes.append(item)
+     enroll(pr,"probe"); item={"phase":where,"name":arg[-1],"pid":pr.pid,"budget":budget,"start":round(begun-start,4),"startMonotonic":begun,"probeEndMonotonic":until};probes.append(item)
      try:
       out,_=pr.communicate(timeout=left(until))
       item["waitExit"]=pr.returncode
@@ -175,23 +217,6 @@ def supervise(root, c, shared):
        for q in lines:line(q,k)
       else:
        s.unregister(f);f.close();line(buf[k],k)
-    def limits(data):
-     v=json.loads(data)[0];cf=v["Config"];hc=v["HostConfig"]
-     if cf["Labels"].get("io.openclaw.vitest-isolated")!=name:raise ValueError("ownership label mismatch")
-     wr=[m for m in v["Mounts"] if m.get("RW")]
-     good=(len(wr)==1 and wr[0]["Destination"]=="/workspace" and
-           re.fullmatch(re.escape(str(scratch))+r"/vitest-isolated-[^/]+/source",wr[0]["Source"]))
-     period=hc.get("CpuPeriod") or hc.get("CPUPeriod"); quota=hc.get("CpuQuota") or hc.get("CPUQuota")
-     ncpu=hc.get("NanoCpus") or hc.get("NanoCPUs");cpu=ncpu/1e9 if ncpu else quota/period if quota and period else None
-     got=dict(memoryBytes=hc.get("Memory"),memorySwapBytes=hc.get("MemorySwap"),cpus=cpu,
-              pids=hc.get("PidsLimit"),network=hc.get("NetworkMode"),user=cf.get("User"),
-              readOnlyRoot=hc.get("ReadonlyRootfs"),privileged=hc.get("Privileged"),labelVerified=True,
-              mountCount=len(v["Mounts"]),onlySnapshotWritable=bool(good))
-     if not (good and got["memoryBytes"]==got["memorySwapBytes"]==8589934592 and cpu==4 and
-             got["pids"]==512 and got["network"]=="none" and got["user"]=="1000:1000" and
-             got["readOnlyRoot"] is True and got["privileged"] is False):
-      raise ValueError("missing or mismatched required limits: "+str(got))
-     return got,str(Path(wr[0]["Source"]).parent.relative_to(root))
     stripansi=re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
     def safe(x):
      x=x.replace(str(root),'<checkout>').replace(str(Path.home()),'<home>')
@@ -200,11 +225,11 @@ def supervise(root, c, shared):
      x=re.sub(r'(?<![\w])(?:[A-Za-z0-9_/-]{60,}={0,2})(?![\w])','<long value>',x)
      return x[:420]
     def line(txt,stream):
-     nonlocal name,actualSnap,wrapInner,browserOK,vitestStarted
+     nonlocal actualSnap,wrapInner,browserOK,vitestStarted
      st=stripansi.sub('',txt.decode('utf-8','replace')).strip()
      if not st:return
-     m=re.search(r'\bcontainer=(openclaw-vitest-[0-9a-f-]{36})(?:$|\s)',st)
-     if m:name=m[1]
+     m=re.fullmatch(r'\[vitest:isolated\] source sha256:[0-9a-f]{64}; [0-9]+ working-tree files; network=none; container=(openclaw-vitest-[0-9a-f-]{36})',st)
+     if stream=="stderr" and m:identity.observe(m[1])
      m=re.search(r'source sha256:([0-9a-f]{64})',st)
      if m:actualSnap=m[1]
      m=re.search(r'\[vitest:isolated\] exit=(\d+); container absence confirmed',st)
@@ -267,6 +292,8 @@ def supervise(root, c, shared):
       if rc is not None and not s.get_map():break
       if s.get_map():drain(end,.08)
       else:time.sleep(min(.03,left(end)))
+      if identity.conflict:raise ValueError("conflicting container announcement")
+      name=identity.announced
       if name and cg is None and clock()-last>=.25:
        last=clock()
        phase="in-flight.exists";code,_=probe(["container","exists",name],end,phase)
@@ -277,7 +304,7 @@ def supervise(root, c, shared):
        phase="in-flight.inspect";code,out=probe(["container","inspect",name],end,phase)
        if code!=0:raise ValueError("inspection unavailable: "+str(code))
        if p.poll() is not None:raise ValueError("launcher completed before limit proof")
-       cg,ownedRoot=limits(out)
+       cg,ownedRoot=identity.inspect(out,a["imageId"],root,scratch)
      if cg is None:raise ValueError("required limits unverified")
     except BaseException as exc:
      note(phase,exc);stopReason=phase
@@ -293,6 +320,7 @@ def supervise(root, c, shared):
       if p is not None:
        rc=p.wait(timeout=min(.2,left(cleanEnd-2)));record_wait()
      except BaseException as exc:note("cleanup.launcher-wait",exc)
+     name=identity.inspected
      if name:
       try:
        code,_=probe(["container","exists",name],cleanEnd-2,"final.exists")
@@ -343,11 +371,11 @@ def supervise(root, c, shared):
       primaryError=primary,secondaryErrors=secondary,monitorDisposition="disqualified" if primary else "completed",
       deadlineReached=clock()>=runEnd,stopReason=stopReason,elapsedSeconds=round(clock()-start,3),
       streamBytes=byte,stockReports=observed,sourceSnapshotSha256=actualSnap,vitestStartSeen=vitestStarted,
-      chromiumPreflight=browserOK,containerName=name,containerExistsAfterExit=absent,observedLimits=cg,
-      limitsVerified=cg is not None,ownedScratchRoot=ownedRoot,remainingGeneratedRoots=newroots,
+      chromiumPreflight=browserOK,containerName=identity.inspected,containerNameConflict=identity.conflict,containerExistsAfterExit=None if identity.conflict else absent,observedLimits=cg,
+      limitsVerified=cg is not None and not identity.conflict,ownedScratchRoot=ownedRoot,remainingGeneratedRoots=newroots,
       remainingChildren=unjoined,remainingIdentities=lastKnown,processGroupAbsent=(not lastKnown and unjoined==[]),
       identities=list(identities.values()),signals=actions,probeReceipts=probes,drainComplete=drainComplete,
-      logsClosed=logClosed,caseCountsFromVerbose=cases,caseLines=entries,summary=summary,diagnosticLines=faults)
+      logsClosed=logClosed,caseCountsFromVerbose=cases,diagnosticCaseLines=entries,diagnosticSummary=summary,diagnosticLines=faults)
      # Preserve the receipt even on a secondary sink failure. Fallback also reaches the guardian pipe.
      try:
       with bounded(cleanEnd):save("test-terminal.json",result)
