@@ -40,6 +40,7 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
+  hasSqliteUsageReportingSchema,
   readBehindSessionUsageSourcesPageInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
@@ -403,24 +404,25 @@ export async function executeUsageCostWorker(
     sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty(
+  const [quarterGaps, sourceUpdates, sqliteBackgroundRefresh] = await readCacheOrEmpty(
     (db) => {
+      const fastPath =
+        operation.background === true &&
+        !operation.sessionFiles &&
+        hasSqliteUsageReportingSchema(db);
       const updates = readSessionUsageSourceUpdatesInDatabase(
         db,
         gapIds,
-        operation.background && !operation.sessionFiles ? operation.pricingFingerprint : undefined,
+        fastPath ? operation.pricingFingerprint : undefined,
       );
-      const skipLegacyCacheScan =
-        operation.background === true && !operation.sessionFiles && updates !== undefined;
       return [
-        skipLegacyCacheScan ? new Set<string>() : listUsageCostQuarterGapsInDatabase(db, gapIds),
+        fastPath ? new Set<string>() : listUsageCostQuarterGapsInDatabase(db, gapIds),
         updates,
+        fastPath && updates !== undefined,
       ] as const;
     },
-    () => [new Set<string>(), undefined] as const,
+    () => [new Set<string>(), undefined, false] as const,
   );
-  const sqliteBackgroundRefresh =
-    operation.background === true && !operation.sessionFiles && sourceUpdates !== undefined;
   const behindRebuild = new Set<string>();
   if (!operation.sessionFiles) {
     let after: number | undefined = 0;
@@ -452,16 +454,14 @@ export async function executeUsageCostWorker(
   const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
   const currentSqlite = new Set<string>();
   if (sourcesByPath.size > 0) {
-    if (sqliteBackgroundRefresh) {
+    if (sqliteBackgroundRefresh && sourceUpdates) {
       for (const [key, source] of sourcesByPath) {
-        if (source.kind !== "sqlite") {
-          continue;
-        }
         if (!sourceUpdates.has(key)) {
           quarterGaps.add(key);
           continue;
         }
         if (
+          source.kind === "sqlite" &&
           !behindRebuild.has(key) &&
           !rebuildByPath.has(key) &&
           (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)

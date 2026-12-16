@@ -271,35 +271,70 @@ export function writeSessionUsageRowsInDatabase(
   fillSessionUsageSourceFacts(db, sourceIds);
 }
 
+export function hasSqliteUsageReportingSchema(db: EngineConnection): boolean {
+  return (
+    !isPostgresSqlConnection(db) &&
+    hasSessionUsageTables(db) &&
+    tableHasColumn(db, "session_usage_sources", "rollup_facts") &&
+    tableHasColumn(db, "session_usage_sources", "applied_seq")
+  );
+}
+
 export function readSessionUsageSourceUpdatesInDatabase(
   db: EngineConnection,
   rollupIds?: readonly string[],
   pricingFingerprint?: string,
 ): Map<string, number> | undefined {
-  if (
-    isPostgresSqlConnection(db) ||
-    !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "rollup_facts")
-  ) {
+  if (isPostgresSqlConnection(db)) {
     return undefined;
   }
   const updates = new Map<string, number>();
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "rollup_facts")) {
+    return updates;
+  }
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase & CacheDatabase>(db);
   for (const ids of rollupIds ? chunkItems([...new Set(rollupIds)], 100) : [undefined]) {
     const query = kysely
-      .selectFrom("session_usage_sources")
-      .select(["rollup_key", "rollup_updated_at"])
+      .selectFrom("session_usage_sources as s")
+      .select(["s.rollup_key", "s.rollup_updated_at"])
       .where((eb) =>
         eb(
-          eb.fn<number>("json_extract", ["rollup_facts", eb.val("$.updatedAt")]),
+          eb.fn<number>("json_extract", ["s.rollup_facts", eb.val("$.updatedAt")]),
           "=",
-          eb.ref("rollup_updated_at"),
+          eb.ref("s.rollup_updated_at"),
         ),
       )
       .$if(pricingFingerprint !== undefined, (current) =>
-        current.where("pricing_fingerprint", "=", pricingFingerprint!),
+        current
+          .where("s.pricing_fingerprint", "in", [
+            pricingFingerprint!,
+            USAGE_COST_UNPRICED_FINGERPRINT,
+          ])
+          .where((eb) =>
+            eb.or(
+              USAGE_COST_ROLLUP_FACTS_PREFIXES.map((prefix) =>
+                eb(
+                  eb.fn<string>("substr", ["s.rollup_facts", eb.val(1), eb.val(prefix.length)]),
+                  "=",
+                  prefix,
+                ),
+              ),
+            ),
+          )
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("cache_entries as c")
+                  .select(eb.val(1).as("one"))
+                  .where("c.scope", "=", USAGE_COST_ROLLUP_SCOPE)
+                  .whereRef("c.key", "=", "s.rollup_key")
+                  .where("c.updated_at", "!=", eb.ref("s.rollup_updated_at")),
+              ),
+            ),
+          ),
       )
-      .$if(ids !== undefined, (current) => current.where("rollup_key", "in", ids!));
+      .$if(ids !== undefined, (current) => current.where("s.rollup_key", "in", ids!));
     for (const row of iterateSqliteQuerySync(db, query)) {
       updates.set(row.rollup_key, row.rollup_updated_at);
     }
