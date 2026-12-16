@@ -70,7 +70,7 @@ describe("configured scheduled Codex app authority", () => {
             allowDestructiveActions: true,
             allowOpenWorld: true,
             destructiveApprovalMode: "allow",
-            tools: { list: "approve" },
+            tools: {},
           },
         ],
       }),
