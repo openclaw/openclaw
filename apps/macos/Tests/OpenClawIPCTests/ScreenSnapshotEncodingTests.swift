@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct ScreenSnapshotEncodingTests {
     @Test(arguments: [OpenClawScreenSnapshotFormat.jpeg, .png])
-    func capturedFramePreservesFormatAndMetadata(format: OpenClawScreenSnapshotFormat) throws {
+    func `captured frame preserves format and metadata`(format: OpenClawScreenSnapshotFormat) throws {
         let context = try #require(CGContext(
             data: nil,
             width: 6,

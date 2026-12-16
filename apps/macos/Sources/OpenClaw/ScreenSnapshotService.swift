@@ -90,8 +90,8 @@ final class ScreenSnapshotService {
         }
     }
 
-    // CGImage is immutable; this value owns its retained image and immutable metadata.
-    // No mutable AppKit bitmap or capture session crosses the executor boundary.
+    /// CGImage is immutable; this value owns its retained image and immutable metadata.
+    /// No mutable AppKit bitmap or capture session crosses the executor boundary.
     nonisolated struct CapturedFrame: @unchecked Sendable {
         let image: CGImage
         let displayFrameId: String
