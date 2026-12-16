@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { resolveSessionToolListingClientCaps } from "../../agents/openclaw-tools.client-caps.js";
-import { createOpenClawTools } from "../../agents/openclaw-tools.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resolveCommandAuthorization } from "../../auto-reply/command-auth.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
-import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import { parseCanonicalSqliteSessionEntry } from "../../config/sessions/session-entry-json.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
@@ -19,11 +17,6 @@ import {
 } from "./gateway-client-identity.js";
 import { createSessionMutationTestClient } from "./sessions-mutations.owner.test-support.js";
 import type { GatewayClient } from "./types.js";
-
-vi.mock("../../agents/openclaw-plugin-tools.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/openclaw-plugin-tools.js")>()),
-  resolveOpenClawPluginToolsForOptions: () => [],
-}));
 
 function profile(profileId: string, displayName: string, updatedAt = 1) {
   return { profileId, displayName, hasAvatar: false, updatedAt };
@@ -110,7 +103,7 @@ describe("chat send command authority", () => {
     "only a live client updates recorded capability metadata (synthetic=%s)",
     (synthetic) => {
       const client = createClient({ internal: synthetic ? { syntheticClient: true } : undefined });
-      client.connect.caps = ["tool-events"];
+      client.connect.caps = [];
       const ctx = resolveChatSendCallerContext(client);
       const existing = {
         sessionId: "restart-source",
@@ -125,47 +118,12 @@ describe("chat send command authority", () => {
           existing,
         }),
       };
-      expect(ctx.GatewayClientCaps).toEqual(synthetic ? undefined : ["tool-events"]);
+      expect(ctx.GatewayClientCaps).toEqual(synthetic ? undefined : []);
       expect(updated.clientCapabilities).toEqual(
-        synthetic
-          ? existing.clientCapabilities
-          : ["approvals", "tool-events", "webchat-prompt-reactions"],
+        synthetic ? existing.clientCapabilities : ["webchat-prompt-reactions"],
       );
     },
   );
-
-  it("keeps one show_widget definition when operator clients with and without inline widgets alternate", () => {
-    type Entry = { sessionId: string; updatedAt: number; clientCapabilities?: string[] };
-    const sessionKey = "agent:main:dashboard:client-switch";
-    const turn = (entry: Entry, caps: string[]): Entry => {
-      const client = createClient();
-      client.connect.caps = caps;
-      const ctx = resolveChatSendCallerContext(client);
-      return { ...entry, ...deriveSessionMetaPatch({ ctx, sessionKey, existing: entry }) };
-    };
-    const widget = (entry: Entry) => {
-      const listingClientCaps = resolveSessionToolListingClientCaps({
-        sessionKey,
-        preparedSessionEntry: { sessionKey, entry },
-      });
-      const tool = createOpenClawTools({ agentSessionKey: sessionKey, listingClientCaps }).find(
-        (candidate) => candidate.name === "show_widget",
-      );
-      return JSON.stringify([tool?.description, tool?.parameters]);
-    };
-    const full = ["inline-widgets", "tool-events", "ui-commands"];
-    const afterFull = turn({ sessionId: "switch", updatedAt: 1 }, full);
-    const afterNoUi = turn(afterFull, ["no-question-input", "tool-events"]);
-    setRuntimeConfigSnapshot({});
-    try {
-      expect(widget(afterFull)).toContain("Keep one-off visualizations inline");
-      expect(widget(afterNoUi)).toBe(widget(afterFull));
-    } finally {
-      clearRuntimeConfigSnapshot();
-    }
-    expect(afterNoUi.clientCapabilities).toContain("no-question-input");
-    expect(turn(afterNoUi, full).clientCapabilities).not.toContain("no-question-input");
-  });
 
   it.each([
     { clientCapabilities: ["approvals", "webchat-prompt-reactions"] },

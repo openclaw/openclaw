@@ -17,20 +17,12 @@ import {
   INTERNAL_MESSAGE_CHANNEL,
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
-import { mergeRecordedClientCapabilities } from "./client-capabilities.js";
 import { buildGroupDisplayName } from "./group-display.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 type SessionMetaSource = Pick<
   SessionEntry,
-  | "clientCapabilities"
-  | "delivery"
-  | "displayName"
-  | "label"
-  | "subject"
-  | "topicName"
-  | "groupChannel"
-  | "space"
+  "delivery" | "displayName" | "label" | "subject" | "topicName" | "groupChannel" | "space"
 >;
 
 export type PreparedSessionMetaPatch = {
@@ -227,16 +219,8 @@ export function projectSessionMetaPatch(params: {
     params.existing,
     params.sessionKey,
   );
-  const declared = params.prepared.clientCapabilities;
-  const clientPatch =
-    declared !== undefined
-      ? {
-          clientCapabilities: mergeRecordedClientCapabilities(
-            params.existing?.clientCapabilities,
-            declared,
-          ),
-        }
-      : null;
+  const clientCapabilities = params.prepared.clientCapabilities;
+  const clientPatch = clientCapabilities !== undefined ? { clientCapabilities } : null;
   if (!groupPatch && !origin) {
     return clientPatch;
   }

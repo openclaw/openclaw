@@ -87,7 +87,11 @@ the tool from the list:
   current turn allows.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
-  capability refuses the call and names it. `ask_user` is listed on every turn
+  capability refuses the call and names it. Their definitions do not depend on
+  the requesting client: `show_widget` keeps the same guidance and `screen` keeps
+  `github_identity_settings` when a turn comes from a client without inline
+  widgets or GitHub settings, such as the TUI, and that turn's call is refused.
+  `ask_user` is listed on every turn
   too; a turn whose channel or client cannot take a question refuses the call and
   asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
@@ -158,12 +162,8 @@ history with a shorter navigation window or remove its earlier provider inputs.
 Client-capability tool listing uses the session's recorded operator declaration.
 Internal wake and restart-recovery turns retain the same tool definitions and
 Code Mode catalog, including `screen`, without borrowing execution authority.
-Each operator declaration adds its capabilities to that session fact, so a turn
-from a client with fewer capabilities (for example, one without inline widgets)
-keeps the session's tool definitions and, on the Codex harness, its thread.
-`no-question-input` follows the latest declaration. Current-turn execution gates
-and the live requesting-browser check still enforce calls: a client without
-inline widgets gets `show_widget` calls refused unless they pin to the dashboard.
+The next operator declaration updates that session fact; current-turn execution
+gates and the live requesting-browser check still enforce calls.
 
 Message-tool listing uses configured channel capabilities and the recorded prompt
 source, not connection health or the current turn’s reaction grant. A WebChat
