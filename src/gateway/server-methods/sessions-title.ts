@@ -14,7 +14,6 @@ import {
   extractProjectedText,
   userMessageStartsDisplayTurn,
 } from "../chat-display-projection.helpers.js";
-import { CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES } from "../chat-history-budget.js";
 import {
   prepareDashboardSessionTitle,
   suggestSessionTitleFromHistory,
@@ -22,7 +21,6 @@ import {
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
-import type { SerializedJsonArray } from "../serialized-json.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
 import { readChatHistoryPaginationKey } from "../session-history-tail.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -39,11 +37,7 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
-function titleMessages(
-  input: unknown[] | SerializedJsonArray,
-  seenUsers: Set<string>,
-): TitleMessage[] {
-  const messages = Array.isArray(input) ? input : input.materialize();
+function titleMessages(messages: unknown[], seenUsers: Set<string>): TitleMessage[] {
   return messages.flatMap<TitleMessage>((value) => {
     const message = asOptionalRecord(value);
     if (
@@ -89,7 +83,7 @@ async function selectTitleHistory(
   }
   const { totalMessages, nextOffset } = tail.responsePage;
   const seenUsers = new Set<string>();
-  const messages = titleMessages(tail.responsePage.messages, seenUsers);
+  const messages = titleMessages(tail.historyPage.messages, seenUsers);
   if (!totalMessages || nextOffset === undefined) {
     return messages;
   }
@@ -113,7 +107,7 @@ async function selectTitleHistory(
     }
     return {
       next,
-      users: titleMessages(page.responsePage.messages, seenUsers).filter(
+      users: titleMessages(page.historyPage.messages, seenUsers).filter(
         (message) => message.role === "user",
       ),
     };
@@ -206,7 +200,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
               max,
               maxHistoryBytes: 1_000_000,
               responseHistoryBytes: 1_000_000,
-              effectiveMaxChars: CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES,
+              effectiveMaxChars: 1_000_000,
               toolResultMaxChars: 0,
               offset,
               messageId: undefined,

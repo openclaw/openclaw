@@ -274,3 +274,15 @@ it("retains the actual request after a long paste while keeping the total title 
     expect(input.length).toBeLessThanOrEqual(8000);
     expect(input).not.toMatch(/\p{Surrogate}/u);
   }));
+
+it("uses the projected user message before the browser replaces it with a size placeholder", () =>
+  withTitleTest(async (rpc) => {
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: `Opening ${"花".repeat(50000)} actual goal` },
+    });
+    expect(await rpc()).toMatchObject([true, suggestion]);
+    const input = formatSessionTitleContext(suggest.mock.calls[0]?.[0].messages);
+    expect(input).toMatch(/Opening.*actual goal/su);
+    expect(input).not.toContain("chat.history omitted");
+    expect(input.length).toBeLessThanOrEqual(8000);
+  }));

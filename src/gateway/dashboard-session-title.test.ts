@@ -160,6 +160,12 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it.each(["?ref=", "#comment-"])("preserves a complete link before a long %s suffix", (suffix) => {
+    const link = "https://github.com/owner/project/issues/123";
+    expect(buildDashboardSessionTitleSource({ message: link + suffix + "x".repeat(1000) })).toBe(
+      link,
+    );
+  });
   it("does not turn a clipped issue number into another issue", () => {
     const link = "https://github.com/owner/project/issues/123";
     const prefix = "a".repeat(999 - link.length) + " ";

@@ -11,5 +11,15 @@ export function truncateSessionTitleInput(
     return prefix;
   }
   const clipped = /\bhttps:\/\/github\.com\/[^\s<>|"')\]`]*$/iu.exec(prefix);
-  return clipped ? prefix.slice(0, clipped.index).trimEnd() : prefix;
+  if (!clipped) {
+    return prefix;
+  }
+  const suffix = clipped[0].search(/[?#]/u);
+  if (suffix >= 0) {
+    return prefix.slice(0, clipped.index + suffix);
+  }
+  if (/[?#]/u.test(text.charAt(prefix.length))) {
+    return prefix;
+  }
+  return prefix.slice(0, clipped.index).trimEnd();
 }
