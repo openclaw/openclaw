@@ -119,13 +119,17 @@ the sender's mode:
   fetch, memory reads, session list and history, skill reads, and tool search,
   and its file reads stay inside the workspace root. Other calls return the usual
   "not allowed" result.
-- When the target runs through ACP or an agent runtime plugin, every narrower
-  sender's request uses that same tool set. A CLI backend target runs the request
-  with that exact tool set and no native tools, so its tool list differs for that
+- When the target runs through an agent runtime plugin, every narrower sender's
+  request uses that same tool set. A CLI backend target runs the request with
+  that exact tool set and no native tools, so its tool list differs for that
   turn; a CLI backend that cannot limit its tools to an exact set refuses the
   request and the turn reports the error.
+- An ACP target's OpenClaw tools are held to that same set. The ACP agent's own
+  native tools follow that agent's settings, as they do for any ACP session; see
+  [Permission modes](/gateway/permission-modes).
 - `mode: "steer"` arrives as a separate queued turn instead of joining the
-  target's running turn. While that turn runs, messages from the user or from
+  target's running turn, and reports `targetDisposition: "queued"` (see
+  [Session tools](/concepts/session-tool)). While that turn runs, messages from the user or from
   broader sessions wait and run next with their own permissions.
 - `mode: "notify"` stays passive: the notice reaches the target's next turn as
   context labeled with the session it came from. It does not limit that turn's
