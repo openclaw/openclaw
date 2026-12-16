@@ -3,7 +3,10 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeModelCost } from "../config/model-cost.js";
-import { authoredModelThinking } from "../config/model-provider-rows.js";
+import {
+  authoredModelThinking,
+  projectModelThinkingDefaults,
+} from "../config/model-provider-rows.js";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig as ProviderConfig,
@@ -98,25 +101,25 @@ export function buildSourceModelFields(
 }
 
 export function mergeProviderModels<TProvider extends ProviderModelCatalog>(
-  implicit: TProvider,
+  implicit: TProvider | undefined,
   explicit: TProvider,
   options?: ProviderModelMergeOptions,
 ): TProvider;
 export function mergeProviderModels(
-  implicit: ProviderModelCatalog,
+  implicit: ProviderModelCatalog | undefined,
   explicit: ProviderModelCatalog,
   options?: ProviderModelMergeOptions,
 ): ProviderModelCatalog {
-  const implicitModels = implicit.models ?? [];
+  const implicitModels = implicit?.models ?? [];
   const explicitModels = explicit.models ?? [];
   const mergedProvider = {
     ...implicit,
     ...explicit,
-    ...(implicit.headers || explicit.headers
-      ? { headers: { ...implicit.headers, ...explicit.headers } }
+    ...(implicit?.headers || explicit.headers
+      ? { headers: { ...implicit?.headers, ...explicit.headers } }
       : {}),
   };
-  if (implicitModels.length === 0) {
+  if (implicitModels.length === 0 && explicitModels.length === 0) {
     return mergedProvider;
   }
 
@@ -129,7 +132,12 @@ export function mergeProviderModels(
   );
   const seen = new Set<string>();
 
-  const mergedModels = explicitModels.map((explicitModel) => {
+  const mergedModels = explicitModels.map((candidate) => {
+    const explicitModel = projectModelThinkingDefaults(
+      candidate,
+      options?.providerId,
+      mergedProvider,
+    );
     const id = getModelId(explicitModel);
     if (!id) {
       return explicitModel;
@@ -168,8 +176,8 @@ export function mergeProviderModels(
         ? implicitModel.maxTokensSource
         : explicitModel.maxTokensSource;
     const catalogRoute = {
-      api: implicitModel.api ?? implicit.api,
-      baseUrl: implicitModel.baseUrl ?? implicit.baseUrl,
+      api: implicitModel.api ?? implicit?.api,
+      baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
     };
     const configuredRoute = {
       api: explicitModel.api ?? explicit.api ?? catalogRoute.api,
@@ -288,13 +296,10 @@ export function mergeProviders(params: {
 }): Record<string, ProviderConfig> {
   const out = normalizeProviderMapKeys(params.implicit);
   for (const [providerKey, explicit] of Object.entries(normalizeProviderMapKeys(params.explicit))) {
-    const implicit = out[providerKey];
-    out[providerKey] = implicit
-      ? mergeProviderModels(implicit, explicit, {
-          providerId: providerKey,
-          sourceModelFields: params.sourceModelFields,
-        })
-      : explicit;
+    out[providerKey] = mergeProviderModels(out[providerKey], explicit, {
+      providerId: providerKey,
+      sourceModelFields: params.sourceModelFields,
+    });
   }
   return out;
 }

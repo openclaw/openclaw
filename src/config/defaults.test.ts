@@ -556,6 +556,43 @@ describe("applyModelDefaults catalog seeding", () => {
     expect(model.maxTokens).toBe(4_096);
   });
 
+  it("rechecks the owner of cloned model defaults on rematerialization", () => {
+    const source = withModels([modelDefinition("gpt-6-astra")]);
+    const options = { manifestRegistry: catalogRegistry };
+    const runtime = applyModelDefaults(source, options);
+    for (const change of ["url", "api", "id", "pinned"] as const) {
+      const clone = cloneConfigWithResolutionFacts(runtime);
+      const entry = clone.models?.providers?.openai;
+      const row = entry?.models[0];
+      assert(entry && row?.thinkingLevelMap && row.compat);
+      row.thinkingLevelMap.xhigh = null;
+      row.compat.supportsReasoningEffort = false;
+      if (change === "api") {
+        row.api = "openai-completions";
+      } else if (change === "id") {
+        row.id = "local-model";
+      } else {
+        entry.baseUrl = customUrl;
+        if (change === "pinned") {
+          row.baseUrl = nativeUrl;
+        }
+      }
+      const result = applyModelDefaults(clone, options).models?.providers?.openai?.models[0];
+      expect(result?.thinkingLevelMap).toStrictEqual({
+        ...(change === "pinned" ? listedMap : {}),
+        xhigh: null,
+      });
+      expect(result?.compat).toStrictEqual({
+        ...(change === "pinned" ? listedCompat : {}),
+        supportsReasoningEffort: false,
+      });
+    }
+    expect(runtime.models?.providers?.openai?.models[0]).toMatchObject({
+      thinkingLevelMap: listedMap,
+      compat: listedCompat,
+    });
+  });
+
   it("keeps edited clone fields sparse across a published model catalog", () => {
     const source = withModels([modelDefinition("gpt-6-astra"), modelDefinition("gpt-6.2-sol")]);
     const runtime = applyModelDefaults(source, { manifestRegistry: catalogRegistry });

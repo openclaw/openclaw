@@ -378,6 +378,62 @@ describe("model route compatibility", () => {
     },
   );
 
+  it.each(["map", "alias"] as const)(
+    "drops the catalog %s when a cloned provider changes endpoint",
+    async (seed) => {
+      const id = "gpt-5.1";
+      const translation = { high: "medium" };
+      const fixture = createCatalogFixture(catalogRoute, id, {
+        reasoning: true,
+        ...(seed === "map" ? { thinkingLevelMap: translation } : {}),
+        compat: {
+          defaultThinkingLevel: "high",
+          supportedReasoningEfforts: ["low", "medium", "high"],
+          ...(seed === "alias" ? { reasoningEffortMap: translation } : {}),
+        },
+      });
+      const source = providerConfig(catalogRoute, [{ ...configuredModel, id, reasoning: true }]);
+      const runtime = configVariants(source, fixture)[1]!;
+      for (const dynamic of [true, false]) {
+        for (const edited of [false, true]) {
+          const config = cloneConfigWithResolutionFacts(runtime);
+          const entry = config.models?.providers?.[provider];
+          const model = entry?.models[0];
+          const map = seed === "map" ? model?.thinkingLevelMap : model?.compat?.reasoningEffortMap;
+          assert(entry && map);
+          expect(map.high).toBe("medium");
+          entry.baseUrl = customRoute.baseUrl;
+          if (edited) {
+            map.high = "low";
+          }
+          const resolved = await resolveModelAsync(provider, id, undefined, config, {
+            ...createResolutionOptions(config, fixture),
+            authProfileMode: "api_key",
+            runtimeHooks: {
+              ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+              shouldPreferProviderRuntimeResolvedModel: () => dynamic,
+              runProviderDynamicModel: () => (dynamic ? fixture.catalogModel : undefined),
+            },
+          });
+          expect(resolved.error).toBeUndefined();
+          expect(resolved.model).toMatchObject(customRoute);
+          expect(extractModelCompat(resolved.model)?.defaultThinkingLevel).toBeUndefined();
+          const request = buildOpenAIResponsesParams(
+            resolved.model!,
+            { messages: [] },
+            { reasoning: "high" },
+          );
+          const { body } = serializeModelRequestBody(request);
+          const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+          expect(payload).toMatchObject({
+            model: id,
+            reasoning: { effort: edited ? "low" : "high" },
+          });
+        }
+      }
+    },
+  );
+
   it.each([
     ["max", "high"],
     ["low", "high"],

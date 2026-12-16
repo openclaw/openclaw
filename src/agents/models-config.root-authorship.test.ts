@@ -5,6 +5,7 @@ import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
+import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -104,6 +105,69 @@ it.each([undefined, "{broken"])("rebuilds a missing or malformed root (%s)", asy
     providers: { configured: { baseUrl: native.baseUrl, models: [{ id: "native-model" }] } },
   });
 });
+
+it.each(["merge", "replace"] as const)(
+  "rechecks cloned defaults before %s registry loading and publication without a donor",
+  async (mode) => {
+    const id = "local-model";
+    const route = { api: "openai-responses", baseUrl: native.baseUrl } as const;
+    const seed = {
+      id,
+      thinkingLevelMap: { high: "medium", max: "high" },
+      compat: { defaultThinkingLevel: "high" },
+    };
+    const { manifestRegistry } = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "configured",
+          providers: ["configured"],
+          modelCatalog: {
+            discovery: { configured: "static" },
+            providers: { configured: { ...route, models: [seed] } },
+          },
+        },
+      ],
+    });
+    const runtime = materializeRuntimeConfig(
+      {
+        models: { mode, providers: { configured: { ...route, models: [modelDefinition(id)] } } },
+      },
+      { manifestRegistry },
+    );
+    for (const moved of [false, true]) {
+      for (const edited of [false, true]) {
+        const config = cloneConfigWithResolutionFacts(runtime);
+        const entry = config.models?.providers?.configured;
+        const row = entry?.models[0];
+        assert(entry && row?.thinkingLevelMap);
+        expect(row.thinkingLevelMap).toEqual(seed.thinkingLevelMap);
+        if (moved) {
+          entry.baseUrl = manualProvider.baseUrl;
+        }
+        if (edited) {
+          row.thinkingLevelMap.high = "low";
+        }
+        const expected = moved ? (edited ? { high: "low" } : undefined) : row.thinkingLevelMap;
+        const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
+          config,
+          modelsJsonContents: null,
+          pluginCatalogs: [],
+          pluginMetadataSnapshot: metadata,
+        });
+        const model = registry.find("configured", id);
+        expect(model?.baseUrl).toBe(entry.baseUrl);
+        expect(model?.thinkingLevelMap).toEqual(expected);
+        expect(extractModelCompat(model)?.defaultThinkingLevel).toBe(moved ? undefined : "high");
+        const plan = await planSource(config, agentDir, context());
+        assert(plan.modelsJsonContents);
+        const published = JSON.parse(plan.modelsJsonContents).providers.configured.models[0];
+        expect(published.id).toBe(id);
+        expect(published.thinkingLevelMap).toEqual(expected);
+        expect(published.compat?.defaultThinkingLevel).toBe(moved ? undefined : "high");
+      }
+    }
+  },
+);
 
 it("preserves manual catalog bytes when the existing file cannot be read", async () => {
   const root = { providers: { manual: manualProvider } };

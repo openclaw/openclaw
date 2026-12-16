@@ -251,6 +251,7 @@ export function applyModelDefaults(
             modelId,
             modelIdNormalizationPolicies,
           ),
+        providerId,
       );
       const models = normalizedProvider.models;
       if (!Array.isArray(models) || models.length === 0) {
@@ -370,8 +371,8 @@ export function applyModelDefaults(
           thinkingLevelMap !== undefined ? { thinkingLevelMap } : {},
           compat !== undefined ? { compat } : {},
         ) as ModelDefinitionConfig;
-        if (configured) {
-          recordModelThinkingDefaults(model, result);
+        if (configured && matchingCatalog) {
+          recordModelThinkingDefaults(model, result, providerId, matchingCatalog);
         }
         if (recordOmissions) {
           recordSelectedOmlxDefaults(model, result, providerMaxTokens);

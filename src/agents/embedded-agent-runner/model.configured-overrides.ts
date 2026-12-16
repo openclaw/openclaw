@@ -16,6 +16,7 @@ import { findConfiguredProviderModel } from "../../config/model-provider-config.
 import {
   authoredModelThinking,
   materializeConfiguredProviderModelRows,
+  projectModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
@@ -626,7 +627,8 @@ export function applyConfiguredProviderOverrides(params: {
     (matchingCatalog || matchingDiscovery) &&
     authoredModel.metadataSource !== "models-add"
       ? authoredModelThinking(authoredModel)
-      : metadataOverrideModel;
+      : metadataOverrideModel &&
+        projectModelThinkingDefaults(metadataOverrideModel, params.provider, resolvedTransport);
   let resolvedCompat = resolveCatalogOwnedModelCompat({
     ...(hasCatalogOwnedModel
       ? {

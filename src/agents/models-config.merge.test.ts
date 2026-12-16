@@ -105,6 +105,38 @@ describe("models-config merge", () => {
     expect(added.thinkingLevelMap).toEqual(authored);
   });
 
+  it("scopes seeded fields even without a matching catalog row", async () => {
+    const { recordModelThinkingDefaults } = await import("../config/model-provider-rows.js");
+    const row = model({
+      thinkingLevelMap: { off: null, high: "medium" },
+      compat: { defaultThinkingLevel: "high" },
+    });
+    const original = provider({ models: [row] });
+    recordModelThinkingDefaults({}, row, "custom", original);
+    for (const implicit of [
+      undefined,
+      provider({ models: [] }),
+      provider({ models: [model({ id: "other" })] }),
+    ]) {
+      const publish = (baseUrl: string) =>
+        merge.mergeProviders({
+          implicit: implicit && { custom: implicit },
+          explicit: { custom: { ...original, baseUrl } },
+        }).custom?.models[0];
+      expect(publish(configUrl)).toStrictEqual(row);
+      const moved = publish(agentUrl);
+      expect(moved?.id).toBe(row.id);
+      expect(moved).not.toHaveProperty("thinkingLevelMap");
+      expect(moved).not.toHaveProperty("compat");
+    }
+    assert(row.thinkingLevelMap);
+    row.thinkingLevelMap.high = "low";
+    const other = merge.mergeProviders({ explicit: { other: original } });
+    expect(other.other?.models[0]?.thinkingLevelMap).toStrictEqual({ high: "low" });
+    expect(other.other?.models[0]).not.toHaveProperty("compat");
+    expect(row.thinkingLevelMap).toStrictEqual({ off: null, high: "low" });
+  });
+
   it("publishes translations of offered levels and preserves unrelated aliases", () => {
     const catalog = model({
       thinkingLevelMap: { off: null, xhigh: "xhigh" },
