@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import type { StreamFn } from "@openclaw/llm-core";
@@ -18,9 +20,11 @@ import { SettingsManager } from "../sessions/settings-manager.js";
 import { transformTransportMessages } from "../transport-message-transform.js";
 import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
+  buildConfiguredAgentSystemPromptMock,
   createOpenClawCodingToolsMock,
   limitHistoryTurnsMock,
   loadCompactHooksHarness,
+  resolveBootstrapContextForRunMock,
   resolveContextWindowInfoMock,
   resolveModelMock,
 } from "./compact.hooks.harness.js";
@@ -49,7 +53,8 @@ async function compactWithSentTools(
   {
     disableAutomatic = false,
     supportsTools,
-  }: { disableAutomatic?: boolean; supportsTools?: boolean } = {},
+    bootstrapWorkspaceDir,
+  }: { disableAutomatic?: boolean; supportsTools?: boolean; bootstrapWorkspaceDir?: string } = {},
 ) {
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
@@ -142,7 +147,12 @@ async function compactWithSentTools(
     sessionFile: sessionKey,
     sessionTarget: { agentId: "main", sessionId: prepared.sessionId, sessionKey, storePath },
     workspaceDir: prepared.workspaceDir,
-    config: disableAutomatic ? { agents: { defaults: { compaction: { enabled: false } } } } : {},
+    bootstrapWorkspaceDir: trigger === "overflow" ? bootstrapWorkspaceDir : undefined,
+    config: disableAutomatic
+      ? { agents: { defaults: { compaction: { enabled: false } } } }
+      : bootstrapWorkspaceDir && trigger === "manual"
+        ? { agents: { entries: { main: { workspace: bootstrapWorkspaceDir } } } }
+        : {},
     provider: model.provider,
     model: model.id,
     trigger,
@@ -176,8 +186,37 @@ async function compactWithSentTools(
     summary: expect.stringContaining(summary),
   });
   expect(messages.at(-1)).toEqual(lastMessage);
-  return { details: result.result?.details, messages };
+  return { details: result.result?.details, messages, body };
 }
+
+it.each(["manual", "overflow"] as const)(
+  "uses the agent's context and only project instructions on %s",
+  async (trigger) => {
+    const agent = fixture.makeTempDir("compact-agent-");
+    const project = prepared.workspaceDir;
+    await Promise.all([
+      writeFile(join(agent, "AGENTS.md"), "Canonical instructions"),
+      writeFile(join(agent, "SOUL.md"), "Canonical agent voice"),
+      writeFile(join(project, "AGENTS.md"), "Execution instructions"),
+      writeFile(join(project, "SOUL.md"), "Unrelated project voice"),
+    ]);
+    const files =
+      await vi.importActual<typeof import("../bootstrap-files.js")>("../bootstrap-files.js");
+    const prompt = await vi.importActual<typeof import("../system-prompt-config.js")>(
+      "../system-prompt-config.js",
+    );
+    resolveBootstrapContextForRunMock.mockImplementation(files.resolveBootstrapContextForRun);
+    buildConfiguredAgentSystemPromptMock.mockImplementation(
+      prompt.buildConfiguredAgentSystemPrompt,
+    );
+    const { body } = await compactWithSentTools(trigger, { bootstrapWorkspaceDir: agent });
+    const wire = JSON.stringify(body);
+    expect(wire).toContain("Canonical instructions");
+    expect(wire).toContain("Canonical agent voice");
+    expect(wire).toContain("Execution instructions");
+    expect(wire).not.toContain("Unrelated project voice");
+  },
+);
 
 it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
   await compactWithSentTools("manual");
