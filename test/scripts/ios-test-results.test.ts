@@ -45,6 +45,28 @@ const childRuns = (nodeType: string, ...results: string[]) => ({
 });
 
 describe("exact XCTest results", () => {
+  it("reports selector coverage only from the bounded diagnostic traversal", () => {
+    const node = {
+      nodeType: "Test Case",
+      nodeIdentifierURL: `test://capture/target/${QUALIFICATION_TEST}`,
+    };
+    expect(summarizeTestResultShape({ testNodes: [node] }, [QUALIFICATION_TEST])).toMatchObject({
+      visited: 1,
+      truncated: false,
+      unmatchedSelectors: [],
+    });
+    const wide = {
+      testNodes: Array.from({ length: 300 }, (_, index) =>
+        index === 299 ? node : { nodeType: "Test Suite" },
+      ),
+    };
+    expect(summarizeTestResultShape(wide, [QUALIFICATION_TEST])).toMatchObject({
+      visited: 256,
+      truncated: true,
+      unmatchedSelectors: [QUALIFICATION_TEST],
+    });
+  });
+
   it("classifies identifier forms without accepting escaped names or exposing unknown text", () => {
     const identifier = "OpenClawUITests/CapabilityTests/notificationDelivery";
     const cases = [

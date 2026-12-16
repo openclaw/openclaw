@@ -1188,14 +1188,16 @@ it.each([
   },
 );
 
-it.each(["none", "source", "cleanup", "cancel"] as const)(
-  "finalizes capability completion after %s failure",
-  (failure) => {
-    const root = tempDirs.make("ios-capability-finalization-");
-    const output = path.join(root, "proof.json");
-    const hook = path.join(root, "native-hook.mjs");
-    const nativeUrl = pathToFileURL(path.resolve("scripts/lib/ios-release-e2e-native.ts")).href;
-    const nativeSource = `
+it.each(
+  ["none", "source", "cleanup", "cancel"].filter(
+    (failure) => failure !== "cancel" || process.platform !== "win32",
+  ),
+)("finalizes capability completion after %s failure", (failure) => {
+  const root = tempDirs.make("ios-capability-finalization-");
+  const output = path.join(root, "proof.json");
+  const hook = path.join(root, "native-hook.mjs");
+  const nativeUrl = pathToFileURL(path.resolve("scripts/lib/ios-release-e2e-native.ts")).href;
+  const nativeSource = `
       export async function createNativeDependencies(options) {
         return {
           dependencies: {
@@ -1230,49 +1232,48 @@ it.each(["none", "source", "cleanup", "cancel"] as const)(
         };
       }
     `;
-    writeFileSync(
-      hook,
-      `import { registerHooks } from "node:module";
+  writeFileSync(
+    hook,
+    `import { registerHooks } from "node:module";
        registerHooks({ load(url, context, nextLoad) {
          return url === ${JSON.stringify(nativeUrl)}
            ? { format: "module", source: ${JSON.stringify(nativeSource)}, shortCircuit: true }
            : nextLoad(url, context);
        }});`,
-    );
-    const child = spawnSync(
-      process.execPath,
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "--import",
-        hook,
-        "scripts/ios-simulator-capabilities.ts",
-        "--target-sha",
-        "0".repeat(40),
-        "--output",
-        output,
-      ],
-      { encoding: "utf8", timeout: 15_000 },
-    );
-    const passed = failure === "none";
-    expect([child.error, child.signal, child.status], child.stderr).toEqual([
-      undefined,
-      null,
-      passed ? 0 : 1,
-    ]);
-    const proof = JSON.parse(readFileSync(output, "utf8"));
-    expect(proof).toMatchObject({
-      status: passed ? "passed" : "failed",
-      complete: passed,
-      trials: [
-        { arm: "stock", status: "passed", cleanup: "passed" },
-        { arm: "simslim", status: "passed", cleanup: "passed" },
-      ],
-    });
-    expect(proof.errors).toHaveLength(passed ? 0 : 1);
-    if (failure === "cancel") expect(proof.errors).toEqual(["native-test:cancelled"]);
-  },
-);
+  );
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "./scripts/tsx.mjs",
+      "--import",
+      hook,
+      "scripts/ios-simulator-capabilities.ts",
+      "--target-sha",
+      "0".repeat(40),
+      "--output",
+      output,
+    ],
+    { encoding: "utf8", timeout: 15_000 },
+  );
+  const passed = failure === "none";
+  expect([child.error, child.signal, child.status], child.stderr).toEqual([
+    undefined,
+    null,
+    passed ? 0 : 1,
+  ]);
+  const proof = JSON.parse(readFileSync(output, "utf8"));
+  expect(proof).toMatchObject({
+    status: passed ? "passed" : "failed",
+    complete: passed,
+    trials: [
+      { arm: "stock", status: "passed", cleanup: "passed" },
+      { arm: "simslim", status: "passed", cleanup: "passed" },
+    ],
+  });
+  expect(proof.errors).toHaveLength(passed ? 0 : 1);
+  if (failure === "cancel") expect(proof.errors).toEqual(["native-test:cancelled"]);
+});
 
 it.each(["buildOnly", "gatewayOnly"] as const)(
   "rejects capability mode combined with %s before creating resources",

@@ -109,13 +109,28 @@ export function summarizeTestResultShape(value, expectedIds) {
   ]);
   const outcomes = new Set(["Passed", "Failed", "Skipped", "Expected Failure"]);
   const root = value && typeof value === "object" ? value : {};
-  const pending = Array.isArray(root.testNodes) ? [...root.testNodes] : [];
+  const pending = Array.isArray(root.testNodes) ? root.testNodes.slice(0, 256) : [];
+  const unmatchedSelectors = new Set(expectedIds);
+  let truncated = Array.isArray(root.testNodes) && root.testNodes.length > 256;
   let visited = 0;
   while (pending.length && visited < 256) {
     visited++;
     const entry = pending.shift();
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const node = entry;
+    if (typeof node.nodeIdentifierURL === "string") {
+      try {
+        const id = decodeURIComponent(node.nodeIdentifierURL).replace(
+          /^test:\/\/[^/]+\/[^/]+\//,
+          "",
+        );
+        for (const selector of unmatchedSelectors) {
+          if (id === selector || id.startsWith(`${selector}/`) || id.startsWith(`${selector}(`)) {
+            unmatchedSelectors.delete(selector);
+          }
+        }
+      } catch {}
+    }
     const type =
       typeof node.nodeType === "string" && types.has(node.nodeType) ? node.nodeType : "other";
     nodeTypes[type] = (nodeTypes[type] ?? 0) + 1;
@@ -134,21 +149,19 @@ export function summarizeTestResultShape(value, expectedIds) {
               : "other",
       );
     }
-    if (Array.isArray(node.children)) pending.push(...node.children.slice(0, 256));
-  }
-  let unmatchedSelectors = [...expectedIds];
-  try {
-    unmatchedSelectors = findUnmatchedSelectors(value, expectedIds);
-  } catch {
-    // Malformed result trees remain rejected by the exact validator.
+    if (Array.isArray(node.children)) {
+      const remaining = 256 - visited - pending.length;
+      if (node.children.length > remaining) truncated = true;
+      pending.push(...node.children.slice(0, remaining));
+    }
   }
   return {
     visited,
-    truncated: pending.length > 0,
+    truncated,
     nodeTypes,
     bundleTypes,
     results,
     identifierForms,
-    unmatchedSelectors,
+    unmatchedSelectors: [...unmatchedSelectors],
   };
 }
