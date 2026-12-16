@@ -70,18 +70,18 @@ To see `ackReaction` on inbound Slack DMs and quiet room events, set `messages.a
 | `block`              | Append chunked preview updates.                                                                                                                                |
 | `progress` (default) | Structured progress in a reply thread: a native task card when Slack supports it, else a Block Kit session card. Outside reply threads, only the final answer. |
 
-| Key                                  | Type                    | Default    | Description                                                                                                                        |
-| ------------------------------------ | ----------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `streaming.nativeTransport`          | boolean                 | `true`     | Use Slack native text streaming in `partial` mode.                                                                                 |
-| `streaming.chunkMode`                | `"newline"` or unset    | unset      | `"newline"` splits outbound text paragraph-first.                                                                                  |
-| `streaming.progress.toolProgress`    | boolean                 | `false`    | Add per-tool rows to the native card, or tool activity, plan checklist, and tool/file/time totals to the Block Kit card.           |
-| `streaming.preview.toolProgress`     | boolean                 | `true`     | Tool previews in `partial` and `block` modes.                                                                                      |
-| `streaming.progress.commandText`     | `"status"` \| `"raw"`   | `"status"` | `status` keeps compact tool lines and hides raw command/exec text. `raw` shows command text. Also `streaming.preview.commandText`. |
-| `streaming.progress.commentary`      | boolean                 | `true`     | Show model commentary as card rows. `false` shows the latest commentary as the card title.                                         |
-| `streaming.progress.nativeTaskCards` | boolean                 | `true`     | `false` falls back to the Block Kit session card for threaded turns.                                                               |
-| `streaming.progress.style`           | `"card"` \| `"compact"` | unset      | `compact` posts one plain-text progress draft instead of a card. Unset uses a card unless `toolProgress` is explicitly `false`.    |
-| `streaming.progress.label`           | string or `false`       | unset      | Explicit card title.                                                                                                               |
-| `streaming.progress.maxLines`        | number (2-50)           | unset (50) | Task rows per native message. Overflow continues in another message.                                                               |
+| Key                                  | Type                    | Default    | Description                                                                                                                                                            |
+| ------------------------------------ | ----------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `streaming.nativeTransport`          | boolean                 | `true`     | Use Slack native text streaming in `partial` mode.                                                                                                                     |
+| `streaming.chunkMode`                | `"newline"` or unset    | unset      | `"newline"` splits outbound text paragraph-first.                                                                                                                      |
+| `streaming.progress.toolProgress`    | boolean                 | `false`    | Add per-tool rows to the native card, or tool activity, plan checklist, and tool/file/time totals to the Block Kit card.                                               |
+| `streaming.preview.toolProgress`     | boolean                 | `true`     | Tool previews in `partial` and `block` modes.                                                                                                                          |
+| `streaming.progress.commandText`     | `"status"` \| `"raw"`   | `"status"` | `status` keeps compact tool lines and hides raw command/exec text. `raw` shows command text. Also `streaming.preview.commandText`.                                     |
+| `streaming.progress.commentary`      | boolean                 | unset      | Unset: native cards show model commentary as card rows. `false` shows the latest commentary as the card title. Any explicit value opts top-level turns into a preview. |
+| `streaming.progress.nativeTaskCards` | boolean                 | `true`     | `false` falls back to the Block Kit session card for threaded turns.                                                                                                   |
+| `streaming.progress.style`           | `"card"` \| `"compact"` | unset      | `compact` posts one plain-text progress draft instead of a card. Unset uses a card unless `toolProgress` is explicitly `false`.                                        |
+| `streaming.progress.label`           | string or `false`       | unset      | Explicit card title.                                                                                                                                                   |
+| `streaming.progress.maxLines`        | number (2-50)           | unset (50) | Task rows per native message. Overflow continues in another message.                                                                                                   |
 
 Show the tool log while hiding raw command/exec text:
 
