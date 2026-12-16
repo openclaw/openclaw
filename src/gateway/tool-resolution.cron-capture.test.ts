@@ -22,7 +22,11 @@ import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-poli
 import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setAppliedRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadCronStore } from "../cron/store.js";
 import {
@@ -45,7 +49,7 @@ import { useLoopbackServerForTest } from "./mcp-http.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { createReadService } from "./server-methods/cron-read.test-support.js";
-import * as authority from "./tool-resolution-authority.js";
+import * as toolAuthority from "./tool-resolution-authority.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const SESSION = "agent:main:main";
@@ -192,7 +196,13 @@ describe("native loopback Lean policy", () => {
       vi.stubEnv("OPENCLAW_STATE_DIR", root);
       const names = ["web_fetch", "automations"];
       const allowed = ["allow", "off", "runtime"].includes(policy);
-      const expected = allowed ? names : ["web_fetch"];
+      // The wildcard also projects the native coding tools, but it never opts back into scheduling.
+      const expected =
+        policy === "wildcard"
+          ? ["web_fetch", "ls", "read", "edit", "write", "apply_patch", "exec", "process"]
+          : allowed
+            ? names
+            : ["web_fetch"];
       const cfg: OpenClawConfig = {
         agents: {
           defaults: { workspace: root, experimental: { localModelLean: policy === "off" } },
@@ -213,7 +223,7 @@ describe("native loopback Lean policy", () => {
         },
         plugins: { enabled: false },
       };
-      setRuntimeConfigSnapshot(cfg);
+      await setAppliedRuntimeConfigSnapshot(cfg, cfg);
       const effect = vi.fn(emptyResult);
       const createTools = vi
         .spyOn(openClawTools, "createOpenClawToolsAsync")
@@ -222,8 +232,8 @@ describe("native loopback Lean policy", () => {
           makeTool("automations", effect),
         ]);
       if (policy === "inherited") {
-        const original = authority.resolveGatewayRequesterToolPolicies;
-        vi.spyOn(authority, "resolveGatewayRequesterToolPolicies").mockImplementation(
+        const original = toolAuthority.resolveGatewayRequesterToolPolicies;
+        vi.spyOn(toolAuthority, "resolveGatewayRequesterToolPolicies").mockImplementation(
           async (...args) => ({
             ...(await original(...args)),
             inheritedToolPolicy: { allow: names },
