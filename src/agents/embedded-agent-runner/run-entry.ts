@@ -308,6 +308,10 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
   let recordedFallbackTarget: string | undefined;
+  const candidateErrorTranscripts = new WeakMap<
+    EmbeddedAgentRunResult,
+    ReturnType<typeof assistantErrorTranscript.snapshot>
+  >();
   try {
     let capturedCyberRefusal:
       | {
@@ -416,13 +420,22 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }: {
                 latestResult: RunEntryCandidate<T>;
                 preferredResult: RunEntryCandidate<T>;
-              }) => ({
-                result: mergeEmbeddedAgentRunResultForModelFallbackExhaustion({
-                  latestResult: latestResult.result,
-                  preferredResult: preferredResult.result,
-                }) as T,
-                turnAttempt: latestResult.turnAttempt,
-              }),
+              }) => {
+                const preferredTranscript =
+                  preferredResult.result === latestResult.result
+                    ? undefined
+                    : candidateErrorTranscripts.get(preferredResult.result);
+                if (preferredTranscript) {
+                  assistantErrorTranscript.restore(preferredTranscript);
+                }
+                return {
+                  result: mergeEmbeddedAgentRunResultForModelFallbackExhaustion({
+                    latestResult: latestResult.result,
+                    preferredResult: preferredResult.result,
+                  }) as T,
+                  turnAttempt: latestResult.turnAttempt,
+                };
+              },
             }),
         ...(canFallback ? { canFallbackAfterError: canFallback } : {}),
         run: async (provider, model, options) => {
@@ -598,6 +611,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
             completedCandidates.push(result.meta.agentMeta);
             const classification = classifyResult(result);
+            if (classification) {
+              candidateErrorTranscripts.set(result, assistantErrorTranscript.snapshot());
+            }
             if (isRequestedRoute && capturedCyberRefusal) {
               capturedCyberRefusal.original = {
                 result,

@@ -152,7 +152,6 @@ This rule covers your own agent sessions. Product behavior is different, by the
 project owner's decision: OpenClaw sends a replay-safe `bio` or `cyber` safety
 refusal to the user's configured fallback model
 ([safety refusal failover](../../../docs/concepts/model-failover.md#safety-refusal-failover)).
-Do not file that behavior as a refusal bypass.
 
 ## Decision Notes
 

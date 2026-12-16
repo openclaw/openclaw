@@ -522,6 +522,38 @@ describe("cyber failover against real fallback", () => {
       runCandidate,
     });
   }
+  it("shows the preferred refusal, not the backup's error, when every fallback fails", async () => {
+    const displayChanges: Array<{ text: string; visible: boolean }> = [];
+    const result = await runFallbackEntry(
+      "run-refusal-then-backup-error",
+      async (provider, model, options) => {
+        const backup = provider === "anthropic";
+        const message = makeAssistantMessageFixture({
+          provider,
+          model,
+          errorMessage: backup ? "Backup provider error" : "Selected model safety refusal",
+        });
+        options.assistantErrorTranscript.record(message);
+        options.assistantErrorTranscript.bindStream(message, (visible) => {
+          displayChanges.push({ text: message.errorMessage ?? "", visible });
+        });
+        const candidate = makeFallbackResult(provider, model);
+        if (backup) {
+          candidate.payloads = [{ text: "backup failed", isError: true }];
+          candidate.meta.agentMeta!.providerRefusal = undefined;
+          candidate.meta.error = { kind: "context_overflow", message: "Backup provider error" };
+        } else {
+          candidate.meta.agentMeta!.providerRefusal = { provider: "openai", category: "bio" };
+          candidate.meta.error = { kind: "incomplete_turn", message: "safety refusal" };
+        }
+        return candidate;
+      },
+      undefined,
+      ["anthropic/claude-sonnet-4-6"],
+    );
+    expect(result.result.payloads).toEqual([{ text: "policy refusal", isError: true }]);
+    expect(displayChanges.at(-1)).toEqual({ text: "Selected model safety refusal", visible: true });
+  });
   it("propagates a recognized provider error thrown after the Daybreak retry delivered", async () => {
     const failure = retryFailure("daybreak overloaded after delivering", "overloaded");
     let delivered = false;
