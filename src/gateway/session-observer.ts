@@ -184,8 +184,12 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     persistDigest,
     work,
     runStillCurrent,
-    broadcast: (digest, agentId) =>
-      broadcastDigest(digest, audience.recipients(digest.sessionKey, agentId), agentId),
+    broadcast: (digest, agentId) => {
+      const recipients = audience.recipients(digest.sessionKey, agentId);
+      if (recipients.size > 0) {
+        broadcastDigest(digest, recipients, agentId);
+      }
+    },
     onError: (runId, error) =>
       observerLog.warn("session observer terminal digest synthesis failed", {
         runId,
@@ -199,11 +203,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     lifecycle.dropState(state);
   };
 
-  const suspendState = (state: SessionObserverState) => {
-    if (state.terminalHealth) {
-      retireTerminalState(state);
-      return;
-    }
+  const parkState = (state: SessionObserverState) => {
     rememberSessionObserverDormantRun(
       dormantRuns,
       revisionFloors,
@@ -211,6 +211,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     );
     lifecycle.dropState(state);
   };
+  const suspendState = (state: SessionObserverState) =>
+    state.terminalHealth ? retireTerminalState(state) : parkState(state);
   const retireInactiveState = (state: SessionObserverState) =>
     (work.disposed || supersededRuns.has(state.runId) ? lifecycle.dropState : suspendState)(state);
 
@@ -236,13 +238,23 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
 
   const { modelStateIsCurrent } = audienceLifecycle;
 
+  // Dropping a live observer can race a model completion. Do not reserve an
+  // ordered read just to discover that the captured state was already retired.
+  const withTrackedSession = <T>(
+    state: SessionObserverState,
+    consume: (session: ReturnType<typeof readSession>) => T,
+  ) => {
+    if (lifecycle.isTracked(state)) {
+      return work.withCurrent(state.reader, state.sessionKey, state.agentId, consume);
+    }
+    return Promise.resolve(undefined);
+  };
   const requestModelDigest = createSessionObserverCompletion({
     getConfig: deps.getConfig,
     prepareModel: defaultPrepareModel,
     completeModel: defaultCompleteModel,
     isCurrent: modelStateIsCurrent,
-    readEntry: (state) =>
-      work.withCurrent(state.reader, state.sessionKey, state.agentId, (session) => session),
+    readEntry: (state) => withTrackedSession(state, (session) => session),
   });
 
   const schedule = (state: SessionObserverState, observedAudience?: ObservedAudience) => {
@@ -337,43 +349,38 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           state,
           selectedNotes.map((note) => note.text),
         );
-        const acceptedDigest = await work.withCurrent(
-          state.reader,
-          state.sessionKey,
-          state.agentId,
-          (session) => {
-            if (!acceptDigestPublication(session)) {
-              return undefined;
-            }
-            preamblePublisher.clear(state);
-            state.consecutiveFailures = 0;
-            state.revision += 1;
-            retireSelectedNotes();
-            const digest: SessionObserverDigest = {
-              sessionKey: state.sessionKey,
-              agentId: state.agentId,
-              ...(state.sessionId ? { sessionId: state.sessionId } : {}),
-              ...(state.lifecycleRevision ? { lifecycleRevision: state.lifecycleRevision } : {}),
-              runId: state.runId,
-              revision: state.revision,
-              updatedAt: Date.now(),
-              headline: modelDigest.headline,
-              ...(modelDigest.assessment ? { assessment: modelDigest.assessment } : {}),
-              health: final ? (state.terminalHealth ?? modelDigest.health) : modelDigest.health,
-              ...(state.planProgress ? { planProgress: state.planProgress } : {}),
-            };
-            const previous = state.previousDigest?.health;
-            const next = digest.health;
-            const criticalTransition =
-              (next === "stuck" || next === "waiting-on-user") && previous !== next;
-            state.previousDigest = digest;
-            const recipients = criticalTransition
-              ? audience.criticalRecipients(state.sessionKey, state.agentId)
-              : audience.recipients(state.sessionKey, state.agentId);
-            broadcastDigest(digest, recipients, state.agentId);
-            return digest;
-          },
-        );
+        const acceptedDigest = await withTrackedSession(state, (session) => {
+          if (!acceptDigestPublication(session)) {
+            return undefined;
+          }
+          preamblePublisher.clear(state);
+          state.consecutiveFailures = 0;
+          state.revision += 1;
+          retireSelectedNotes();
+          const digest: SessionObserverDigest = {
+            sessionKey: state.sessionKey,
+            agentId: state.agentId,
+            ...(state.sessionId ? { sessionId: state.sessionId } : {}),
+            ...(state.lifecycleRevision ? { lifecycleRevision: state.lifecycleRevision } : {}),
+            runId: state.runId,
+            revision: state.revision,
+            updatedAt: Date.now(),
+            headline: modelDigest.headline,
+            ...(modelDigest.assessment ? { assessment: modelDigest.assessment } : {}),
+            health: final ? (state.terminalHealth ?? modelDigest.health) : modelDigest.health,
+            ...(state.planProgress ? { planProgress: state.planProgress } : {}),
+          };
+          const previous = state.previousDigest?.health;
+          const next = digest.health;
+          const criticalTransition =
+            (next === "stuck" || next === "waiting-on-user") && previous !== next;
+          state.previousDigest = digest;
+          const recipients = criticalTransition
+            ? audience.criticalRecipients(state.sessionKey, state.agentId)
+            : audience.recipients(state.sessionKey, state.agentId);
+          broadcastDigest(digest, recipients, state.agentId);
+          return digest;
+        });
         if (!acceptedDigest) {
           return;
         }
@@ -382,7 +389,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           dormantRuns.delete(state.runId);
         }
       } catch (error) {
-        await work.withCurrent(state.reader, state.sessionKey, state.agentId, (session) => {
+        await withTrackedSession(state, (session) => {
           if (!acceptDigestPublication(session)) {
             return;
           }
@@ -501,7 +508,15 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     const primary = terminal && agentId ? deps.observedCancellationSave?.(event) : undefined;
     if (primary && agentId) {
       const scope = resolveSessionSubscriptionKey(sessionKey, agentId);
-      const captured = states.get(scope);
+      const active = states.get(scope);
+      if (active && active.runId !== event.runId) {
+        return;
+      }
+      if (active) {
+        // End this run's live progress now, not when its primary save settles.
+        // The dormant lifecycle survives audience changes but not replacement or reset.
+        parkState(active);
+      }
       const dormant = dormantRuns.get(event.runId);
       const current = runStillCurrent(event.runId, sessionKey, agentId);
       yield {
@@ -509,12 +524,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         stillCurrent: () =>
           !work.closing &&
           current() &&
-          states.get(scope) === captured &&
+          dormantRuns.get(event.runId) === dormant &&
           !work.resetting.has(scope),
         discard: () => {
-          if (captured?.runId === event.runId && states.get(scope) === captured) {
-            lifecycle.dropState(captured);
-          }
           if (dormant && dormantRuns.get(event.runId) === dormant) {
             dormantRuns.delete(event.runId);
           }
