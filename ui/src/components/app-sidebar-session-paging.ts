@@ -165,6 +165,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   let showSystem = inputs.sessionsShowSystem;
   let lineageRevision = 0;
   let queue = Promise.resolve();
+  let resumeScan: (() => void) | undefined;
   let parentLimit = SIDEBAR_SESSION_PAGE_SIZE;
   const admittedParents = new Set<string>();
   const deferred = new Set<string>();
@@ -209,12 +210,14 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     synchronize(snoozeExpired = false) {
       const connection = owner.context.gateway.snapshot;
       if (connection.phase !== "connected") {
+        resumeScan?.();
         return;
       }
       if (!supportsWorkerKeyFilter(connection)) {
         entry.dispose();
         entry.publish();
       } else if (scope.excludeCronKeys === inputs.sessionsShowCron) {
+        resumeScan?.();
         retained ??= snapshot;
         keepCount = ordinaryCount(retained);
         observation?.dispose();
@@ -266,11 +269,15 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
           };
         },
       );
-      return { ...primary, result, loading: primary.loading || snapshot.loading };
+      const placing = Boolean(resumeScan && pendingLineage.size && !snapshot.error);
+      if (!placing) {
+        resumeScan?.();
+      }
+      return { ...primary, result, loading: primary.loading || snapshot.loading || placing };
     },
     async loadMore(disclose) {
       const connection = sessions.captureConnectionScope();
-      if (!connection) {
+      if (!connection || resumeScan) {
         return undefined;
       }
       const active = observation;
@@ -286,8 +293,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       const canScan = () =>
         (snapshot.pagination ?? snapshot.result)?.hasMore === true &&
         [...deferred].every((key) => placed.has(key));
-      if (pendingLineage.size && canScan()) {
-        await queue;
+      if (pendingLineage.size && canScan() && !snapshot.error) {
+        await new Promise<void>((resolve) => {
+          resumeScan = resolve;
+          entry.publish();
+        });
+        resumeScan = undefined;
       }
       if (
         owner.sidebarContinuation !== entry ||
@@ -301,6 +312,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       return canScan();
     },
     dispose() {
+      resumeScan?.();
       if (owner.sidebarContinuation === entry) {
         owner.sidebarContinuation = undefined;
       }

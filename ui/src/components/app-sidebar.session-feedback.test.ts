@@ -609,7 +609,7 @@ describe("sidebar session feedback", () => {
 
   it("continues past a new chat only after it nests under a collapsed project", async () => {
     const { sidebar, list, visible, children, describeWorker } = await mountPagedSidebar();
-    const pending = createDeferred<{ session: typeof worker }>();
+    const pending = createDeferred<{ session: GatewaySessionRow }>();
     describeWorker.mockReturnValueOnce(pending.promise);
     const older = { key: "agent:main:older", kind: "direct" as const };
     list.mockResolvedValueOnce(page([child], 1)).mockResolvedValue(page([older]));
@@ -618,10 +618,10 @@ describe("sidebar session feedback", () => {
       await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
       expect(list).toHaveBeenCalledOnce();
     } finally {
-      pending.resolve({ session: worker });
+      pending.resolve({ session: { ...worker, spawnedBy: worker.key + "-outer" } });
     }
     await loading;
-    expect(children()).toContain(child.key);
+    await vi.waitFor(() => expect(children()).toContain(child.key));
     expect(visible()).toContain(older.key);
   });
 
