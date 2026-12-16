@@ -282,7 +282,10 @@ it.each([
       { id: "high", label: "High" },
     ],
     contextWindow: "standard",
-    contextWindows: [{ id: "standard", label: "Standard", contextWindow: 100_000 }],
+    contextWindows: [
+      { id: "standard", label: "Standard", contextWindow: 100_000 },
+      { id: "extended", label: "Extended", contextWindow: 200_000 },
+    ],
   };
   const listed = {
     ...initial,
@@ -352,8 +355,12 @@ it.each([
   expect(view.slider.disabled).toBe(true);
   view.slider.value = "0";
   view.slider.dispatchEvent(new Event("change", { bubbles: true }));
-  expect(view.speed.disabled).toBe(true);
-  view.speed.click();
+  for (const speed of view.container.querySelectorAll<HTMLButtonElement>(
+    "[data-chat-speed-option]",
+  )) {
+    expect(speed.disabled).toBe(true);
+    speed.click();
+  }
   const context = view.container.querySelector<HTMLButtonElement>(
     ".chat-controls__context-trigger",
   )!;
