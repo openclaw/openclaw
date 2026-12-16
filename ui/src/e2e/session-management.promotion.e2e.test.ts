@@ -14,6 +14,39 @@ import {
 const suite = createSessionManagementE2eSuite();
 
 suite.define(() => {
+  it("detaches a visible chat from a private parent without sending its key", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const source = sessionRow("agent:main:dashboard:survivor", "Social posts", 42, {
+          sidebarParentHidden: true,
+          visibleSidebarParentKey: null,
+          sharingRole: "owner",
+        });
+        const gateway = await installMockGateway(page, {
+          sessions: [source],
+          sessionKey: source.key,
+          sessionInfo: source,
+          operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, source.key));
+        const row = page.locator(`.sidebar-recent-session[data-session-key="${source.key}"]`);
+        await row.click({ button: "right" });
+        const action = page.getByRole("menuitem", { name: "Move to top level", exact: true });
+        await page.getByRole("menuitem", { name: "Move under session…", exact: true }).waitFor();
+        expect(await action.count()).toBe(1);
+        await action.click();
+        const patch = await waitForPatch(
+          gateway,
+          (params) => params.key === source.key && params.sidebarRoot === true,
+        );
+        expect(patch.params).toMatchObject({
+          expectedSidebarParentKey: { hiddenAt: source.updatedAt },
+        });
+        expect(patch.params).not.toHaveProperty("sidebarParentKey");
+      },
+    );
+  });
   it("keeps the previous placement when a touch move is refused", async () => {
     await suite.withPage(
       {

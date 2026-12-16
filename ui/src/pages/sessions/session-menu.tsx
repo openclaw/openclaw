@@ -12,6 +12,7 @@ import {
   type SessionMenuAction,
   type SessionMenuWork,
 } from "../../components/session-menu-solid.tsx";
+import { hasPromotableParent } from "../../components/session-move-target.ts";
 import { sessionMenuPlacementAction } from "../../components/session-placement-action.ts";
 import { openEditor } from "../../lib/editor-links.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -20,7 +21,6 @@ import {
   canArchiveSessionRow,
   canDeleteSessionRows,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
   buildAgentMainSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
@@ -68,14 +68,15 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         target: { key: row.key, agentId: row.agentId },
         spawnedBy: row.spawnedBy,
         sessionId: normalizeOptionalString(row.sessionId) ?? null,
-        isChild:
-          !isSubagentSessionKey(row.key) &&
+        isChild: hasPromotableParent(
+          row,
           Boolean(
             resolveSidebarSessionParentKey(
               row,
               new Set([buildAgentMainSessionKey({ agentId: row.agentId ?? "main", mainKey })]),
             ),
           ),
+        ),
         pinned: context.navigation.snapshot.sidebarEntries.includes(
           serializeSidebarEntry({ type: "session", key: row.key }),
         ),

@@ -51,6 +51,23 @@ export function possibleSessionParent(source: MoveRow, target: MoveRow): boolean
   );
 }
 
+export function hasPromotableParent(
+  row: {
+    key: string;
+    sidebarRoot?: boolean;
+    sidebarParentHidden?: boolean;
+    sidebarParentKey?: string | null;
+    isChild?: boolean;
+  },
+  isChild = row.isChild,
+) {
+  return (
+    !row.sidebarRoot &&
+    !isSubagentSessionKey(row.key) &&
+    Boolean(isChild || row.sidebarParentKey || row.sidebarParentHidden)
+  );
+}
+
 export function needsGroupPromotion(session: {
   key: string;
   sidebarRoot?: boolean;

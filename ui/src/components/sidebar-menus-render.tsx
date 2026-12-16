@@ -50,10 +50,11 @@ import {
   renderSidebarSessionGroupMenuForMenus,
   renderSidebarSessionSortMenuForMenus,
 } from "./app-sidebar-session-menu-renderers.tsx";
-import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
+import "../styles/sidebar-menus.css";
 import { sessionMenuReasons } from "./session-menu-access.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
+import { hasPromotableParent } from "./session-move-target.ts";
 import {
   createNestedSession,
   isCreatingNestedSession,
@@ -468,7 +469,7 @@ function renderSidebarMenus(
               target: { key: session().key, agentId: session().agentId },
               spawnedBy: session().spawnedBy,
               sessionId: session().sessionId ?? null,
-              isChild: session().isChild || Boolean(session().sidebarParentKey),
+              isChild: hasPromotableParent(session()),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
               pinnable: session().pinnable,
               unread: allUnread(),

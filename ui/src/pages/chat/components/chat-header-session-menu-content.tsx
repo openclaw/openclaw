@@ -14,6 +14,7 @@ import {
 import { compactSessionMenuViewForValue } from "../../../components/session-menu-compact.ts";
 import { sessionMenuDataFromRow } from "../../../components/session-menu-data.ts";
 import { useSessionMenuEntries } from "../../../components/session-menu-view.tsx";
+import { hasPromotableParent } from "../../../components/session-move-target.ts";
 import { createSessionOwnerMenu } from "../../../components/session-owner-menu.ts";
 import { sessionMenuPlacementAction } from "../../../components/session-placement-action.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
@@ -28,7 +29,6 @@ import {
   canDeleteSessionRows,
   isNativeCatalogAdoptionSessionKey,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
   parseAgentSessionKey,
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
@@ -96,9 +96,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const presentation = {
       label: menu.session.label,
       placementAction: sessionMenuPlacementAction(row, agentsList),
-      isChild:
-        !isSubagentSessionKey(row.key) &&
+      isChild: hasPromotableParent(
+        row,
         Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey]))),
+      ),
       archiving: owner.context.sessions.archiveVisibility(row.key) === "pending",
       pinned: owner.context.navigation.snapshot.sidebarEntries.includes(
         serializeSidebarEntry({ type: "session", key: row.key }),
