@@ -42,10 +42,7 @@ import {
 import { enforceTelegramDmAccess } from "./dm-access.js";
 import { getTelegramAdoptedDmThreadId } from "./dm-topic-adopt.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
-import {
-  resolveTelegramForumTopicMetadata,
-  type TelegramTopicNameSource,
-} from "./forum-topic-metadata.js";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
 import {
@@ -56,7 +53,10 @@ import {
   resolveTelegramReactionVariant,
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
-import { resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import {
+  resolveTelegramTopicNameCacheScope,
+  type TelegramTopicNameSource,
+} from "./topic-name-cache.js";
 
 export type {
   BuildTelegramMessageContextParams,
@@ -154,17 +154,16 @@ export const buildTelegramMessageContext = async ({
       : undefined;
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
-  const resolveTopicMetadata = async (threadId: number, direct = false) => {
+  const resolveTopicMetadata = async (threadId: number) => {
     const scope = resolveTelegramTopicNameCacheScope({
       cfg,
       accountId: account.accountId,
-      direct,
     });
     return resolveTelegramForumTopicMetadata({
       msg,
       threadId,
       scope,
-      observedBy: account.accountId,
+      observation: "observe",
     });
   };
   let topicName: string | undefined;
@@ -315,7 +314,7 @@ export const buildTelegramMessageContext = async ({
     isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
   }
   if (!isGroup && isDmTopic && dmThreadId != null) {
-    const topic = await resolveTopicMetadata(dmThreadId, true);
+    const topic = await resolveTopicMetadata(dmThreadId);
     topicName = topic.topicName;
     topicNameSource = topic.nameSource;
   }
@@ -447,6 +446,7 @@ export const buildTelegramMessageContext = async ({
     groupRequireMention,
     dmAllowFrom: dmAllow.allowFrom,
     topicName,
+    topicNameSource,
     sessionRuntime,
   });
   if (options?.cancelledQueuedCount) {

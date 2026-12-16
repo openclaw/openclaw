@@ -38,7 +38,7 @@ import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
 import type { OwnerRequest } from "../local-state-owner.js";
-import { resolveMessageSecretScope } from "../message-secret-scope.js";
+import { resolveMessageSecretScope, resolveMessageTargetChannel } from "../message-secret-scope.js";
 import { requestExitAfterOneShotOutput } from "../one-shot-exit.js";
 import type { ProgramContext } from "./context.js";
 import { collectOption } from "./helpers.js";
@@ -163,13 +163,27 @@ function messageRegistryOptions(
 }
 
 async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
-  const { channel } = resolveMessageSecretScope(args);
-  if (channel) {
-    const request = resolveCliThreadAction(getChannelPlugin(channel), action, args);
-    if (!request.args.channel) {
-      return { action: request.action, args: { ...request.args, channel } };
-    }
-    return request;
+  const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
+    const request = resolveCliThreadAction(plugin, action, { ...args, channel: selectedChannel });
+    return {
+      action: request.action,
+      args: {
+        ...request.args,
+        channel: selectedChannel,
+        ...(args.account ? { account: args.account } : {}),
+        ...(args.dryRun === true ? { dryRun: true } : {}),
+        ...(args.json === true ? { json: true } : {}),
+        ...(args.verbose === true ? { verbose: true } : {}),
+      },
+    };
+  };
+  const channel =
+    typeof args.channel === "string"
+      ? normalizeMessageChannel(args.channel)
+      : resolveMessageSecretScope(args).channel;
+  const plugin = channel && getChannelPlugin(channel);
+  if (channel && plugin) {
+    return adapt(plugin.id, plugin);
   }
 
   const config = await captureRuntimeConfigAsyncReader()();
@@ -178,16 +192,18 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       import("../../plugins/loader.js"),
       import("../../infra/outbound/channel-selection.js"),
     ]);
-  const inspection = await acquirePluginRegistryForInspection(messageRegistryOptions(config));
+  const inspection = await acquirePluginRegistryForInspection(
+    messageRegistryOptions(config, channel),
+  );
   try {
     return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
       const selected = await resolveMessageChannelSelection({
         cfg: config,
-        channel: typeof args.channel === "string" ? args.channel : undefined,
+        channel: channel ?? resolveMessageTargetChannel(args.target, inspection.registry),
         accountResolution: "read_only",
         allowBootstrap: false,
       });
-      return resolveCliThreadAction(selected.plugin, action, { ...args, channel: selected.channel });
+      return adapt(selected.channel, selected.plugin);
     });
   } finally {
     await inspection.release();
@@ -196,8 +212,8 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
 
 async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
   if (requestedAction === "thread-import") {
-    const {resolveThreadImport} = await import("./message/thread-import.js");
-    return { action:"thread-list", args:resolveThreadImport(options) };
+    const { resolveThreadImport } = await import("./message/thread-import.js");
+    return { action: "thread-list", args: resolveThreadImport(options) };
   }
   const { action, args }: { action: string; args: Record<string, unknown> } = isCliThreadAction(
     requestedAction,
@@ -602,20 +618,34 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   register(thread, "reopen", "Reopen a thread", "thread-reopen", ["target"]);
   register(thread, "hide", "Hide a thread", "thread-hide", ["target"]);
   register(thread, "unhide", "Unhide a thread", "thread-unhide", ["target"]);
-  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", ["target"])
-    .option("--confirm-delete <address>", "Confirm permanent deletion, including every message, using the account and exact thread address");
+  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", [
+    "target",
+  ]).option(
+    "--confirm-delete <address>",
+    "Confirm permanent deletion, including every message, using the account and exact thread address",
+  );
 
-  register(thread, "import", "Preview known thread addresses or add them to the directory", "thread-import", ["target"])
+  register(
+    thread,
+    "import",
+    "Preview known thread addresses or add them to the directory",
+    "thread-import",
+    ["target"],
+  )
     .option("--topic <id-or-link>", "Thread ID or topic link (repeatable)", collectOption, [])
     .option("--snapshot <file>", "JSON snapshot for this account and parent")
-    .option("--apply", "Register the supplied addresses without overwriting existing entries", false);
+    .option(
+      "--apply",
+      "Register the supplied addresses without overwriting existing entries",
+      false,
+    );
 
   register(thread, "list", "List threads", "thread-list", [])
     .option("-t, --target <id>", "Parent conversation address")
     .option("--guild-id <id>", "Guild id (Discord)")
     .option("--page-token <token>", "Continue a known thread listing")
     .hook("preAction", (command) => {
-      const { target, guildId } = command.opts();
+      const { target, guildId, pageToken, channelId, includeArchived, before } = command.opts();
       if (!target && !guildId) {
         command.error("Provide --target for a conversation or --guild-id for a Discord server.", {
           code: "commander.missingMandatoryOptionValue",
@@ -623,6 +653,15 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       }
       if (target && guildId) {
         command.error("Choose either --target or --guild-id.");
+      }
+      if (guildId && pageToken !== undefined) {
+        command.error("Use --page-token with --target. For archived guild threads, use --before.");
+      }
+      if (target && (channelId !== undefined || includeArchived || before !== undefined)) {
+        command.error("Use --channel-id, --include-archived and --before with --guild-id.");
+      }
+      if (before !== undefined && !includeArchived) {
+        command.error("Use --before with --include-archived.");
       }
     })
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")

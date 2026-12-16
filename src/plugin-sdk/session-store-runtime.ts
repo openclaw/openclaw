@@ -677,9 +677,11 @@ export { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js
 export { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 export { isValidAgentHarnessSessionStoreEntry } from "../sessions/agent-harness-session-key.js";
 export async function recordSessionMetaFromInbound(
-  params: Parameters<typeof recordInboundSessionMeta>[0],
+  params: Parameters<typeof recordInboundSessionMeta>[0] & { keepDeliveryRoute?: boolean },
 ): ReturnType<typeof recordInboundSessionMeta> {
-  return copyMutableSessionEntry(await recordInboundSessionMeta(params));
+  return copyMutableSessionEntry(
+    await recordInboundSessionMeta(params, { keepDeliveryRoute: params.keepDeliveryRoute }),
+  );
 }
 
 export function updateLastRoute(

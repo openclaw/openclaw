@@ -28,6 +28,21 @@ describe("channel thread operations", () => {
     expect(()=>resolveCliThreadAction({},"thread-reply",{target:"room",threadId:"42"})).toThrow(/separate/);
   });
 
+  it("requires a message ID when mapping thread replies to a native reply action", () => {
+    const operations = {reply:{
+      action:"reply" as const,
+      resolveTarget:({ target, threadId }:{target:string;threadId?:string})=>({target,messageId:threadId}),
+    }};
+    const plugin = {threading:{ operations }};
+    expect(resolveThreadActions(["reply"])).toEqual({});
+    expect(resolveThreadActions([], operations)).toEqual({});
+    expect(resolveThreadActions(["reply"], operations)).toEqual({reply:"reply"});
+    expect(resolveCliThreadAction(plugin,"thread-reply",{target:"room",threadId:"root"})).toEqual({
+      action:"reply",args:{target:"room",messageId:"root"},
+    });
+    expect(()=>resolveCliThreadAction(plugin,"thread-reply",{target:"room"})).toThrow(/destination/);
+  });
+
   it("treats a validated embedded address as the entire destination",()=>{
     const reply = {
       action:"thread-reply" as const,resolveTarget:({target,threadId}:{target:string;threadId?:string})=>({target:target+"/"+threadId}),
@@ -35,6 +50,31 @@ describe("channel thread operations", () => {
     const plugin = {threading:{operations:{reply}}};
     expect(resolveCliThreadAction(plugin,"thread-reply",{target:"room",threadId:"0003",message:"Hello"})).toEqual({
       action:"thread-reply",args:{target:"room/0003",message:"Hello"},
+    });
+  });
+
+  it("routes creation through the advertised action and preserves native CLI options",()=>{
+    const operations = {create:"topic-create" as const};
+    const args = {target:"room",threadName:"Build"};
+    expect(resolveThreadActions(["topic-create"],operations)).toEqual({create:"topic-create"});
+    const plugin = {threading:{operations}};
+    expect(resolveCliThreadAction(plugin,"thread-create",args)).toEqual({action:"topic-create",args});
+    const actions = {describeMessageTool:()=>({actions:[]}), resolveCliActionRequest:()=>({
+      action:"thread-create" as const,args:{name:"Build",target:"room"},
+    })};
+    expect(resolveCliThreadAction({...plugin,actions},"thread-create",args)).toEqual({
+      action:"topic-create",args:{name:"Build",target:"room"},
+    });
+  });
+
+  it("passes a reply anchor to a channel whose native endpoint only takes a message ID",()=>{
+    const reply = {
+      action:"thread-reply" as const,
+      resolveTarget:({target,replyTo}:{target:string;replyTo?:string})=>({target,messageId:replyTo}),
+    };
+    const args={target:"room",replyTo:"opaque-001"};
+    expect(resolveCliThreadAction({threading:{operations:{reply}}},"thread-reply",args)).toEqual({
+      action:"thread-reply",args:{...args,messageId:"opaque-001"},
     });
   });
 

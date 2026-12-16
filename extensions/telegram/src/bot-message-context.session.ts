@@ -31,6 +31,7 @@ import {
   getTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
+  telegramPrivateTopicRoute,
   type TelegramReplyTarget,
 } from "./bot/helpers.js";
 import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
@@ -177,6 +178,7 @@ export async function buildTelegramInboundContextPayload(
     dmAllowFrom,
     effectiveGroupAllow,
     topicName,
+    topicNameSource,
     sessionRuntime: sessionRuntimeOverride,
   } = params;
   const {
@@ -371,10 +373,18 @@ export async function buildTelegramInboundContextPayload(
     agentId: route.agentId,
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
-  const previousTimestamp = await sessionRuntime.readSessionUpdatedAtAsync({
-    storePath,
-    sessionKey: route.sessionKey,
-  });
+  const scope = { storePath, sessionKey: route.sessionKey };
+  const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
+  const prior = useSavedTitle
+    ? await sessionRuntime.getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+      })
+    : undefined;
+  const previousTimestamp = useSavedTitle
+    ? prior?.updatedAt
+    : await sessionRuntime.readSessionUpdatedAtAsync(scope);
   const ambientTranscriptWatermarkKey =
     isGroup && historyKey
       ? sessionRuntime.resolveAmbientTranscriptWatermarkKey({
@@ -670,7 +680,9 @@ export async function buildTelegramInboundContextPayload(
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
-      ThreadLabel: !isGroup && threadSpec.scope === "dm" ? topicName : undefined,
+      ThreadLabel:
+        !isGroup && threadSpec.scope === "dm" ? (prior?.topicName ?? topicName) : undefined,
+      ThreadLabelSource: !isGroup && threadSpec.scope === "dm" ? topicNameSource : undefined,
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);
 

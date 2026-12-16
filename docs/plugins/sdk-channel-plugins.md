@@ -930,16 +930,25 @@ Discovery checks each operation against the account's enabled actions.
 A reply mode, a binding or a channel's ordinary send action alone cannot
 advertise thread support.
 
-For a channel that sends to a parent and a root message ID, keep the ID
-opaque. Validate it using the platform's own rules before returning a route.
-With `threadAddressing: "address"`, return a complete native thread target
-when the platform embeds the ID in the destination.
+Choose `threading.threadAddressing` by how a normal reply affects placement.
+
+- Use `"address"` (the default) when the destination already identifies the
+  thread. This includes a parent plus a separate thread ID and a native
+  channel that represents the thread. A quoted message alone does not move
+  delivery into its own thread.
+- Use `"message"` when replying to a message enters its thread. The provider
+  can supply the root ID during message lookup.
+
+Keep IDs opaque in core. Validate them using the platform's rules in
+`resolveTarget`. Return a complete target when the platform embeds the ID
+in the address. For a separate thread field, a plugin can declare the
+following route.
 
 ```ts
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 
 const threading = {
-  threadAddressing: "message",
+  threadAddressing: "address",
   operations: {
     reply: {
       action: "send",
@@ -955,10 +964,15 @@ const threading = {
 ```
 
 Use `action: "thread-reply"` when the plugin has a dedicated reply action.
-Return `messageId` if the native action needs that parameter. Keep the
-quoted message in `replyTo` separate. Reject conflicting IDs and incomplete
+When the provider implements a thread as a native message reply, declare
+`action: "reply"` and return an explicit `messageId`. A reply action alone
+does not advertise threading. Keep the
+quoted message in `replyTo` separate unless the endpoint uses it as the
+thread anchor. Reject conflicting IDs and incomplete
 addresses before dispatch. The existing `resolveCliActionRequest` hook still
-handles plugin options and channels without a reply declaration.
+handles plugin options and channels without a reply declaration. For
+creation, `operations.create` selects the advertised action after the hook
+has translated the options.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 
@@ -968,7 +982,9 @@ Use `directory.prepareThreadListing` when the channel can identify threads from 
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
 
-The optional `onRegistered` callback can record successful backfill. The optional `notice` callback receives a trusted operator ID. Acknowledge a notice only after the operator sees it. Model calls stay on the channel's existing conversation read path.
+Open plugin state stores inside `prepareThreadListing` and pass its `assertCurrent` guard to `openKeyedStoreV2`. The Gateway runs the returned callbacks after the plugin call ends. Use the prepared store in `onRegistered` to record successful backfill and in `notice` to claim a reminder for the authenticated operator.
+
+When a client sets `threads.notice` to `"show"`, display the returned notice privately. After display, send `"acknowledge"` for the same parent and account without a page token. The Gateway calls `directory.acknowledgeThreadNotice` directly. Open its store with the new request's guard and settle only an existing claim. This keeps retries independent of page changes and provider availability. Model calls stay on the channel's existing conversation read path.
 
 ## Delegated context reads
 

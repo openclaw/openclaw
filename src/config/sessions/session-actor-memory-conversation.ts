@@ -153,8 +153,12 @@ function addressRecord(value: SessionActorMemoryConversationAddress): Conversati
     firstSeenAt,
     lastSeenAt,
   } = value;
-  return { ...identity, target: deliveryTarget, firstSeenAt, lastSeenAt,
-    ...(metadata?.threadSource === "imported" ? { importedThread:true } : {}),
+  return {
+    ...identity,
+    target: deliveryTarget,
+    firstSeenAt,
+    lastSeenAt,
+    ...(metadata?.threadSource === "imported" ? { importedThread: true } : {}),
   };
 }
 

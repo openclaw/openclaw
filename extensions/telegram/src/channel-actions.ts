@@ -159,7 +159,9 @@ export const telegramThreadOperations = {
 
 export const telegramMessageActions: ChannelMessageActionAdapter = {
   describeOperatorThreadActions: (params) =>
-    resolveTelegramActionDiscovery(params)?.isEnabled("deleteForumTopic", false) ? ["thread-delete"] : [],
+    resolveTelegramActionDiscovery(params)?.isEnabled("deleteForumTopic", false)
+      ? ["thread-delete"]
+      : [],
   describeMessageTool: ({ cfg, accountId }) => {
     const discovery = resolveTelegramActionDiscovery({ cfg, accountId });
     if (!discovery) {

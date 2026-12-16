@@ -140,7 +140,9 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
   }
   const record = asOptionalRecord(params);
   if (method === "message.action") {
-    return [resolveChannelMessageActionFacts(record?.action)?.operatorOnly ? ADMIN_SCOPE : WRITE_SCOPE];
+    return [
+      resolveChannelMessageActionFacts(record?.action)?.operatorOnly ? ADMIN_SCOPE : WRITE_SCOPE,
+    ];
   }
   if (method === "sessions.github.action") {
     return [record?.action === "merge" ? WRITE_SCOPE : SESSION_WRITE_SCOPE];
