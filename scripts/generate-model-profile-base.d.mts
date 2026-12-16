@@ -9,6 +9,7 @@ export type ProfileSource = readonly [
         task: "speech-synthesis";
         classId?: string;
         speed?: readonly [number, number];
+        target?: "host";
       }
     | {
         provider: string;
