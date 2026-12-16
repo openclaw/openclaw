@@ -3,6 +3,7 @@ import Foundation
 import OpenClawKit
 import os
 import UIKit
+import UserNotifications
 
 /// The person's choice in Settings. Live Activities are off until they turn them on.
 enum LiveActivityPreference {
@@ -305,7 +306,7 @@ final class LiveActivityManager {
         self.updateTask = Task {
             while !Task.isCancelled, let pending = self.pendingUpdate {
                 self.pendingUpdate = nil
-                if pending.alert {
+                if pending.alert, await Self.alertIsAudible() {
                     await activity.update(pending.content, alertConfiguration: Self.alert(for: pending.content.state))
                 } else {
                     await activity.update(pending.content)
@@ -383,6 +384,17 @@ final class LiveActivityManager {
             title: LocalizedStringResource(stringLiteral: state.caption),
             body: LocalizedStringResource(stringLiteral: body),
             sound: .default)
+    }
+
+    /// iOS Settings › Notifications › OpenClaw › Sounds owns whether an alert is audible.
+    /// Read it for each alerting update, so a change there applies without restarting the app.
+    /// When it is off, the update goes out without an alert configuration and stays silent.
+    nonisolated static func alertIsAudible(for settings: UNNotificationSettings) -> Bool {
+        settings.soundSetting == .enabled
+    }
+
+    private nonisolated static func alertIsAudible() async -> Bool {
+        self.alertIsAudible(for: await UNUserNotificationCenter.current().notificationSettings())
     }
 
     private func endCurrentActivity(

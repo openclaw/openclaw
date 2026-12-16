@@ -1,6 +1,8 @@
 import Foundation
+import ObjectiveC
 import OpenClawChatUI
 import Testing
+import UserNotifications
 @testable import OpenClaw
 
 struct LiveActivityStateMapperTests {
@@ -525,6 +527,27 @@ struct LiveActivityStateMapperTests {
         #expect(!LiveActivityManager.shouldAlert(from: .approval, to: .approval))
         #expect(!LiveActivityManager.shouldAlert(from: .thinking, to: .working))
         #expect(!LiveActivityManager.shouldAlert(from: .working, to: .offline))
+    }
+
+    /// iOS Settings › Notifications › OpenClaw › Sounds off must silence the activity's alert while
+    /// the card still updates. The status is read from UNNotificationSettings, swapped here.
+    @MainActor
+    @Test func `an alert is audible only when the iOS sound setting is on`() throws {
+        let soundSetting = try #require(class_getInstanceMethod(
+            UNNotificationSettings.self, NSSelectorFromString("soundSetting")))
+        let original = method_setImplementation(
+            soundSetting,
+            imp_implementationWithBlock({ (_: AnyObject) -> Int in UNNotificationSetting.enabled.rawValue }))
+        defer { method_setImplementation(soundSetting, original) }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        #expect(LiveActivityManager.alertIsAudible(for: settings))
+
+        let disabled = method_setImplementation(
+            soundSetting,
+            imp_implementationWithBlock({ (_: AnyObject) -> Int in UNNotificationSetting.disabled.rawValue }))
+        defer { method_setImplementation(soundSetting, disabled) }
+        let muted = await UNUserNotificationCenter.current().notificationSettings()
+        #expect(!LiveActivityManager.alertIsAudible(for: muted))
     }
 
     @Test func `voice sample buffer quantizes clamps and stays bounded`() {
