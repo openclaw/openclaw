@@ -308,6 +308,115 @@ describe("qwen provider plugin", () => {
     });
   });
 
+  describe("Token Plan thinking-only profile admission", () => {
+    const classId = "openclaw:qwen-token-plan-thinking-only";
+    const nativeProfile = {
+      levels: [{ id: "low", label: "on" }],
+      defaultLevel: "low",
+      preserveWhenCatalogReasoningFalse: true,
+    };
+    const context = {
+      provider: TOKEN_PLAN,
+      modelId: "MiniMax-M2.5",
+      runtime: "embedded",
+      task: "chat" as const,
+      classes: Object.freeze(["existing:class"]),
+    };
+
+    it.each(["MiniMax-M2.5", " MINIMAX-M2.5 ", "kimi-k2.7-code", "KIMI-K2.7-CODE-suffix"])(
+      "classifies the existing thinking-only identity %s",
+      (modelId) => {
+        const resolve = getProvider(TOKEN_PLAN).resolveModelProfileClasses;
+        assert(resolve, "Missing Token Plan profile classifier");
+        const input = Object.freeze({ ...context, modelId });
+        expect(resolve(input)).toEqual([...context.classes, classId]);
+        expect(input.classes).toEqual(["existing:class"]);
+      },
+    );
+
+    it.each([
+      { provider: "qwen" },
+      { provider: "qwencloud" },
+      { provider: LEGACY },
+      { runtime: "claude-cli" },
+      { task: "decision" },
+      { classes: Object.freeze(["openclaw:gpt-5-prompt"]) },
+      { modelId: "MiniMax-M2.5-preview" },
+      { modelId: "MiniMax-M2.6" },
+      { modelId: "kimi-k2.5" },
+      { modelId: "kimi-k2.7" },
+      { modelId: "qwen3.8-max" },
+    ])("does not broaden thinking-only applicability to %j", (override) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveModelProfileClasses;
+      assert(resolve, "Missing Token Plan profile classifier");
+      expect(resolve(Object.assign({ ...context }, override)) ?? []).not.toContain(classId);
+    });
+
+    it("reuses an existing class without mutation or duplication", () => {
+      const resolve = getProvider(TOKEN_PLAN).resolveModelProfileClasses;
+      assert(resolve, "Missing Token Plan profile classifier");
+      const classes = Object.freeze([...context.classes, classId]);
+      expect(resolve({ ...context, classes })).toBe(classes);
+    });
+
+    it.each([
+      ["MiniMax-M2.5", GLOBAL_URL],
+      ["kimi-k2.7-code", CN_URL],
+      [" MINIMAX-M2.5 ", "https://proxy.example/v1"],
+    ])("accepts low for the prepared %s route on %s", (modelId, baseUrl) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+      assert(resolve, "Missing Token Plan thinking policy");
+      const input = Object.freeze({
+        provider: TOKEN_PLAN,
+        modelId,
+        baseUrl,
+        api: "openai-completions",
+        agentRuntime: "openclaw",
+        reasoning: false,
+        modelProfileDefaultThinkingLevel: "low" as const,
+      });
+      expect(resolve(input)).toStrictEqual({ ...nativeProfile, requestedDefaultLevel: "low" });
+      expect(resolve({ ...input, modelProfileDefaultThinkingLevel: undefined })).toStrictEqual(
+        nativeProfile,
+      );
+      expect(input.reasoning).toBe(false);
+      expect(input.modelProfileDefaultThinkingLevel).toBe("low");
+    });
+
+    it.each([
+      { provider: "qwen" },
+      { provider: LEGACY },
+      { agentRuntime: undefined },
+      { agentRuntime: "claude-cli" },
+      { api: undefined },
+      { api: "anthropic-messages" },
+      { api: "openai-responses" },
+      { modelProfileDefaultThinkingLevel: undefined },
+      { modelProfileDefaultThinkingLevel: "off" },
+      { modelProfileDefaultThinkingLevel: "minimal" },
+      { modelProfileDefaultThinkingLevel: "medium" },
+      { modelProfileDefaultThinkingLevel: "high" },
+      { modelProfileDefaultThinkingLevel: "xhigh" },
+      { modelProfileDefaultThinkingLevel: "max" },
+      { modelProfileDefaultThinkingLevel: "adaptive" },
+    ] as const)("keeps the mandatory native default for %j", (override) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+      assert(resolve, "Missing Token Plan thinking policy");
+      for (const modelId of ["MiniMax-M2.5", "kimi-k2.7-code"]) {
+        expect(
+          resolve({
+            provider: TOKEN_PLAN,
+            modelId,
+            api: "openai-completions",
+            agentRuntime: "openclaw",
+            modelProfileDefaultThinkingLevel: "low",
+            ...override,
+          }),
+        ).toStrictEqual(nativeProfile);
+      }
+    });
+  });
+
   it("switches Token Plan regions without replacing custom catalog rows", async () => {
     const global = await applySetup({ models: { mode: "replace" } }, TOKEN_PLAN, "api-key");
     const globalProvider = global.models?.providers?.[TOKEN_PLAN];
