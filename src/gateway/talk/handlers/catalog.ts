@@ -376,25 +376,24 @@ function readTalkCatalog(
       (model) => resolveConfiguredMediaEntryCapabilities(model)?.includes("audio") ?? true,
     ),
   ];
+  const pendingVoice =
+    entry?.transcriptionSettled && (entry.snapshot || entry.siblings) && !entry.voicePending
+      ? entry.pending
+      : undefined;
   if (
     !entry ||
     entry.superseded ||
     !isDeepStrictEqual(entry.route, route) ||
     dictationSettingsChanged(entry, config) ||
-    entry.profileChange?.()
+    entry.profileChange?.() ||
+    (pendingVoice && Date.now() >= entry.refreshAfter)
   ) {
-    if (
-      entry?.pending &&
-      (entry.snapshot || entry.siblings) &&
-      entry.transcriptionSettled &&
-      !entry.voicePending
-    ) {
-      const voice = entry.pending;
-      entry.voicePending = voice;
+    if (entry && pendingVoice) {
+      entry.voicePending = pendingVoice;
       entry.pending = undefined;
-      void voice.then(() => {
+      void pendingVoice.then(() => {
         const current = entries.get(key);
-        if (current?.voicePending === voice) {
+        if (current?.voicePending === pendingVoice) {
           current.voicePending = undefined;
           if (!current.snapshot) {
             current.refreshAfter = 0;

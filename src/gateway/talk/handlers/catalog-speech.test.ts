@@ -440,6 +440,8 @@ it.each([
 ])(
   "serves fresh dictation with warm siblings during $kind refresh (reject=$reject)",
   async ({ kind, reject }) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    let installed = false;
     let cfg: OpenClawConfig = {
       talk: { transcription: { provider: "first" }, realtime: { provider: "live" } },
       plugins: { enabled: false },
@@ -454,7 +456,7 @@ it.each([
     registry.realtime = [realtimeProvider(live, "live")];
     registry.transcription = ["first", "second"].map((id) =>
       Object.assign(
-        providerFields(async () => true, id),
+        providerFields(async () => id === "first" || installed, id),
         { createSession: unexpectedSession },
       ),
     );
@@ -468,9 +470,16 @@ it.each([
       await vi.advanceTimersByTimeAsync(5001);
       expect(held).toHaveBeenCalled();
       const result = await response;
-      expectCatalog(result, "transcription", { activeProvider: "second", ready: true });
+      expectCatalog(result, "transcription", { activeProvider: "second", ready: false });
       expectCatalog(result, "speech", { providers: [{ configured: true }] });
       expectCatalog(result, "realtime", { ready: true, activeProvider: "live" });
+      installed = true;
+      await vi.advanceTimersByTimeAsync(30000);
+      const refresh = read();
+      await vi.advanceTimersByTimeAsync(0);
+      await refresh;
+      expectCatalog(await read(), "transcription", { activeProvider: "second", ready: true });
+      expect(held).toHaveBeenCalledTimes(1);
     } finally {
       if (reject) {
         pending.reject(new Error("temporary failure"));
@@ -479,7 +488,9 @@ it.each([
       }
       await vi.advanceTimersByTimeAsync(0);
     }
-    expectCatalog(await read(), "speech", {
+    const settled = await read();
+    expectCatalog(settled, "transcription", { activeProvider: "second", ready: true });
+    expectCatalog(settled, "speech", {
       providers: [{ configured: kind === "realtime" || reject }],
     });
   },
