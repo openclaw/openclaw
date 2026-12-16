@@ -382,6 +382,8 @@ a message from the chat composer on Windows, macOS, or Linux:
 | **Enter**          | Enter                                           | Shift+Enter          |
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
+These shortcuts also apply when editing a queued message.
+
 These shortcuts apply to an ordinary draft when no suggestion menu is handling
 the key. If the agent is already working, submission follows the conversation's
 follow-up mode. With **Enter** selected, Cmd/Ctrl+Enter can switch between queuing
@@ -1196,7 +1198,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
   </Accordion>
   <Accordion title="Voice dictation">
-    Once dictation starts, it keeps recording when you move the pointer away, switch browser tabs or applications, or minimize the browser. You can read reference material while speaking without splitting the recording. Use **Stop and keep text** to finish and keep the transcript in your draft, or **Escape** to discard it. Switching away does not send a message.
+    Once dictation starts, it keeps recording when you move the pointer away, switch browser tabs or applications, or minimize the browser. You can read reference material while speaking without splitting the recording. Use **Stop and keep text** to finish and keep the transcript in your draft, or **Escape** to discard only the recording, keeping the editor open and any text you had already typed. Switching away does not send a message.
 
     On mobile, tap the microphone to dictate, even when a reply is running. With an empty composer, **Stop generating** is at the end of the row, separate from the microphone. While you dictate, the microphone becomes **Stop and keep text**. Choose **+ → Microphone options** to select an input. If Talk is available, the same menu offers **Tap to talk**.
 
@@ -1878,4 +1880,5 @@ Message width**. The preference stays in that browser's local storage. Supported
 forms include plain lengths and percentages such as `960px` or `82%`, plus
 constrained `min(...)`, `max(...)`, `clamp(...)`, `calc(...)`, and
 `fit-content(...)` width expressions supported by your browser. Invalid input
-shows an error and keeps the last saved width. Clear the field to restore the default.
+shows an error and keeps the last saved width. Select **Reset** or clear the field
+to restore the default width.

@@ -2,6 +2,7 @@ export const MAX_RELEASE_ARTIFACT_BYTES: number;
 export function validateReleaseManifestAdvisoryJobs(
   manifest: unknown,
   options?: {
+    authenticatedEvidence?: unknown;
     deferWaiverPolicy?: boolean;
     waiverPolicy?: import("./lib/release-validation-waivers.mjs").ReleaseValidationWaiver[];
   },

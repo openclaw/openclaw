@@ -11,7 +11,7 @@ type MaxBytes =
   typeof import("openclaw/plugin-sdk/media-generation-runtime").resolveGeneratedMediaMaxBytes;
 const { maxBytesMock, profileFixture } = vi.hoisted(() => ({
   maxBytesMock: vi.fn<MaxBytes>(),
-  profileFixture: vi.fn<() => { voice: string } | undefined>(),
+  profileFixture: vi.fn<() => { voice?: string; language?: string } | undefined>(),
 }));
 
 vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
@@ -19,7 +19,7 @@ vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
   return {
     ...actual,
     get AZURE_SPEECH_DEFAULTS() {
-      return profileFixture() ?? actual.AZURE_SPEECH_DEFAULTS;
+      return { ...actual.AZURE_SPEECH_DEFAULTS, ...profileFixture() };
     },
   };
 });
@@ -214,11 +214,14 @@ describe("buildAzureSpeechProvider", () => {
         ...synthesisRequest,
         providerConfig: { apiKey: "key", region: "eastus" },
       };
-      const result =
+      const synthesizeTarget = () =>
         target === "telephony"
-          ? await provider.synthesizeTelephony?.(request)
-          : await provider.synthesize({ ...request, target });
+          ? provider.synthesizeTelephony?.(request)
+          : provider.synthesize({ ...request, target });
+      const result = await synthesizeTarget();
       expectAudio(result, "en-US", format, metadata, "en-US-JennyNeural");
+      profileFixture.mockReturnValue({ language: "de-AT" });
+      expectAudio(await synthesizeTarget(), "de-AT", format, metadata, "en-US-JennyNeural");
     },
   );
 
@@ -264,6 +267,43 @@ describe("buildAzureSpeechProvider", () => {
       );
     }
   });
+
+  it("resolves the generated language through the Azure alias", () => {
+    profileFixture.mockReturnValue({ language: "de-AT" });
+    expect(resolveConfig({ azure: synthesisRequest.providerConfig })).toMatchObject({
+      apiKey: "key",
+      lang: "de-AT",
+    });
+  });
+
+  it.each([
+    ["omission", {}, undefined, {}, "de-AT"],
+    ["empty lang", { lang: "", languageCode: "en-GB" }, { languageCode: " " }, {}, "de-AT"],
+    ["configured lang", { lang: " en-US ", languageCode: "en-GB" }, {}, {}, "en-US"],
+    ["blank request", { languageCode: "nl-NL" }, {}, { lang: " ", languageCode: "en-GB" }, "nl-NL"],
+    ["Talk", { lang: "nl-NL" }, { languageCode: " fr-FR " }, {}, "fr-FR"],
+    ["request alias", {}, { languageCode: "fr-FR" }, { languageCode: " it-IT " }, "it-IT"],
+    ["request lang", {}, undefined, { lang: " es-US ", languageCode: "en-GB" }, "es-US"],
+  ] as const)(
+    "uses the generated SSML language unless overridden (%s)",
+    async (_name, config, talk, providerOverrides, expectedLang) => {
+      profileFixture.mockReturnValue({ language: "de-AT" });
+      const base = { ...synthesisRequest.providerConfig, ...config };
+      const result = await provider.synthesize({
+        ...synthesisRequest,
+        providerConfig: talk ? resolveTalk(base, talk) : base,
+        providerOverrides,
+        target: "audio-file",
+      });
+      expectAudio(
+        result,
+        expectedLang,
+        "audio-24khz-48kbitrate-mono-mp3",
+        { fileExtension: ".mp3", voiceCompatible: false },
+        "en-US-JennyNeural",
+      );
+    },
+  );
 
   it("uses native Ogg/Opus for voice-note output", async () => {
     const result = await provider.synthesize({

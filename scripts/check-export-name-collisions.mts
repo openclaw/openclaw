@@ -6,7 +6,7 @@ import { API } from "typescript/sync";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
-import { collectSourceFileContents } from "./lib/source-file-scan-cache.mts";
+import { mapSourceFileContents } from "./lib/source-file-scan-cache.mts";
 import {
   isTestLikeTypeScriptFile,
   runAsScript,
@@ -826,14 +826,20 @@ async function collectRepositoryModules(repoRoot: string) {
   ];
   return (
     await Promise.all(
-      scans.map(async ({ includeDefinitions, ...scan }) =>
-        (await collectSourceFileContents({ repoRoot, ignoredDirNames, ...scan }))
-          .filter(({ relativeFile }) => !isExcludedExportCollisionSource(relativeFile))
-          .map(({ content, relativeFile }) => ({
+      scans.map(({ includeDefinitions, ...scan }) =>
+        mapSourceFileContents(
+          {
+            repoRoot,
+            ignoredDirNames,
+            ...scan,
+          },
+          ({ content, relativeFile }) => ({
             content,
             includeDefinitions,
             path: relativeFile,
-          })),
+          }),
+          (relativeFile) => !isExcludedExportCollisionSource(relativeFile),
+        ),
       ),
     )
   ).flat();

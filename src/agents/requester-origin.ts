@@ -13,6 +13,7 @@ export type RequesterOrigin = Readonly<{
   conversationId?: string | null;
   messageThreadId?: string | number | null;
   groupId?: string | null;
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   senderId?: string | null;
@@ -103,6 +104,7 @@ export function captureRequesterOrigin(
     conversationId: facts.conversationId?.trim() || undefined,
     messageThreadId: facts.messageThreadId,
     groupId: facts.groupId,
+    groupParentId: facts.groupParentId,
     groupChannel: facts.groupChannel,
     groupSpace: facts.groupSpace,
     senderId: facts.senderId,
@@ -171,6 +173,7 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     "accountId",
     "conversationId",
     "groupId",
+    "groupParentId",
     "groupChannel",
     "groupSpace",
     "senderId",

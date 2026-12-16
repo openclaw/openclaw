@@ -210,8 +210,8 @@ function promptError(error: Error): TransportDropScenario {
   };
 }
 
-function retryHeaders(milliseconds: string, seconds = "7") {
-  return { "retry-after": seconds, "retry-after-ms": milliseconds };
+function retryHeaders(milliseconds: string) {
+  return { "retry-after": "7", "retry-after-ms": milliseconds };
 }
 
 function expectNoProfileFailure(fixture: Awaited<ReturnType<typeof recoverAfterTransportDrop>>) {

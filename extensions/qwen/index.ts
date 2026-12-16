@@ -218,7 +218,7 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
   if (qwenProfile) {
     const acceptsProfile =
       modelId === "qwen3.8-flash" ||
-      (modelId === "qwen4-max" &&
+      ((modelId === "qwen4-max" || modelId === "qwen3.8-max") &&
         ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
         (api == null || api === "openai-completions"));
     return acceptsProfile && requestedDefaultLevel !== undefined
@@ -304,10 +304,7 @@ export default defineSingleProviderPluginEntry({
     classifyFailoverReason: classifyQwenFailoverReason,
     resolveThinkingProfile: (ctx) => {
       const profile = resolveQwenThinkingProfile(ctx.modelId);
-      const requestedDefaultLevel =
-        isQwen38ModelId(ctx.modelId) || isQwen4MaxModelId(ctx.modelId)
-          ? ctx.modelProfileDefaultThinkingLevel
-          : undefined;
+      const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
       return profile && requestedDefaultLevel !== undefined
         ? { ...profile, requestedDefaultLevel }
         : profile;
@@ -338,6 +335,36 @@ export default defineSingleProviderPluginEntry({
         run: async () => ({
           provider: buildQwenTokenPlanProvider(),
         }),
+      },
+      normalizeResolvedModel: ({ phase, provider, modelId, model }) => {
+        const { compat, params } = model;
+        if (
+          phase !== "configured" ||
+          provider !== QWEN_TOKEN_PLAN_PROVIDER_ID ||
+          model.provider !== provider ||
+          model.id !== modelId ||
+          (params?.canonicalModelId !== undefined && params.canonicalModelId !== modelId) ||
+          model.api !== "openai-completions" ||
+          !model.reasoning ||
+          model.thinkingLevelMap !== undefined ||
+          compat?.supportsReasoningEffort !== undefined ||
+          compat?.supportedReasoningEfforts !== undefined ||
+          compat?.reasoningEffortMap !== undefined ||
+          compat?.thinkingFormat !== undefined ||
+          compat?.thinkingLevels !== undefined ||
+          compat?.defaultThinkingLevel !== undefined ||
+          !["deepseek-v4-pro", "glm-5", "glm-5.1", "glm-5.2"].includes(modelId)
+        ) {
+          return undefined;
+        }
+        const deepSeek = isQwenTokenPlanDeepSeekV4ModelId(modelId);
+        return {
+          ...model,
+          thinkingLevelMap: {
+            xhigh: deepSeek ? "max" : "xhigh",
+            max: deepSeek || supportsQwenTokenPlanGlmMaxThinking(modelId) ? "max" : null,
+          },
+        };
       },
       wrapStreamFn: wrapQwenProviderStream,
       wrapSimpleCompletionStreamFn: wrapQwenProviderStream,

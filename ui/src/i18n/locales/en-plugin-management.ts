@@ -136,10 +136,10 @@ const enPluginManagement = {
       },
     },
     nudge: {
-      configReload: "Configuration reload stopped — ask me what happened",
-      channelAuth: "{channel} authentication degraded — ask me what happened",
-      channelDisconnected: "{channel} just disconnected — ask me what happened",
-      channelDegraded: "{channel} is degraded — ask me what happened",
+      configReload: "Automatic configuration reload is off. Ask what happened.",
+      channelAuth: "{channel} has an unavailable credential. Ask what happened.",
+      channelDisconnected: "{channel} disconnected. Ask what happened.",
+      channelDegraded: "There’s a problem with {channel}. Ask what happened.",
       channelFallback: "A channel",
       dismiss: "Dismiss this update",
       channelSetupTitle: "Reach OpenClaw outside this app",
@@ -167,8 +167,7 @@ const enPluginManagement = {
     },
     compatibilityDeprecatedDated:
       "Uses older OpenClaw APIs. Migration date: {date}. Check for a plugin update.",
-    compatibilityDeprecatedUndated:
-      "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update.",
+    compatibilityDeprecatedUndated: "Uses older OpenClaw APIs. Check for a plugin update.",
     compatibilityDetails: "Details",
     compatibilityApis: "APIs to update",
     installProgress: {

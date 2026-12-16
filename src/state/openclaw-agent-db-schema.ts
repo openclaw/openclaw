@@ -128,6 +128,7 @@ import {
   withoutTrajectoryPayloadColumns,
 } from "./openclaw-agent-trajectory-storage-migration.js";
 import { migrateAgentWriteLayoutInTransaction } from "./openclaw-agent-write-layout-migration.js";
+import { readOpenClawDatabaseQuarantineFailure } from "./openclaw-quarantine-store.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
@@ -163,15 +164,13 @@ function ensureAgentSchema(
       const metadata = readExistingAgentSchemaMeta(db);
       assertExistingAgentSchemaOwner(metadata, agentId, pathname);
       const previousVersion = assertSupportedAgentSchemaVersion(db, pathname);
-      const integrity = resolveSchemaMigrationIntegrityCheck(
-        {
-          kind: "agent",
-          foundVersion: previousVersion,
-          supportedVersion: targetVersion,
-          versionMigrationOnly,
-        },
-        integrityCheck,
-      );
+      const migration = {
+        kind: "agent" as const,
+        foundVersion: previousVersion,
+        supportedVersion: targetVersion,
+        versionMigrationOnly,
+      };
+      const checkRebuiltTables = integrityCheck !== undefined;
       const isEmptyDatabase = previousVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
       const schemaMigration =
         previousVersion < targetVersion && (previousVersion > 0 || metadata !== null);
@@ -298,10 +297,7 @@ function ensureAgentSchema(
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
         if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
-          repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
-            verifyPhysicalIntegrity: false,
-            integrity,
-          });
+          repairCanonicalSqliteIndexes(db, pathname, schemaSql, { checkRebuiltTables });
         }
         finishAgentSchemaMigration(
           db,
@@ -311,23 +307,19 @@ function ensureAgentSchema(
           schemaSql,
           identityMigration,
           assertMigration,
-          schemaMigration
-            ? {
-                tables: resolveSchemaMigrationIntegrityTables({
-                  kind: "agent",
-                  foundVersion: previousVersion,
-                  supportedVersion: targetVersion,
-                  versionMigrationOnly,
-                }),
-                ...(integrity.schemaOnly
-                  ? {
-                      foreignKeyTables: (integrity.tables ?? []).filter((table) =>
-                        tableExists(db, table),
-                      ),
-                    }
-                  : {}),
-              }
-            : undefined,
+          {
+            // A requested check verifies the tables this migration rewrote.
+            tables:
+              schemaMigration && integrityCheck
+                ? resolveSchemaMigrationIntegrityTables(migration)
+                : undefined,
+            foreignKeyTables:
+              identityMigration && integrityCheck !== "full" && previousVersion > 0
+                ? resolveSchemaMigrationIntegrityTables(migration).filter((table) =>
+                    tableExists(db, table),
+                  )
+                : undefined,
+          },
         );
       };
       if (
@@ -362,10 +354,7 @@ function ensureAgentSchema(
           }
         }
         const previousSchema = getOpenClawAgentMigrationSchema(previousVersion);
-        repairCanonicalSqliteIndexes(db, pathname, previousSchema, {
-          verifyPhysicalIntegrity: false,
-          integrity,
-        });
+        repairCanonicalSqliteIndexes(db, pathname, previousSchema, { checkRebuiltTables });
         assertAgentSchemaVersion(
           db,
           { agentId, pathname, version: previousVersion },
@@ -383,7 +372,13 @@ function ensureAgentSchema(
       if (previousVersion === AGENT_MEDIA_SCHEMA_VERSION) {
         ensureSessionAdditiveColumns(db);
         ensureLegacySessionEntryValidityTriggers(db);
-        assertSqliteIntegrity(db, pathname, integrity);
+        if (integrityCheck) {
+          assertSqliteIntegrity(
+            db,
+            pathname,
+            resolveSchemaMigrationIntegrityCheck(migration, integrityCheck),
+          );
+        }
         migrateMemoryChunkMetadataSchema(db);
         assertOpenClawAgentSchemaContains(
           db,
@@ -403,10 +398,7 @@ function ensureAgentSchema(
           migrateMemoryChunkMetadataSchema(db);
           db.exec(schemaSql);
         }
-        repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
-          verifyPhysicalIntegrity: false,
-          integrity: integrityCheck ? integrity : undefined,
-        });
+        repairCanonicalSqliteIndexes(db, pathname, schemaSql, { checkRebuiltTables });
         if (previousVersion === 16) {
           repairAndAssertOpenClawAgentV16Validity(db, pathname, schemaSql);
         }
@@ -490,10 +482,7 @@ function ensureAgentSchema(
 
 export function ensureOpenClawAgentDatabaseSchema(
   db: DatabaseSync,
-  options: OpenClawAgentDatabaseOptions & {
-    register?: boolean;
-    integrityCheck?: "quick" | "full";
-  },
+  options: Parameters<typeof ensureOpenClawAgentDatabaseSchemaSteps>[1],
 ): void {
   runSqliteIntegrityOperationSync(ensureOpenClawAgentDatabaseSchemaSteps(db, options));
 }
@@ -512,6 +501,20 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
   const pathname = db.location() ?? resolveOpenClawAgentSqlitePath(databaseOptions);
   if (!options.versionMigrationOnly) {
     revokeSqliteDatabaseAdmissions(db);
+  }
+  const foundVersion = readSqliteUserVersion(db);
+  // Without a requested check, a store recorded as damaged waits for checked Doctor recovery
+  // before any migration write, including text normalization.
+  const quarantined =
+    !options.integrityCheck &&
+    foundVersion > 0 &&
+    foundVersion < OPENCLAW_AGENT_SCHEMA_VERSION &&
+    readOpenClawDatabaseQuarantineFailure("agent", pathname, {
+      env: databaseOptions.env,
+      fresh: true,
+    });
+  if (quarantined) {
+    throw quarantined;
   }
   if (
     getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance &&
