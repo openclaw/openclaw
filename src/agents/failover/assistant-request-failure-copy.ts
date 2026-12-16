@@ -116,7 +116,7 @@ export function renderStorageFailureSummary(
 /** A rollover wait is host settlement, not a provider request timeout. */
 export function renderSessionRolloverFailureSummary(error: string): string | undefined {
   return /^(?:Error:\s*)?timed out draining work before reply session rollover:\s*\S/iu.test(error)
-    ? "Previous work has not settled, so this conversation could not reset. Check for completed work before retrying. If blocked, ask the operator to inspect the logs."
+    ? "This conversation couldn't reset because earlier work didn't finish in time. Check for completed work before trying again."
     : undefined;
 }
 

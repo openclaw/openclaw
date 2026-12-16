@@ -273,13 +273,26 @@ it("keeps a reply alive while the saturated global lane waits past the stale thr
 
 it("runs completeThen callbacks after active state clears", () => {
   const operation = createTestReplyOperation({ sessionId: "session-complete" });
-  const afterClear = vi.fn(() => {
-    expect(controllerQueries.isSessionRunActiveForKey("agent:main:main")).toBe(false);
-    expect(controllerQueries.isSessionRunActive("session-complete")).toBe(false);
-  });
+  const afterClear = vi.fn(() => [
+    controllerQueries.isSessionRunActiveForKey(operation.key),
+    controllerQueries.isSessionRunActive(operation.sessionId),
+  ]);
   operation.completeThen(afterClear);
   expect(operation.result).toEqual({ kind: "completed" });
   expect(afterClear).toHaveBeenCalledTimes(1);
+  expect(afterClear).toHaveReturnedWith([false, false]);
+});
+
+it("isolates late after-clear failures even if the warning fails", () => {
+  const operation = createTestReplyOperation();
+  operation.complete();
+  using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {
+    throw new Error("unavailable sink");
+  });
+  runAfterReplyOperationClear(operation, () => {
+    throw new Error("late cleanup");
+  });
+  expect(warning).toHaveBeenCalledOnce();
 });
 
 it(

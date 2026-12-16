@@ -9,24 +9,24 @@ import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-mana
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
-import { createReplyOperation } from "../../sessions/session-controller.js";
+import {
+  createReplyOperation,
+  runAfterReplyOperationClear,
+} from "../../sessions/session-controller.js";
 import {
   beginSessionEffect,
   bindSessionControllerTarget,
   captureSessionTarget,
   isSessionMutationActive,
 } from "../../sessions/session-controller.lifecycle.js";
-import { runAfterReplyOperationClear } from "../../sessions/session-controller.state.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
-import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import {
   initSessionState,
   writeSessionStore as writeSessionStoreFast,
 } from "./test/session.test-support.js";
-import { createTypingController } from "./typing.js";
 
 vi.mock("../../plugin-sdk/browser-maintenance.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugin-sdk/browser-maintenance.js")>()),
@@ -206,7 +206,7 @@ it("rejects /new before interrupting a session whose saved Access is forbidden",
 });
 
 it.for([false, true])(
-  "finishes /new after failed typing cleanup (delivery barrier: %s)",
+  "waits for the writer before /new when an after-clear callback throws (delivery barrier: %s)",
   async (deliveryBarrier, { signal }) => {
     const { storePath, sessionKey, sessionId, target } = await rolloverFixture(
       deliveryBarrier ? "cleanup-after-delivery" : "cleanup-at-completion",
@@ -217,15 +217,6 @@ it.for([false, true])(
       target,
       resetTriggered: false,
     });
-    const warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
-    const typing = createTypingController({
-      onReplyStart() {},
-      onCleanup() {
-        throw new Error("typing transport cleanup failed");
-      },
-    });
-    await typing.startTypingLoop();
-    bindReplyOperationTyping(operation, typing);
     const interrupted = createDeferred();
     const finishWriter = createDeferred();
     const effect = await beginSessionEffect({
@@ -234,54 +225,38 @@ it.for([false, true])(
         interrupted.resolve();
       },
     });
-    let writerFinished = false;
-    const writer = effect.run(async () => {
-      await finishWriter.promise;
-      writerFinished = true;
+    const writer = effect.run(() => finishWriter.promise);
+    const release = vi.fn((_sessionId: string) => effect.release());
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    runAfterReplyOperationClear(operation, () => {
+      throw new Error("private cleanup detail");
     });
-    runAfterReplyOperationClear(operation, effect.release);
+    runAfterReplyOperationClear(operation, release);
     const delivery = createDeferred();
-    let completionFailure: unknown;
-    // Observe a synchronous callback failure without skipping the real next initialization.
     try {
       if (deliveryBarrier) {
         operation.completeWithAfterClearBarrier(delivery.promise);
+        expect(release).not.toHaveBeenCalled();
+        delivery.resolve();
       } else {
         operation.complete();
       }
-    } catch (error) {
-      completionFailure = error;
-    }
-    delivery.resolve();
-    const initialization = resetSession(storePath, sessionKey, "user-after-cleanup-failure");
-    let initialized = false;
-    const outcome = initialization.then(
-      (result) => {
-        initialized = true;
-        return result;
-      },
-      (error: unknown) => error,
-    );
-    try {
-      await withinTest(interrupted.promise, signal);
-      expect(initialized).toBe(false);
-      expect(writerFinished).toBe(false);
+      await withinTest(operation.ownerSettlement, signal);
+      expect(release).toHaveBeenCalledExactlyOnceWith(sessionId);
+      expect(warning).toHaveBeenCalledWith("reply operation after-clear callback failed");
+
+      // Requesting release cannot hand the session to /new while the writer is still running.
+      const reset = resetSession(storePath, sessionKey, "user-after-cleanup-failure");
+      expect(await withinTest(Promise.race([interrupted.promise, reset]), signal)).toBeUndefined();
+      expect(isSessionMutationActive(storePath, target.aliases)).toBe(true);
       finishWriter.resolve();
-      await writer;
-      expect(await withinTest(outcome, signal)).toMatchObject({ sessionId, resetTriggered: true });
-      expect(writerFinished).toBe(true);
-      expect(completionFailure).toBeUndefined();
-      expect(warning).toHaveBeenCalledWith(
-        expect.stringContaining("typing transport cleanup failed"),
-      );
-      await operation.ownerSettlement;
-      await effect.released;
+      await withinTest(effect.released, signal);
+      expect(await withinTest(reset, signal)).toMatchObject({ sessionId, resetTriggered: true });
     } finally {
+      delivery.resolve();
       finishWriter.resolve();
       effect.release();
       await writer;
-      await outcome;
-      warning.mockRestore();
     }
   },
 );

@@ -26,6 +26,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import {
   beginSessionEffect,
+  SessionMutationPreemptTimeoutError,
   getTerminalSessionWorkAdmissionRelease,
 } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -184,6 +185,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { missingProfile: false, policyFailure: false, sessionChanged: false },
     { unstarted: true },
     { unstarted: true, rolloverTimeout: true },
+    { unstarted: true, providerTimeout: true },
     { unstarted: true, stateContention: true, flattenedStartup: true },
     { stateContention: true },
     { restartFailure: true },
@@ -191,7 +193,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { missingProfile: false, policyFailure: true, sessionChanged: false },
     { missingProfile: false, policyFailure: false, sessionChanged: true },
   ])(
-    "records the rejected input and bounded error (missing profile: $missingProfile, policy refusal: $policyFailure, session changed: $sessionChanged, unstarted: $unstarted)",
+    "records the rejected input and bounded error (missing profile: $missingProfile, policy refusal: $policyFailure, session changed: $sessionChanged, unstarted: $unstarted, reset timeout: $rolloverTimeout, flattened: $flattenedStartup, provider timeout: $providerTimeout)",
     async ({
       missingProfile,
       policyFailure,
@@ -199,8 +201,9 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       stateContention,
       restartFailure,
       unstarted,
-      flattenedStartup,
       rolloverTimeout,
+      providerTimeout,
+      flattenedStartup,
     }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         setRuntimeConfigSnapshot({});
@@ -240,6 +243,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           isCurrent: () => true,
         });
         const previewGroup = chatRunState.runs.get(runId)?.liveTextGroup;
+        const dedupe = new Map();
         const lifecycle = createChatSendDispatchErrorLifecycle({
           admission: {
             activeRunAbort: registerRpcSourceForTest({
@@ -255,7 +259,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             broadcast,
             broadcastToConnIds: vi.fn(),
             chatRunState,
-            dedupe: new Map(),
+            dedupe,
             getRuntimeConfig: () => ({}),
             getSessionEventSubscriberConnIds: () => new Set<string>(),
             logGateway: { warn },
@@ -298,11 +302,18 @@ describe("createChatSendDispatchErrorLifecycle", () => {
                   ? new AgentHarnessPreflightError("private-policy-diagnostic", {
                       userMessage: policyMessage,
                     })
-                  : new Error(
-                      rolloverTimeout
-                        ? `timed out draining work before reply session rollover: ${target.sessionKey}`
-                        : "Cloud worker unavailable",
-                    );
+                  : rolloverTimeout
+                    ? new Error(
+                        `timed out draining work before reply session rollover: ${target.sessionKey}`,
+                        {
+                          cause: new SessionMutationPreemptTimeoutError(target.sessionKey, "reset"),
+                        },
+                      )
+                    : new Error(
+                        providerTimeout ? "provider request timed out" : "Cloud worker unavailable",
+                      );
+        const resetSummary =
+          "This conversation couldn't reset because earlier work didn't finish in time. Check for completed work before trying again.";
         if (restartFailure) {
           markGatewayRestartDraining();
         }
@@ -377,6 +388,27 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             details: { runId },
           },
         ]);
+        if (rolloverTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          expect(broadcast.mock.calls.at(-1)?.[1]).toMatchObject({ errorMessage: resetSummary });
+          expect(dedupe.get(`chat:${runId}`)).toMatchObject({
+            ok: false,
+            payload: { summary: resetSummary },
+            error: { message: resetSummary },
+          });
+          const notice = messages[1];
+          expect(notice).toMatchObject({
+            content: resetSummary,
+            details: {
+              error: String(failure),
+              desktopNotice:
+                "This conversation couldn't reset because earlier work didn't finish in time.",
+            },
+          });
+        }
+        if (providerTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe("LLM request timed out.");
+        }
         if (stateContention) {
           const summary =
             "Your request was interrupted while the server was busy. Check its status before trying again.";
@@ -402,15 +434,6 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           });
           expect(restored[0]).not.toHaveProperty("details.error");
           expect(restored[0]).not.toHaveProperty("details.runId");
-        }
-        if (rolloverTimeout) {
-          const summary =
-            "Previous work has not settled, so this conversation could not reset. Check for completed work before retrying. If blocked, ask the operator to inspect the logs.";
-          expect(loadSessionEntry(target)?.lastRunError).toBe(summary);
-          expect(messages[1]).toMatchObject({
-            content: expect.stringContaining(summary),
-            details: { error: String(failure) },
-          });
         }
         if (missingProfile) {
           const recovery = renderFailoverCodeUserCopy("selected_auth_profile_unavailable")!;

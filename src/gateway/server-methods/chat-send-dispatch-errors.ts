@@ -16,6 +16,7 @@ import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-termi
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { SessionMutationPreemptTimeoutError } from "../../sessions/session-controller.mutation-preemption.js";
 import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
@@ -133,21 +134,41 @@ type PendingDispatchLifecycleError = {
   error: string;
   errorKind?: "state_contention";
   notice?: string;
+  summaryAsTitle?: true;
   desktopNotice?: string;
   sessionId: string;
   lifecycleRevision?: string;
   startedAt: number;
 };
 
-function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
-  // Provisioning preserves the typed cause; never expose its paths or raw diagnostics.
+function resolveChatSendErrorNotices(error: unknown) {
+  const causes = collectNestedErrorCandidates(error);
+  // Rollover wraps the preemption error. Record the reset cause before source completion
+  // flattens it into a string that looks like a provider timeout.
   if (
-    collectNestedErrorCandidates(error).some(
-      (candidate) => extractErrorCode(candidate) === WORKSPACE_RESULT_LIMIT_ERROR_CODE,
+    causes.some(
+      (cause) =>
+        cause instanceof SessionMutationPreemptTimeoutError && cause.mutationKind === "reset",
     )
   ) {
-    return "This workspace exceeds OpenClaw's file or size limits.";
+    const desktopNotice =
+      "This conversation couldn't reset because earlier work didn't finish in time.";
+    return {
+      desktopNotice,
+      notice: `${desktopNotice} Check for completed work before trying again.`,
+      summaryAsTitle: true as const,
+    };
   }
+  return {
+    desktopNotice: causes.some(
+      (cause) => extractErrorCode(cause) === WORKSPACE_RESULT_LIMIT_ERROR_CODE,
+    )
+      ? "This workspace exceeds OpenClaw's file or size limits."
+      : resolveDesktopChatSendErrorNotice(error),
+  };
+}
+
+function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
   const storageFailure = classifyGatewayStorageFailure(error);
   const notice =
     storageFailure === "SQLITE_BUSY" || storageFailure === "SQLITE_LOCKED"
@@ -384,9 +405,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
     } catch (settlementError) {
       err = new AggregateError([err, settlementError], "Refused input custody could not settle");
     }
-    const errorMessage = formatChatSendError(err);
+    const notices = resolveChatSendErrorNotices(err);
+    const errorMessage = notices.summaryAsTitle ? notices.notice : formatChatSendError(err);
     const errorKind = resolveStateContentionPresentation(err)?.errorKind;
-    const desktopNotice = resolveDesktopChatSendErrorNotice(err);
     const queuedFollowupEnqueued = isQueuedFollowupEnqueued();
     if (queuedFollowupEnqueued) {
       context.logGateway.warn(
@@ -459,9 +480,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
         allowUnstartedFailure: !params.isAgentRunStarted() ? true : undefined,
         terminationFields,
         endedAt: Date.now(),
-        error: errorMessage,
+        error: notices.summaryAsTitle ? String(err) : errorMessage,
         errorKind,
-        desktopNotice,
+        ...notices,
         sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
         lifecycleRevision:
           session.entry?.lifecycleRevision ?? admission.initialSessionEntry?.lifecycleRevision,
@@ -577,10 +598,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
    * failure before any runtime lifecycle exists. Record it as this run's durable
    * terminal so history and other clients show the outcome, not only the live broadcast.
    */
-  let unstartedDesktopNotice: string | undefined;
+  let unstarted: ReturnType<typeof resolveChatSendErrorNotices> | undefined;
   const captureUnstartedFailure = (error: unknown): never => {
-    // Source completion flattens this error before delivering the unstarted terminal.
-    unstartedDesktopNotice = resolveDesktopChatSendErrorNotice(error);
+    unstarted = resolveChatSendErrorNotices(error);
     throw error;
   };
 
@@ -594,8 +614,8 @@ export function createChatSendDispatchErrorLifecycle(params: {
       endedAt: Date.now(),
       ...failure,
       errorKind: resolveStateContentionPresentation(failure.error)?.errorKind,
-      notice: failure.notice,
-      desktopNotice: unstartedDesktopNotice,
+      ...unstarted,
+      notice: unstarted?.summaryAsTitle ? unstarted.notice : (failure.notice ?? unstarted?.notice),
       sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
       lifecycleRevision:
         session.entry?.lifecycleRevision ?? admission.initialSessionEntry?.lifecycleRevision,
