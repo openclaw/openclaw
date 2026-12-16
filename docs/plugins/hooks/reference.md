@@ -162,7 +162,9 @@ parent execution capacity and records a runtime-owned watchdog wait. It does not
 extend fixed deadlines or the handler timeout. Ordinary stalled hook code still
 times out.
 
-For scheduled runs, `ctx.scheduledJob` comes from the admitted operational run.
+For scheduled runs, `ctx.scheduledJob` comes from the host-admitted scheduled
+occurrence and is bound to the operational run before model admission. This
+identity projection does not expose scheduled tool or resource authority.
 Its optional `systemDeclaration` is supplied only for a detached system job,
 not a conversation-owned job or an ordinary caller-supplied declaration. Neither
 the prompt token nor `ctx.jobId` establishes that identity.

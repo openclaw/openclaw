@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { withReleasableExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
 import { FailoverError } from "../agents/failover-error.js";
 import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
@@ -16,8 +15,6 @@ import {
   getOwnedSessionTranscriptWriterFence,
   withOwnedSessionTranscriptWrites,
 } from "../config/sessions/transcript-write-context.js";
-import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
-import { buildScheduledExecutionContext } from "../cron/execution-context.js";
 import {
   areDiagnosticsEnabledForProcess,
   getInternalDiagnosticEventSequence,
@@ -42,7 +39,7 @@ import { createSessionControllerWatchdog } from "../sessions/session-controller.
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createDreamingHookFixture,
-  DREAMING_TEST_DECLARATION,
+  prepareDreamingCronRun,
   DREAMING_TEST_PROMPT,
 } from "../test-utils/dreaming-hook.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -181,36 +178,7 @@ describe("plugin background completions", () => {
         const controller = new AbortController();
         const assertCurrent = () => controller.signal.throwIfAborted();
         const runId = `dreaming-lifecycle-${phase}-${stop}-${fail}`;
-        const admission = prepareSystemAgentRunAdmission(
-          config,
-          runId,
-          "main",
-          "dreaming-lifecycle",
-          assertCurrent,
-        );
-        const scheduled = buildScheduledExecutionContext(
-          {
-            id: "dreaming",
-            declarationKey: DREAMING_TEST_DECLARATION,
-            sessionTarget: "isolated",
-            payload: { kind: "agentTurn", message: DREAMING_TEST_PROMPT },
-          },
-          {
-            trigger: "cron",
-            occurrence: { runId, executionRevision: "1" },
-            agentId: "main",
-            runSessionKey: "agent:main:cron:dreaming",
-            agentMainSessionKey: "agent:main:main",
-            agentSandboxMode: "off",
-          },
-        );
-        if (scheduled.status !== "ready") {
-          throw new Error("fixture admission failed");
-        }
-        const unbind = bindScheduledExecutionContext(admission.operationalRunInstance, {
-          ...scheduled.facts,
-          assertCurrent,
-        });
+        const admission = await prepareDreamingCronRun({ config, runId, assertCurrent });
         const started = createDeferred();
         const queued = createDeferred();
         const finish = createDeferred();
@@ -264,7 +232,7 @@ describe("plugin background completions", () => {
                 trigger: "cron",
                 assertCurrent,
                 signal: controller.signal,
-                operationalRunInstance: admission.operationalRunInstance,
+                operationalRunInstance: admission.preparedRunAdmission.operationalRunInstance,
                 watchdog,
                 event: { cleanedBody: DREAMING_TEST_PROMPT },
                 context: { agentId: "main", workspaceDir: state.workspaceDir, sessionId: runId },
@@ -326,8 +294,7 @@ describe("plugin background completions", () => {
           await blockers.settled();
           vi.useRealTimers();
           watchdog.close();
-          unbind();
-          admission.close();
+          admission.release();
           resetGlobalHookRunner();
         }
       });

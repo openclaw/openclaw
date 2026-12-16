@@ -2,6 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { admitScheduledOccurrence } from "../cron/execution-context-admission.js";
+import { prepareCronRunAdmission } from "../cron/run-admission.js";
+import type { CronStoredJob } from "../cron/types.js";
+
 import { createPluginStateKeyedStoreForTests } from "../plugin-sdk/plugin-state-test-runtime.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import {
@@ -116,4 +121,24 @@ export async function createDreamingHookFixture(
         throw error;
       }),
   };
+}
+
+export async function prepareDreamingCronRun(params: {
+  config: OpenClawConfig;
+  runId: string;
+  sessionKey?: string;
+  assertCurrent?: () => void;
+  job?: Partial<CronStoredJob>;
+}) {
+  const job = makeCronJob({ id: "dreaming", declarationKey: DREAMING_TEST_DECLARATION,
+    payload: { kind: "agentTurn", message: DREAMING_TEST_PROMPT }, ...params.job });
+  const sessionKey = params.sessionKey ?? `agent:main:cron:${job.id}`;
+  const occurrence = await admitScheduledOccurrence({ cfg: params.config, job, agentId: "main", trigger: "cron" });
+  try {
+    const scheduledExecution = await occurrence.mint({ cfg: params.config, agentId: "main", runId: params.runId, runSessionKey: sessionKey });
+    const onAdmitted = vi.fn();
+    const admission = prepareCronRunAdmission({ cfg: params.config, agentId: "main", runId: params.runId, sessionKey,
+      jobId: job.id, deliveryAttemptFence: null, scheduledExecution, onAdmitted, assertSourceCurrent: params.assertCurrent });
+    return { ...admission, onAdmitted, release: () => { admission.close(); occurrence.release(); } };
+  } catch (error) { occurrence.release(); throw error; }
 }

@@ -7,28 +7,15 @@ import type {
 } from "./execution-context.js";
 import type { ScheduledExecutionContext } from "./scheduled-occurrence.js";
 
-const contextsByRun = new WeakMap<OperationalRunInstanceRef, ScheduledExecutionContext>();
+type ScheduledHookJob = Readonly<{ id: string; systemDeclaration?: string }>;
+type ScheduledRunRegistration = Readonly<{
+  hookJob: ScheduledHookJob;
+  context?: ScheduledExecutionContext;
+}>;
 
-export function bindScheduledExecutionContext(
-  run: OperationalRunInstanceRef,
-  context: ScheduledExecutionContext,
-): () => void {
-  contextsByRun.set(run, context);
-  return () => {
-    if (contextsByRun.get(run) === context) {
-      contextsByRun.delete(run);
-    }
-  };
-}
+const contextsByRun = new WeakMap<OperationalRunInstanceRef, ScheduledRunRegistration>();
 
-export function readScheduledHookJob(
-  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
-): Readonly<{ id: string; systemDeclaration?: string }> | undefined {
-  const run = owner?.operationalRunInstance;
-  const context = run ? contextsByRun.get(run) : undefined;
-  if (!context) {
-    return undefined;
-  }
+function projectScheduledHookJob(context: ScheduledExecutionFacts): ScheduledHookJob {
   const systemDeclaration =
     context.principal.kind === "operator" &&
     context.principal.basis !== "operator-source" &&
@@ -36,10 +23,43 @@ export function readScheduledHookJob(
     context.placement === "detached"
       ? context.declarationKey
       : undefined;
-  return {
+  return Object.freeze({
     id: context.jobId,
     ...(systemDeclaration ? { systemDeclaration } : {}),
+  });
+}
+
+function bindScheduledRunRegistration(
+  run: OperationalRunInstanceRef,
+  registration: ScheduledRunRegistration,
+): () => void {
+  contextsByRun.set(run, registration);
+  return () => {
+    if (contextsByRun.get(run) === registration) {
+      contextsByRun.delete(run);
+    }
   };
+}
+
+export function bindScheduledHookJob(
+  run: OperationalRunInstanceRef,
+  facts: ScheduledExecutionFacts,
+): () => void {
+  return bindScheduledRunRegistration(run, { hookJob: projectScheduledHookJob(facts) });
+}
+
+export function bindScheduledExecutionContext(
+  run: OperationalRunInstanceRef,
+  context: ScheduledExecutionContext,
+): () => void {
+  return bindScheduledRunRegistration(run, { hookJob: projectScheduledHookJob(context), context });
+}
+
+export function readScheduledHookJob(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+): ScheduledHookJob | undefined {
+  const run = owner?.operationalRunInstance;
+  return run ? contextsByRun.get(run)?.hookJob : undefined;
 }
 
 export type ScheduledToolTargets = Readonly<{
@@ -57,7 +77,7 @@ export function readScheduledToolTargets(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ): ScheduledToolTargets | undefined {
   const run = owner?.operationalRunInstance;
-  const context = run ? contextsByRun.get(run) : undefined;
+  const context = run ? contextsByRun.get(run)?.context : undefined;
   if (!context) {
     return undefined;
   }
@@ -93,7 +113,7 @@ export function readScheduledOccurrenceAutomationsScope(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ): ScheduledExecutionFacts["toolPolicy"]["automations"] | undefined {
   const run = owner?.operationalRunInstance;
-  const context = run ? contextsByRun.get(run) : undefined;
+  const context = run ? contextsByRun.get(run)?.context : undefined;
   return context && context.principal.kind !== "ingress"
     ? context.toolPolicy.automations
     : undefined;
@@ -109,7 +129,7 @@ export function readScheduledIngressAutomationsScope(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ): ScheduledExecutionFacts["toolPolicy"]["automations"] | undefined {
   const run = owner?.operationalRunInstance;
-  const context = run ? contextsByRun.get(run) : undefined;
+  const context = run ? contextsByRun.get(run)?.context : undefined;
   return context?.principal.kind === "ingress" ? context.toolPolicy.automations : undefined;
 }
 
@@ -131,7 +151,7 @@ function memoryParentOf(
 export function readScheduledMemoryParent(
   run: OperationalRunInstanceRef | undefined,
 ): ScheduledMemoryParent | undefined {
-  return memoryParentOf(run ? contextsByRun.get(run)?.resources.memory : undefined);
+  return memoryParentOf(run ? contextsByRun.get(run)?.context?.resources.memory : undefined);
 }
 
 export function resolveScheduledRunMemoryReceipt(
@@ -165,7 +185,7 @@ export function readScheduledSenderBit(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
   const run = owner?.operationalRunInstance;
-  const context = run ? contextsByRun.get(run) : undefined;
+  const context = run ? contextsByRun.get(run)?.context : undefined;
   return context ? senderBitOf(context) : undefined;
 }
 
@@ -173,7 +193,7 @@ export function readScheduledScriptSenderBit(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
   const run = owner?.operationalRunInstance;
-  const context = run ? contextsByRun.get(run) : undefined;
+  const context = run ? contextsByRun.get(run)?.context : undefined;
   return context ? senderBitOf(context, false) : undefined;
 }
 
@@ -181,5 +201,5 @@ export function readScheduledRequesterCeiling(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ) {
   const run = owner?.operationalRunInstance;
-  return run ? contextsByRun.get(run)?.requesterCeiling : undefined;
+  return run ? contextsByRun.get(run)?.context?.requesterCeiling : undefined;
 }

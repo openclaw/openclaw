@@ -31,7 +31,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
-import { resolveScheduledSenderBit } from "./execution-context-registry.js";
+import { bindScheduledHookJob, resolveScheduledSenderBit } from "./execution-context-registry.js";
 import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 
@@ -99,12 +99,21 @@ export function prepareCronRunAdmission(params: {
       params.scheduledExecution.bind(admitted.operationalRunInstance, () => readAdmittedSource()());
     },
   });
+  const unbindHookJob = bindScheduledHookJob(operationalRunInstance, result.facts);
+  const scheduledPreparedRunAdmission = Object.freeze({
+    ...basePreparedRunAdmission,
+    close: () => {
+      params.scheduledExecution.release();
+      unbindHookJob();
+      basePreparedRunAdmission.close();
+    },
+  });
   const preparedRunAdmission = params.executionIdentity?.onPostAdmission
     ? withPostAdmissionExecutionOwnerBinding(
-        basePreparedRunAdmission,
+        scheduledPreparedRunAdmission,
         params.executionIdentity.onPostAdmission,
       )
-    : basePreparedRunAdmission;
+    : scheduledPreparedRunAdmission;
   const scheduledMessage =
     scheduledToolPolicy && isRuntimeToolAllowed("message", params.toolsAllow);
   const deliveryAttemptFence = params.deliveryAttemptFence;
@@ -155,7 +164,6 @@ export function prepareCronRunAdmission(params: {
   inheritSessionMcpStoreOwner(params.storeAdmission, operationalRunInstance);
   const close = () => {
     bindSessionMcpStoreOwner(operationalRunInstance, undefined);
-    params.scheduledExecution.release();
     revokeMessageActionTurnCapability(messageActionTurnCapability);
     preparedRunAdmission.close();
   };
