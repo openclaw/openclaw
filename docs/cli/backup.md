@@ -462,10 +462,11 @@ Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability
 For an agent, SQLite snapshots and Git backups include trajectory logs in the
 private database copy. Restoring that copy makes the events readable before
 capture resumes. A raw copy of the live database omits events stored in logs.
-An online backup copies the database first, then the logs. A session deleted
-in between can appear in the backup without its trajectory. Stop the Gateway
-before backup if you need both from the same instant. For a manual copy, keep
-the database and its matching log directory together.
+If a trajectory file is created, replaced, or deleted during capture, the
+backup can fail. Retry it. Appends to existing logs can continue during backup.
+Restore to a fresh path without an existing `.trajectories` directory. For a
+manual copy, stop the Gateway and keep the database and its matching log
+directory together.
 
 When a database contains cold transcripts, snapshot creation embeds each
 referenced compressed archive in its private database copy after checking

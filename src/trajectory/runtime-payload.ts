@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 import { sql, type RawBuilder } from "kysely";
@@ -25,6 +26,23 @@ export type TrajectoryPayloadRecord = {
   event_codec: string | null;
   event_utf8_bytes: number | null;
 };
+
+export function createTrajectoryImportDigest() {
+  const digest = createHash("sha256");
+  let populated = false;
+  return {
+    add(row: TrajectoryPayloadRecord & { seq: number; run_id: string | null; created_at: number }) {
+      const line = readTrajectoryPayload(row);
+      digest
+        .update(JSON.stringify([row.seq, row.run_id, row.created_at]))
+        .update(line)
+        .update("\n");
+      populated = true;
+      return line;
+    },
+    finish: () => (populated ? digest.digest("hex") : undefined),
+  };
+}
 
 export function readTrajectoryStorageEncoding(database: EngineConnection): string {
   if (isPostgresSqlConnection(database)) {

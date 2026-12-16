@@ -202,7 +202,7 @@ it("retries a budget sweep when a selected run receives another event", async ()
   await withTrajectoryState("current", async ({ target }) => {
     const sessionId = "growing";
     await replaceSessionEntry(
-      { ...target, sessionKey: "agent:main:growing", sessionId },
+      { ...target, sessionKey: "agent:main:growing" },
       { sessionId, updatedAt: 1 },
     );
     const file = logs.trajectoryLogPath(target.storePath, sessionId);
@@ -218,8 +218,9 @@ it("retries a budget sweep when a selected run receives another event", async ()
     await logs.publishTrajectoryLog(file, { sessionId, records: [record] }, () => {});
     const read = logs.readTrajectoryLog;
     let changed = false;
-    vi.spyOn(logs, "readTrajectoryLog").mockImplementation(async (path) => {
-      const log = await read(path);
+    const visit = logs.visitTrajectoryLog;
+    vi.spyOn(logs, "visitTrajectoryLog").mockImplementation(async (path, onRecord) => {
+      const log = await visit(path, onRecord);
       if (path === file && !changed) {
         changed = true;
         await logs.appendLogBatch(file, [{ ...record, seq: 1 }], () => {});

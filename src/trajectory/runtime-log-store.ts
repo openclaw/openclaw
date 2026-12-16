@@ -15,6 +15,7 @@ import {
   publishTrajectoryLog,
   readLogRecord,
   readTrajectoryLog,
+  visitTrajectoryLog,
   MIGRATION_SESSION_BATCH,
   trajectoryLogFiles,
   trajectoryLogPath,
@@ -44,43 +45,59 @@ function logicalBytes(record: LogRecord, encoding: string) {
   return encoding === "UTF-8" ? record.bytes : readLogRecord(record).length * 2 + 1;
 }
 
+function collectRun(
+  runs: Map<string | null, Run>,
+  sessionId: string,
+  record: LogRecord,
+  encoding: string,
+) {
+  let run = runs.get(record.runId);
+  if (!run) {
+    run = {
+      sessionId,
+      runId: record.runId,
+      firstSeq: record.seq,
+      lastSeq: record.seq,
+      firstEventAtMs: record.at,
+      lastEventAtMs: record.at,
+      newest: record.at,
+      logicalBytes: 0,
+      readyAt: 0,
+    };
+    runs.set(record.runId, run);
+  }
+  run.lastSeq = record.seq;
+  run.lastEventAtMs = record.at;
+  run.newest = Math.max(run.newest, record.at);
+  run.logicalBytes += logicalBytes(record, encoding);
+  run.readyAt = record.observed + TRAJECTORY_SETTLE_MS;
+  run.cursor = record.cursor;
+  if (record.marker) {
+    run.completedAtMs = record.marker === "session.ended" ? record.at : undefined;
+  }
+}
+
 export function trajectoryLogRuns(log: TrajectoryLog, encoding = "UTF-8") {
   const runs = new Map<string | null, Run>();
   for (const record of log.records) {
-    let run = runs.get(record.runId);
-    if (!run) {
-      run = {
-        sessionId: log.sessionId,
-        runId: record.runId,
-        firstSeq: record.seq,
-        lastSeq: record.seq,
-        firstEventAtMs: record.at,
-        lastEventAtMs: record.at,
-        newest: record.at,
-        logicalBytes: 0,
-        readyAt: 0,
-      };
-      runs.set(record.runId, run);
-    }
-    run.lastSeq = record.seq;
-    run.lastEventAtMs = record.at;
-    run.newest = Math.max(run.newest, record.at);
-    run.logicalBytes += logicalBytes(record, encoding);
-    run.readyAt = record.observed + TRAJECTORY_SETTLE_MS;
-    run.cursor = record.cursor;
-    if (record.marker) {
-      run.completedAtMs = record.marker === "session.ended" ? record.at : undefined;
-    }
+    collectRun(runs, log.sessionId, record, encoding);
   }
+  return [...runs.values()];
+}
+
+export async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
+  const runs = new Map<string | null, Run>();
+  await visitTrajectoryLog(file, (sessionId, record) =>
+    collectRun(runs, sessionId, record, encoding),
+  );
   return [...runs.values()];
 }
 
 export async function scanTrajectoryLogs(database: string, encoding = "UTF-8") {
   const runs: Run[] = [];
   for (const file of await trajectoryLogFiles(database)) {
-    const log = await readTrajectoryLog(file);
-    if (log) {
-      runs.push(...trajectoryLogRuns(log, encoding));
+    for (const run of await scanTrajectoryLog(file, encoding)) {
+      runs.push(run);
     }
   }
   return runs;
@@ -95,18 +112,13 @@ function readSource(options: OpenClawAgentDatabaseOptions, sessionId?: string) {
   );
 }
 
-function trimPrefix(records: LogRecord[], limit: number, runId?: string, encoding = "UTF-8") {
+function trimPrefix(records: LogRecord[], limit: number) {
   let bytes = 0;
   for (let i = records.length - 1; i >= 0; i--) {
     const row = records[i]!;
-    if (runId !== undefined && row.runId !== runId) {
-      continue;
-    }
-    bytes += logicalBytes(row, encoding);
+    bytes += row.bytes;
     if (bytes > limit) {
-      return runId === undefined
-        ? records.slice(i + 1)
-        : records.filter((entry, index) => index > i || entry.runId !== runId);
+      return records.slice(i + 1);
     }
   }
   return records;
@@ -140,11 +152,25 @@ function roll(
     remove.add(run.runId);
     total -= run.logicalBytes;
   }
-  log.records = records.filter((row) => !remove.has(row.runId));
+  const oversized = new Map<string, number>();
   for (const run of runs) {
     if (total > limit && run.runId !== null && active.has(run.runId) && run.logicalBytes > limit) {
-      log.records = trimPrefix(log.records, limit, run.runId, encoding);
+      oversized.set(run.runId, 0);
     }
+  }
+  log.records = records.filter((row) => !remove.has(row.runId));
+  if (oversized.size) {
+    log.records = log.records
+      .toReversed()
+      .filter((row) => {
+        if (row.runId === null || !oversized.has(row.runId)) {
+          return true;
+        }
+        const used = oversized.get(row.runId)! + logicalBytes(row, encoding);
+        oversized.set(row.runId, used);
+        return used <= limit;
+      })
+      .toReversed();
   }
 }
 
@@ -392,6 +418,7 @@ async function maintainLogs(
   let deletedBytes = 0;
   let refresh = false;
   if (cleanup) {
+    const protectedSessions = new Set([cleanup.sessionId]);
     const expired = new Map<string, Map<string | null, number>>();
     for (const run of runs.toSorted(
       (a, b) =>
@@ -403,7 +430,7 @@ async function maintainLogs(
         break;
       }
       if (
-        run.sessionId === cleanup.sessionId ||
+        protectedSessions.has(run.sessionId) ||
         (policy.trajectoryArchiveGuard &&
           run.runId !== null &&
           (run.cursor ?? Infinity) > acknowledged)

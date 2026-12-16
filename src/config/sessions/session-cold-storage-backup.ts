@@ -1,5 +1,28 @@
+import { stat } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
+import { hasErrnoCode } from "../../infra/errno.js";
 import type { SqliteArchiveOneShotWorkerData } from "./session-accessor.sqlite-archive-types.js";
+
+export async function prepareSessionArchiveSnapshot(sourceStorePath: string) {
+  const revision = async () => {
+    try {
+      const directory = await stat(sourceStorePath + ".trajectories", { bigint: true });
+      return [directory.dev, directory.ino, directory.mtimeNs].join(":");
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+      return undefined;
+    }
+  };
+  const before = await revision();
+  return async (database: DatabaseSync) => {
+    await embedSessionColdArchivesInSnapshot({ database, sourceStorePath });
+    if ((await revision()) !== before) {
+      throw new Error("Trajectory files changed during backup. Retry the backup.");
+    }
+  };
+}
 
 export async function embedSessionColdArchivesInSnapshot(params: {
   database: DatabaseSync;

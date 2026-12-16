@@ -18,6 +18,7 @@ import {
 } from "../../trajectory/runtime-log.js";
 import {
   prepareTrajectoryPayload,
+  createTrajectoryImportDigest,
   readTrajectoryPayload,
 } from "../../trajectory/runtime-payload.js";
 import { publishSessionEntryCacheInvalidation } from "./session-accessor.sqlite-entry-cache.js";
@@ -70,6 +71,27 @@ function readSqliteSessionGenerationRows(
   sessionId: string,
 ) {
   const db = getSessionKysely(database.db);
+  const log = isPostgresSqlConnection(database.db)
+    ? undefined
+    : readTrajectoryLogSync(database.path, sessionId);
+  const trajectoryEvents = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("trajectory_runtime_events")
+      .selectAll()
+      .where("session_id", "=", sessionId)
+      .orderBy("seq"),
+  );
+  if (log) {
+    const digest = createTrajectoryImportDigest();
+    for (const row of trajectoryEvents) {
+      digest.add(row);
+    }
+    const imported = digest.finish();
+    if (imported && imported !== log.importedDigest) {
+      throw new Error("Trajectory log conflicts with the session's stored events");
+    }
+  }
   return {
     identities: iterateSqliteQuerySync(
       database.db,
@@ -86,17 +108,8 @@ function readSqliteSessionGenerationRows(
         .selectAll()
         .where("session_id", "=", sessionId),
     ),
-    log: isPostgresSqlConnection(database.db)
-      ? undefined
-      : readTrajectoryLogSync(database.path, sessionId),
-    trajectoryEvents: iterateSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("trajectory_runtime_events")
-        .selectAll()
-        .where("session_id", "=", sessionId)
-        .orderBy("seq"),
-    ),
+    log,
+    trajectoryEvents,
     parentStreamEvents: iterateSqliteQuerySync(
       database.db,
       db

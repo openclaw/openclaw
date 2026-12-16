@@ -19,7 +19,8 @@ import { scanTrajectoryLogs, trajectoryLogRuns } from "./runtime-log-store.js";
 import {
   hasTrajectoryLog,
   readLogRecord,
-  readTrajectoryLog,
+  visitTrajectoryLog,
+  type LogRecord,
   trajectoryLogPath,
 } from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
@@ -232,18 +233,34 @@ export async function listTrajectoryArchiveRuns(
 }
 
 export async function readTrajectoryArchiveRun(
-  input: OpenClawAgentDatabaseOptions & { cursor: number; sessionId?: string },
+  input: OpenClawAgentDatabaseOptions & { cursor: number; sessionId?: string; runId?: string },
 ) {
   if (!Number.isSafeInteger(input.cursor) || input.cursor < 1) {
     throw new Error("Invalid trajectory archive cursor.");
   }
   const candidate =
-    input.sessionId ??
-    (await listTrajectoryArchiveRuns({ ...input, after: input.cursor - 1, limit: 1 })).runs[0]
-      ?.sessionId;
-  const log = candidate
-    ? await readTrajectoryLog(trajectoryLogPath(resolveOpenClawAgentSqlitePath(input), candidate))
-    : undefined;
+    input.sessionId && input.runId
+      ? { sessionId: input.sessionId, runId: input.runId }
+      : (
+          await listTrajectoryArchiveRuns({ ...input, after: input.cursor - 1, limit: 1 })
+        ).runs.find((run) => run.cursor === input.cursor);
+  const records: LogRecord[] = [];
+  let bytes = -1;
+  const selected = new Set<string | null>(candidate ? [candidate.runId] : []);
+  const log =
+    candidate &&
+    (await visitTrajectoryLog(
+      trajectoryLogPath(resolveOpenClawAgentSqlitePath(input), candidate.sessionId),
+      (_, record) => {
+        if (selected.has(record.runId)) {
+          bytes += record.bytes;
+          if (bytes > TRAJECTORY_RUNTIME_FILE_MAX_BYTES) {
+            throw new Error("Trajectory archive run is too large to export");
+          }
+          records.push(record);
+        }
+      },
+    ));
   const result = withOpenClawAgentDatabaseReadOnly(
     ({ db, path, agentId }) =>
       runSqliteReadSnapshotSync(
@@ -261,12 +278,11 @@ export async function readTrajectoryArchiveRun(
             return null;
           }
           if (log) {
-            const row = trajectoryLogRuns(log).find((item) => item.cursor === input.cursor);
+            const row = trajectoryLogRuns({ ...log, records }).find(
+              (item) => item.cursor === input.cursor,
+            );
             if (!row || row.runId === null || row.completedAtMs === undefined) {
               return null;
-            }
-            if (row.logicalBytes - 1 > TRAJECTORY_RUNTIME_FILE_MAX_BYTES) {
-              throw new Error("Trajectory archive run is too large to export");
             }
             const owner = executeSqliteQueryTakeFirstSync(
               db,
@@ -278,9 +294,7 @@ export async function readTrajectoryArchiveRun(
             if (!owner) {
               return null;
             }
-            const lines = log.records
-              .filter((record) => record.runId === row.runId)
-              .map(readLogRecord);
+            const lines = records.map(readLogRecord);
             const run: TrajectoryArchiveRun = {
               sessionKey: owner.session_key,
               ...row,

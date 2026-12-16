@@ -6,6 +6,7 @@ import {
   runOpenClawAgentWriteTransaction as write,
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { readTrajectoryLogSource } from "../../trajectory/runtime-log-source.worker.js";
 import {
   publishTrajectoryLog,
   trajectoryLogPath,
@@ -114,11 +115,14 @@ it.each(["self", "UTF-8", "UTF-16le"])(
       expect(fingerprint(destination)).toBe(fingerprint(source));
       if (encoding === "UTF-8") {
         const beforeLog = fingerprint(source);
+        const legacy = readTrajectoryLogSource(source.db, sessionId);
+        assert(legacy.kind === "session");
         await publishTrajectoryLog(
           trajectoryLogPath(source.path, sessionId),
           {
-            sessionId,
+            ...legacy.log,
             records: [
+              ...legacy.log.records,
               {
                 seq: 2,
                 runId: "run",
@@ -132,6 +136,30 @@ it.each(["self", "UTF-8", "UTF-16le"])(
           },
           () => {},
         );
+        const replaceText = (eventJson: string) =>
+          write(
+            ({ db }) =>
+              executeSqliteQuerySync(
+                db,
+                getSessionKysely(db)
+                  .updateTable("trajectory_runtime_events")
+                  .set({ event_json: eventJson })
+                  .where("session_id", "=", sessionId)
+                  .where("seq", "=", 0),
+              ),
+            sourceOptions,
+          );
+        replaceText('{"type":"repaired"}');
+        expect(() => fingerprint(source)).toThrow("Trajectory log conflicts");
+        expect(() =>
+          write(
+            (target) =>
+              copyRows({ destination: target, source, sessionId, sourceWindowPresent: true }),
+            destinationOptions,
+          ),
+        ).toThrow("Trajectory log conflicts");
+        expect(readRows(destination)).toEqual(copied);
+        replaceText(legacyJson);
         expect(fingerprint(source)).not.toBe(beforeLog);
         write(
           (target) =>
@@ -140,7 +168,7 @@ it.each(["self", "UTF-8", "UTF-16le"])(
         );
         expect(fingerprint(destination)).toBe(fingerprint(source));
         const copiedLog = readTrajectoryLogSync(destination.path, sessionId);
-        expect(copiedLog?.records[0]?.cursor).toBeUndefined();
+        expect(copiedLog?.records.at(-1)?.cursor).toBeUndefined();
         expect(readRows(destination)).toEqual([]);
       }
     }),

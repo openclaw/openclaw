@@ -124,6 +124,7 @@ export async function exportTrajectoriesCommand(
         ...database,
         cursor: candidate.cursor,
         sessionId: candidate.sessionId,
+        runId: candidate.runId,
       });
       if (
         !snapshot ||

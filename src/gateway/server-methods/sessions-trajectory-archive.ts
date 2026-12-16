@@ -9,13 +9,9 @@ import {
   maintainTrajectoryLogs,
   oldestLoggedArchiveAge,
   scanTrajectoryLogs,
-  trajectoryLogRuns,
+  scanTrajectoryLog,
 } from "../../trajectory/runtime-log-store.js";
-import {
-  readTrajectoryLog,
-  trajectoryLogPath,
-  trajectoryLogQueue,
-} from "../../trajectory/runtime-log.js";
+import { trajectoryLogPath, trajectoryLogQueue } from "../../trajectory/runtime-log.js";
 import { recordTrajectoryArchiveAcknowledgement } from "../../trajectory/runtime-retention.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -102,8 +98,8 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
           if (candidate) {
             const file = trajectoryLogPath(path, candidate.sessionId);
             result = await trajectoryLogQueue.enqueue(file, async () => {
-              const current = await readTrajectoryLog(file);
-              if (!current || !trajectoryLogRuns(current).some((run) => run.cursor === cursor)) {
+              const current = await scanTrajectoryLog(file);
+              if (!current.some((run) => run.cursor === cursor)) {
                 throw new Error("Trajectory archive cursor is not current");
               }
               return ack(true);

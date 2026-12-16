@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
@@ -22,7 +21,7 @@ import {
   type LogRecord,
   type TrajectoryLog,
 } from "./runtime-log.js";
-import { readTrajectoryPayload } from "./runtime-payload.js";
+import { createTrajectoryImportDigest } from "./runtime-payload.js";
 
 export function readTrajectoryLogSource(database: EngineConnection, sessionId?: string) {
   if (isPostgresSqlConnection(database)) {
@@ -61,7 +60,7 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
       db.selectFrom("trajectory_archive_runs").where("session_id", "=", sessionId).selectAll(),
     ).rows.map((row) => [row.tail_seq, row]),
   );
-  const digest = createHash("sha256");
+  const digest = createTrajectoryImportDigest();
   const records = Array.from(
     iterateSqliteQuerySync(
       database,
@@ -73,11 +72,7 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
     ),
     (row): LogRecord => {
       const archive = cursors.get(row.seq);
-      const line = readTrajectoryPayload(row);
-      digest
-        .update(JSON.stringify([row.seq, row.run_id, row.created_at]))
-        .update(line)
-        .update("\n");
+      const line = digest.add(row);
       const event: { type?: string } = JSON.parse(line);
       const compressed = row.event_codec === "br" && row.event_payload;
       const multiline = !compressed && line.includes("\n");
@@ -106,7 +101,7 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
   const log: TrajectoryLog = {
     sessionId,
     records,
-    importedDigest: records.length ? digest.digest("hex") : undefined,
+    importedDigest: digest.finish(),
   };
   return { kind: "session" as const, log };
 }
@@ -118,7 +113,7 @@ export function retireTrajectoryLogSource(
 ) {
   const current = readTrajectoryLogSource(database, sessionId);
   if (current.kind !== "session" || current.log.importedDigest !== digest) {
-    throw new Error("Trajectory history changed before retirement");
+    throw new Error("The trajectory source does not match the imported events");
   }
   const db = getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events">>(database);
   executeSqliteQuerySync(

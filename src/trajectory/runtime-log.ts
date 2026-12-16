@@ -6,7 +6,6 @@ import {
   readSync,
   fstatSync,
   mkdirSync,
-  createReadStream,
   unlinkSync,
   writeFileSync,
   linkSync,
@@ -82,45 +81,68 @@ function decodeRecord(line: string): LogRecord {
   return Object.assign(meta, { payload: line.slice(separator + 1) });
 }
 
-export async function readTrajectoryLog(file: string): Promise<TrajectoryLog | undefined> {
+function decodeHeader(file: string, line: string) {
+  const header: Omit<TrajectoryLog, "records"> = JSON.parse(line);
+  if (path.basename(file) !== hash("sha256", header.sessionId) + ".log") {
+    throw new Error("Incomplete or mismatched trajectory log");
+  }
+  return header;
+}
+
+export async function visitTrajectoryLog(
+  file: string,
+  visit: (sessionId: string, record: LogRecord) => void,
+) {
   try {
-    let header: Omit<TrajectoryLog, "records"> | undefined;
-    const records: LogRecord[] = [];
-    let committed = -1;
-    let carry = "";
-    for await (const chunk of createReadStream(file, { encoding: "utf8" })) {
-      const text = carry + String(chunk);
-      let start = 0;
-      // oxlint-disable-next-line eslint/no-control-regex -- The on-disk record separator is ASCII 30.
-      for (const match of text.matchAll(/[\n\x1e]/gu)) {
-        const line = text.slice(start, match.index);
-        if (header) {
-          records.push(decodeRecord(line));
-        } else {
-          header = JSON.parse(line);
-        }
-        if (match[0] === "\n") {
-          committed = records.length;
-        }
-        start = match.index + 1;
+    await using handle = await open(file, "r");
+    let end = (await handle.stat()).size;
+    const tail = Buffer.allocUnsafe(Math.min(end, 64 * 1024));
+    while (end > 0) {
+      const length = Math.min(end, tail.length);
+      end -= length;
+      const { bytesRead } = await handle.read(tail, 0, length, end);
+      const newline = tail.subarray(0, bytesRead).lastIndexOf(10);
+      if (newline >= 0) {
+        end += newline + 1;
+        break;
       }
-      carry = text.slice(start);
     }
-    if (
-      committed < 0 ||
-      !header ||
-      path.basename(file) !== hash("sha256", header.sessionId) + ".log"
-    ) {
-      throw new Error("Incomplete or mismatched trajectory log");
+    if (!end) {
+      throw new Error("Incomplete trajectory log");
     }
-    records.length = committed;
-    return { ...header, records };
+    let header: Omit<TrajectoryLog, "records"> | undefined;
+    let carry = "";
+    for await (const chunk of handle.createReadStream({
+      start: 0,
+      end: end - 1,
+      encoding: "utf8",
+    })) {
+      const lines = (carry + String(chunk)).replaceAll("\n", "\x1e").split("\x1e");
+      carry = lines.pop()!;
+      for (const line of lines) {
+        if (!header) {
+          header = decodeHeader(file, line);
+        } else {
+          visit(header.sessionId, decodeRecord(line));
+        }
+      }
+    }
+    if (!header || carry) {
+      throw new Error("Incomplete trajectory log");
+    }
+    return header;
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
     }
     throw error;
   }
+}
+
+export async function readTrajectoryLog(file: string): Promise<TrajectoryLog | undefined> {
+  const records: LogRecord[] = [];
+  const header = await visitTrajectoryLog(file, (_, row) => records.push(row));
+  return header && { ...header, records };
 }
 
 export function readLogRecord(record: LogRecord) {
@@ -231,7 +253,9 @@ export function readTrajectoryLogSync(database: string, sessionId: string) {
   try {
     const fd = openSync(file, "r");
     try {
-      return { sessionId, records: Array.from(reverseRecords(fd, sessionId)).toReversed() };
+      const log: TrajectoryLog = { sessionId, records: [] };
+      log.records = Array.from(reverseRecords(fd, file, log)).toReversed();
+      return log;
     } finally {
       closeSync(fd);
     }
@@ -261,7 +285,7 @@ export function copyTrajectoryLogForRepair(database: string, source: TrajectoryL
   }
 }
 
-function* reverseRecords(fd: number, sessionId: string) {
+function* reverseRecords(fd: number, file: string, log?: TrajectoryLog) {
   let position = fstatSync(fd).size;
   let committed = false;
   let carry: Buffer = Buffer.alloc(0);
@@ -287,8 +311,12 @@ function* reverseRecords(fd: number, sessionId: string) {
     }
     carry = committed ? buffer.subarray(0, end) : Buffer.alloc(0);
   }
-  if (!committed || JSON.parse(carry.toString("utf8")).sessionId !== sessionId) {
-    throw new Error("Incomplete or mismatched trajectory log");
+  if (!committed) {
+    throw new Error("Incomplete trajectory log");
+  }
+  const header = decodeHeader(file, carry.toString("utf8"));
+  if (log) {
+    log.importedDigest = header.importedDigest;
   }
 }
 
@@ -300,9 +328,10 @@ export function readTrajectoryLogRows(
     tailEvents?: number;
   },
 ) {
+  const file = trajectoryLogPath(database, scope.sessionId);
   let fd: number;
   try {
-    fd = openSync(trajectoryLogPath(database, scope.sessionId), "r");
+    fd = openSync(file, "r");
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
@@ -320,7 +349,7 @@ export function readTrajectoryLogRows(
     if (tail === 0) {
       return [];
     }
-    for (const row of reverseRecords(fd, scope.sessionId)) {
+    for (const row of reverseRecords(fd, file)) {
       if (scope.afterSeq !== undefined && row.seq <= scope.afterSeq) {
         break;
       }
@@ -357,5 +386,8 @@ export function readTrajectoryLogRows(
   return rows
     .toReversed()
     .slice(0, limit)
-    .map((row) => ({ seq: row.seq, event: JSON.parse(readLogRecord(row)) as TrajectoryEvent }));
+    .map((row): { seq: number; event: TrajectoryEvent } => ({
+      seq: row.seq,
+      event: JSON.parse(readLogRecord(row)),
+    }));
 }

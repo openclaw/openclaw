@@ -22,12 +22,14 @@ import {
   setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
+import * as snapshots from "../infra/sqlite-snapshot.js";
 import { deleteSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { trajectoryLogPath } from "../trajectory/runtime-log.js";
 import * as retention from "../trajectory/runtime-retention.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync } from "../trajectory/runtime-store.sqlite.js";
 import {
@@ -138,11 +140,17 @@ async function captureFixture(
       () =>
         createGitBackup({ repositoryPath, stateDir, databases: [{ path: sourcePath, identity }] }),
     );
-    await restoreGitBackupDirectory({
-      sourcePath: path.join(repositoryPath, "agents", "main"),
-      targetPath,
-      expectedIdentity: identity,
-    });
+    const restore = () =>
+      restoreGitBackupDirectory({
+        sourcePath: path.join(repositoryPath, "agents", "main"),
+        targetPath,
+        expectedIdentity: identity,
+      });
+    const logs = targetPath + ".trajectories";
+    await fs.cp(sourcePath + ".trajectories", logs, { recursive: true });
+    await expect(restore()).rejects.toThrow("restore path already exists");
+    await fs.rename(logs, logs + ".previous");
+    await restore();
   }
   return targetPath;
 }
@@ -180,6 +188,32 @@ it.each(backupKinds)("%s restores exact events without the source archive", asyn
     sweep.mockRestore();
   }
   expect(rows()).toBe(0);
+  if (kind === "SQLite snapshot") {
+    const file = trajectoryLogPath(fixture.sourcePath, currentId);
+    const create = snapshots.createVerifiedSqliteSnapshot;
+    const capture = vi
+      .spyOn(snapshots, "createVerifiedSqliteSnapshot")
+      .mockImplementationOnce((params) =>
+        create({
+          ...params,
+          transform: async (copy) => {
+            await fs.rename(file, file + ".removed");
+            try {
+              await params.transform?.(copy);
+            } finally {
+              await fs.rename(file + ".removed", file);
+            }
+          },
+        }),
+      );
+    try {
+      await expect(captureFixture(kind, fixture)).rejects.toThrow(
+        "Trajectory files changed during backup",
+      );
+    } finally {
+      capture.mockRestore();
+    }
+  }
   const restoredPath = await captureFixture(kind, fixture);
   expect(
     loadSqliteTrajectoryRuntimeEventRowsSync({ ...target, storePath: restoredPath }),
