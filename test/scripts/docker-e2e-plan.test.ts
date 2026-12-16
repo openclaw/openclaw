@@ -327,6 +327,115 @@ describe("scripts/lib/docker-e2e-plan", () => {
     ]);
   });
 
+  it.each(["compact", "current"])(
+    "reads shared first-hop metadata once for %s inventory and refreshes the next plan",
+    (shape) => {
+      const root = tempDirs.make("openclaw-first-hop-reads-");
+      mkdirSync(join(root, "scripts/lib"), { recursive: true });
+      writeFileSync(
+        join(root, "package.json"),
+        JSON.stringify({ openclaw: { updateAdmissionProtocol: 1 } }),
+      );
+      for (const file of [
+        "scripts/lib/update-compat-inventory.json",
+        "scripts/runtime-postbuild.mts",
+      ]) {
+        copyFileSync(file, join(root, file));
+      }
+      if (shape === "compact") {
+        writeFileSync(
+          join(root, "scripts/lib/update-compat-inventory.json"),
+          JSON.stringify({ releases: firstHopSourceVersions.map((version) => ({ version })) }),
+        );
+      }
+      const { sha, git } = commitTarget(root);
+      const reader = createFrozenTargetSource(root, sha);
+      const reads: string[] = [];
+      const options = {
+        selectedLaneNames: firstHopLaneNames,
+        upgradeSurvivorTargetRoot: root,
+        frozenTarget: {
+          mode: "inert" as const,
+          source: {
+            readText: (file: string) => {
+              reads.push(file);
+              return reader.readText(file);
+            },
+          },
+        },
+      };
+      const started = performance.now();
+      const plan = planFor(options);
+      const elapsedMs = performance.now() - started;
+      const initialReads = [...reads];
+      expect(plan.lanes.map((lane) => lane.name)).toEqual(firstHopLaneNames);
+      expect(plan.omittedUnsupportedLanes).toEqual([]);
+      reads.length = 0;
+      const admissionOnly = planFor({
+        ...options,
+        selectedLaneNames: [UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE],
+      });
+      expect(admissionOnly.lanes.map((lane) => lane.name)).toEqual([
+        UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+      ]);
+      expect(reads).toEqual(["package.json"]);
+      reads.length = 0;
+      expect(
+        planFor({ ...options, selectedLaneNames: ["onboard"] }).lanes.map((lane) => lane.name),
+      ).toEqual(["onboard"]);
+      expect(reads).toEqual([]);
+      planFor({ ...options, allowFrozenTargetScenarioOmissions: false });
+      expect(reads).toEqual([]);
+      const oid = git("rev-parse", `${sha}:scripts/lib/update-compat-inventory.json`);
+      rmSync(join(root, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+      expect(() => planFor(options)).toThrow(/unable to read selected source/);
+      console.info(
+        JSON.stringify({
+          case: "first-hop-plan",
+          sourceLanes: sourceFirstHopLaneNames.length,
+          elapsedMs,
+          metadataReads: initialReads.length,
+        }),
+      );
+      expect(initialReads.toSorted()).toEqual([
+        "package.json",
+        "scripts/lib/update-compat-inventory.json",
+        "scripts/runtime-postbuild.mts",
+      ]);
+    },
+  );
+
+  it("does not read postbuild metadata for inventory-excluded source hops", () => {
+    const root = tempDirs.make("openclaw-excluded-first-hop-");
+    mkdirSync(join(root, "scripts/lib"), { recursive: true });
+    writeFileSync(
+      join(root, "scripts/lib/update-compat-inventory.json"),
+      JSON.stringify({ releases: [] }),
+    );
+    writeFileSync(join(root, "scripts/runtime-postbuild.mts"), literalFirstHopPostbuild);
+    const { sha, git } = commitTarget(root);
+    const oid = git("rev-parse", `${sha}:scripts/runtime-postbuild.mts`);
+    rmSync(join(root, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+    const reader = createFrozenTargetSource(root, sha);
+    const reads: string[] = [];
+    const plan = planFor({
+      selectedLaneNames: sourceFirstHopLaneNames,
+      upgradeSurvivorTargetRoot: root,
+      frozenTarget: {
+        mode: "inert",
+        source: {
+          readText: (file: string) => {
+            reads.push(file);
+            return reader.readText(file);
+          },
+        },
+      },
+    });
+    expect(plan.lanes).toEqual([]);
+    expect(plan.omittedUnsupportedLanes).toEqual(sourceFirstHopLaneNames);
+    expect(reads).toEqual(["scripts/lib/update-compat-inventory.json"]);
+  });
+
   it("keeps source hops and gates post-convergence proof on candidate admission", () => {
     for (const version of firstHopSourceVersions) {
       expect(findLaneByName(updateFirstHopCompatLaneName(version))?.command).toBe(
