@@ -194,6 +194,7 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 - **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
+- Microphone features in embedded Gateway pages, such as Dashboard dictation, work once the app has Microphone permission; the page cannot ask for that permission, or for any other device access, itself. Leaving the app stops the page's recording; the page and its unsent text stay as they were.
 - **New chat** creates an independent chat for the selected agent without stopping the current response.
 - To delete a chat, archive it, open **Threads → Archived**, long-press it, and choose **Delete…**.
 - Completed answers show up to eight source cards for cited web pages. Favicons honor `gateway.controlUi.automaticallyFetchFavicons`.
