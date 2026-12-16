@@ -233,6 +233,25 @@ describe("web monitor inbox reply context", () => {
     },
   );
 
+  it("applies the same toolsBySender rule whichever address the provider sends first", () => {
+    const toolsBySender = {
+      "id:999@s.whatsapp.net": { allow: ["exec"] },
+      "id:777@lid": { deny: ["exec"] },
+    };
+    const policies = [
+      { e164: "+999", jid: "999@s.whatsapp.net", alternateJids: ["777@lid"] },
+      { e164: "+999", jid: "777@lid", alternateJids: ["999@s.whatsapp.net"] },
+    ].map((sender) =>
+      resolveToolsBySender({
+        toolsBySender,
+        messageProvider: "whatsapp",
+        senderId: getPrimaryIdentityId(sender),
+        senderAliases: getIdentityAliasIds(sender),
+      }),
+    );
+    expect(policies[1]).toEqual(policies[0]);
+  });
+
   it("never treats a group's remoteJidAlt as the sender", async () => {
     const onMessage = vi.fn(async () => {});
     const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);

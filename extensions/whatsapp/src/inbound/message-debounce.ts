@@ -122,7 +122,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           message.platform.senderName ??
           message.admission.sender.id)
         : message.admission.conversation.id,
-      ...(getIdentityAliasIds(message.platform.sender ?? null) ?? []).toSorted(),
+      ...(getIdentityAliasIds(message.platform.sender ?? null) ?? []),
     ].join(",");
 
   const splitTurns = (entries: BufferedMessage[]) => {

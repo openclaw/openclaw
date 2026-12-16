@@ -186,5 +186,6 @@ export function getIdentityAliasIds(
       ),
     ].filter((id): id is string => Boolean(id) && id !== primary),
   );
-  return aliases.size ? [...aliases] : undefined;
+  // Sorted, so the same sender gets the same rule whichever address the provider sent first.
+  return aliases.size ? [...aliases].toSorted() : undefined;
 }
