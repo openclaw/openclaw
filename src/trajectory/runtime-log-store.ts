@@ -12,7 +12,7 @@ import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-co
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseExecutionScope } from "../state/openclaw-agent-execution-contract.js";
 import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
-import { TRAJECTORY_SETTLE_MS } from "./runtime-archive.sqlite.js";
+import { ARCHIVE_REGISTER_BATCH, TRAJECTORY_SETTLE_MS } from "./runtime-archive.sqlite.js";
 import {
   appendLogBatch,
   encodeLogRecord,
@@ -416,6 +416,7 @@ async function maintainLogs(
   const runs = await scanTrajectoryLogs(database, encoding);
   const acknowledged = source.acknowledgedThrough;
   let registeredThrough = source.registeredThrough;
+  let more = false;
   if (policy.trajectoryArchiveGuard) {
     const ready = runs
       .filter(
@@ -434,7 +435,9 @@ async function maintainLogs(
       );
     let cursor = runs.reduce((max, run) => Math.max(max, run.cursor ?? 0), registeredThrough);
     const assignments = new Map<string, Map<string | null, Run>>();
-    for (const run of ready) {
+    const limit = MAX_BATCHES_PER_SWEEP * ARCHIVE_REGISTER_BATCH;
+    more = ready.length >= limit;
+    for (const run of ready.slice(0, limit)) {
       const batch = assignments.get(run.sessionId) ?? new Map<string | null, Run>();
       run.cursor = ++cursor;
       batch.set(run.runId, run);
@@ -604,7 +607,7 @@ async function maintainLogs(
       registeredThrough,
       acknowledgedThrough: acknowledged,
       backfillComplete: true,
-      more: false,
+      more,
       oldestUnacknowledgedAgeMs: oldestLoggedArchiveAge(runs, acknowledged, registeredThrough, now),
     },
   };

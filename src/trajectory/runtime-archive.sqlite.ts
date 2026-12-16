@@ -10,7 +10,7 @@ import { readTrajectoryPayload } from "./runtime-payload.js";
 
 export const TRAJECTORY_SETTLE_MS = 2 * 60 * 60 * 1000;
 const BACKFILL_BATCH = 32;
-const REGISTER_BATCH = 128;
+export const ARCHIVE_REGISTER_BATCH = 128;
 
 function archiveDb(database: EngineConnection) {
   return getNodeSqliteKysely<
@@ -166,7 +166,7 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
       .orderBy("completed_at")
       .orderBy("session_id")
       .orderBy("run_id")
-      .limit(REGISTER_BATCH),
+      .limit(ARCHIVE_REGISTER_BATCH),
   ).rows;
   let through = (state?.registered_through ?? 0) + logRuns;
   for (const run of ready) {
@@ -188,7 +188,7 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
         .where("singleton", "=", 1),
     );
   }
-  return { backfillComplete: true, more: ready.length === REGISTER_BATCH };
+  return { backfillComplete: true, more: ready.length === ARCHIVE_REGISTER_BATCH };
 }
 
 export function readTrajectoryArchiveStatusInDatabase(database: EngineConnection, now: number) {

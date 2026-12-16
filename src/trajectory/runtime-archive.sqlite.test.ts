@@ -146,6 +146,33 @@ it.each(["age", "bytes"])(
   },
 );
 
+it("resumes archive registration after the per-pass limit", async () => {
+  const { storePath, options } = await setup();
+  const { call } = archiveGateway(storePath);
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const events = Array.from({ length: 16_385 }, (_, index) => {
+    const item = event("a", String(index), "session.ended", now + index, 0);
+    return { ...item, line: JSON.stringify(item) };
+  });
+  await appendTrajectoryLog(
+    options,
+    { sessionId: "a", maxRuntimeBytes: 10 * 1024 * 1024, events },
+    () => ({ trajectoryArchiveGuard: true }),
+    () => {},
+  );
+  clock.mockReturnValue(now + delay + events.length);
+  expect((await call("status", { agentId: "main" }))?.[1]).toMatchObject({
+    registeredThrough: 16_384,
+    more: true,
+  });
+  expect((await call("status", { agentId: "main" }))?.[1]).toMatchObject({
+    registeredThrough: 16_385,
+    more: false,
+  });
+  const page = await listTrajectoryArchiveRuns({ ...options, after: 16_384 });
+  expect(page.runs.map((run) => run.runId)).toEqual(["16384"]);
+});
+
 it("resumes bounded SQLite keyset backfill, breaks ties by session, and re-registers reopened runs ahead of the cursor", async () => {
   const { options, storePath, db, write } = await setup();
   const scope = { storePath };
