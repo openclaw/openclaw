@@ -630,7 +630,7 @@ conversations. Select the separate **Users** view in the rail to see who is
 online. Category, person, and project grouping controls remain in chip mode;
 team mode keeps empty agent rows visible.
 
-The sidebar uses a window of at most 300 sessions across agents for activity and previews. For a writable signed-in profile, eligible saved pins take priority before the Gateway cuts the page. Browser-local pins do not reserve a place in that window. The window does not limit saved rail shortcuts, and the open conversation can remain visible outside it. **Involving me** loads the same bounded window filtered by the Gateway; the other filters apply to the loaded sessions.
+The sidebar lists up to 300 chats across agents. Working indicators and assistant reply previews also include older visible, non-archived chats. For writable profiles, eligible saved pins take priority. Browser-local pins do not reserve space. Saved rail shortcuts are separate, and the open chat can stay visible outside the window. The Gateway applies **Involving me** before paging. Other filters apply to loaded chats.
 
 With **Group by → None**, scrolling to the end of the flat list reveals more of
 the sessions already loaded. **Collapse** returns to the first page without
