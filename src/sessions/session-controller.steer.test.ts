@@ -261,6 +261,23 @@ it.each([
   },
 );
 
+it("a child's report still joins its completion owner's narrowed turn", async () => {
+  const narrowed = reserveSessionControllerSource(key, {
+    policy: { mode: "followup" },
+    adapter: { permissionCeiling: "read-only" },
+  });
+  bindSessionControllerSource(narrowed, createQueueTestRun({ prompt: "Coordinate" }));
+  const claim = expectDefined(tryClaimSessionControllerTask(narrowed), "narrowed turn");
+  cleanups.push(() => {
+    releaseSessionControllerClaim(claim);
+    retireSessionControllerInput(narrowed);
+  });
+  const { input, injected } = startTurn({ queueMessage: acceptQueue, mailboxClaim: claim });
+  const result = await steer(input, { steeringMode: "all", childReport: true }, undefined, "done");
+  expect(result.status).toBe("accepted");
+  expect(injected).toEqual(["done"]);
+});
+
 it("reports a promoted queue row while it waits without granting tool interruption", async () => {
   const release = createDeferredCore();
   const { input } = startTurn({

@@ -205,6 +205,7 @@ const FALLBACK_STEER_REJECTIONS = new Set<
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
+  childReport?: true,
 ): Promise<SessionsSendStart | { fallbackSessionKey?: string }> {
   const admittedCaller = Boolean(getGatewayToolCallerIdentity()?.operationalRunInstance);
   try {
@@ -258,6 +259,7 @@ export async function trySessionsSendActiveRunDelivery(
           options: {
             steeringMode: "all",
             debounceMs: 0,
+            ...(childReport ? { childReport } : {}),
             onQueueAccepted: (value) => {
               accepted ||= value;
             },
@@ -346,6 +348,7 @@ export async function recordSessionsSendForRequester(
     });
   const active = await trySessionsSendActiveRunDelivery(
     { ...params, mode: undefined, allowActiveRunQueueDelivery: true },
+    true,
     true,
   );
   if ("ok" in active) {
