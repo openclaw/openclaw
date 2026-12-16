@@ -272,7 +272,9 @@ export function shouldUseToolingOnlyVitestWorkers(
 ): boolean {
   const boundary = config === "test/vitest/vitest.boundary.config.ts";
   return (
-    (boundary || config === "test/vitest/vitest.tooling.config.ts") &&
+    (boundary ||
+      config === "test/vitest/vitest.tooling.config.ts" ||
+      config === "test/vitest/vitest.unit-fast-isolated.config.ts") &&
     areToolingOnlyVitestUnitFiles(
       selectedFiles(args, env, includePatterns, boundary ? boundaryTestFiles : []),
     )

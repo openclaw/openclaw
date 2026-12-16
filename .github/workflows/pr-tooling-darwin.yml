@@ -11,6 +11,7 @@ on:
       - "scripts/pr-lib/**"
       - "scripts/pnpm-runner.mts"
       - "scripts/lib/**"
+      - "!scripts/lib/database-worker-compat.mts"
       # CI planners are Linux-owned; retain inputs used by native worker preparation.
       - "!scripts/lib/ci-*.mts"
       - "!scripts/lib/ci-*.mjs"

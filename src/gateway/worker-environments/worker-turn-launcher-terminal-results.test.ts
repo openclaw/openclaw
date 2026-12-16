@@ -867,7 +867,14 @@ describe("worker turn launcher terminal results", () => {
       );
 
       expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(payloads);
+      const answer = result.payloads?.[0];
+      if (answer) {
+        expect(getReplyPayloadMetadata(answer)?.assistantTranscriptOwned).toBe(true);
+      }
       const notice = result.payloads?.[1];
+      if (notice) {
+        expect(getReplyPayloadMetadata(notice)?.assistantTranscriptOwned).not.toBe(true);
+      }
       if (cutoffOutcome === "partial" && notice) {
         expect(getReplyPayloadMetadata(notice)).toMatchObject({
           hostNotice: true,
