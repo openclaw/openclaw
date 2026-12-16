@@ -145,7 +145,10 @@ export function resolveActionContextTarget(
   currentTarget?: string,
 ) {
   const preferChannel = resolveChannelMessageActionFacts(action)?.preferChannelId;
-  const target = readTrimmedStringAlias(args, preferChannel ? ["channelId", "to"] : ["to", "channelId"]);
+  const target = readTrimmedStringAlias(
+    args,
+    preferChannel ? ["channelId", "to"] : ["to", "channelId"],
+  );
   const to = target ?? currentTarget;
   const threadTarget = resolveActionThreadTarget(action, threading);
   return to && (threadTarget === "delivery" || threadTarget === "explicit")

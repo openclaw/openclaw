@@ -83,7 +83,9 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
-  it("uses the effective topic to select the bound Telegram account before dispatch", async ({ onTestFinished }) => {
+  it("uses the effective topic to select the bound Telegram account before dispatch", async ({
+    onTestFinished,
+  }) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
       artifactBasename: "channel-plugin-api.ts",
@@ -101,11 +103,13 @@ describe("runMessageAction plugin dispatch", () => {
           },
         },
       },
-      bindings: ([
-        ["parent", "-1001"],
-        ["builds", "-1001:topic:77"],
-        ["releases", "-1001:topic:88"],
-      ] as const).map(([accountId, id]) => ({
+      bindings: (
+        [
+          ["parent", "-1001"],
+          ["builds", "-1001:topic:77"],
+          ["releases", "-1001:topic:88"],
+        ] as const
+      ).map(([accountId, id]) => ({
         agentId: "alpha",
         match: { channel: "telegram", accountId, peer: { kind: "group" as const, id } },
       })),
