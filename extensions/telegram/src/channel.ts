@@ -48,7 +48,11 @@ import {
   type ResolvedTelegramAccount,
 } from "./accounts.js";
 import { TELEGRAM_THREAD_CONTROLS } from "./action-names.js";
-import { readTelegramDeliveryThreadId, readTelegramThreadControlTarget, readTelegramThreadId } from "./action-params.js";
+import {
+  readTelegramDeliveryThreadId,
+  readTelegramThreadControlTarget,
+  readTelegramThreadId,
+} from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
