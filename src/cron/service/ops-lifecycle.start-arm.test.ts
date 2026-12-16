@@ -20,6 +20,8 @@ import { createLazyGatewayCronState } from "../../gateway/server-cron-lazy.js";
 import type { SqliteWorkerCommand, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import { openOpenClawStateDatabase, runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerOperations } from "../../state/openclaw-state-worker-contract.js";
+import { retainOpenClawStateWorkerLease } from "../../state/openclaw-state-worker-lease.js";
+import * as leaseStore from "../../state/openclaw-state-worker-store.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -126,75 +128,89 @@ it("reclaims a disabled scheduler's worker before stop and still accepts manual 
   }
 }, 10_000);
 
-it("retires an empty enabled scheduler's worker and delivers the first provisioned job once", async ({
-  signal,
-}) => {
-  vi.useRealTimers();
-  const { storePath } = fixtures.makeStorePath();
-  const scheduler = createTestGatewayScheduler();
-  const finished = createDeferred();
-  const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(async () => ({
-    status: "ok",
-  }));
-  const { cron, state } = createCronServiceWithStateForTest({
-    scheduler,
-    storePath,
-    nowMs: Date.now,
-    cronEnabled: true,
-    log: noopLogger,
-    enqueueSystemEvent: vi.fn(),
-    runSessionEvent,
-    runIsolatedAgentJob: vi.fn(),
-    onEvent: (event) => {
-      if (event.jobId === "provisioned-after-retirement" && event.action === "finished") {
-        finished.resolve();
+for (const failAdmission of [false, true]) {
+  it(`retires an empty enabled scheduler's worker and delivers the first provisioned job once (first lease admission fails: ${failAdmission})`, async ({
+    signal,
+  }) => {
+    vi.useRealTimers();
+    const { storePath } = fixtures.makeStorePath();
+    const scheduler = createTestGatewayScheduler();
+    const finished = createDeferred();
+    const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(async () => ({
+      status: "ok",
+    }));
+    const { cron, state } = createCronServiceWithStateForTest({
+      scheduler,
+      storePath,
+      nowMs: Date.now,
+      cronEnabled: true,
+      log: noopLogger,
+      enqueueSystemEvent: vi.fn(),
+      runSessionEvent,
+      runIsolatedAgentJob: vi.fn(),
+      onEvent: (event) => {
+        if (event.jobId === "provisioned-after-retirement" && event.action === "finished") {
+          finished.resolve();
+        }
+      },
+    });
+    let provisionDuringRelease: (() => void) | undefined;
+    const { capture, worker } = captureStartupWorker((storeKey) => {
+      if (storeKey === cronStoreKey(storePath)) {
+        const provision = provisionDuringRelease;
+        provisionDuringRelease = undefined;
+        provision?.();
       }
-    },
-  });
-  let provisionDuringRelease: (() => void) | undefined;
-  const { capture, worker } = captureStartupWorker((storeKey) => {
-    if (storeKey === cronStoreKey(storePath)) {
-      const provision = provisionDuringRelease;
-      provisionDuringRelease = undefined;
-      provision?.();
-    }
-  });
-  try {
-    await cron.start();
-    expect(await cron.status()).toMatchObject({ enabled: true, jobs: 0, nextWakeAtMs: null });
-    await expectIdleWorkerExit(worker, signal);
-    const now = Date.now();
-    const job = createDueIsolatedJob({
-      id: "provisioned-after-retirement",
-      nowMs: now,
-      nextRunAtMs: now + 1_000,
     });
-    job.agentId = "main";
-    job.sessionTarget = "main";
-    job.payload = { kind: "systemEvent", text: job.id };
-    provisionDuringRelease = () => {
-      runOpenClawStateWriteTransaction((database) => {
-        saveCronStoreInDatabase(database, cronStoreKey(storePath), { version: 1, jobs: [job] });
-        publishCronJobsStoreMutation(storePath, database.db);
+    try {
+      await cron.start();
+      expect(await cron.status()).toMatchObject({ enabled: true, jobs: 0, nextWakeAtMs: null });
+      await expectIdleWorkerExit(worker, signal);
+      const now = Date.now();
+      const job = createDueIsolatedJob({
+        id: "provisioned-after-retirement",
+        nowMs: now,
+        nextRunAtMs: now + 1_000,
       });
-    };
-    cron.pauseScheduling();
-    cron.resumeScheduling();
-    await withinTest(finished.promise, signal);
-    await waitForCronRunQueue(state);
-    expect(runSessionEvent).toHaveBeenCalledOnce();
-    expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
-      id: job.id,
-      enabled: false,
-      state: { lastRunStatus: "ok" },
-    });
-  } finally {
-    capture.mockRestore();
-    cron.stop();
-    await state.schedulerDrain;
-    await scheduler.stop();
-  }
-}, 15_000);
+      job.agentId = "main";
+      job.sessionTarget = "main";
+      job.payload = { kind: "systemEvent", text: job.id };
+      const open = vi.fn(async () => {
+        throw new Error("injected worker capacity refusal");
+      });
+      const retainOperation = vi.fn(() => () => {});
+      provisionDuringRelease = () => {
+        if (failAdmission) {
+          vi.spyOn(leaseStore, "createOpenClawStateWorkerLease").mockImplementationOnce(
+            (context, finalize, onNativeLost) =>
+              retainOpenClawStateWorkerLease(context, { open, retainOperation }, finalize, onNativeLost),
+          );
+        }
+        runOpenClawStateWriteTransaction((database) => {
+          saveCronStoreInDatabase(database, cronStoreKey(storePath), { version: 1, jobs: [job] });
+          publishCronJobsStoreMutation(storePath, database.db);
+        });
+      };
+      cron.pauseScheduling();
+      cron.resumeScheduling();
+      await withinTest(finished.promise, signal);
+      await waitForCronRunQueue(state);
+      expect(open).toHaveBeenCalledTimes(failAdmission ? 1 : 0);
+      expect(retainOperation).not.toHaveBeenCalled();
+      expect(runSessionEvent).toHaveBeenCalledOnce();
+      expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
+        id: job.id,
+        enabled: false,
+        state: { lastRunStatus: "ok" },
+      });
+    } finally {
+      capture.mockRestore();
+      cron.stop();
+      await state.schedulerDrain;
+      await scheduler.stop();
+    }
+  }, 15_000);
+}
 
 it("joins a disabled scheduler borrow when stopped during its native command", async ({
   signal,
