@@ -95,6 +95,8 @@ class AgentDatabaseStartupAdmission {
   private progressTimer?: ReturnType<typeof setInterval>;
   private readonly opening = createPermitPool(AGENT_DATABASE_PREFLIGHT_CONCURRENCY);
   private readonly migrating = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
+  private readonly preparing = createPermitPool(16);
+  private readonly maintaining = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
   private readonly journalReads = createPermitPool(8);
   private preparedSchemaHeaders?: PreparedSchemaHeaders;
 
@@ -176,6 +178,12 @@ class AgentDatabaseStartupAdmission {
       }
     };
     return assertionSucceeds(assertCurrent) ? assertCurrent : undefined;
+  }
+
+  get pendingAdmissions(): Promise<unknown> | undefined {
+    return this.pending.size > 0
+      ? Promise.all(Array.from(this.pending.values(), (agent) => agent.completion))
+      : undefined;
   }
 
   get pendingPreparation(): Promise<unknown> | undefined {
@@ -342,6 +350,7 @@ class AgentDatabaseStartupAdmission {
           }
           publicationComplete.resolve();
         };
+        let releasePreparation: (() => void) | null = null;
         try {
           const results = await checked;
           phase("activation");
@@ -418,6 +427,8 @@ class AgentDatabaseStartupAdmission {
           phase("readiness");
           await racePromiseWithAbortSignal(activation.preparationReady, this.signal);
           assertCurrent();
+          releasePreparation = await this.preparing.acquire({ signal: this.signal });
+          this.signal.throwIfAborted();
           const preparationOptions = { env, assertCurrent, signal: this.signal };
           await withSqliteReadOnlyWorkerScope(
             async () => {
@@ -598,6 +609,7 @@ class AgentDatabaseStartupAdmission {
             });
           }
         } finally {
+          releasePreparation?.();
           revokeReadAdmission?.();
           releasePublication();
           readReady.resolve();
@@ -628,9 +640,16 @@ class AgentDatabaseStartupAdmission {
           preparation.recoverInputs = undefined;
           finishInputs();
         }
-        if (!readAgentDatabaseAdmissionRefusal(agentId, { env }) && !this.stopped) {
+        if (
+          preparation.maintenance &&
+          !readAgentDatabaseAdmissionRefusal(agentId, { env }) &&
+          !this.stopped
+        ) {
+          const release = await this.maintaining.acquire({ signal: this.signal });
+          const releaseSlot = await this.preparing.acquire({ signal: this.signal });
           try {
-            await preparation.maintenance?.();
+            this.signal.throwIfAborted();
+            await preparation.maintenance();
           } catch (error) {
             if (!this.stopped) {
               log.warn("agent database background maintenance failed", {
@@ -638,6 +657,9 @@ class AgentDatabaseStartupAdmission {
                 reason: formatErrorMessage(error),
               });
             }
+          } finally {
+            releaseSlot?.();
+            release?.();
           }
         }
       });

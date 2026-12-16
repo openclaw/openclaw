@@ -135,16 +135,16 @@
   border-radius: var(--radius-sm);
   background: transparent;
   touch-action: manipulation;
-}
 
-.session-progress-card__options:hover:not(:disabled) {
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 10%, transparent);
-}
+  &:hover:not(:disabled) {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+  }
 
-.session-progress-card__options:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }
 
 .session-progress-card__options[data-state="pending"] svg,

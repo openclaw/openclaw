@@ -102,6 +102,18 @@ const profiles = (
       alias: "my-large-pinned",
       defaultLevel: "high",
     },
+    {
+      modelId: "zai-glm-5-3",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm",
+      defaultLevel: "high",
+    },
+    {
+      modelId: "zai-glm-5-3-flash",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm-flash",
+      defaultLevel: "high",
+    },
   ] as const
 ).map(({ modelId, profileId, alias, defaultLevel }) => ({
   defaultLevel,
@@ -266,6 +278,7 @@ it.each(profiles)("resolves $modelId aliases and reselects on model changes", (t
     { modelId: alias },
     { modelId: modelId.toUpperCase() },
     { modelId: "mistral-large-latest-preview" },
+    { modelId: "zai-glm-5-4" },
     { provider: "other" },
   ]) {
     const candidate = prepareCandidateModelProfile({
@@ -542,11 +555,13 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
     cfg: {},
     catalog: [{ ...restricted, compat: structuredClone(restricted.compat) }],
   });
-  expect(legacy).toStrictEqual({ requestedLevel: "medium", level: "medium", supported: true });
+  // GLM has no medium rung. Without high, it can only step down to low.
+  const belowHigh = profileId === "openclaw/mistral-zai-glm-5-3" ? "low" : "medium";
+  expect(legacy).toStrictEqual({ requestedLevel: belowHigh, level: belowHigh, supported: true });
   if (required) {
     expect(select(prepared)).toStrictEqual({
       requestedLevel: "high",
-      level: "medium",
+      level: belowHigh,
       supported: false,
       requestedProfileDefault: true,
     });
@@ -585,6 +600,8 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
         for (const preparedModelProfile of [prepared, alternate, masked]) {
           expect(resolveInitialThinkLevel({ ...input, preparedModelProfile })).toBe(initial);
         }
+        const restrictedLevel = required ? belowHigh : "minimal";
+        const policyLevel = model === restricted ? restrictedLevel : defaultLevel;
         expect(
           resolveSupportedThinkingLevel({
             ...route,
@@ -592,7 +609,7 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
             level: initial,
             preparedModelProfile: prepared,
           }),
-        ).toBe(available && model === restricted ? (required ? "medium" : "minimal") : initial);
+        ).toBe(available ? policyLevel : belowHigh);
       }
     }
   }
@@ -636,8 +653,8 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
         [normalized, prepared, undefined, "high", "high"],
         [normalized, alternate, undefined, "low", "low"],
         [normalized, alternate, "off", "low", "low"],
-        [restricted, prepared, undefined, "medium", "medium"],
-        [restricted, defaults, undefined, "medium", "medium"],
+        [restricted, prepared, undefined, belowHigh, belowHigh],
+        [restricted, defaults, undefined, belowHigh, belowHigh],
         [restricted, prepared, "off", "low", "low"],
       ] as const)
     : ([
