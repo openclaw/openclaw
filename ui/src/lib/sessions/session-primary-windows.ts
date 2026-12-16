@@ -21,8 +21,19 @@ function presentedSnapshot(
   if (!entry.query.involvingMe || !result?.sessions.some((row) => row.hiddenFromInvolvingMe)) {
     return snapshot;
   }
-  const sessions = result.sessions.filter((row) => !row.hiddenFromInvolvingMe);
-  return { ...snapshot, result: { ...result, sessions, count: sessions.length } };
+  const hiddenSessionKeys = new Set<string>();
+  const sessions = result.sessions.filter((row) => {
+    if (row.hiddenFromInvolvingMe) {
+      hiddenSessionKeys.add(row.key);
+      return false;
+    }
+    return true;
+  });
+  return {
+    ...snapshot,
+    hiddenSessionKeys,
+    result: { ...result, sessions, count: sessions.length },
+  };
 }
 
 export function createSessionPrimaryWindows(

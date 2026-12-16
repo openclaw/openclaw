@@ -30,7 +30,6 @@ import type {
 } from "../shared/session-types.js";
 import { deriveSessionUnread } from "../shared/session-unread.js";
 import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
-import { mergeAgentActivity } from "./session-agent-activity.js";
 import {
   projectSessionOwner,
   addSessionOwnerFacetIdentity,
@@ -228,6 +227,24 @@ function createActivityPulse(opts: SessionsListParams): SessionActivityPulse | u
     ...(opts.activeMinutes === undefined ? {} : { started: 0 }),
     running: 0,
   };
+}
+
+export function mergeAgentActivity(
+  byAgent: Map<string, SessionAgentActivity>,
+  next: SessionAgentActivity,
+) {
+  const current = byAgent.get(next.agentId);
+  if (!current) {
+    byAgent.set(next.agentId, { ...next });
+    return;
+  }
+  current.main ??= next.main;
+  if (next.recent.updatedAt > current.recent.updatedAt) {
+    current.recent = next.recent;
+  }
+  if (next.reply && (!current.reply || next.reply.timestamp > current.reply.timestamp)) {
+    current.reply = next.reply;
+  }
 }
 
 export function filterSessionEntries(

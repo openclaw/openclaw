@@ -7,6 +7,7 @@ import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
+import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
 import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thread-stall.js";
@@ -26,7 +27,6 @@ import { createVisibleActiveSessionRunProjector } from "./server-methods/session
 import { resolveGatewayModelSelectionPolicy } from "./server-methods/session-model-selection-policy.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
-import { mergeAgentActivity, readAgentActivity } from "./session-agent-activity.js";
 import {
   addSessionOwnerFacetIdentity,
   projectSessionPeopleFacet,
@@ -36,6 +36,7 @@ import { getSessionListBaseMiss, retainSessionListBaseMiss } from "./session-lis
 import type { SessionListDiagnostics } from "./session-list-diagnostics.types.js";
 import {
   filterSessionEntries,
+  mergeAgentActivity,
   resolveIndexedSessionListProfile,
   type SessionEntrySelection,
   type SessionListFilterParams,
@@ -358,6 +359,33 @@ export function selectSessionEntries(
     offset,
     nextOffset: hasMore ? nextOffset : null,
     hasMore,
+  };
+}
+
+function readAgentActivity(
+  cfg: OpenClawConfig,
+  projection: SessionRowProjection,
+  target: SelectionTarget,
+): SessionAgentActivity {
+  const { key, agentId, entry, selection } = target;
+  const row = projection.capture({ key, agentId, storePath: target.storeTarget.storePath });
+  const facts = row?.retainedDatabaseFacts;
+  const lastMessagePreview = facts
+    ? (facts.transcriptPreview ?? undefined)
+    : row?.lastMessagePreview;
+  const reply = facts ? facts.transcriptAssistantMessage : row?.lastAssistantMessage;
+  const main =
+    cfg.session?.scope === "global"
+      ? key === "global"
+      : key === resolveAgentMainSessionKey({ cfg, agentId });
+  return {
+    agentId,
+    recent: { key, updatedAt: entry.updatedAt ?? 0, lastMessagePreview },
+    main: main ? { key, lastMessagePreview } : undefined,
+    reply:
+      !selection.isSystem && !selection.isSubagent && reply && reply !== "unknown"
+        ? { key, ...reply }
+        : undefined,
   };
 }
 

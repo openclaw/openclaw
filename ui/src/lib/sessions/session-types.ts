@@ -79,6 +79,7 @@ export type SessionListSnapshot = Pick<
   SessionState,
   "result" | "agentId" | "loading" | "error" | "startupPending"
 > & {
+  hiddenSessionKeys?: ReadonlySet<string>;
   readSucceeded?: boolean;
   retryableError?: boolean;
   pagination?: Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & {

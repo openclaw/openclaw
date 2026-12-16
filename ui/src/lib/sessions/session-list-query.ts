@@ -196,7 +196,7 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    if (countsOnly && !existing) {
+    if (!existing && (countsOnly || options.includeAgentActivity)) {
       return false;
     }
     const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;
@@ -245,12 +245,7 @@ export function canApplySessionListSnapshot(
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;
-    if (
-      !options.includeAgentActivity &&
-      excluded &&
-      result.hasMore === true &&
-      sortBy === "updatedAt"
-    ) {
+    if (excluded && result.hasMore === true && sortBy === "updatedAt") {
       const newerRows = result.sessions.filter(
         (row) =>
           sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active") &&
