@@ -332,6 +332,34 @@ describe("image-generation runtime", () => {
     formatsByModel: { extended: ["webp"] },
     backgroundsByModel: { extended: ["transparent"] },
   };
+  it.each([undefined, "webp"] as const)(
+    "reapplies %s output format for the fallback model",
+    async (outputFormat) => {
+      const requests: ImageGenerationRequest[] = [];
+      useProvider("image-plugin", {
+        capabilities: { generate: {}, edit: { enabled: false }, output: legacyOutput },
+        async generateImage(req) {
+          requests.push(req);
+          if (req.model === "legacy") {
+            throw new Error("primary unavailable");
+          }
+          return { images: imageResult.images };
+        },
+      });
+      const result = await runGenerateImage({
+        cfg: imageConfig("image-plugin/legacy", ["image-plugin/extended"]),
+        autoProviderFallback: false,
+        outputFormat,
+      });
+      expect(result.model).toBe("extended");
+      expect(requests.map((req) => [req.model, req.outputFormat])).toEqual([
+        ["legacy", undefined],
+        ["extended", outputFormat],
+      ]);
+      expect(result.ignoredOverrides).toEqual([]);
+    },
+  );
+
   it.each([
     ["missing", undefined, "low", "jpeg", false],
     ["legacy", legacyOutput, "max", "webp", true],

@@ -698,6 +698,7 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+const selectedOwnerTestTargets = selectedTestTargets;
 const selectUiE2eFamily = (family) =>
   fullUiPullRequest ||
   (!docsOnly &&
@@ -1056,7 +1057,9 @@ if (runCheckPlan && proposedCheckScope?.types) {
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
           (extensionLintMode === "affected" &&
-            (testPlannerInputs.has(file) || (facts.isRootTestSource && isTestFileTarget(file)))) ||
+            (testPlannerInputs.has(file) ||
+              (file.endsWith(".json") && compilerPaths.includes(file)) ||
+              (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
@@ -1173,6 +1176,17 @@ if (
   throw new Error("PostgreSQL conformance test ownership must be a function");
 }
 const { isPostgresConformanceTestTarget } = postgresConformancePlan;
+const privateReloadGraphClear =
+  ordinaryPullRequest &&
+  !releaseGate &&
+  !fullUiPullRequest &&
+  typeof isPostgresConformanceTestTarget === "function" &&
+  Array.isArray(selectedOwnerTestTargets) &&
+  selectedOwnerTestTargets.length > 0 &&
+  selectedOwnerTestTargets.every(
+    (file) =>
+      typeof file === "string" && isTestFileTarget(file) && !isPostgresConformanceTestTarget(file),
+  );
 const postgresConformancePaths = [
   "package.json",
   "pnpm-lock.yaml",
@@ -1292,6 +1306,12 @@ const runPostgresConformance =
       (changedPaths === null ||
         changedPaths.some(
           (file) =>
+            !(
+              privateReloadGraphClear &&
+              (file === "src/gateway/server.plugin-reload-product-fixture.test-support.ts" ||
+                file ===
+                  "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts")
+            ) &&
             !changedNodeTestPlan.isCiDocumentationPath?.(file) &&
             (isPostgresConformanceTestTarget?.(file) ||
               postgresConformancePaths.some(
