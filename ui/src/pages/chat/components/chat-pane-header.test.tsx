@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { PresenceEntry, SessionsListResult } from "../../../api/types.ts";
+import { makeBootRoster } from "../../../app/bootstrap.test-support.ts";
 import { NAV_DRAWER_TOGGLE_REGISTRATION } from "../../../app/navigation-surface.ts";
 import { RouteElements, type RouteElementEvent } from "../../../app/route-elements.ts";
 import { loadSettings } from "../../../app/settings.ts";
@@ -128,49 +129,64 @@ describe("chat pane header", () => {
     window.removeEventListener(SHELL_NAV_DRAWER_TOGGLE_EVENT, onDrawer);
   });
 
-  it("keeps Speech bubbles scoped and reachable before session metadata arrives", async () => {
-    vi.stubGlobal("localStorage", createStorageMock());
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-    });
-    const { pane, state } = createTestChatPane();
-    const workspace = createPaneHeaderWorkspaceFixture(state);
-    const mobileHost = createChatMobileHostFixture("empty-chat");
-    pane.context.config.current.chatBubblesEnabled = true;
-    state.settings = { ...state.settings, chatBubbleSessionKeys: ["agent:main:other"] };
-    const header = () => ({
-      ...pane.renderPaneHeader(workspace, undefined, false, undefined, false, null).header,
-      mergedChrome: true,
-      detailsControl: {
-        mobile: true,
-        mobileHost,
-        presentation: true,
-        setRef: vi.fn(),
-        elements: {},
-        chat: undefined,
-      },
-    });
-    const mounted = mountHeader(header());
-    const menu = mounted.container.querySelector("openclaw-chat-header-session-menu")!;
-    await selectNativeMenu(menu, "mobile-advanced");
-    const destination = vi.mocked(mobileHost.navigate).mock.calls.at(-1)![0];
-    mobileHost.open = true;
-    mobileHost.destination = destination;
-    const advanced = mountSolid(() => destination.page!.content);
-    const conversation = advanced.container.querySelector("section")!;
-    const buttons = () => [...conversation.querySelectorAll<HTMLButtonElement>("button")];
-    expect(buttons().map((button) => button.textContent?.trim())).toEqual(["Speech bubbles"]);
-    expect(buttons()[0]!.getAttribute("aria-pressed")).toBe("false");
-    buttons()[0]!.click();
-    flush();
-    expect(loadSettings().chatBubbleSessionKeys).toContain(state.sessionKey);
-    expect(loadSettings().chatBubbleSessionKeys).toContain("agent:main:other");
-    mounted.update(header());
-    await waitForSolid(() => expect(buttons()[0]!.getAttribute("aria-pressed")).toBe("true"));
-    pane.context.config.current.chatBubblesEnabled = false;
-    mounted.update(header());
-    await waitForSolid(() => expect(buttons()).toHaveLength(0));
-  });
+  it.each([
+    { mainKey: "main", sessionKey: "agent:main:current", enabled: false },
+    { mainKey: "home", sessionKey: "agent:writer:home", enabled: true },
+  ])(
+    "keeps Speech bubbles scoped and reachable before session metadata arrives ($mainKey)",
+    async ({ mainKey, sessionKey, enabled }) => {
+      vi.stubGlobal("localStorage", createStorageMock());
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const { pane, state } = createTestChatPane();
+      state.sessionKey = sessionKey;
+      pane.context.agents.state.agentsList = makeBootRoster({
+        mainKey,
+        agents: [{ id: "main" }, { id: "writer" }],
+      });
+      const workspace = createPaneHeaderWorkspaceFixture(state);
+      const mobileHost = createChatMobileHostFixture("empty-chat");
+      pane.context.config.current.chatBubblesEnabled = true;
+      state.settings = { ...state.settings, chatBubbleSessionKeys: ["agent:main:other"] };
+      const header = () => ({
+        ...pane.renderPaneHeader(workspace, undefined, false, undefined, false, null).header,
+        mergedChrome: true,
+        detailsControl: {
+          mobile: true,
+          mobileHost,
+          presentation: true,
+          setRef: vi.fn(),
+          elements: {},
+          chat: undefined,
+        },
+      });
+      const mounted = mountHeader(header());
+      const menu = mounted.container.querySelector("openclaw-chat-header-session-menu")!;
+      await selectNativeMenu(menu, "mobile-advanced");
+      const destination = vi.mocked(mobileHost.navigate).mock.calls.at(-1)![0];
+      mobileHost.open = true;
+      mobileHost.destination = destination;
+      const advanced = mountSolid(() => destination.page!.content);
+      const conversation = advanced.container.querySelector("section")!;
+      const buttons = () => [...conversation.querySelectorAll<HTMLButtonElement>("button")];
+      expect(buttons().map((button) => button.textContent?.trim())).toEqual(["Speech bubbles"]);
+      expect(buttons()[0]!.getAttribute("aria-pressed")).toBe(String(enabled));
+      buttons()[0]!.click();
+      flush();
+      expect(
+        loadSettings()[enabled ? "chatBubbleDisabledSessionKeys" : "chatBubbleSessionKeys"],
+      ).toContain(state.sessionKey);
+      expect(loadSettings().chatBubbleSessionKeys).toContain("agent:main:other");
+      mounted.update(header());
+      await waitForSolid(() =>
+        expect(buttons()[0]!.getAttribute("aria-pressed")).toBe(String(!enabled)),
+      );
+      pane.context.config.current.chatBubblesEnabled = false;
+      mounted.update(header());
+      await waitForSolid(() => expect(buttons()).toHaveLength(0));
+    },
+  );
 
   it("omits shell chrome actions when the header is not merged", () => {
     const { container } = mountHeader();

@@ -16,6 +16,7 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
+import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentIdentity } from "./chat-agent-id.ts";
 import {
   canLoadChatBranches,
@@ -489,7 +490,10 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
             this.context.runtimeConfig.canPatch === false,
           settings: this.state.settings,
           bubbleModeEnabled: this.context.config.current.chatBubblesEnabled === true,
-          mainKey: "main",
+          mainKey: resolveUiConfiguredMainKey({
+            agentsList: this.context.agents.state.agentsList,
+            hello: this.context.gateway.snapshot.hello,
+          }),
           onSettingsChange: this.onHeaderSettingsChange,
         }
       : undefined;
