@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { readModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import {
   listMemorySessionStoreTargets,
   type GatewayStoredSessionTarget,
@@ -487,7 +488,10 @@ export async function loadUsageSessionContext(
                 },
               ))
           ) {
-            row.contextWeight = entry.systemPromptReport;
+            const report = entry.systemPromptReport;
+            row.contextWeight = report
+              ? { ...report, modelProfile: readModelProfileReport(report) }
+              : undefined;
           }
         }
       }

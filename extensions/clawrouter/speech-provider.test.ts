@@ -358,6 +358,42 @@ describe("ClawRouter native speech", () => {
     },
   );
 
+  it.each(["openai", "gradium"] as const)(
+    "uses the destination playback format after a Talk switch to %s",
+    async (upstreamProvider) => {
+      const gradium = upstreamProvider === "gradium";
+      await withFixture(
+        async (fixture) => {
+          const cfg = gradium ? selectGradium(fixture) : fixture.cfg;
+          const provider = speech(cfg);
+          const base = { upstreamProvider: gradium ? "openai" : "gradium", responseFormat: "opus" };
+          for (const [explicit, expected] of [
+            [undefined, gradium ? "wav" : "mp3"],
+            ["  ", gradium ? "wav" : "mp3"],
+            ["  OPUS  ", "opus"],
+          ] as const) {
+            const providerConfig = provider.resolveTalkConfig!({
+              cfg,
+              baseTtsConfig: { providers: { clawrouter: base } },
+              talkProviderConfig: { upstreamProvider, responseFormat: explicit },
+              timeoutMs: 5000,
+            });
+            const result = await provider.synthesize({ ...fixture.request(providerConfig), cfg });
+            expect(result).toMatchObject({
+              outputFormat: expected,
+              fileExtension: "." + expected,
+              voiceCompatible: expected === "opus",
+            });
+            expect(
+              fixture.requests.at(-1)?.body[gradium ? "output_format" : "response_format"],
+            ).toBe(expected);
+          }
+        },
+        gradium ? respondGradium : undefined,
+      );
+    },
+  );
+
   it("applies Talk config, canonical speaker selection and per-call overrides through TTS", async () => {
     await withFixture(
       async ({ cfg, tts, requests }) => {
