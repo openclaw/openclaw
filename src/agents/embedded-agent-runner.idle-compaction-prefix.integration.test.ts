@@ -42,6 +42,7 @@ const model = "claude-sonnet-4-6";
 const summary = "The archive contains the copper ledger.";
 const recentAnswer = "The latest inventory is complete.";
 const promptTokens = 160_000;
+const maxTokens = 731;
 const minute = 60_000;
 
 function idleConfig(state: OpenClawTestState) {
@@ -67,7 +68,7 @@ function idleConfig(state: OpenClawTestState) {
     apiKey: "synthetic-idle-proof",
     input: ["text"],
     tools: ["cache_probe"],
-    modelSettings: { params: { cacheRetention: "short", transport: "sse" } },
+    modelSettings: { params: { cacheRetention: "short", transport: "sse", maxTokens } },
     contextWindow: 400_000,
   });
   config.agents = {
@@ -174,6 +175,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           });
           await run(`${sessionId}-start`, "Archive record. ".repeat(300));
           expect(requests).toHaveLength(1);
+          expect(requests[0]?.body).toMatchObject({ max_tokens: maxTokens });
           const original = snapshotProviderPrefix(api, requests[0]?.body);
           expect(original.tools).toContain('"name":"cache_probe"');
           expect(original.breakpoints.length).toBeGreaterThan(0);
@@ -231,7 +233,11 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
             const endpoint = new URL(url);
             expect(endpoint.origin).toBe("https://api.anthropic.com");
             expect(endpoint.pathname).toBe("/v1/messages");
-            expect(body).toMatchObject({ model, tool_choice: { type: "none" } });
+            expect(body).toMatchObject({
+              model,
+              max_tokens: maxTokens,
+              tool_choice: { type: "none" },
+            });
             expect(body).not.toHaveProperty("context_management");
             const prefix = snapshotProviderPrefix(api, body);
             assertStableProviderPrefix(original, prefix, { label: `idle fork ${index}` });
@@ -271,6 +277,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           clock.mockReturnValue(reply === "restored-warm" ? idle.expiresAt : idle.expiresAt + 1);
           await run(`${sessionId}-resume`, "Continue the inventory.");
           expect(requests).toHaveLength(3);
+          expect(requests[2]?.body).toMatchObject({ max_tokens: maxTokens });
           const resumed = snapshotProviderPrefix(api, requests[2]?.body).history.join("");
           const after = await SessionManager.openAsync(target);
           const checkpoints = after.getEntries().filter((entry) => entry.type === "compaction");
