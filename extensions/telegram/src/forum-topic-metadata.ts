@@ -22,26 +22,25 @@ function resolveTopicControl(msg: Message) {
   return undefined;
 }
 
-export type TelegramTopicNameSource = "automatic" | "explicit" | "quoted";
-
 export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
   scope: string;
-  observedBy?: string;
+  observation?: "observe";
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
   const recordCreation = (
     creation: NonNullable<Message["forum_topic_created"]>,
     creatorUserId?: number,
+    quoted = false,
   ) =>
     recordTopicCreation(
       chatId,
       threadId,
       {
         name: creation.name,
-        implicitName: creation.is_name_implicit === true,
+        nameSource: quoted ? "quoted" : creation.is_name_implicit ? "automatic" : "explicit",
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,
@@ -56,13 +55,13 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const replyCreated = reply?.forum_topic_created;
   const historicalImplicit = replyCreated?.is_name_implicit === true;
   const current = replyCreated
-    ? await getTopicMetadata(chatId, threadId, scope, params.observedBy)
+    ? await getTopicMetadata(chatId, threadId, scope, params.observation)
     : undefined;
   let topic = current;
   if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.message_id === threadId ? reply.from?.id : undefined;
     if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
-      await recordCreation(replyCreated, creator);
+      await recordCreation(replyCreated, creator, msg.chat.type === "private");
       topic = undefined;
     }
   }
@@ -78,18 +77,10 @@ export async function resolveTelegramForumTopicMetadata(params: {
     topic = undefined;
   }
 
-  topic ??= await getTopicMetadata(chatId, threadId, scope, params.observedBy);
-  const nameSource: TelegramTopicNameSource | undefined =
-    topic?.implicitName === undefined
-      ? historicalImplicit
-        ? "quoted"
-        : undefined
-      : topic.implicitName
-        ? "automatic"
-        : "explicit";
+  topic ??= await getTopicMetadata(chatId, threadId, scope, params.observation);
   return {
     topicName: topic?.name,
-    nameSource,
+    nameSource: topic?.nameSource ?? (historicalImplicit ? ("quoted" as const) : undefined),
     creatorUserId: topic?.creatorUserId,
   };
 }

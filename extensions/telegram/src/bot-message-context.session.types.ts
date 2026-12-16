@@ -17,6 +17,7 @@ import type {
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import type { TelegramContext } from "./bot/types.js";
 import type { TelegramReplyChainEntry } from "./message-cache-codec.js";
+import type { TelegramTopicNameSource } from "./topic-name-cache.js";
 
 export type BuildTelegramInboundContextPayloadParams = {
   conversationAvatar?: string;
@@ -48,6 +49,6 @@ export type BuildTelegramInboundContextPayloadParams = {
   dmAllowFrom?: Array<string | number>;
   effectiveGroupAllow?: NormalizedAllowFrom;
   topicName?: string;
-  topicNameSource?: "automatic" | "explicit";
+  topicNameSource?: TelegramTopicNameSource;
   sessionRuntime: TelegramMessageContextSessionRuntime;
 };

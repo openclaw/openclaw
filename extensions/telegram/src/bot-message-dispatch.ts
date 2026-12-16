@@ -342,7 +342,6 @@ export const dispatchTelegramMessage = async (
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
           accountId: dispatchContext.accountId,
-          direct: isDmTopic,
         });
         topicNameBeforeLabel = (isDmTopic ? dispatchContext.ctxPayload.ThreadLabel : dispatchContext.ctxPayload.TopicName) ?? entry?.topicName;
         const incoming = dispatchContext.topicNameSource;
@@ -355,7 +354,7 @@ export const dispatchTelegramMessage = async (
           entry?.topicNameSource !== "explicit" &&
           intent !== "explicit" &&
           (intent === "automatic" ||
-            topicNameBeforeLabel === "New Thread" ||
+            (topicNameBeforeLabel === "New Thread" && entry?.topicNameSource !== "quoted") ||
             (!intent && !topicNameBeforeLabel && !entry?.systemSent));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
@@ -562,8 +561,11 @@ export const dispatchTelegramMessage = async (
         if (
           current?.label?.trim() ||
           current?.topicNameSource === "explicit" ||
-          (isDmTopic ? observed?.implicitName === false : observed?.implicitName !== true) ||
-          (observed?.name !== undefined && observed.name !== topicNameBeforeLabel)
+          (!isDmTopic && observed?.nameSource !== "automatic") ||
+          observed?.nameSource === "explicit" ||
+          (observed?.nameSource !== "quoted" &&
+            observed?.name !== undefined &&
+            observed.name !== topicNameBeforeLabel)
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
@@ -581,7 +583,7 @@ export const dispatchTelegramMessage = async (
           { name: label },
           topicNameScope,
           "edit",
-          dispatchContext.accountId,
+          "observe",
         );
         await context.turn.recordInboundSession({
           storePath: context.turn.storePath,

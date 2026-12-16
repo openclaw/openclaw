@@ -232,6 +232,7 @@ export function projectSessionMetaPatch(params: {
   const metadataPatch =
     title &&
     !internalTurn &&
+    (title.source !== "quoted" || !params.existing?.topicName) &&
     (title.source === "explicit" || params.existing?.topicNameSource !== "explicit")
       ? {
           ...clientPatch,

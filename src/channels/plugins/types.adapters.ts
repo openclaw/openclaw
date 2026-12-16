@@ -324,7 +324,7 @@ export type ChannelThreadListing = {
         }
       | undefined;
     onRegistered?: () => Promise<void>;
-    notice?: (params: { operatorId: string; acknowledge: boolean }) => Promise<string | undefined>;
+    notice?: (params: { operatorId: string }) => Promise<string | undefined>;
 };
 
 export type ChannelDirectoryAdapter = {
@@ -335,6 +335,14 @@ export type ChannelDirectoryAdapter = {
     parent: string;
     assertCurrent: () => void;
   }) => Promise<ChannelThreadListing>;
+  /** Settle a displayed notice without repeating discovery or replaying its cursor. */
+  acknowledgeThreadNotice?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    parent: string;
+    operatorId: string;
+    assertCurrent: () => void;
+  }) => Promise<void>;
   self?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
