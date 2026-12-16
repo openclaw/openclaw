@@ -102,6 +102,7 @@ export type DetailProps = SharedProps &
     resolveCredential?: PluginSettingsEditorProps["resolveCredential"];
     onAskPlugin?: () => void;
     onConnectProvider?: () => void;
+    prompts?: readonly string[];
     onSelectPrompt?: (prompt: string) => void;
     promptBusy?: boolean;
     promptBlockedReason?: string | null;
@@ -343,15 +344,28 @@ function PluginOverview(props: DetailProps): JSX.Element {
   );
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
+  const installedCatalogFallback = () =>
+    catalog()?.plugin.catalog.family === "bundle-plugin" &&
+    (props.inspection
+      ? props.inspection.source?.kind === "clawhub"
+      : Boolean(plugin().clawhubPackage))
+      ? undefined
+      : catalog();
+  const detailDescription = () =>
+    props.inspection?.source?.kind === "clawhub" &&
+    props.inspection.plugin.id === plugin().id &&
+    props.inspection.plugin.version === plugin().version
+      ? props.inspection.plugin.description
+      : undefined;
   const catalogIcon = () => {
-    const url = catalog()?.plugin.catalog.imageUrl;
+    const url = installedCatalogFallback()?.plugin.catalog.imageUrl;
     return {
       src: url ? props.catalogIconUrls?.[url] : undefined,
       loading: Boolean(url && props.catalogIconLoading?.(url)),
     };
   };
   const authorIcon = () => {
-    const url = catalog()?.detail.author?.imageUrl;
+    const url = installedCatalogFallback()?.detail.author?.imageUrl;
     return {
       src: url ? props.catalogIconUrls?.[url] : undefined,
       loading: Boolean(url && props.catalogIconLoading?.(url)),
@@ -446,7 +460,11 @@ function PluginOverview(props: DetailProps): JSX.Element {
         registerHeading={props.registerRemovalHeading}
         id={"plugin-installed-detail"}
         name={plugin().name}
-        summary={plugin().description || catalog()?.plugin.catalog.summary}
+        summary={
+          detailDescription() ||
+          plugin().description ||
+          installedCatalogFallback()?.plugin.catalog.summary
+        }
         backHref={props.backHref}
         backLabel={props.backLabel}
         onBack={props.onBack}
@@ -472,11 +490,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
           <PluginRecommendedPrompts
             id={plugin().id}
             name={plugin().name}
-            prompts={
-              plugin().recommendedPrompts ??
-              props.inspection?.overview?.recommendedPrompts ??
-              catalog()?.detail.recommendedPrompts
-            }
+            prompts={props.prompts}
             iconUrl={props.iconUrls[plugin().id] ?? catalogIcon().src}
             registerIcon={props.registerIcon}
             onIconError={() => props.onIconError(plugin().id)}
@@ -589,7 +603,8 @@ function PluginOverview(props: DetailProps): JSX.Element {
                   : {
                       name: plugin().name,
                       description:
-                        plugin().description?.trim() || catalog()?.plugin.catalog.summary,
+                        plugin().description?.trim() ||
+                        installedCatalogFallback()?.plugin.catalog.summary,
                       iconUrl: props.iconUrls[plugin().id] ?? catalogIcon().src,
                     },
               onOpenMcpServer: props.onOpenMcpServer,

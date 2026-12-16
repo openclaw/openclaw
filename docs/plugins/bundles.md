@@ -85,6 +85,8 @@ detected but not wired.
 | LSP servers              | Claude `.lsp.json` and manifest-declared `lspServers` merged into embedded OpenClaw LSP defaults  | Claude         |
 | Settings                 | Claude `settings.json` imported as embedded OpenClaw defaults                                     | Claude         |
 
+For bundles installed from ClawHub, the Control UI prefers the exact installed release’s name, summary, detail text, icon, and recommended prompts. OpenClaw saves these display fields at install or update time. Missing or invalid fields fall back to the local bundle; local and Git installs use their own metadata. This does not change the bundle’s ID, permissions, or enabled features.
+
 #### Recommended prompts
 
 Codex bundles can advertise starter prompts with `interface.defaultPrompt` in

@@ -317,6 +317,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         </Show>
         <PluginSettingsDetail
           {...shared()}
+          prompts={page().recommendedPrompts.prompts}
           promptBusy={page().recommendedPrompts.pending}
           pluginId={detailProps.pluginId}
           installProgress={page().consent.getActiveInstall(pluginRowKey(detailProps.pluginId))}
@@ -478,6 +479,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     registerInstallAction={page().registerInstallAction}
                     registerIcon={page().icons.register}
                     onAskPlugin={onAskPlugin()}
+                    prompts={page().recommendedPrompts.prompts}
                     onSelectPrompt={(prompt) => void page().recommendedPrompts.select(prompt)}
                     promptBusy={page().recommendedPrompts.pending}
                     promptBlockedReason={page().recommendedPrompts.blockedReason()}

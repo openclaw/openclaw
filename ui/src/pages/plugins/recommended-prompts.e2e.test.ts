@@ -32,11 +32,15 @@ const prompts: [string, string, string] = [
 ];
 const installed = {
   ...calendarPlugin,
+  clawhubPackage: "calendar-plus",
   catalogId: calendarDiscoveryPlugin.id,
   recommendedPrompts: prompts,
 };
 const detail = {
-  plugin: calendarDiscoveryPlugin,
+  plugin: {
+    ...calendarDiscoveryPlugin,
+    catalog: { ...calendarDiscoveryPlugin.catalog, family: "bundle-plugin" },
+  },
   detail: {
     origin: "clawhub",
     packageName: "calendar-plus",
@@ -45,9 +49,20 @@ const detail = {
     mcpServers: [],
     skills: [],
     versions: [],
+    selectedRelease: { version: installed.version },
     recommendedPrompts: prompts,
   },
 };
+function publishedRelease(version: string, recommendedPrompts: string[] = prompts) {
+  return {
+    ...detail,
+    plugin: {
+      ...detail.plugin,
+      local: { ...detail.plugin.local, pluginId: installed.id, installed: true },
+    },
+    detail: { ...detail.detail, recommendedPrompts, selectedRelease: { version } },
+  };
+}
 const methods = [
   ...pluginMethods,
   "sessions.create",
@@ -225,6 +240,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     try {
       await page.goto(new URL(catalogPath, server.baseUrl).href);
       await recommendation(page).first().waitFor();
+      const reads = (await gateway.getRequests("plugins.catalog.get")).length;
       await gateway.deferNext("sessions.create");
       const url = new URL(tryPath(prompts[0]), page.url());
       await evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
@@ -232,6 +248,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         search: url.search,
       });
       await gateway.waitForRequest("sessions.create");
+      expect(await gateway.getRequests("plugins.catalog.get")).toHaveLength(reads + 1);
       expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
       await page.reload();
       await recommendation(page).first().waitFor();
@@ -240,20 +257,25 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
-  it("opens the exact published example from the desktop handoff without sending", async () => {
+  it("opens the installed release's published example from the desktop handoff without sending", async () => {
     const context = await newContext();
     const page = await context.newPage();
     const gateway = await installMockGateway(page, {
       featureMethods: methods,
       methodResponses: {
         ...responses(),
-        "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[0]] }]),
+        "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[1]] }]),
         "plugins.catalog.get": {
-          ...detail,
-          plugin: {
-            ...detail.plugin,
-            local: { ...detail.plugin.local, pluginId: installed.id, installed: true },
-          },
+          cases: [
+            {
+              match: { id: calendarDiscoveryPlugin.id, version: installed.version },
+              response: publishedRelease(installed.version, [prompts[1]]),
+            },
+            {
+              match: { id: calendarDiscoveryPlugin.id },
+              response: publishedRelease("2.0.0", [prompts[0]]),
+            },
+          ],
         },
       },
     });
@@ -268,7 +290,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
       expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
       await proof(page, "desktop-handoff-draft");
-      expect(await gateway.getRequests("plugins.catalog.get")).toHaveLength(1);
+      expect((await gateway.getRequests("plugins.catalog.get")).map((read) => read.params)).toEqual(
+        [
+          { id: calendarDiscoveryPlugin.id },
+          { id: calendarDiscoveryPlugin.id, version: installed.version },
+        ],
+      );
       expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
       expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
       await page.reload();
@@ -279,6 +306,133 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       expect(pluginPages).toEqual([]);
       await settleLaunch(page);
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
+  it.each(["settings", "desktop"] as const)(
+    "targets the selected installed child when siblings share one catalog ID: %s",
+    async (entry) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const child = { ...installed, recommendedPrompts: [prompts[1]] };
+      const sibling = {
+        ...installed,
+        id: "calendar-reports",
+        name: "Calendar Reports",
+        recommendedPrompts: [prompts[0]],
+      };
+      const catalog = publishedRelease(installed.version, [prompts[1]]);
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(child),
+          "plugins.list": inventory([sibling, child]),
+          "plugins.catalog.get": catalog,
+          "plugins.inspect": { ...calendarInspection, plugin: child, catalog },
+        },
+      });
+      try {
+        if (entry === "settings") {
+          await page.goto(new URL("/settings/plugins/calendar-plus", server.baseUrl).href);
+          await gateway.waitForRequest("plugins.catalog.get");
+          await expect.poll(() => recommendation(page).first().isEnabled()).toBe(true);
+          const promptTexts = recommendation(page).locator(
+            ".plugin-recommended-prompts__text > span:last-child",
+          );
+          await expect.poll(() => promptTexts.allTextContents()).toEqual([prompts[1]]);
+          await recommendation(page).first().click();
+        } else {
+          await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+        }
+        await expectUnsent(page, gateway, prompts[1]);
+        expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
+        expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+      } finally {
+        await context.close();
+      }
+    },
+  );
+  it("preserves native published links even when their catalog and local examples differ", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const release = publishedRelease("2.0.0", [prompts[1]]);
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: {
+        ...responses(),
+        "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[0]] }]),
+        "plugins.catalog.get": {
+          ...release,
+          plugin: {
+            ...release.plugin,
+            catalog: { ...release.plugin.catalog, family: "code-plugin" },
+          },
+        },
+      },
+    });
+    try {
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      await expectUnsent(page, gateway, prompts[1]);
+    } finally {
+      await context.close();
+    }
+  });
+  it.each(["catalog-only prompt", "wrong release"] as const)(
+    "rejects a stale desktop link (%s) and launches the displayed installed prompt instead",
+    async (stale) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(),
+          "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[0]] }]),
+          "plugins.catalog.get": publishedRelease(
+            stale === "wrong release" ? "2.0.0" : installed.version,
+          ),
+        },
+      });
+      try {
+        await page.goto(
+          new URL(tryPath(stale === "wrong release" ? prompts[0] : prompts[1]), server.baseUrl)
+            .href,
+        );
+        const displayed = recommendation(page);
+        await displayed.first().waitFor();
+        await expect.poll(() => displayed.first().isEnabled()).toBe(true);
+        expect(
+          await displayed
+            .locator(".plugin-recommended-prompts__text > span:last-child")
+            .allTextContents(),
+        ).toEqual([prompts[0]]);
+        expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        await displayed.first().click();
+        await expectUnsent(page, gateway);
+      } finally {
+        await context.close();
+      }
+    },
+  );
+  it("does not borrow catalog examples when the installed plugin has no prompts", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: {
+        ...responses(),
+        "plugins.inspect": { ...calendarInspection, catalog: detail },
+        "plugins.list": inventory([{ ...installed, recommendedPrompts: undefined }]),
+      },
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      await page
+        .getByRole("switch", { name: "Calendar Plus", checked: true, exact: true })
+        .waitFor();
+      await settleLaunch(page);
+      expect(await recommendation(page).count()).toBe(0);
     } finally {
       await context.close();
     }
@@ -294,6 +448,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         featureMethods: methods,
         methodResponses: {
           ...responses(enabling ? disabled : installed),
+          "plugins.catalog.get": enabling ? publishedRelease(disabled.version) : detail,
           "plugins.list": enabling ? inventory([disabled]) : initialInventory,
         },
       });
@@ -710,7 +865,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
-  it("already-enabled recommendations create directly and deduplicate held session creation", async () => {
+  it("launches installed local inspection prompts directly and deduplicates held session creation", async () => {
     const context = await newContext();
     const page = await context.newPage();
     const gateway = await installMockGateway(page, {
@@ -723,7 +878,16 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           name: "Synthetic Viewer",
         },
       ],
-      methodResponses: { ...responses(), "plugins.list": inventory([installed]) },
+      methodResponses: {
+        ...responses(),
+        "plugins.list": inventory([calendarPlugin]),
+        "plugins.inspect": {
+          ...calendarInspection,
+          plugin: calendarPlugin,
+          source: { kind: "path" },
+          overview: { recommendedPrompts: prompts },
+        },
+      },
     });
     try {
       await page.goto(`${server.baseUrl}settings/plugins/calendar-plus`);

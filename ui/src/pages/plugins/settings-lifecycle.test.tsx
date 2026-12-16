@@ -66,6 +66,47 @@ async function selectSettingAction(row: Element, value: "ask" | "reset") {
   flush();
 }
 
+it.each(["exact", "stale", "missing"])(
+  "uses %s installed ClawHub bundle detail rather than the latest package summary or icon",
+  (state) => {
+    const plugin = createPlugin({
+      origin: "global",
+      version: "1.0.0",
+      description: state === "missing" ? undefined : "Installed summary",
+    });
+    const catalog = createDiscoveryDetail(plugin);
+    Object.assign(catalog.plugin.catalog, {
+      family: "bundle-plugin",
+      latestVersion: "2.0.0",
+      summary: "Wrong latest summary",
+      imageUrl: "https://images.example.org/latest.png",
+    });
+    const inspection = createInspectResult({
+      source: { kind: "clawhub", packageName: plugin.id },
+      plugin: {
+        ...plugin,
+        version: state === "stale" ? "2.0.0" : plugin.version,
+        description: state === "missing" ? undefined : "Installed detail",
+      },
+    });
+    const { container } = mount({
+      result: createResult(plugin),
+      inspection,
+      catalog,
+      catalogIconUrls: { "https://images.example.org/latest.png": "/wrong-latest.png" },
+    });
+    expect(container.textContent).not.toContain("Wrong latest summary");
+    expect(container.querySelector('img[src="/wrong-latest.png"]')).toBeNull();
+    if (state === "missing") {
+      expect(container.textContent).not.toContain("Installed detail");
+    } else {
+      expect(container.textContent).toContain(
+        state === "exact" ? "Installed detail" : "Installed summary",
+      );
+    }
+  },
+);
+
 it("keeps the missing connection notice when a single app has a separate ID", async () => {
   const restoreDialog = installDialogPolyfill();
   const abort = new AbortController();

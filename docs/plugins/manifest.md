@@ -308,7 +308,7 @@ Before installation, prompts appear only if the registry publishes `recommendedP
 
 In the Control UI, choosing a prompt runs the normal install or enable flow, including capability review, then opens a new chat with the plugin mention and text in the composer. It never sends automatically. The draft can open before credentials or configuration are complete.
 
-On macOS, ClawHub can open the same flow with `openclaw://plugins/try?name=<package>&example=<digest>`, where the digest is the lowercase hex SHA-256 of the normalized prompt's UTF-8 bytes. If the prompt no longer exists, only the plugin page opens. `openclaw://plugins/install` links open the plugin page.
+On macOS, ClawHub can open the same flow with `openclaw://plugins/try?name=<package>&example=<digest>`, where the digest is the lowercase hex SHA-256 of the normalized prompt's UTF-8 bytes. For an installed ClawHub bundle, the example must match the installed release and its displayed prompts. If the prompt no longer matches, only the plugin page opens. `openclaw://plugins/install` links open the plugin page.
 
 ## Recipes
 
