@@ -10,12 +10,31 @@ under "commit-msg/<oid>", then runs the gate's normal tree check over that tree.
 A marker that was committed and later removed from the head tree stays visible
 here, because its blob is still part of the range.
 
+GitHub's generated PR merge commit line ("Merge pull request #N from <owner>/<branch>") is
+forge metadata naming the public fork owner; it is stripped before scanning so a push
+merge does not fail on that attribution while the authored PR title/body stays scanned.
+
 usage: range_gate.py <gateDir> <repo> <range>
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
+
+GITHUB_PR_MERGE_LINE = re.compile(r"^Merge pull request #\d+ from \S+(?: into \S+)?$")
+
+
+def commit_message_for_scan(raw):
+    header, separator, message = raw.partition("\n\n")
+    if not separator:
+        return ""
+    parents = sum(1 for line in header.splitlines() if line.startswith("parent "))
+    if parents > 1:
+        first, _, rest = message.partition("\n")
+        if GITHUB_PR_MERGE_LINE.match(first):
+            message = rest.lstrip("\r\n")
+    return message
 
 
 def git(repo, args, data=None, env=None):
@@ -61,7 +80,7 @@ def main():
             n += 1
         elif typ == "commit":
             raw = git(repo, ["cat-file", "commit", oid]).decode("utf-8", "surrogateescape")
-            message = raw.split("\n\n", 1)[1] if "\n\n" in raw else ""
+            message = commit_message_for_scan(raw)
             if message.strip():
                 new = git(repo, ["hash-object", "-w", "--stdin"],
                           data=message.encode("utf-8", "surrogateescape")).decode().strip()
