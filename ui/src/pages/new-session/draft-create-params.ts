@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateSessionTitleInput } from "../../../../src/shared/session-title-input.js";
+import {
+  titleLookupText,
+  truncateSessionTitleInput,
+} from "../../../../src/shared/session-title-input.js";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { DraftSessionCreateSelection } from "./create-params.ts";
@@ -54,6 +57,11 @@ export function buildSelectedSessionCreateParams(
     draft.deferInitialTurn && draft.visibility !== "incognito"
       ? truncateSessionTitleInput(draft.message.trim())
       : undefined;
+  const titleLinkChars =
+    draft.deferInitialTurn &&
+    !titleLookupText(draft.message, draft.attachments, draft.titleLinkChars)
+      ? undefined
+      : draft.titleLinkChars;
   const deviceFolder = draft.deviceFolder;
   const emptyWorkspace = !deviceFolder && draft.worktreeSource === "empty";
   const repository = deviceFolder || emptyWorkspace ? undefined : draft.repository;
@@ -87,7 +95,7 @@ export function buildSelectedSessionCreateParams(
       : {}),
     ...(displayName ? { displayName } : {}),
     ...(titleSource ? { titleSource } : {}),
-    ...(draft.titleLinkChars !== undefined ? { titleLinkChars: draft.titleLinkChars } : {}),
+    ...(titleLinkChars !== undefined ? { titleLinkChars } : {}),
     ...(draft.visibility === "incognito" ? { incognito: true } : {}),
     ...(draft.visibility === "draft" ? { visibility: "draft" } : {}),
     ...(!draft.deferInitialTurn && draft.attachments?.length

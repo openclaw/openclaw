@@ -672,6 +672,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
 
     const linkText =
       params.titleLinkSource && resolveSessionTitleSource(params.titleLinkSource, skillCommands);
+    const normalizedSource = linkText ? sourceText.normalize("NFC") : undefined;
     const generate = (abortSignal?: AbortSignal) =>
       generateDashboardSessionTitle({
         cfg: params.cfg,
@@ -680,7 +681,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         sourceText,
         linkSource:
           linkText &&
-          (sourceText === linkText || sourceText.startsWith(`${linkText}\n`)) &&
+          (normalizedSource === linkText || normalizedSource?.startsWith(`${linkText}\n`)) &&
           !memory &&
           !entry.incognito &&
           autoTitleSessionKind(sessionKey) === "dashboard" &&

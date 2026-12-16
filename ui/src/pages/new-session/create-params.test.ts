@@ -90,6 +90,17 @@ describe("buildSelectedSessionCreateParams", () => {
   const attachments = [
     { type: "image", mimeType: "image/png", fileName: "pixel.png", content: "aGVsbG8=" },
   ];
+  it("keeps image-bearing messages out of deferred GitHub title requests", () => {
+    const message = "Review https://github.com/example/project/issues/7";
+    expectParams(
+      { message, attachments, repository, deferInitialTurn: true, titleLinkChars: message.length },
+      { message: "", titleSource: message, repository },
+    );
+    expectParams(
+      { message, repository, deferInitialTurn: true, titleLinkChars: message.length },
+      { message: "", titleSource: message, titleLinkChars: message.length, repository },
+    );
+  });
   const overrides = {
     model: "anthropic/claude-sonnet-4-6",
     contextWindow: "200k",
