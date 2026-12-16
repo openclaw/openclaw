@@ -1041,6 +1041,7 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.view.props.error).toContain("read access to model providers");
     expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
     expect(page.renderRoot.textContent).toContain("read access to model providers");
+    expect(page.renderRoot.textContent).not.toContain("Retry");
     expect(requestCount(request, "models.authStatus")).toBe(0);
   });
 

@@ -656,6 +656,7 @@ export function createModelProviders(
           : null,
       connected: gatewaySnapshot.phase === "connected",
       loading: state.data === null && !missingReadAccess && !rosterError && !noSelectableAgents,
+      missingReadAccess,
       refreshing: core.loading,
       error:
         rosterError ??
