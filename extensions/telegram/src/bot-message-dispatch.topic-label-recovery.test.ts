@@ -280,9 +280,12 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(appendAssistantMirrorMessageByIdentity).toHaveBeenCalledOnce();
     expect(generateTopicLabel).toHaveBeenCalledOnce();
     await vi.waitFor(() =>
-      expect(edit.mock.calls.length > 0 || logged.mock.calls.some(([message]) =>
-        message === "auto-topic-label: topic name changed, skipping rename",
-      )).toBe(true),
+      expect(
+        edit.mock.calls.length > 0 ||
+          logged.mock.calls.some(
+            ([message]) => message === "auto-topic-label: topic name changed, skipping rename",
+          ),
+      ).toBe(true),
     );
     expect(edit).not.toHaveBeenCalled();
   });

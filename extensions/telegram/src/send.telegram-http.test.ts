@@ -796,19 +796,25 @@ describe("Telegram physical send acceptance over HTTP", () => {
             channel: "telegram",
             accountId: "alerts",
             listBySession: () => [],
-            resolveByConversation: (conversation) => conversation.conversationId === "123:topic:77" ? {
-              bindingId: "invoices",
-              targetKind: "session",
-              targetSessionKey: scope("alerts", 77).sessionKey,
-              conversation,
-              status: "active",
-              boundAt: 1,
-              metadata: mode === "plugin binding" ? {
-                pluginBindingOwner: "plugin",
-                pluginId: "billing",
-                pluginRoot: "/synthetic/billing",
-              } : undefined,
-            } : null,
+            resolveByConversation: (conversation) =>
+              conversation.conversationId === "123:topic:77"
+                ? {
+                    bindingId: "invoices",
+                    targetKind: "session",
+                    targetSessionKey: scope("alerts", 77).sessionKey,
+                    conversation,
+                    status: "active",
+                    boundAt: 1,
+                    metadata:
+                      mode === "plugin binding"
+                        ? {
+                            pluginBindingOwner: "plugin",
+                            pluginId: "billing",
+                            pluginRoot: "/synthetic/billing",
+                          }
+                        : undefined,
+                  }
+                : null,
           };
           registerSessionBindingAdapter(adapter);
           onTestFinished(() => {
