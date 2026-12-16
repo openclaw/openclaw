@@ -136,6 +136,42 @@ it("does not retain native inventory when a selected alias moves to another mode
   expect(reload.scope).toEqual({});
 });
 
+it.each([
+  [
+    "profile-qualified alias",
+    {
+      model: "quick@work",
+      models: { "provider/one": { alias: "quick@work" }, "provider/two": {} },
+    },
+    {
+      model: "quick@work",
+      models: { "provider/one": {}, "provider/two": { alias: "quick@work" } },
+    },
+  ],
+  [
+    "disabled inherited alias",
+    { model: "quick", models: { "provider/one": {} } },
+    { model: "quick", models: { "provider/one": { alias: "" } } },
+  ],
+  ["cleared fallback chain", {}, { model: { fallbacks: [] } }],
+] satisfies [string, AgentEntryConfig, AgentEntryConfig][])(
+  "invalidates a worker catalog after a %s change",
+  (_, previous, next) => {
+    const config = (worker: AgentEntryConfig): OpenClawConfig => ({
+      agents: {
+        defaults: {
+          model: { primary: "provider/one", fallbacks: ["provider/two"] },
+          models: { "provider/one": { alias: "quick" } },
+        },
+        entries: { worker },
+      },
+    });
+    const reload = prepareReload(config(previous), config(next));
+    expect(reload.refreshContextWindows).toBe(true);
+    expect(reload.scope.preservePluginGenerations).not.toBe(true);
+  },
+);
+
 it("keeps worker model presentation edits scoped without rebuilding context or plugins", () => {
   const worker = (options: AgentModelEntryConfig): OpenClawConfig => ({
     agents: { entries: { main: {}, worker: { models: { "provider/model.with.dots": options } } } },
