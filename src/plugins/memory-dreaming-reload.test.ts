@@ -7,10 +7,8 @@ import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import * as fixtureConfig from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readScheduledHookJob } from "../cron/execution-context-registry.js";
 import { createTestPluginServiceScheduler } from "../plugin-sdk/plugin-test-api.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { prepareDreamingCronRun } from "../test-utils/dreaming-hook.test-support.js";
 import { createHookRunner } from "./hooks.js";
 import {
   createLazyPluginRuntime,
@@ -58,7 +56,6 @@ it("keeps successor sweeps and diary publication owned after another registratio
   const stops: Array<() => Promise<void>> = [];
   const completion = createDeferredCore<{ text: string }>();
   const completionStarted = createDeferredCore();
-  let sweepSequence = 0;
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const config: OpenClawConfig = {
     agents: { entries: { main: { workspace: state.workspaceDir } } },
@@ -136,25 +133,19 @@ it("keeps successor sweeps and diary publication owned after another registratio
       subagent,
       start: () => service.start(context),
       stop,
-      sweep: async () => {
-        const admission = await prepareDreamingCronRun({
-          config,
-          runId: `dreaming-reload-${++sweepSequence}`,
-        });
-        try {
-          return await runner.runBeforeAgentReply(
-            { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
-            {
-              trigger: "cron",
-              agentId: "main",
-              workspaceDir: state.workspaceDir,
-              scheduledJob: readScheduledHookJob(admission.preparedRunAdmission),
+      sweep: () =>
+        runner.runBeforeAgentReply(
+          { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
+          {
+            trigger: "cron",
+            agentId: "main",
+            workspaceDir: state.workspaceDir,
+            scheduledJob: {
+              id: "dreaming",
+              systemDeclaration: "memory-core:memory-dreaming-promotion",
             },
-          );
-        } finally {
-          admission.release();
-        }
-      },
+          },
+        ),
     };
   };
   try {

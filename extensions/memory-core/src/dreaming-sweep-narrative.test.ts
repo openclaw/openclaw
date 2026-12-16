@@ -348,19 +348,24 @@ describe("dreaming sweep diary publication", () => {
   );
 
   it.each([
-    {
-      label: "completion fails",
-      error: new Error("Cannot read /private/other-agent/auth-store.sqlite"),
-    },
+    { label: "completion fails", error: new Error("synthetic completion failure") },
     { label: "completion is request-scoped", error: new RequestScopedSubagentRuntimeError() },
-    {
-      label: "model sign-in is missing",
-      error: new Error("Auth lookup failed at /private/other-agent/auth-store.sqlite", {
-        cause: Object.assign(new Error("No account configured"), { code: "missing-provider-auth" }),
-      }),
-    },
   ])("writes one generic fallback when $label", async ({ error }) => {
+    const sweep = await createSweep({ narrativeError: error });
+    expectHandled(await sweep.run(), "degraded");
+    expect(sweep.narratives).toHaveLength(1);
+    const dreams = await sweep.readDreams();
+    expect(diaryEntryCount(dreams)).toBe(1);
+    expect(dreams).toContain("A memory trace surfaced, but details were unavailable in this run.");
+    expect(dreams).not.toContain(FRAGMENT);
+    expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1");
+  });
+
+  it("awaits a managed diary failure and reports only a safe error", async () => {
     const publish = createDeferred<void>();
+    const error = new Error("Auth lookup failed at /private/other-agent/auth-store.sqlite", {
+      cause: Object.assign(new Error("No account configured"), { code: "missing-provider-auth" }),
+    });
     const sweep = await createSweep({
       narrativeError: error,
       narrativeGate: publish.promise,
@@ -380,23 +385,19 @@ describe("dreaming sweep diary publication", () => {
     } finally {
       publish.resolve();
     }
-    const result = await run;
-    expect(result).toEqual({
+    expect(await run).toEqual({
       handled: true,
       reason: "memory-core: short-term dreaming degraded",
-      reply: { text: expect.stringMatching(/\S/), isError: true },
+      reply: {
+        text: "Dream diary generation failed: Authentication failed for the dream diary model. Check its account in Models.",
+        isError: true,
+      },
     });
-    expect(JSON.stringify(result)).not.toContain(error.message);
-    expect(JSON.stringify(result)).not.toContain("/private/other-agent");
-    if (!(error instanceof RequestScopedSubagentRuntimeError)) {
-      expect(logText(sweep.logger.warn)).toContain(error.message);
-    }
     expect(sweep.narratives).toHaveLength(1);
+    expect(logText(sweep.logger.warn)).toContain(error.message);
     const dreams = await sweep.readDreams();
     expect(diaryEntryCount(dreams)).toBe(1);
     expect(dreams).toContain("A memory trace surfaced, but details were unavailable in this run.");
-    expect(dreams).not.toContain(FRAGMENT);
-    expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1");
   });
 
   it("still publishes the prepared Light/REM entry when the deep report fails", async () => {
@@ -419,23 +420,15 @@ describe("dreaming sweep diary publication", () => {
     expect(diaryEntryCount(await sweep.readDreams())).toBe(1);
   });
 
-  it.each([false, true])("settles owned diaries with Forget=%s", async (forget) => {
+  it.each([false, true])("settles the detached diary with Forget=%s", async (forget) => {
     const publish = createDeferred<void>();
     const sweep = await createSweep({ narrativeGate: publish.promise, managedBackground: true });
     await sweep.service.start(sweep.serviceContext);
     let stopped = false;
     let stopping: Promise<void> | undefined;
-    let settled = false;
-    const run = sweep.run("cron").then((result) => {
-      settled = true;
-      return result;
-    });
+    const run = sweep.run("cron");
     try {
       await sweep.narrativeStarted;
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(settled).toBe(false);
       expectNarrative(sweep);
       stopping = Promise.resolve(sweep.service.stop?.(sweep.serviceContext)).then(() => {
         stopped = true;

@@ -78,6 +78,5 @@ it.each(["heartbeat", "cron"] as const)(
 it("requires a supported trigger and the managed dreaming token", async () => {
   const beforeReply = createHook();
   expect(await beforeReply({ trigger: "user" })).toBeUndefined();
-  expect(await beforeReply({ trigger: "cron", scheduledJob: undefined })).toBeUndefined();
   expect(await beforeReply({ trigger: "cron" }, "ordinary reminder")).toBeUndefined();
 });

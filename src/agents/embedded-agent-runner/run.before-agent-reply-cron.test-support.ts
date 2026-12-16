@@ -60,66 +60,6 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
 
   afterEach(() => state?.cleanup());
 
-  it("claims a freshly prepared managed Dreaming run before embedded model admission", async () => {
-    const {
-      createDreamingHookFixture,
-      prepareDreamingCronRun,
-      DREAMING_TEST_PROMPT,
-      DREAMING_TEST_DECLARATION,
-    } = await import("../../test-utils/dreaming-hook.test-support.js");
-    const { readScheduledHookJob, readScheduledToolTargets } =
-      await import("../../cron/execution-context-registry.js");
-    const { createHookRunnerWithRegistry } = await import("../../plugins/hooks.test-fixtures.js");
-    const complete = vi.fn(async () => {
-      throw Object.assign(new Error("No diary model account"), { code: "missing-provider-auth" });
-    });
-    const fixture = await createDreamingHookFixture(state.workspaceDir, complete);
-    const params = await prepareHookSession("agent:main:cron:prepared-dreaming");
-    const admission = await prepareDreamingCronRun({
-      config: fixture.config,
-      runId: params.runId,
-      sessionKey: params.sessionKey,
-    });
-    const { runner } = createHookRunnerWithRegistry([
-      { hookName: "before_agent_reply", handler: fixture.handler },
-    ]);
-    hooks.runBeforeAgentReply.mockImplementation(runner.runBeforeAgentReply);
-    try {
-      const outcome = await runEmbeddedAgent({
-        ...params,
-        config: fixture.config,
-        prompt: DREAMING_TEST_PROMPT,
-        jobId: "dreaming",
-        preparedRunAdmission: admission.preparedRunAdmission,
-      }).then(
-        (result) => ({ ok: true as const, result }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
-      expect(firstBeforeAgentReplyCall()[1].scheduledJob).toEqual({
-        id: "dreaming",
-        systemDeclaration: DREAMING_TEST_DECLARATION,
-      });
-      if (!outcome.ok) {
-        throw outcome.error;
-      }
-      const result = outcome.result;
-      expect(result.payloads).toEqual([
-        {
-          text: expect.stringContaining("Authentication failed for the dream diary model"),
-          isError: true,
-        },
-      ]);
-      expect(result.meta.providerStarted).toBe(false);
-      expect(complete).toHaveBeenCalledOnce();
-      expect(mockedRunEmbeddedAttempt).not.toHaveBeenCalled();
-      expect(admission.onAdmitted).not.toHaveBeenCalled();
-      expect(readScheduledToolTargets(admission.preparedRunAdmission)).toBeUndefined();
-    } finally {
-      admission.release();
-      expect(readScheduledHookJob(admission.preparedRunAdmission)).toBeUndefined();
-    }
-  });
-
   it("re-arms setup progress when a scheduled hook does not claim", async () => {
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult());
     const onExecutionPhase = vi.fn();

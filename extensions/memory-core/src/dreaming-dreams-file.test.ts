@@ -393,6 +393,58 @@ describe("dream narrative publication", () => {
     expect(await readDiary()).toContain("A memory trace surfaced");
   });
 
+  it("publishes a generic fallback when a detached completion rejects", async () => {
+    const { subagent, run } = narrativeHarness();
+    const completion = createDeferred<{ text: string }>();
+    subagent.complete.mockReturnValue(completion.promise);
+    const publication = run({
+      data: { phase: "rem", snippets: ["A detached fragment."] },
+      runInBackground: (job) => job(),
+    });
+    try {
+      expect(subagent.complete).toHaveBeenCalledOnce();
+      completion.reject(new Error("completion failed"));
+      await expect(publication).resolves.toMatchObject({ status: "degraded" });
+      expect(await readDiary()).toContain("A memory trace surfaced");
+    } finally {
+      completion.resolve({ text: "settled" });
+      await publication;
+    }
+  });
+
+  it("does not publish a late fallback after a stopped narrative fails", async () => {
+    const { subagent, run } = narrativeHarness();
+    const entered = createDeferred<void>();
+    const completion = createDeferred<{ text: string }>();
+    const controller = new AbortController();
+    subagent.complete.mockImplementation(async () => {
+      entered.resolve();
+      return completion.promise;
+    });
+    let publication: Promise<unknown> | undefined;
+    const result = run({
+      signal: controller.signal,
+      assertCurrent: () => controller.signal.throwIfAborted(),
+      runInBackground: (job) => {
+        const pending = Promise.resolve().then(job);
+        publication = pending;
+        return pending;
+      },
+    }).catch((error: unknown) => error);
+    try {
+      await entered.promise;
+      controller.abort(new Error("user Stop"));
+      completion.reject(new Error("late provider failure"));
+      await Promise.allSettled([result, publication]);
+      await expect(fs.stat(dreamsPath)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await result).toMatchObject({ message: "user Stop" });
+      expect(subagent.complete.mock.calls[0]?.[0].signal).toBe(controller.signal);
+    } finally {
+      completion.resolve({ text: "settled" });
+      await Promise.allSettled([result, publication]);
+    }
+  });
+
   it.each(["forget", "unrelated append"])(
     "validates prior diary quotes before publication after %s",
     async (mutation) => {
