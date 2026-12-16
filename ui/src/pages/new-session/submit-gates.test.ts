@@ -141,7 +141,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       {
         id: "openclaw",
         source: "agent",
-        cloudPlacementExecutionMode: "worker-turn",
+        cloudPlacementExecutionMode: "remote-exec",
         devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
       },
       { available: () => freeSlots, deviceFolders: true },
@@ -169,7 +169,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       {
         id: "openclaw",
         source: "agent",
-        cloudPlacementExecutionMode: "worker-turn",
+        cloudPlacementExecutionMode: "remote-exec",
         devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
       },
       { deviceFolders: true },

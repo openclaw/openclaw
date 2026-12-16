@@ -145,3 +145,28 @@ export async function resolveDevicePlacementEligibility(params: {
   }
   return { ok: true, availableSlots, node };
 }
+
+export async function resolveDevicePlacementRuntimeSwitchError(params: {
+  environment: { nodeDeviceId?: string | null } | undefined;
+  environmentService: object | undefined;
+  previousRuntimeId: string;
+  runtimeId: string;
+  requirement: WorkerDevicePlacementRequirement | undefined;
+  config: OpenClawConfig;
+  sessionLabel: string;
+}): Promise<string | undefined> {
+  const deviceId = params.environment?.nodeDeviceId;
+  if (!deviceId || params.previousRuntimeId === params.runtimeId) {
+    return undefined;
+  }
+  const eligibility = await resolveDevicePlacementEligibility({
+    environmentService: params.environmentService,
+    deviceId,
+    runtimeId: params.runtimeId,
+    requirement: params.requirement && { ...params.requirement, consumesWorkerSlot: false },
+    config: params.config,
+  });
+  return eligibility.ok
+    ? undefined
+    : `${params.sessionLabel} can't switch to runtime ${params.runtimeId} on its current device: ${eligibility.error}`;
+}

@@ -10,6 +10,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { resolveDevicePlacementRuntimeSwitchError } from "../worker-environments/device-placement-eligibility.js";
 import {
   resolveWorkerPlacementCapabilities,
   resolveWorkerPlacementRuntimeChangeError,
@@ -25,7 +26,9 @@ import type { GatewayRequestContext, RespondFn } from "./types.js";
 export { sessionLog } from "../session-log.js";
 
 export async function prepareSessionWorkerPlacementPatchValidation(
-  params: Parameters<typeof resolveSessionWorkerPlacementPatchError>[0],
+  params: Parameters<typeof resolveSessionWorkerPlacementPatchError>[0] & {
+    previousEntry?: SessionEntry;
+  },
 ) {
   const validatesRuntime =
     params.validateModelRuntime &&
@@ -50,15 +53,37 @@ export async function prepareSessionWorkerPlacementPatchValidation(
             sessionKey: params.sessionKey,
           })
         : undefined;
+    const nextRuntimeId = runtime && entry ? runtime(params.cfg, entry) : undefined;
+    const deviceSwitchError =
+      nextRuntimeId && runtime && params.previousEntry && currentPlacement?.environmentId
+        ? await resolveDevicePlacementRuntimeSwitchError({
+            environment: params.context.workerEnvironmentService?.get(
+              currentPlacement.environmentId,
+            ),
+            environmentService: params.context.workerEnvironmentService,
+            previousRuntimeId: runtime(params.cfg, params.previousEntry),
+            runtimeId: nextRuntimeId,
+            requirement: resolveWorkerPlacementCapabilities(nextRuntimeId).devicePlacement,
+            config: params.cfg,
+            sessionLabel: `Session ${params.key}`,
+          })
+        : undefined;
     return {
-      validate: () =>
-        resolveSessionWorkerPlacementPatchError(params, {
-          placement: placement?.current(),
-          readRuntime:
-            runtime && entry
-              ? () => resolveWorkerPlacementCapabilities(runtime(params.cfg, entry))
-              : undefined,
-        }),
+      validate: () => {
+        if (runtime && entry && nextRuntimeId && runtime(params.cfg, entry) !== nextRuntimeId) {
+          return `Session ${params.key} runtime changed during validation; retry.`;
+        }
+        return (
+          deviceSwitchError ??
+          resolveSessionWorkerPlacementPatchError(params, {
+            placement: placement?.current(),
+            readRuntime:
+              runtime && entry
+                ? () => resolveWorkerPlacementCapabilities(runtime(params.cfg, entry))
+                : undefined,
+          })
+        );
+      },
       release: () => {
         placement?.release();
       },
