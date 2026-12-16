@@ -238,6 +238,7 @@ struct OnboardingAISetupView: View {
     private var picker: OnboardingAIPicker {
         OnboardingAIPicker(
             candidates: self.model.candidates,
+            unavailableCandidates: self.model.unavailableCandidates,
             authOptions: self.model.authOptions,
             manualProviders: self.model.manualProviders,
             prepareOptions: self.model.prepareOptions,

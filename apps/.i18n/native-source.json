@@ -2995,6 +2995,7 @@
     {"path":"apps/ios/Sources/Design/AutomationFormDraft.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e2b515d38387449b","source":"Once"},
     {"path":"apps/ios/Sources/Design/AutomationFormDraft.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.718ab7a50ce0b012","source":"Weekdays"},
     {"path":"apps/ios/Sources/Design/AutomationFormDraft.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a797d7f1f45f6718","source":"Weekly"},
+    {"path":"apps/macos/Sources/OpenClaw/OnboardingAIPicker.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ba7b0e9d91a1974f","source":"Download Llama"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager+Policy.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.192cb36afc99c87d","source":"Failed: \\(reason)"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager+Policy.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.acc73a53358c2eb3","source":"Starting…"},
     {"path":"apps/macos/Sources/OpenClaw/GatewayProcessManager+Policy.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.8f37555919219a6f","source":"Stopped"},

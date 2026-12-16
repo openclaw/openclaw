@@ -37,7 +37,7 @@ struct OnboardingAIPicker {
     let localAuthOptions: [Model.AuthOption]
     /// Sign-in options no row owns, behind More providers.
     let moreAuthOptions: [Model.AuthOption]
-    /// Downloads for local model apps with no model found yet, beside Check again.
+    /// Downloads for local model apps the Gateway has not detected, beside Check again.
     let localInstalls: [Model.RecommendedInstall]
     let otherInstalls: [Model.RecommendedInstall]
 
@@ -46,6 +46,7 @@ struct OnboardingAIPicker {
 
     init(
         candidates: [Model.Candidate],
+        unavailableCandidates: [Model.UnavailableCandidate] = [],
         authOptions: [Model.AuthOption],
         manualProviders: [Model.ManualProvider],
         prepareOptions: [Model.PrepareOption],
@@ -88,12 +89,14 @@ struct OnboardingAIPicker {
         if !manualProviders.isEmpty {
             rows.append(Row(id: .apiKey, action: .apiKey(nil), detected: false))
         }
-        var coveredProviders = Set(detectedLocal.map { Self.modelProvider($0.modelRef) })
+        // A running app can be detected even when it has no eligible model to select.
+        var coveredProviders = Set(candidates.map { Self.modelProvider($0.modelRef) })
+        coveredProviders.formUnion(unavailableCandidates.map { ($0.brandId ?? $0.id).lowercased() })
         var localInstalls = recommendedInstalls.filter {
             let id = ($0.brandId ?? $0.id).lowercased()
             return Self.isLocalProvider(id) && coveredProviders.insert(id).inserted
         }
-        // The Gateway can omit a running app from its recommendations before it finds a model.
+        // A setup choice can advertise a website even when the install catalog omits the app.
         for option in prepareOptions {
             let provider = (option.brandId ?? option.id).lowercased()
             guard ["llama-app", "lmstudio", "ollama"].contains(provider),
@@ -103,7 +106,7 @@ struct OnboardingAIPicker {
             localInstalls.append(Model.RecommendedInstall(
                 id: option.id,
                 label: option.label,
-                hint: option.hint ?? "",
+                hint: provider == "llama-app" ? String(localized: "Download Llama") : option.hint ?? "",
                 website: website,
                 icon: option.icon ?? "",
                 brandId: option.brandId))

@@ -150,12 +150,13 @@ struct OnboardingAIPickerTests {
         #expect(found.localInstalls.map(\.id) == ["lmstudio"])
     }
 
-    @Test func `a running app without a model keeps its download link`() throws {
+    @Test func `setup choices alone are not detections and distinguish connecting from downloading`() throws {
         let prepareOptions: [Model.PrepareOption] = try Self.decode("""
         [
           {"id":"ollama","brandId":"ollama","label":"Ollama","website":"https://ollama.com/download"},
           {"id":"llama-cpp","label":"Managed local server"},
-          {"id":"llama-app","label":"Llama","website":"https://llama.app/"}
+          {"id":"llama-app","label":"Llama","website":"https://llama.app/",
+           "hint":"Connect to Llama (llama.app)","actionLabel":"Connect Llama"}
         ]
         """)
         let picker = OnboardingAIPicker(
@@ -166,12 +167,42 @@ struct OnboardingAIPickerTests {
             recommendedInstalls: [])
 
         #expect(picker.localPrepareOptions.map(\.id) == ["llama-app", "ollama", "llama-cpp"])
+        #expect(picker.localPrepareOptions.first?.actionLabel == "Connect Llama")
+        #expect(picker.localPrepareOptions.first?.hint == "Connect to Llama (llama.app)")
+        #expect(picker.localInstalls.first?.hint == String(localized: "Download Llama"))
         #expect(picker.localInstalls.map(\.website) == ["https://llama.app/", "https://ollama.com/download"])
 
         let combined = OnboardingAIPicker(
             candidates: [], authOptions: [], manualProviders: [], prepareOptions: prepareOptions,
             recommendedInstalls: picker.localInstalls + picker.localInstalls)
         #expect(combined.localInstalls.map(\.id) == ["llama-app", "ollama"])
+    }
+
+    @Test func `running apps without eligible models keep setup but never get download cards`() throws {
+        let idle: [Model.UnavailableCandidate] = try Self.decode("""
+        [
+          {"id":"llama-app","label":"Llama","detail":"running","reason":"No eligible model"},
+          {"id":"studio-choice","brandId":"lmstudio","label":"LM Studio","detail":"running","reason":"No eligible model"},
+          {"id":"ollama","brandId":"ollama","label":"Ollama","detail":"running","reason":"No eligible model"}
+        ]
+        """)
+        let options: [Model.PrepareOption] = try Self.decode("""
+        [
+          {"id":"ollama","label":"Ollama","website":"https://ollama.com/download"},
+          {"id":"lmstudio","label":"LM Studio","website":"https://lmstudio.ai/download"},
+          {"id":"llama-app","label":"Llama","website":"https://llama.app/"}
+        ]
+        """)
+        let fresh = OnboardingAIPicker(candidates: [], authOptions: [], manualProviders: [], prepareOptions: options)
+        #expect(fresh.localInstalls.map(\.id) == ["llama-app", "ollama", "lmstudio"])
+
+        let picker = OnboardingAIPicker(
+            candidates: [], unavailableCandidates: idle, authOptions: [], manualProviders: [],
+            prepareOptions: options, recommendedInstalls: fresh.localInstalls)
+        #expect(picker.rows.map(\.id) == [.localModel])
+        #expect(picker.localPrepareOptions.map(\.id) == ["llama-app", "ollama", "lmstudio"])
+        #expect(picker.localInstalls.isEmpty)
+        #expect(picker.otherInstalls.isEmpty)
     }
 
     @Test func `late discovery keeps the selected Gemini key form available`() throws {
