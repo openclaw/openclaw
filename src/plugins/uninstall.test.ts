@@ -11,7 +11,7 @@ import {
   resolvePluginNpmGenerationProjectDirPrefix,
   resolvePluginNpmProjectDir,
 } from "./install-paths.js";
-import { resolvePluginInstallDir } from "./install.js";
+import { resolvePluginInstallDir } from "./install-paths.js";
 import {
   cleanupTrackedTempDirsAsync,
   makeTrackedTempDirAsync,

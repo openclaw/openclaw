@@ -101,7 +101,8 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
   };
 });
 
-vi.mock("./install.js", () => ({
+vi.mock("./install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install.js")>()),
   installPluginFromNpmSpec: (...args: unknown[]) => installPluginFromNpmSpecMock(...args),
 }));
 vi.mock("./install-paths.js", async (importOriginal) => ({
