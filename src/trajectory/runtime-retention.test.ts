@@ -28,6 +28,7 @@ const fixture = vi.hoisted(() => {
   };
 });
 
+// mock-isolation: Control sweep outcomes without opening session logs or starting database workers.
 vi.mock("./runtime-log-store.js", () => ({ maintainTrajectoryLogs: fixture.maintain }));
 
 // mock-isolation: Capture lifecycle callbacks without poisoning the real failed-close registries.
