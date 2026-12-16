@@ -197,6 +197,7 @@ export async function prepareWorkerTurnPrompt(params: {
       contextTokenBudget: turn.contextTokenBudget,
     });
     const assembled = await prepareHarnessContextEnginePrompt({
+      registerSystemPromptTransform: prompt.registerSystemPromptTransform,
       ...contextEngineTurn,
       ...transcriptPolicy,
       agentId,

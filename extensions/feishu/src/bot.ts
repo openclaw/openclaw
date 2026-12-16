@@ -64,6 +64,7 @@ import type { FeishuMessageEvent } from "./event-types.js";
 import type { FeishuIngressLifecycle } from "./feishu-ingress.js";
 import { isFeishuBroadcastMention, normalizeMentions } from "./mention.js";
 import {
+  isFeishuSenderAuthoredContent,
   normalizeFeishuCommandProbeBody,
   normalizeFeishuCommandProbeSource,
   parseFeishuMessageEvent,
@@ -467,7 +468,8 @@ export async function handleFeishuMessage(params: {
       ctx.commandSource?.text === ctx.content
         ? ctx.commandSource
         : createChannelCommandSource(ctx.content);
-    const commandProbeBody = projectFeishuCommandSource(commandSource);
+    const senderAuthored = isFeishuSenderAuthoredContent(ctx);
+    const commandProbeBody = senderAuthored ? projectFeishuCommandSource(commandSource) : "";
     const shouldComputeCommandAuthorized = core.channel.commands.shouldComputeCommandAuthorized(
       commandProbeBody,
       cfg,
@@ -1184,6 +1186,7 @@ export async function handleFeishuMessage(params: {
           },
         },
         extra: {
+          CommandInterpretationSuppressed: senderAuthored ? undefined : true,
           RootMessageId: ctx.rootId,
           Transcript: audioTranscript,
           GroupSubject: isGroup ? groupName || ctx.chatId : undefined,

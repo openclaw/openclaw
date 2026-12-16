@@ -28,9 +28,9 @@ beforeAll(globalBeforeAll0);
 
 describe("reply media delivery ownership", () => {
   beforeEach(describe0BeforeEach0);
+  beforeEach(setNoAbort);
 
   it("keeps dispatched media inside a direct chat's sandbox when history is shared with main", async () => {
-    setNoAbort();
     const state = await createOpenClawTestState({ layout: "state-only" });
     try {
       const real =
@@ -80,8 +80,6 @@ describe("reply media delivery ownership", () => {
   it.each(["internal", "explicit", "inherited"] as const)(
     "keeps media staging with the actual %s reply owner",
     async (route) => {
-      setNoAbort();
-      mocks.routeReply.mockClear();
       installThreadingTestPlugin({ id: "imessage" });
       const dispatcher = createDispatcher();
       const original = "/workspace/chart.png";

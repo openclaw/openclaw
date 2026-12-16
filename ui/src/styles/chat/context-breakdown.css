@@ -253,18 +253,17 @@ openclaw-chat-context-panel {
   .chat-context__search input::placeholder {
     color: var(--muted);
   }
+  .chat-context__show-all,
+  .chat-context__no-matches {
+    color: var(--muted);
+    font-size: 12px;
+  }
   .chat-context__show-all {
     display: block;
     height: 30px;
     border: 0;
     padding: 0;
     background: transparent;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .chat-context__no-matches {
-    color: var(--muted);
-    font-size: 12px;
   }
   .chat-context__swatch {
     transition: opacity 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -325,24 +324,23 @@ openclaw-chat-context-panel {
 .chat-context-page__percent--high {
   color: var(--warn);
 }
-.chat-context-page__legend {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 20px;
-  margin-top: 8px;
-  color: var(--muted);
-  font-size: 11px;
-}
+.chat-context-page__legend,
 .chat-context-page__latest {
   display: flex;
   align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+.chat-context-page__legend {
+  justify-content: space-between;
+  height: 20px;
+  margin-top: 8px;
+}
+.chat-context-page__latest {
   height: 44px;
   margin-top: 16px;
   gap: 4px;
   border-top: 1px solid var(--border);
-  font-size: 11px;
-  color: var(--muted);
 }
 .chat-context-page__latest b {
   color: var(--text);

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { buildModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -350,6 +351,52 @@ describe("/context saved-report command gate", () => {
 });
 
 describe("buildContextReply", () => {
+  it("replays a saved selection and cached usage without a configured model", async () => {
+    const params = detailParams({
+      cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },
+    });
+    params.model = undefined;
+    const report = expectDefined(params.sessionEntry?.systemPromptReport, "saved run");
+    const profile = buildModelProfileReport(
+      resolveBuiltInModelProfile(
+        { providerId: "openai", runtime: "embedded", task: "chat" },
+        { agent: "openclaw/gpt-5" },
+      ),
+    );
+    report.modelProfile = profile;
+    const before = structuredClone(report);
+    const detail = await buildContextReply(params);
+    expect(detail.text).toContain("Model profile (admitted): openclaw/gpt-5 · agent-explicit");
+    expect(detail.text).toContain("searchDefaultLimit ← openclaw/base (base, inherited)");
+    expect(detail.text).toContain("Session tokens (cached): 900 total / ctx=?");
+    expect(detail.text).not.toContain("fixture/not-installed");
+
+    params.command = commandFixture("/context json").command;
+    const json = await buildContextReply(params);
+    expect(JSON.parse(expectDefined(json.text, "context JSON"))).toMatchObject({
+      report: { source: "run", modelProfile: profile },
+      session: {
+        totalTokens: 900,
+        totalTokensFresh: true,
+        inputTokens: 100,
+        outputTokens: 23,
+        contextTokens: null,
+      },
+    });
+    expect(report).toStrictEqual(before);
+  });
+
+  it.each(["absent", "estimated"])("requires a model when the saved run is %s", async (kind) => {
+    const params = makeParams("/context json", false, { estimated: true });
+    params.model = undefined;
+    if (kind === "absent") {
+      delete expectDefined(params.sessionEntry, "session").systemPromptReport;
+    }
+    expect(await buildContextReply(params)).toEqual({ text: NO_MODEL_CONFIGURED_MESSAGE });
+    params.command = commandFixture("/context help").command;
+    expect((await buildContextReply(params)).text).toContain("🧠 /context");
+  });
+
   it("keeps the recorded selection after config changes without backfilling old runs", async () => {
     const params = detailParams({
       cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },

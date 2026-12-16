@@ -7,7 +7,10 @@ import {
   PLUGIN_UI_SOURCE_ROOTS,
   readInventorySources,
 } from "./control-ui-solid-inventory.mts";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import {
+  createNativeTypeScriptParser,
+  type NativeTypeScriptSource,
+} from "./lib/native-typescript.mts";
 import {
   parseRatchetArgs,
   reportRatchetFailures,
@@ -339,6 +342,14 @@ function isLiteralMemo(call: ts.CallExpression): boolean {
   );
 }
 
+function* parseSourceBatches(root: string, files: NativeTypeScriptSource[]) {
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  // Finish walking each batch before its parser snapshot is replaced.
+  for (let offset = 0; offset < files.length; offset += 32) {
+    yield* parser.parseSourceFiles(files.slice(offset, offset + 32));
+  }
+}
+
 function solidPatterns(root: string, sources: ReadonlyMap<string, string>) {
   const counts: Record<Pattern, Map<string, number>> = {
     createEffect: new Map(),
@@ -361,8 +372,7 @@ function solidPatterns(root: string, sources: ReadonlyMap<string, string>) {
         ),
     )
     .map(([fileName, text]) => ({ fileName, text }));
-  using parser = createNativeTypeScriptParser({ cwd: root });
-  for (const tree of parser.parseSourceFiles(files)) {
+  for (const tree of parseSourceBatches(root, files)) {
     const file = path.relative(root, tree.fileName).split(path.sep).join("/");
     const importedName = solidImportResolver(tree);
     const aliases = new Map<string, string>();
@@ -462,8 +472,7 @@ function retiredControllerUsers(root: string, sources: ReadonlyMap<string, strin
   if (files.length === 0) {
     return { hosts: users, redraws: redrawUsers, patterns };
   }
-  using parser = createNativeTypeScriptParser({ cwd: root });
-  for (const tree of parser.parseSourceFiles(files)) {
+  for (const tree of parseSourceBatches(root, files)) {
     const file = path.relative(root, tree.fileName).split(path.sep).join("/");
     const visit = (node: ts.Node): void => {
       if (

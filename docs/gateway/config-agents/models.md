@@ -182,10 +182,13 @@ precedence. A missing profile or one incompatible with the selected route fails
 selection with the canonical profile error; OpenClaw does not silently fall back
 to a different profile. Changing this key applies when the next run is prepared.
 
-Use `/context detail` or `/context json` to see which profile OpenClaw selected
-for the recorded run, how it selected that profile, and which profile supplied
-each default. A field's origin describes the profile before request overrides.
-It does not confirm that the provider applied the default.
+Run `/context detail` or `/context json` to check the profile OpenClaw selected
+for the recorded run. The report shows how OpenClaw chose the profile and
+which profile supplied each recorded default. The request can still override
+those defaults before it reaches the provider.
+
+You can still read a saved report after removing the configured model.
+In that case the current context window appears as unknown.
 
 The report limits ancestry, origins, and selection diagnostics to 32 entries
 each. It shows recognized profile and field names and omits prompt content,

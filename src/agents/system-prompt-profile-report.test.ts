@@ -164,7 +164,7 @@ describe("admitted profile diagnostics", () => {
       resolved: {
         ...profile.resolved,
         profileId,
-        ancestry: Array.from({ length: 40 }, () => ({ profileId, packIdentity: "/private/pack" })),
+        ancestry: Array.from({ length: 40 }, () => ({ profileId, packIdentity: "/private-pack" })),
         origins: Object.fromEntries(
           Array.from({ length: 40 }, (_, index) => [
             `/behavior/chat/prompt/sectionReplacements/private${index}`,

@@ -101,6 +101,8 @@ to a binary without durable-process support leaves these rows and the units unto
 it cannot adopt or stop them through `process`. Stop units explicitly before such a
 rollback, or upgrade again to recover their handles. No automatic command replay occurs.
 
+For commands owned by a hidden task, `startedByTaskRunId` in `durable_background_processes.record_json` identifies the logical task across resumes and Gateway restarts. `startedByRunId` still identifies the execution that launched the command. The optional field does not change who can stop a command. Older records without it keep their existing adoption, stop, and retention behavior. No backfill or schema version change is needed.
+
 On Gateway startup the registry consumes these facts through the shared read worker,
 reconciles each recorded unit, and records its real terminal or lost outcome before
 releasing unit metadata. The outcome is the root command's exit; a unit that still holds

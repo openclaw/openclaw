@@ -9,7 +9,11 @@ import {
 } from "../../../test/helpers/promise.js";
 import { realisticTranscriptText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
+import { handleContextCommand } from "../../auto-reply/reply/commands-context-command.js";
+import { commandFixture } from "../../auto-reply/reply/commands-handler-fixture.test-support.js";
 import { INBOUND_CONTEXT_MARKER } from "../../auto-reply/reply/inbound-context-marker.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { encodeSessionArchiveContent } from "../../config/sessions/archive-compression.js";
@@ -706,6 +710,109 @@ it("hydrates context metadata only for emitted usage rows while aggregating ever
   });
 });
 
+it("keeps a recorded DeepSeek selection and inherited origins across usage and context replay", async () => {
+  await withUsageState(async (state) => {
+    const timestamp = Date.now() - 60_000;
+    const sessionId = "usage-deepseek-profile";
+    const scope = sessionScope(state, "main", `agent:main:${sessionId}`);
+    const provider = "deepseek";
+    const model = "deepseek-v4-pro";
+    const profileId = "openclaw/deepseek-v4-pro";
+    const report = buildSystemPromptReport({
+      source: "run",
+      generatedAt: timestamp,
+      sessionId,
+      sessionKey: scope.sessionKey,
+      provider,
+      model,
+      modelProfile: resolveBuiltInModelProfile(
+        { providerId: provider, canonicalModelId: model, runtime: "embedded", task: "chat" },
+        { agent: profileId, defaults: "openclaw/base" },
+      ),
+      bootstrapMaxChars: 12_000,
+      systemPrompt: "Private fixture instructions",
+      injectedWorkspaceFiles: [],
+      skillsPrompt: "",
+      tools: [],
+    });
+    expect(report.modelProfile).toMatchObject({
+      status: "resolved",
+      profileId,
+      selectionSource: "agent-explicit",
+      ancestry: [{ profileId: "openclaw/base" }, { profileId }],
+      origins: expect.arrayContaining([
+        {
+          field: "/behavior/chat/defaults/reasoning/level",
+          profileId,
+          kind: "profile",
+          inherited: false,
+        },
+        ...["toolSearch/searchDefaultLimit", "codeMode/timeoutMs"].map((key) => ({
+          field: `/openclaw.ai/embedded/chat/defaults/tools/${key}`,
+          profileId: "openclaw/base",
+          kind: "base",
+          inherited: true,
+        })),
+      ]),
+      truncated: false,
+    });
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: timestamp,
+      modelProvider: provider,
+      model,
+      systemPromptReport: report,
+    });
+    await persistSessionTranscriptTurn(
+      { ...scope, sessionId },
+      {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [
+          {
+            message: { ...usageMessage(7, timestamp), api: "openai-completions", provider, model },
+            now: timestamp,
+          },
+        ],
+      },
+    );
+    const sessionEntry = expectDefined(loadSessionEntryReadOnly(scope), "saved run");
+    expect(sessionEntry.systemPromptReport).toEqual(report);
+    await warmTarget(scope, sessionId);
+    for (const projection of [{}, { projection: "overview" }]) {
+      const usage = await readUsage({
+        agentId: "main",
+        range: "all",
+        includeContextWeight: true,
+        ...projection,
+      });
+      expect(usage.sessions).toHaveLength(1);
+      const [row] = usage.sessions;
+      expect(row).toMatchObject({ sessionId, hasContextWeight: true });
+      expect(row?.contextWeight).toEqual(report);
+      expect(JSON.stringify(row?.contextWeight)).not.toMatch(
+        /packIdentity|Private fixture instructions/u,
+      );
+      expect(usage.totals.totalTokens).toBe(7);
+    }
+    for (const body of ["/context detail", "/context json"]) {
+      const result = await handleContextCommand(
+        commandFixture(body, { ...scope, sessionEntry, provider, model: undefined }),
+        true,
+      );
+      const text = expectDefined(result?.reply?.text, "saved context");
+      expect(text).not.toMatch(/packIdentity|Private fixture instructions/u);
+      if (body === "/context json") {
+        expect(JSON.parse(text).report.modelProfile).toEqual(report.modelProfile);
+      } else {
+        expect(text).toContain(`Model profile (admitted): ${profileId} · agent-explicit`);
+        expect(text).toContain(`reasoning/level ← ${profileId} (profile)`);
+        expect(text).toContain("codeMode/timeoutMs ← openclaw/base (base, inherited)");
+      }
+    }
+  });
+});
+
 it("bounds saved profile diagnostics in context hydration and usage replies", async () => {
   await withUsageState(async (state) => {
     type Report = NonNullable<SessionEntry["systemPromptReport"]>;
@@ -733,14 +840,14 @@ it("bounds saved profile diagnostics in context hydration and usage replies", as
       prompt: "private-prompt",
       ancestry: Array.from({ length: 40 }, () => ({
         profileId: "openclaw/private-name",
-        packIdentity: "/private/pack",
+        packIdentity: "/private-pack",
       })),
       origins: Array.from({ length: 40 }, () => ({
         field: "/behavior/chat/prompt/sectionReplacements/private-name",
         profileId: "openclaw/private-name",
         kind: "profile" as const,
         inherited: true,
-        packIdentity: "/private/pack",
+        packIdentity: "/private-pack",
       })),
       diagnostics: Array.from({ length: 40 }, () => ({
         profileId: "openclaw/private-name",
