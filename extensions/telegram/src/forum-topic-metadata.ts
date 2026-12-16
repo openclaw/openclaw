@@ -18,7 +18,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
       threadId,
       {
         name: creation.name,
-        nameSource: quoted ? "quoted" : creation.is_name_implicit ? "automatic" : "explicit",
+        nameSource: quoted ? "quoted" : creation.is_name_implicit ? "automatic" : "created",
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,

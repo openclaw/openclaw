@@ -451,9 +451,11 @@ describe("Telegram recorded session destinations", () => {
     { implicit: true, title: "Review an i..." },
     { implicit: false, title: "New Thread" },
     { implicit: false, title: "Releases", quoted: "Builds" },
+    { implicit: false, title: "Replayed explicit", replayImplicit: false },
+    { implicit: false, title: "Replayed implicit", replayImplicit: true },
   ])(
     "keeps the naming decision for $title across cache eviction and restart",
-    async ({ implicit, title, quoted }) => {
+    async ({ implicit, title, quoted, replayImplicit }) => {
       cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
       const label = vi
         .spyOn(replyRuntime, "generateConversationLabel")
@@ -493,13 +495,22 @@ describe("Telegram recorded session destinations", () => {
       resetPluginStateStoreForTests();
       setTelegramPluginStateRuntimeForTests();
       const reopened = await createBot(false, true, cfg, true);
+      if (replayImplicit !== undefined) {
+        await receive(reopened,serviceMessage({
+          ...topic,
+          forum_topic_created:{name:"Builds",icon_color:7322096,
+            ...(replayImplicit ? {is_name_implicit:true as const}:{}),
+          },
+        }));
+        expect(entry(privateTopicKey)?.topicName).toBe(title);
+      }
       await receive(reopened, {
         ...commandMessage("Finish review"),
         chat,
         ...topic,
         ...(quoted ? { reply_to_message: { ...topicReply(quoted, 77), chat } } : {}),
       });
-      if (quoted) {
+      if (quoted || replayImplicit !== undefined) {
         expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
         await receive(reopened, { ...commandMessage("One more"), chat, ...topic });
         expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
@@ -509,6 +520,12 @@ describe("Telegram recorded session destinations", () => {
       );
       expect(label).toHaveBeenCalledTimes(implicit ? 2 : 0);
       expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
+      if (replayImplicit !== undefined) {
+        await receive(reopened,serviceMessage({...topic,forum_topic_edited:{name:"Newer edit"}}));
+        await receive(reopened,{...commandMessage("Read current name"), chat, ...topic});
+        expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("Newer edit");
+        expect(entry(privateTopicKey)?.topicName).toBe("Newer edit");
+      }
     },
   );
 

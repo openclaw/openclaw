@@ -45,7 +45,7 @@ export type PreparedSessionMetaPatch = {
   origin: SessionOrigin | undefined;
   internalTurn: boolean;
   clearAvatar: boolean;
-  privateThreadTitle?: { name: string; source?: SessionEntry["topicNameSource"] };
+  privateThreadTitle?: { name: string; source?: SessionEntry["topicNameSource"] | "created" };
 };
 
 export function isRouteIdentityOriginLabel(
@@ -232,13 +232,14 @@ export function projectSessionMetaPatch(params: {
   const metadataPatch =
     title &&
     !internalTurn &&
-    (title.source !== "quoted" || !params.existing?.topicName) &&
-    (title.source === "explicit" || params.existing?.topicNameSource !== "explicit")
+    (!params.existing?.topicName ||
+      title.source === "explicit" ||
+      (title.source === undefined && params.existing.topicNameSource !== "explicit"))
       ? {
           ...clientPatch,
           topicName: title.name,
           topicNameSource:
-            title.source ??
+            title.source === "created" ? "explicit" as const : title.source ??
             (params.existing?.topicName === title.name
               ? params.existing.topicNameSource
               : undefined),
