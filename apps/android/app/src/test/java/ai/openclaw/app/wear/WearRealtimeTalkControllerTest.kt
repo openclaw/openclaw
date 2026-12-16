@@ -1323,10 +1323,11 @@ class WearRealtimeTalkControllerTest {
       assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
       with(row) {
         relay(relayAudio(turnId = "turn-a"), WearRealtimeTalkStatus.SPEAKING)
-        playbackEnds(WearRealtimeTalkStatus.LISTENING)
-        relay("""{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Question","final":true,"talkEvent":{"type":"transcript.done","turnId":"turn-b","final":true}}""", WearRealtimeTalkStatus.THINKING)
+        relay("""{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Question","final":true,"talkEvent":{"type":"transcript.done","turnId":"turn-b","final":true}}""", WearRealtimeTalkStatus.SPEAKING)
+        relay(relayAudio(turnId = "turn-a"), WearRealtimeTalkStatus.SPEAKING)
         relay("""{"relaySessionId":"relay-1","type":"clear","talkEvent":{"type":"output.audio.done","turnId":"turn-a","final":true}}""", WearRealtimeTalkStatus.THINKING)
-        relay("""{"relaySessionId":"relay-1","type":"clear","talkEvent":{"type":"output.audio.done","turnId":"turn-b","final":true}}""", WearRealtimeTalkStatus.LISTENING)
+        relay(relayAudio(turnId = "turn-b"), WearRealtimeTalkStatus.SPEAKING)
+        playbackEnds(WearRealtimeTalkStatus.LISTENING)
       }
       assertTrue(row.controller.stop("watch-a"))
     }

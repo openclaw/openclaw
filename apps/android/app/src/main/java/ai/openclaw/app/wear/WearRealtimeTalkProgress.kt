@@ -30,13 +30,14 @@ internal enum class WearRealtimeOutputState {
 internal data class WearRealtimeTalkProgress(
   val connecting: Boolean = false,
   val outputState: WearRealtimeOutputState = WearRealtimeOutputState.Idle,
+  val outputTurnId: String? = null,
   val openConsults: Set<RealtimeAgentConsult> = emptySet(),
   val answeringConsults: Set<RealtimeAgentConsult> = emptySet(),
   val pendingReply: WearRealtimeReply? = null,
 ) {
   fun userTranscriptFinalized(turnId: String? = null): WearRealtimeTalkProgress =
     when {
-      outputState == WearRealtimeOutputState.Playing -> this
+      outputState == WearRealtimeOutputState.Playing && (turnId == null || outputTurnId == null || turnId == outputTurnId) -> this
       turnId != null && pendingReply is WearRealtimeReply.Admitted && pendingReply.turnId == turnId -> this
       else -> copy(pendingReply = WearRealtimeReply.Transcript(turnId))
     }
@@ -62,9 +63,14 @@ internal data class WearRealtimeTalkProgress(
     return withoutConsults(delivered).copy(pendingReply = WearRealtimeReply.Admitted(turnId))
   }
 
-  fun outputQueued(): WearRealtimeTalkProgress = copy(outputState = WearRealtimeOutputState.Playing, pendingReply = null)
+  fun outputQueued(turnId: String? = null): WearRealtimeTalkProgress =
+    copy(
+      outputState = WearRealtimeOutputState.Playing,
+      outputTurnId = turnId,
+      pendingReply = pendingReply?.takeIf { it is WearRealtimeReply.Transcript && it.turnId != null && turnId != null && it.turnId != turnId },
+    )
 
-  fun outputDrained(): WearRealtimeTalkProgress = copy(outputState = WearRealtimeOutputState.Idle)
+  fun outputDrained(): WearRealtimeTalkProgress = copy(outputState = WearRealtimeOutputState.Idle, outputTurnId = null)
 
   fun responseStarted(turnId: String): WearRealtimeTalkProgress = copy(pendingReply = WearRealtimeReply.Admitted(turnId))
 

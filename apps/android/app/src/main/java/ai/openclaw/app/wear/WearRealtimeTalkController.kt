@@ -379,7 +379,7 @@ internal class WearRealtimeTalkController(
           synchronized(lifecycleStateLock) {
             if (!isCurrent(owner, currentSessionId)) return
             offerOutput(bytes).also { accepted ->
-              if (accepted) updateProgress { it.outputQueued() }
+              if (accepted) updateProgress { it.outputQueued(turnId) }
             }
           }
         if (!queued) failOutputLink(owner, currentSessionId)

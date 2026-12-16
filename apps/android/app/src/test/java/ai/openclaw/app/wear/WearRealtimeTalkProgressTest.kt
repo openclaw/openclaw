@@ -55,6 +55,24 @@ class WearRealtimeTalkProgressTest {
 
     assertEquals(WearRealtimeTalkProgress(outputState = WearRealtimeOutputState.Playing), waiting.outputQueued())
     assertEquals(WearRealtimeTalkProgress(), waiting.outputQueued().outputDrained())
+    assertEquals(ActiveTalkState.Listening, deriveWatchStatus(waiting.copy(pendingReply = WearRealtimeReply.Admitted("turn-a")).outputQueued("turn-b").outputDrained()))
+  }
+
+  @Test
+  fun `playing output retains only a distinct identified transcript`() {
+    val playing = WearRealtimeTalkProgress().outputQueued("turn-a")
+    for (turnId in listOf(null, "turn-a")) {
+      assertEquals(playing, playing.userTranscriptFinalized(turnId))
+    }
+    assertEquals(
+      WearRealtimeTalkProgress().outputQueued(),
+      WearRealtimeTalkProgress().outputQueued().userTranscriptFinalized("turn-b"),
+    )
+    val newer = playing.userTranscriptFinalized("turn-b")
+    assertEquals(ActiveTalkState.Speaking, deriveWatchStatus(newer))
+    assertEquals(newer, newer.outputQueued("turn-a"))
+    assertEquals(ActiveTalkState.Thinking, deriveWatchStatus(newer.outputDrained()))
+    assertEquals(ActiveTalkState.Listening, deriveWatchStatus(newer.outputQueued("turn-b").outputDrained()))
   }
 
   @Test
