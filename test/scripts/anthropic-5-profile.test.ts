@@ -29,28 +29,34 @@ type AnthropicPolicy = ProviderModelProfilePolicy & {
     ProviderThinkingRegistry["providers"][number]["provider"]["resolveThinkingProfile"]
   >;
 };
-const profileId = "openclaw/anthropic-opus-sonnet-5";
-const classId = "openclaw:anthropic-opus-sonnet-5";
-const authored = parseAgentProfileV2Yaml(
-  fs.readFileSync(
-    new URL("../../extensions/anthropic/model-profiles/opus-sonnet-5.yml", import.meta.url),
-    "utf8",
-  ),
-);
-const resolveLowerDefault = prepareOpenClawModelProfiles(
-  {
-    schemaVersion: 2,
-    profiles: [
-      parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
-      {
-        ...authored,
-        spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "low" } } } } } },
-      },
-    ],
-    bindings: [{ selector: { classId }, profileId }],
-  },
-  { fallbackProfileId: "openclaw/base" },
-);
+function releaseFixture(name: string) {
+  const profileId = `openclaw/anthropic-${name}`;
+  const classId = `openclaw:anthropic-${name}`;
+  const authored = parseAgentProfileV2Yaml(
+    fs.readFileSync(
+      new URL(`../../extensions/anthropic/model-profiles/${name}.yml`, import.meta.url),
+      "utf8",
+    ),
+  );
+  const resolveLowerDefault = prepareOpenClawModelProfiles(
+    {
+      schemaVersion: 2,
+      profiles: [
+        parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
+        {
+          ...authored,
+          spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "low" } } } } } },
+        },
+      ],
+      bindings: [{ selector: { classId }, profileId }],
+    },
+    { fallbackProfileId: "openclaw/base" },
+  );
+  return { profileId, classId, authored, resolveLowerDefault };
+}
+const opusSonnet = releaseFixture("opus-sonnet-5");
+const { profileId, classId, authored } = opusSonnet;
+const fable = releaseFixture("fable-5");
 let policy: AnthropicPolicy;
 
 beforeAll(async () => {
@@ -238,39 +244,55 @@ it.each([
   ["opus-5", "anthropic/CLAUDE.OPUS.5"],
   ["claude-sonnet-5", "claude-sonnet-5-20261101"],
 ] as const)("carries the authored 5.0 leaf through %s/%s to the wire", async (id, canonical) => {
+  await expectRelease(id, canonical, opusSonnet, "high");
+});
+
+async function expectRelease(
+  id: string,
+  canonical: string | undefined,
+  leaf: ReturnType<typeof releaseFixture>,
+  expected: "medium" | "high",
+) {
   const candidate = model(id, canonical);
   const prepared = prepare(candidate);
   expect(prepared.catalogCanonicalModelId).toBe(canonical);
   const resolved = prepared.modelProfile.resolved;
-  expect(resolved.profileId).toBe(profileId);
+  expect(resolved.profileId).toBe(leaf.profileId);
   expect(resolved.selection.source).toBe("class");
-  expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual(["openclaw/base", profileId]);
+  expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([
+    "openclaw/base",
+    leaf.profileId,
+  ]);
   expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual(
-    authored.spec.common?.behavior?.chat?.defaults?.reasoning,
+    leaf.authored.spec.common?.behavior?.chat?.defaults?.reasoning,
   );
   expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-    profileId,
+    profileId: leaf.profileId,
     packIdentity: "openclaw/built-in",
     inherited: false,
   });
   const selected = select(candidate, prepared);
   expect(selected).toEqual({
-    requestedLevel: "high",
-    level: "high",
+    requestedLevel: expected,
+    level: expected,
     supported: true,
     requestedProfileDefault: true,
   });
   const legacy = attempt(candidate, undefined);
-  expect(legacy).toEqual({ initial: "high", level: "high" });
+  expect(legacy).toEqual({ initial: expected, level: expected });
   const ordinary = attempt(candidate, prepared);
   expect(ordinary).toEqual(legacy);
-  expectAdaptive(await request(candidate, ordinary.level), "high");
+  expectAdaptive(await request(candidate, ordinary.level), expected);
 
   const changed = {
     ...prepared,
-    modelProfile: resolveLowerDefault({ ...resolved.context, runtime: "embedded", task: "chat" }),
+    modelProfile: leaf.resolveLowerDefault({
+      ...resolved.context,
+      runtime: "embedded",
+      task: "chat",
+    }),
   };
-  expect(changed.modelProfile.resolved.profileId).toBe(profileId);
+  expect(changed.modelProfile.resolved.profileId).toBe(leaf.profileId);
   expect(select(candidate, changed)).toEqual({
     requestedLevel: "low",
     level: "low",
@@ -280,6 +302,87 @@ it.each([
   const lower = attempt(candidate, changed);
   expect(lower).toEqual({ initial: "low", level: "low" });
   expectAdaptive(await request(candidate, lower.level), "low");
+}
+
+it.each([
+  ["claude-fable-5", undefined],
+  ["claude-fable-5-1", undefined],
+  ["anthropic/CLAUDE.FABLE.5.1", undefined],
+  ["claude-fable-5-20261011", undefined],
+  ["us.anthropic.claude-fable-5-1-v1:0", undefined],
+  ["claude-fable-5", "anthropic/claude-fable-5-1"],
+] as const)("carries Fable through %s/%s to the wire", async (id, canonical) => {
+  await expectRelease(id, canonical, fable, "medium");
+});
+
+it.each([
+  ["claude-fable-5-2", undefined],
+  ["claude-fable-5-preview", undefined],
+  ["deployment", "claude-fable-5"],
+  ["claude-fable-5-1", "claude-mythos-5"],
+  ["claude-mythos-5", "claude-fable-5"],
+  ["claude-fable-5", ""],
+  ["claude-fable-5-2", "claude-fable-5"],
+] as const)("declines Fable on %s backed by %s", (id, canonical) => {
+  const candidate = model(id, canonical);
+  expect(prepare(candidate).modelProfile.resolved.profileId).toBe("openclaw/base");
+  expect(() => prepare(candidate, "openclaw", { agent: fable.profileId })).toThrow(
+    "Explicit profile does not apply",
+  );
+});
+
+it("keeps Fable selection separate from configured effort, routing and native defaults", async () => {
+  const candidate = model("claude-fable-5-1");
+  const selected = prepare(candidate, "openclaw", { defaults: "openclaw/base", agent: "auto" });
+  expect(selected.modelProfile.resolved.profileId).toBe(fable.profileId);
+  const named = prepare(candidate, "openclaw", { agent: fable.profileId });
+  expect(named.modelProfile.resolved.selection.source).toBe("agent-explicit");
+  for (const active of [selected, named]) {
+    const configured = attempt(candidate, active, {
+      config: { agents: { defaults: { thinkingDefault: "high" } } },
+    });
+    expect(configured).toEqual({ initial: "high", level: "high" });
+    expectAdaptive(await request(candidate, configured.level), "high");
+    expect(attempt(candidate, active, { requested: "max" })).toEqual({
+      initial: "max",
+      level: "max",
+    });
+  }
+  const base = prepare(candidate, "openclaw", { agent: "openclaw/base" });
+  expect(select(candidate, base)).toEqual(select(candidate, undefined));
+  expect(select(candidate, alternate(candidate))).toEqual(select(candidate, undefined));
+  expect(prepare(candidate, "claude-cli").modelProfile.resolved.profileId).toBe("openclaw/base");
+  expect(prepare(model("gpt-5.4/claude-fable-5")).modelProfile.resolved.profileId).toBe(
+    "openclaw/gpt-5",
+  );
+  for (const provider of ["claude-cli", "amazon-bedrock", "google-vertex", "openrouter"]) {
+    expect(prepare({ ...candidate, provider }).modelProfile.resolved.profileId).toBe(
+      "openclaw/base",
+    );
+  }
+});
+
+it("retains mandatory Fable thinking and respects a restricted effort ladder", async () => {
+  const candidate = model("claude-fable-5");
+  candidate.reasoning = false;
+  expect(select(candidate, prepare(candidate))).toEqual({
+    requestedLevel: "medium",
+    level: "medium",
+    supported: true,
+    requestedProfileDefault: true,
+  });
+  candidate.reasoning = true;
+  candidate.thinkingLevelMap = { medium: null };
+  const prepared = prepare(candidate);
+  expect(select(candidate, prepared)).toEqual({
+    requestedLevel: "medium",
+    level: "low",
+    supported: false,
+    requestedProfileDefault: true,
+  });
+  const limited = attempt(candidate, prepared);
+  expect(limited).toEqual({ initial: "low", level: "low" });
+  expectAdaptive(await request(candidate, limited.level), "low");
 });
 
 it.each([
