@@ -46,9 +46,20 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
         let retained = app.buttons["SessionDashboard.Session.agent:main:navigation-1"]
         let laterPage = app.buttons["SessionDashboard.Session.agent:main:navigation-204"]
         XCTAssertTrue(retained.exists, "Rows from the loaded page stay listed beside the notice")
-        XCTAssertFalse(laterPage.exists)
         self.capture("partial-roster", in: app)
+        let loadedTail = app.buttons["SessionDashboard.Session.agent:main:navigation-199"]
+        for _ in 0..<40 where !loadedTail.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(loadedTail.isHittable, "The complete retained page is still reachable")
+        app.swipeUp()
+        XCTAssertTrue(loadedTail.isHittable)
+        XCTAssertFalse(laterPage.exists, "The rejected page must be absent at the end of the loaded list")
+        self.capture("partial-roster-tail", in: app)
         let retry = app.buttons["Sessions.PartialLoad.Refresh"]
+        for _ in 0..<40 where !retry.isHittable {
+            app.swipeDown()
+        }
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         XCTAssertTrue(retry.isHittable)
         XCTAssertEqual(retry.label, "Try again")
@@ -58,17 +69,20 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
 
         try await self.setPartial(false, fixture: fixture)
         retry.tap()
-        XCTAssertTrue(laterPage.waitForExistence(timeout: 15), "Try again loads the rest of the roster")
-        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 15))
         XCTAssertFalse(retry.exists)
-        XCTAssertTrue(retained.exists)
-        self.capture("complete-roster", in: app)
+        XCTAssertTrue(retained.exists, "Recovery retains the first page")
+        for _ in 0..<40 where !laterPage.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(laterPage.isHittable, "Try again loads the rest of the roster")
+        self.capture("complete-roster-tail", in: app)
 
         let trace = XCTAttachment(
             string: """
             launch arguments: \(app.launchArguments.joined(separator: " "))
             fixture: \(fixture.absoluteString)
-            retained rows visible while final page failing: Synthetic session 1; Synthetic session 204 absent
+            retained rows seen while partial: Synthetic sessions 1 and 199; session 204 absent at the loaded tail
             notice: Couldn’t load some sessions. Try again.
             in-screen Try again: \(retryIdentity)
             after recovery: Synthetic session 204 listed, notice gone
