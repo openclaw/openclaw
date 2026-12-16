@@ -88,7 +88,7 @@ export async function findSystemServicePackageUnit(env: NodeJS.ProcessEnv, root:
   return unit?.serviceUser && !["root", "0"].includes(unit.serviceUser) ? unit : undefined;
 }
 
-export async function findSystemServiceAccountMismatch(params: {
+async function findSystemServiceAccountMismatch(params: {
   env: NodeJS.ProcessEnv;
   root: string;
 }): Promise<SystemdServiceAccountMismatch | undefined> {
