@@ -33,6 +33,7 @@ import { createProcessSessionFixture } from "../../bash-process-registry.test-he
 import * as referencePaths from "../../docs-path.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
@@ -449,6 +450,10 @@ describe("buildAttemptSystemPrompt", () => {
         });
       const empty = await prepare();
       const noWatches = [{ kind: "conversation-data", text: "## Watched Sessions\nnone" }];
+      const data = (result: { prepared: { runtimeContextFragments?: RuntimeContextFragment[] } }) =>
+        (result.prepared.runtimeContextFragments ?? []).filter(
+          (fragment) => fragment.kind === "conversation-data",
+        );
       expect(await registerMainSessionGroupWatch({ sessionKey: groupKey, agentId: "main" })).toBe(
         true,
       );
@@ -462,8 +467,8 @@ describe("buildAttemptSystemPrompt", () => {
       );
       const watched = await prepare();
       expect(watched.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(empty.prepared.runtimeContextFragments).toEqual(noWatches);
-      expect(watched.prepared.runtimeContextFragments).toEqual([
+      expect(data(empty)).toEqual(noWatches);
+      expect(data(watched)).toEqual([
         {
           kind: "conversation-data",
           text: expect.stringContaining(`${groupKey} — Original room`),
@@ -479,14 +484,14 @@ describe("buildAttemptSystemPrompt", () => {
       );
       const renamed = await prepare();
       expect(renamed.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(renamed.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
+      expect(data(renamed)[0]?.text).toContain("Renamed room");
       const refresh = await watched.prepared.prepareToolPrompt!([watched.read]);
       expect(refresh(watched.prepared.systemPromptText)).not.toContain(groupKey);
-      expect(watched.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
+      expect(data(watched)[0]?.text).toContain("Renamed room");
       watched.capabilityToolNames.clear();
       const revoke = await watched.prepared.prepareToolPrompt!([watched.read]);
       revoke(watched.prepared.systemPromptText);
-      expect(watched.prepared.runtimeContextFragments).toEqual([]);
+      expect(data(watched)).toEqual([]);
       for (const options of [
         { isRawModelRun: true },
         { attemptOverrides: { promptMode: "minimal" as const } },
@@ -498,12 +503,12 @@ describe("buildAttemptSystemPrompt", () => {
           additionalToolNames: ["sessions_history"],
         });
         expect(excluded.prepared.systemPromptText).not.toContain(groupKey);
-        expect(excluded.prepared.runtimeContextFragments).toEqual([]);
+        expect(data(excluded)).toEqual([]);
       }
       await handleSessionStateSessionReset(sessionKey);
       const removed = await prepare();
       expect(removed.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(removed.prepared.runtimeContextFragments).toEqual(noWatches);
+      expect(data(removed)).toEqual(noWatches);
     });
   });
 
@@ -962,10 +967,12 @@ describe("embedded session prompt delivery", () => {
       attemptOverrides: { ...shared, sourceReplyDeliveryMode: undefined },
     });
     expect(cli.prepared.systemPromptText).toBe(user.prepared.systemPromptText);
-    expect(cli.prepared.systemPromptText).toContain("MUST use `message(action=send)`");
-    expect(
-      cli.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
-    ).toContain("This turn's final text goes to the current source automatically.");
-    expect(user.prepared.runtimeContextFragments).toEqual([]);
+    const turnText = (result: typeof cli) =>
+      (result.prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text).join("\n");
+    const automatic = "This turn's final text goes to the current source automatically.";
+    const sessionDefault = turnText(cli).indexOf("MUST use `message(action=send)`");
+    expect(sessionDefault).toBeGreaterThanOrEqual(0);
+    expect(turnText(cli).indexOf(automatic)).toBeGreaterThan(sessionDefault);
+    expect(turnText(user)).not.toContain(automatic);
   });
 });

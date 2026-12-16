@@ -63,7 +63,7 @@ this is admission-time inspection, not service-start exclusion or a sandbox.
 Physically shared `dist` paths, unreadable artifact paths, incomplete discovery, and
 unknown service state never grant permission to rebuild. Immutable deployments and
 known live overlap remain refused. No new CLI flag or configuration is needed for
-ordinary separate worktrees; use the [existing isolated runner](/help/testing/suites#network-isolated-local-e2e)
+ordinary separate worktrees; use the [existing isolated runner](https://docs.openclaw.ai/help/testing/suites#network-isolated-local-e2e)
 when native separation cannot be established. This inspection is not a sandbox.
 Explicit `pnpm build`, automatic source-CLI rebuilds, and actual update publication
 retain their existing admission policies.

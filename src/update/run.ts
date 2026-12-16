@@ -385,6 +385,7 @@ export async function prepareUpdate(params: {
           (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
         timeoutMs: remainingMs(),
         staging: staging.path,
+        npm: nodeNpm,
         onReplaySkipped: async (detail) => {
           await recordStep({ step: "prepare:local-replay", status: "completed", detail });
         },

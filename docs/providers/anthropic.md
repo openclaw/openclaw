@@ -500,14 +500,13 @@ OpenClaw pins the complete system prompt on every Anthropic route and preserves
 earlier runtime context in its original user-side position. Tool loops, retries,
 and later turns append to that history instead of moving or replacing context.
 
-Workspace instructions, skills, and permission changes arrive as appended prompt
-updates. The transport chooses their supported role. Direct Anthropic API-key
-routes that support mid-conversation system messages use that channel for
-persistent prompt updates, not runtime facts. Other routes use user-role notes.
+Workspace instructions, skills, and permission changes replace the system prompt
+on the next request. That costs one prompt-cache miss for each real change; a
+turn with unchanged instructions keeps the cached prefix.
 
 Changing the provider, model, transport, or selected personal profile, or
 compacting the session, starts a new prefix series. After a Gateway restart,
-the saved series continues and refreshed sections arrive as appended updates.
+the saved series continues, and changed instructions replace the system prompt.
 Runtime context remains in the context window until compaction.
 Messages API routes preserve consecutive user turns. Bedrock Converse merges
 them in its wire format.
