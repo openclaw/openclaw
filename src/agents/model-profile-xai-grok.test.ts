@@ -187,7 +187,7 @@ describe("Grok 4.3 profile ownership", () => {
   });
 
   it("preserves the complete standalone catalog while marking only the admitted row", () => {
-    expect(JSON.parse(JSON.stringify(fixture.catalog))).toEqual(fixture.standalone);
+    expect(structuredClone(fixture.catalog)).toEqual(fixture.standalone);
     expect(fixture.standalone.models.find((row) => row.id === modelId)?.compat).toEqual({
       thinkingLevels: ["off", "minimal", "low", "medium", "high"],
       defaultThinkingLevel: "low",
