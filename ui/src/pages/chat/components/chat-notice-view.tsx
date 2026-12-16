@@ -7,14 +7,20 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatRunFailureHeading } from "./chat-run-failure-heading.tsx";
 
 export function ChatNotice(props: ChatNoticeProps) {
-  const failure = () => props.item.runError!;
-  const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
+  const retirement = () => {
+    const failure = props.item.runError;
+    return failure && props.recovery?.failureRetirement?.(failure.runId);
+  };
   const retired = () => retirement() !== undefined;
   const fallbackTitle = createMemo(() => {
+    if (props.item.failure) {
+      return props.item.text;
+    }
+    const failure = props.item.runError;
     const disposition = retirement();
-    return disposition
-      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, disposition === "inline")
-      : (failure()?.presentation?.title ?? t("chat.recovery.failedTitle"));
+    return failure && disposition
+      ? readRetiredChatFailureTitle(failure, props.item.repeatCount, disposition === "inline")
+      : (failure?.presentation?.title ?? t("chat.recovery.failedTitle"));
   });
   const fallback = () => (
     <Show
@@ -35,7 +41,11 @@ export function ChatNotice(props: ChatNoticeProps) {
     </Show>
   );
   return (
-    <Show when={props.item.runError?.runId} keyed fallback={<ChatNoticeDetails {...props} />}>
+    <Show
+      when={props.item.runError?.runId || props.item.failure}
+      keyed
+      fallback={<ChatNoticeDetails {...props} />}
+    >
       <ChatLazyBoundary fallback={fallback()} errorContent={fallback()} hideError={retired()}>
         <ChatFailedReply
           item={props.item}

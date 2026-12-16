@@ -79,11 +79,11 @@ unverified cancellation remains refused.
 Branch-caused or unattributed failures, other required checks, security, and
 required reviews remain blocking.
 Exact-head `github_pending` preparation remains pending. GraphQL owns
-observations and reconciliation; the [protected REST PUT](/reference/scripts/github-transport#octopool-string-rewrite-protection) owns the SHA-pinned
+observations and reconciliation; the [protected REST PUT](github-transport.md#octopool-string-rewrite-protection) owns the SHA-pinned
 dispatch. The existing retained outcome owns `priorCiAdmin` evidence and retains
 its baseline/prior head and tested merge objects. Exact PR/policy facts and the
 landing-parent audit still apply; active prior-CI admission may accept verified
-forward-main movement under the [merge admission contract](/reference/scripts/merge-admission). See the [landing workflow](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#explicit-prior-ci-admin-landing)
+forward-main movement under the [merge admission contract](merge-admission.md). See the [landing workflow](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#explicit-prior-ci-admin-landing)
 for the evidence fields and supported policy limits.
 
 ## Artifact-build failure with successful primary CI
