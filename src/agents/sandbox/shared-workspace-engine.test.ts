@@ -39,7 +39,13 @@ it.each([
   expect(timeout).toHaveBeenCalledWith(30_000);
   expect(vi.mocked(execContainer).mock.calls[0]?.[1][0]).toBe(query);
   expect(vi.mocked(execContainer).mock.calls[0]?.[2]?.signal).toBeInstanceOf(AbortSignal);
-  const rejected = expect(capture).rejects.toBe(failure);
+  const rejected =
+    cause === "caller"
+      ? expect(capture).rejects.toBe(failure)
+      : expect(capture).rejects.toMatchObject({
+          message: expect.stringContaining("Docker discovery timed out"),
+          cause: failure,
+        });
   (cause === "caller" ? caller : deadline).abort(failure);
   await rejected;
   expect(execContainer).toHaveBeenCalledTimes(1);

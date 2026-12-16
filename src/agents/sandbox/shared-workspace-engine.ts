@@ -53,32 +53,43 @@ export async function captureSharedWorkspaceDockerTarget(
   signal?: AbortSignal,
 ): Promise<SandboxContainerEngineTarget> {
   const operationSignal = createSharedWorkspaceProbeSignal(signal);
-  const context = process.env.DOCKER_CONTEXT?.trim();
-  const host = context ? undefined : process.env.DOCKER_HOST?.trim();
-  const globalArgs = context
-    ? ["--context", context]
-    : host
-      ? ["--host", host]
-      : [
-          "--context",
-          (
-            await execContainer(DOCKER_SANDBOX_ENGINE, ["context", "show"], {
-              signal: operationSignal,
-            })
-          ).stdout.trim(),
-        ];
-  const provisional = { key: "docker:pending", globalArgs };
-  const engine = bindSharedWorkspaceDockerTarget(provisional);
-  const result = await execContainer(engine, ["info", "--format", "{{.ID}}"], {
-    signal: operationSignal,
-  });
-  const target = { key: `docker:${result.stdout.trim()}`, globalArgs };
-  await validateSharedWorkspaceEngineTarget(
-    bindSharedWorkspaceDockerTarget(target),
-    target,
-    operationSignal,
-  );
-  return target;
+  try {
+    const context = process.env.DOCKER_CONTEXT?.trim();
+    const host = context ? undefined : process.env.DOCKER_HOST?.trim();
+    const globalArgs = context
+      ? ["--context", context]
+      : host
+        ? ["--host", host]
+        : [
+            "--context",
+            (
+              await execContainer(DOCKER_SANDBOX_ENGINE, ["context", "show"], {
+                signal: operationSignal,
+              })
+            ).stdout.trim(),
+          ];
+    const provisional = { key: "docker:pending", globalArgs };
+    const engine = bindSharedWorkspaceDockerTarget(provisional);
+    const result = await execContainer(engine, ["info", "--format", "{{.ID}}"], {
+      signal: operationSignal,
+    });
+    const target = { key: `docker:${result.stdout.trim()}`, globalArgs };
+    await validateSharedWorkspaceEngineTarget(
+      bindSharedWorkspaceDockerTarget(target),
+      target,
+      operationSignal,
+    );
+    return target;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (operationSignal.aborted) {
+      throw new Error(
+        "Docker discovery timed out. Check the selected Docker endpoint and retry; legacy runtimes were retained.",
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 }
 
 export async function assertSharedWorkspaceDockerTargetSelected(
