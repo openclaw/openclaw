@@ -13,6 +13,7 @@ import { resolveSessionRuntimeCwd } from "../../../gateway/server-methods/agent-
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { consumeSubagentCompletionToolHandoff } from "../../../gateway/subagent-completion-tool-handoff.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import { resolveUserPath } from "../../../infra/home-dir.js";
 import { GatewayOperatorAccessUnavailableError } from "../../../infra/operator-authority-error.js";
 import {
   getPluginRuntimeGatewayRequestScope,
@@ -208,6 +209,106 @@ describe("requester settle dispatch deadline", () => {
         source.source.release();
       }
     }),
+  );
+
+  // Producer-chain proof for the reported failure: an ordinary (non managed-worktree)
+  // Codex sandbox with workspaceAccess !== "rw" projects the workspace onto the sandbox
+  // directory, so run-attempt-tool-setup hands that projected path to the shared coding
+  // tools as cwd. Before the fix the caller recorded it as sessionEventCwd, the settle
+  // wake replayed it as the requester cwd, and the resumed Codex turn rejected it with
+  // "cwd override is not supported for sandboxed ... runs". This drives the real chain
+  // (caller capture -> retained custody -> scheduled wake -> one-shot handoff) and then
+  // replays the Codex guard predicate over the cwd the wake actually carried.
+  it.each(["none", "ro"] as const)(
+    "omits the projected cwd on a workspaceAccess:%s settle wake so the resumed Codex turn passes the sandbox cwd guard",
+    (workspaceAccess) =>
+      withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const context = createContext();
+        const source = await retainedOperatorFixture("settle-cwd-sandbox-owner", context);
+        const { child, params } = dispatchFixture();
+        const assigned = state.path("assigned");
+        const projected = state.path("sandbox-projection");
+        const sandbox = createSandboxTestContext({
+          overrides: {
+            workspaceAccess,
+            workspaceDir: projected,
+            agentWorkspaceDir: assigned,
+          },
+        });
+        // Codex tool setup passes effectiveWorkspace/effectiveCwd (the projected sandbox
+        // dir for a non-rw sandbox) as both workspaceDir and cwd.
+        const options = {
+          agentId: "main",
+          sessionKey: REQUESTER_KEY,
+          sandbox,
+          workspaceDir: projected,
+          cwd: projected,
+          config: {},
+        };
+        const bind = createCodingToolsGatewayCaller({
+          options,
+          agentId: "main",
+          sessionKey: REQUESTER_KEY,
+          capabilityProfile: resolveConversationCapabilityProfile(options),
+        });
+        const capture = bind({
+          ...createStubTool("sessions_spawn"),
+          execute: async () => {
+            const custody = await captureOperatorToolGatewayContinuationContext(undefined, {
+              retainRequester: true,
+            });
+            if (!custody) {
+              throw new Error("Missing completion custody");
+            }
+            subagentRuns.bindCompletionAuthority(child, custody);
+            return { content: [], details: {} };
+          },
+        });
+        subagentRuns.set(child.runId, child);
+        try {
+          await withPluginRuntimeGatewayRequestScope(
+            { ...source, isWebchatConnect: () => false },
+            () => capture.execute("spawn-in-projected-sandbox", {}),
+          );
+          useDirectDelivery();
+          let resumedCwd: string | undefined;
+          startTurn.mockImplementation(async (turn) => {
+            const request = turn.preflight.request;
+            expect(request.cwd).toBeUndefined();
+            const handoff = consumeSubagentCompletionToolHandoff({
+              handoffId: turn.principal?.internal?.delegatedToolPolicyHandoffId,
+              sourceTool: request.inputProvenance?.sourceTool,
+              sourceSessionKey: request.inputProvenance?.sourceSessionKey,
+              targetSessionKey: request.sessionKey,
+              targetSessionId: "requester-session",
+              idempotencyKey: request.idempotencyKey,
+              provider: "synthetic",
+              model: "fixture",
+            });
+            resumedCwd = handoff?.settleBatch?.requesterCwd;
+            acceptTurn(turn);
+            finishTurn(turn.io, "Completion received.");
+          });
+          await expect(
+            withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
+          ).resolves.toBe(true);
+          expect(startTurn).toHaveBeenCalledOnce();
+          // The wake must not replay the projected sandbox path as the requester cwd.
+          expect(resumedCwd).toBeUndefined();
+          // Replay the Codex app-server guard (run-attempt-connection.ts): a sandboxed run
+          // rejects any explicit cwd that is not the resolved agent workspace. With the fix
+          // the wake carries no override, so the resumed turn resolves its own workspace.
+          const resolvedWorkspace = resolveUserPath(assigned);
+          const requestedCwd = resumedCwd ? resolveUserPath(resumedCwd) : undefined;
+          const sandboxRejectsCwd =
+            sandbox.enabled && requestedCwd !== undefined && requestedCwd !== resolvedWorkspace;
+          expect(sandboxRejectsCwd).toBe(false);
+        } finally {
+          subagentRuns.releaseCompletionAuthority(child);
+          subagentRuns.delete(child.runId);
+          source.source.release();
+        }
+      }),
   );
 
   it.each([false, true])(
