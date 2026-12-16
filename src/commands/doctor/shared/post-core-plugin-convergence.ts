@@ -241,24 +241,16 @@ async function runPostCorePluginConvergenceWithLease(
         snapshot,
         installRecords: records,
         installOwners: [pluginId],
-        assertCurrent: () => params.beforePersistentEffect?.(),
+        assertCurrent: () => beforePersistentEffect?.(),
       });
       if (migration.config !== config) {
         config = migration.config;
         configChanges.push(`Updated the settings of plugin "${pluginId}" for its new version.`);
       }
     } catch (error) {
-      params.beforePersistentEffect?.();
-      const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}`;
-      warnings.push({
-        kind: "repair",
-        pluginId,
-        reason: message,
-        message,
-        guidance: [
-          "Run `openclaw config validate` and correct the settings it lists before the next Gateway restart.",
-        ],
-      });
+      beforePersistentEffect?.();
+      const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
+      warnings.push({ ...convergenceNotice(message, []), kind: "repair", pluginId });
     }
   }
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(

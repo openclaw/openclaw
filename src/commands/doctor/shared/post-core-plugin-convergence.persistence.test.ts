@@ -411,6 +411,7 @@ it("applies the settings migrations of updated plugins and survives one that fai
       const records = {
         broken: installPlugin("broken", 'throw new Error("fixture migration refused");'),
         current: installPlugin("current", moveToken("current")),
+        renamed: installPlugin("renamed", moveToken("renamed")),
         updated: installPlugin("updated", moveToken("updated")),
       };
       const config = (token: string) => ({
@@ -427,6 +428,7 @@ it("applies the settings migrations of updated plugins and survives one that fai
         {
           broken: { ...records.broken, version: "1.0.0" },
           current: records.current,
+          renamed: { ...records.renamed, version: "1.0.0" },
           updated: { ...records.updated, version: "1.0.0" },
         },
         { config: cfg, env: state.env },
@@ -439,19 +441,21 @@ it("applies the settings migrations of updated plugins and survives one that fai
         configPersistence: "caller",
       });
 
-      expect(result.config.plugins?.entries).toMatchObject({
+      expect(result.config.plugins?.entries).toEqual({
         broken: { enabled: true, config: { oldToken: "${PROBE_TOKEN}" } },
         current: { enabled: true, config: { oldToken: "${PROBE_TOKEN}" } },
+        renamed: { enabled: true, config: { token: "${PROBE_TOKEN}" } },
         updated: { enabled: true, config: { token: "${PROBE_TOKEN}" } },
       });
       expect(result.configChanges).toEqual([
+        'Updated the settings of plugin "renamed" for its new version.',
         'Updated the settings of plugin "updated" for its new version.',
       ]);
       expect(result.warnings).toEqual([
         expect.objectContaining({
           kind: "repair",
           pluginId: "broken",
-          message: expect.stringContaining("fixture migration refused"),
+          message: expect.stringMatching(/fixture migration refused.*openclaw config validate/),
         }),
       ]);
       expect(result.errored).toBe(false);
