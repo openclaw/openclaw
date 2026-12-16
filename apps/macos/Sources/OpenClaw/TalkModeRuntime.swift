@@ -114,6 +114,7 @@ actor TalkModeRuntime {
             }
         }
     }
+
     var hasGatewayRealtimeRelayTuple: Bool {
         self.config?.hasGatewayRealtimeRelayTuple ?? false
     }
