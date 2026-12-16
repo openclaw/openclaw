@@ -109,8 +109,11 @@ async function startAdvisor(
     await send("lifecycle", "start", {}, undefined, runId);
   };
   // An exec or subagent completion: no user hook, and only lifecycle events carry the session key.
+  const wakeStart = (runId: string) =>
+    send("lifecycle", "start", {}, undefined, runId, "agent:main:main");
   const wake = async (runId: string, reviews?: number) => {
-    await send("lifecycle", "start", {}, undefined, runId, "agent:main:main");
+    await wakeStart(runId);
+    await tool(undefined, runId);
     if (reviews !== undefined) {
       // An overdue deadline fires on one tick and queues the review for the next.
       await flush();
@@ -137,6 +140,7 @@ async function startAdvisor(
     admit,
     startRun,
     wake,
+    wakeStart,
     tool,
     clock,
     cleanup: registerRuntimeLifecycle.mock.calls[0]?.[0].cleanup,
@@ -323,7 +327,6 @@ it("keeps the task clock across exec and subagent wakes and reviews only while w
   await run.send("lifecycle", "end", {}, 0);
   await run.clock.advanceBy(5 * 60_000);
   await run.wake("exec-wake", 0);
-  await run.tool(0, "exec-wake");
   await run.send("lifecycle", "end", {}, 0, "exec-wake");
   await run.clock.advanceBy(10 * 60_000);
   await run.flush();
@@ -363,7 +366,7 @@ it("restarts the task clock when a CLI user turn starts before its hook admits i
   const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
   await run.send("lifecycle", "end");
   await run.clock.advanceBy(10 * 60_000);
-  await run.wake("cli-user");
+  await run.wakeStart("cli-user");
   await run.admit("cli-user");
   await run.tool(0, "cli-user");
   await run.clock.advanceBy(19 * 60_000);
@@ -378,4 +381,43 @@ it("ignores wakes in sessions without a user task", async () => {
   const run = await startAdvisor(1, "NO_CHANGE", "user", 20);
   await run.send("lifecycle", "start", {}, 0, "other", "agent:main:other");
   await run.tool(0, "other");
+});
+
+it("does not let a CLI user turn that starts before its hook take an overdue task's review", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.wakeStart("cli-user");
+  await run.flush();
+  await run.admit("cli-user");
+  await run.flush();
+  await run.send("lifecycle", "end", {}, 0, "cli-user");
+  await run.wake("wake", 0);
+});
+
+it("forgets the task when a CLI user turn is aborted before any other event", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.wakeStart("cli-user");
+  await run.admit("cli-user");
+  await run.send("lifecycle", "end", { aborted: true }, 0, "cli-user");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.wake("wake", 0);
+});
+
+it("retries a tool-count review cancelled by the run end on the next wake", async () => {
+  const run = await startAdvisor(2);
+  run.forkSession.mockImplementationOnce(
+    ({ signal }) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener("abort", reject);
+      }),
+  );
+  await run.tool();
+  await run.tool();
+  const review = run.flush();
+  await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
+  await run.send("lifecycle", "end");
+  await review;
+  await run.wake("wake", 2);
 });

@@ -37,8 +37,8 @@ type Session = {
   /** A run is doing the task's work; false while the task waits. */
   active: boolean;
   review?: AbortController;
-  /** `since` before the in-flight review, restored when the run ends under it. */
-  reviewSince?: number;
+  /** Triggers before the in-flight review, restored when the run ends under it. */
+  beforeReview?: { since: number; toolCalls: number };
   deadline?: ReturnType<PluginServiceSchedulerV1["schedule"]>;
   lastCorrection?: string;
   pending: Set<string>;
@@ -48,14 +48,12 @@ type Session = {
 function endRun(session: Session | undefined, reason: string) {
   if (session) {
     if (session.review) {
-      if (session.reviewSince !== undefined) {
-        // A short resumed run ended under the review: retry on the next run instead of waiting.
-        session.since = session.reviewSince;
-      }
+      // A short resumed run ended under the review: retry on the next run instead of waiting.
+      Object.assign(session, session.beforeReview);
       session.review.abort(new DOMException(reason, "AbortError"));
       session.review = undefined;
     }
-    session.reviewSince = undefined;
+    session.beforeReview = undefined;
     session.active = false;
     session.deadline?.cancel();
   }
@@ -215,13 +213,13 @@ export default definePluginEntry({
             return;
           }
           session.deadline?.cancel();
+          session.beforeReview = { since: session.since, toolCalls: session.toolCalls };
           session.toolCalls = 0;
-          session.reviewSince = session.since;
           session.since = Date.now();
           await review(sessionKey, session, cancel.signal).finally(() => {
             if (session.review === cancel) {
               session.review = undefined;
-              session.reviewSince = undefined;
+              session.beforeReview = undefined;
               scheduleDeadline(sessionKey, session);
             }
           });
@@ -276,24 +274,21 @@ export default definePluginEntry({
       handle: (event, ctx) => {
         const phase = event.data.phase;
         const terminal = event.stream === "lifecycle" && (phase === "end" || phase === "error");
-        let run = ctx.getRunContext<RunContext>(RUN_CONTEXT_NAMESPACE);
-        // Exec and subagent completions wake the session without a user message; they continue its
-        // task. Lifecycle events carry the session key, later tool events find it in run context.
-        // Accepted: any such wake continues the task, even hours later, and is reviewed if overdue.
-        if (!run && !terminal && event.sessionKey && sessions.has(event.sessionKey)) {
-          run = { sessionKey: event.sessionKey };
-          ctx.setRunContext(RUN_CONTEXT_NAMESPACE, run);
-        }
+        const run = ctx.getRunContext<RunContext>(RUN_CONTEXT_NAMESPACE);
         if (!run) {
+          // Exec and subagent completions wake the session without a user message; they continue
+          // its task. Only lifecycle events carry the session key, so bind the run here and resume
+          // on its next event: CLI runtimes emit a user or heartbeat turn's start before its hook
+          // marks the run. Accepted: any such wake continues the task, even hours later.
+          if (!terminal && event.sessionKey && sessions.has(event.sessionKey)) {
+            ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { sessionKey: event.sessionKey });
+          }
+          return;
+        }
+        if (run.skip) {
           return;
         }
         const sessionKey = run.sessionKey;
-        if (run.skip) {
-          // CLI runtimes can emit a heartbeat's start before its hook marks it, so that start may
-          // have resumed the task; release it. Heartbeats do not run while the session is busy.
-          endRun(sessions.get(sessionKey), "scheduled_run");
-          return;
-        }
         if (!run.armed) {
           ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { ...run, armed: true });
           if (run.startedAt !== undefined) {
@@ -312,12 +307,10 @@ export default definePluginEntry({
           return;
         }
         if (terminal) {
-          if (session.active) {
-            if (event.data.aborted === true) {
-              forget("run_aborted", sessionKey);
-            } else {
-              endRun(session, "run_end");
-            }
+          if (event.data.aborted === true) {
+            forget("run_aborted", sessionKey);
+          } else if (session.active) {
+            endRun(session, "run_end");
           }
           return;
         }
@@ -326,6 +319,7 @@ export default definePluginEntry({
           session.active = true;
           session.pending.clear();
           scheduleDeadline(sessionKey, session);
+          maybeReview(sessionKey);
         }
         if (event.stream === "tool" && (phase === "start" || phase === "result")) {
           const toolCallId = event.data.toolCallId;
