@@ -344,9 +344,16 @@ internal class WearRealtimeTalkController(
         owner to currentSessionId
       }
 
+    val talkEvent = obj["talkEvent"] as? JsonObject
+    val turnId = talkEvent?.get("turnId").asStringOrNull()
     when (obj["type"].asStringOrNull()) {
       "ready" -> {
         updateProgressIfCurrent(owner, currentSessionId, WearRealtimeTalkProgress::providerReady)
+      }
+
+      "responseStarted" -> {
+        val responseTurnId = obj["turnId"].asStringOrNull() ?: return
+        updateProgressIfCurrent(owner, currentSessionId) { it.responseStarted(responseTurnId) }
       }
 
       "audio" -> {
@@ -379,15 +386,15 @@ internal class WearRealtimeTalkController(
       }
 
       "audioDone" -> {
-        updateProgressIfCurrent(owner, currentSessionId, WearRealtimeTalkProgress::replyEnded)
+        updateProgressIfCurrent(owner, currentSessionId) { it.replyEnded(turnId) }
       }
 
       "clear" -> {
-        val turnCancelled = (obj["talkEvent"] as? JsonObject)?.get("type").asStringOrNull() == "turn.cancelled"
+        val turnCancelled = talkEvent?.get("type").asStringOrNull() == "turn.cancelled"
         val queued =
           synchronized(lifecycleStateLock) {
             if (!isCurrent(owner, currentSessionId)) return
-            updateProgress { it.outputCleared(turnCancelled) }
+            updateProgress { it.outputCleared(turnCancelled, turnId) }
             offerOutput(null)
           }
         if (!queued) failOutputLink(owner, currentSessionId)
@@ -413,8 +420,8 @@ internal class WearRealtimeTalkController(
 
       "toolResult" -> {
         val callId = obj["callId"].asStringOrNull() ?: return
-        if ((obj["talkEvent"] as? JsonObject)?.get("final").asBooleanOrNull() != true) return
-        updateProgressIfCurrent(owner, currentSessionId) { it.consultResultDelivered(callId) }
+        if (talkEvent?.get("final").asBooleanOrNull() != true) return
+        updateProgressIfCurrent(owner, currentSessionId) { it.consultResultDelivered(callId, turnId) }
       }
 
       "error" -> {

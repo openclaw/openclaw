@@ -13,23 +13,26 @@ internal enum class ActiveTalkState(
   Speaking(WearRealtimeTalkStatus.SPEAKING, "Speaking…"),
 }
 
+internal sealed interface WearRealtimeReply {
+  data object Transcript : WearRealtimeReply
+
+  data class Admitted(val turnId: String?) : WearRealtimeReply
+}
+
 internal data class WearRealtimeTalkProgress(
   val connecting: Boolean = false,
   val outputActive: Boolean = false,
   val openConsults: Set<RealtimeAgentConsult> = emptySet(),
   val answeringConsults: Set<RealtimeAgentConsult> = emptySet(),
-  val replyPending: Boolean = false,
-  val consultSeen: Boolean = false,
+  val pendingReply: WearRealtimeReply? = null,
 ) {
-  fun userTranscriptFinalized(): WearRealtimeTalkProgress = if (consultSeen || outputActive) this else copy(replyPending = true)
-
-  fun providerReady(): WearRealtimeTalkProgress = if (consultSeen) this else replyEnded()
+  fun userTranscriptFinalized(): WearRealtimeTalkProgress =
+    if (outputActive || openConsults.isNotEmpty() || pendingReply != null) this else copy(pendingReply = WearRealtimeReply.Transcript)
 
   fun consultOpened(consult: RealtimeAgentConsult): WearRealtimeTalkProgress =
     copy(
       openConsults = openConsults + consult,
-      consultSeen = true,
-      replyPending = consultSeen && replyPending,
+      pendingReply = if (pendingReply == WearRealtimeReply.Transcript) null else pendingReply,
     )
 
   fun consultAnswerSubmitting(consult: RealtimeAgentConsult): WearRealtimeTalkProgress = if (consult in openConsults) copy(answeringConsults = answeringConsults + consult) else this
@@ -38,19 +41,30 @@ internal data class WearRealtimeTalkProgress(
 
   fun consultCancelled(callId: String): WearRealtimeTalkProgress = withoutConsults(openConsults.filterTo(mutableSetOf()) { it.callId == callId })
 
-  fun consultResultDelivered(callId: String): WearRealtimeTalkProgress {
+  fun consultResultDelivered(
+    callId: String,
+    turnId: String? = null,
+  ): WearRealtimeTalkProgress {
     val delivered = answeringConsults.filterTo(mutableSetOf()) { it.callId == callId }
     if (delivered.isEmpty()) return this
-    return withoutConsults(delivered).copy(replyPending = true)
+    return withoutConsults(delivered).copy(pendingReply = WearRealtimeReply.Admitted(turnId))
   }
 
-  fun outputQueued(): WearRealtimeTalkProgress = copy(outputActive = true, replyPending = false)
+  fun outputQueued(): WearRealtimeTalkProgress = copy(outputActive = true, pendingReply = null)
 
   fun outputDrained(): WearRealtimeTalkProgress = copy(outputActive = false)
 
-  fun replyEnded(): WearRealtimeTalkProgress = copy(replyPending = false)
+  fun responseStarted(turnId: String): WearRealtimeTalkProgress = if (pendingReply is WearRealtimeReply.Admitted) this else copy(pendingReply = WearRealtimeReply.Admitted(turnId))
 
-  fun outputCleared(turnCancelled: Boolean): WearRealtimeTalkProgress = (if (turnCancelled) withoutConsults(openConsults) else this).copy(replyPending = false)
+  fun replyEnded(turnId: String? = null): WearRealtimeTalkProgress =
+    if (pendingReply is WearRealtimeReply.Admitted && turnId != null && pendingReply.turnId != null && pendingReply.turnId != turnId) this else copy(pendingReply = null)
+
+  fun outputCleared(
+    turnCancelled: Boolean,
+    turnId: String? = null,
+  ): WearRealtimeTalkProgress = (if (turnCancelled) withoutConsults(openConsults) else this).replyEnded(turnId)
+
+  fun providerReady(): WearRealtimeTalkProgress = copy(openConsults = emptySet(), answeringConsults = emptySet(), pendingReply = null)
 
   private fun withoutConsults(consults: Set<RealtimeAgentConsult>): WearRealtimeTalkProgress = copy(openConsults = openConsults - consults, answeringConsults = answeringConsults - consults)
 }
@@ -59,6 +73,6 @@ internal fun deriveWatchStatus(progress: WearRealtimeTalkProgress): ActiveTalkSt
   when {
     progress.connecting -> ActiveTalkState.Connecting
     progress.outputActive -> ActiveTalkState.Speaking
-    progress.openConsults.isNotEmpty() || progress.replyPending -> ActiveTalkState.Thinking
+    progress.openConsults.isNotEmpty() || progress.pendingReply != null -> ActiveTalkState.Thinking
     else -> ActiveTalkState.Listening
   }
