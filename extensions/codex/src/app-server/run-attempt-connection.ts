@@ -38,6 +38,7 @@ import {
   resolveCodexModelBackedReviewerPolicyContext,
   resolveOpenClawExecPolicyForCodexAppServer,
   type CodexAppServerRuntimeOptions,
+  type CodexPluginConfig,
 } from "./config.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import { resolveCodexNativeHookRelayEvents } from "./native-hook-relay.js";
@@ -65,6 +66,16 @@ import {
 } from "./shared-client.js";
 import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
 
+function withRemoteExecAgentHomeScope(
+  pluginConfig: CodexPluginConfig,
+  remoteExec: boolean,
+): CodexPluginConfig {
+  if (!remoteExec || pluginConfig.appServer?.homeScope !== "user") {
+    return pluginConfig;
+  }
+  return { ...pluginConfig, appServer: { ...pluginConfig.appServer, homeScope: "agent" } };
+}
+
 export async function prepareCodexAttemptConnection({ params, options }: CodexRunAttemptInput) {
   const attemptStartedAt = Date.now();
   const attemptStartedAtMonotonicMs = performance.now();
@@ -85,9 +96,8 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         ? { expected: params.expectedRuntimeArtifact }
         : {}
       : undefined;
-  const pluginConfig = readCodexPluginConfig(options.pluginConfig);
+  const configuredPluginConfig = readCodexPluginConfig(options.pluginConfig);
   const requirementsToml = readCodexRequirementsToml({});
-  const computerUseConfig = resolveCodexComputerUseConfig({ pluginConfig });
   const { sessionAgentId } = resolveSessionAgentIdsStrict({
     sessionKey: params.sessionKey,
     config: params.config,
@@ -121,6 +131,12 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       }
     },
   };
+  const remoteExec = isCodexRemoteExecPlacementSandbox(sandbox);
+  // Remote-exec placement refuses native-home credentials. Keep an operator's
+  // local user home scope for local turns, but give the placement an isolated
+  // agent home whose prepared OpenAI profile the handoff can forward.
+  const pluginConfig = withRemoteExecAgentHomeScope(configuredPluginConfig, remoteExec);
+  const computerUseConfig = resolveCodexComputerUseConfig({ pluginConfig });
   // Each worker duplex owns a disposable native client, never a shared local process.
   // Strict one-shot runs also need an attempt-owned process: a shared peer can legitimately
   // keep the cached client alive after this run, which leaves its cleanup receipt unprovable.
@@ -154,7 +170,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
   });
   const agentDir = params.agentDir ?? resolveAgentDir(params.config ?? {}, sessionAgentId);
   const preparedEnvironment = params.hostCapabilities.preparedEnvironment?.();
-  const remoteExec = isCodexRemoteExecPlacementSandbox(sandbox);
   const assertLocalTargetSupported = (unsupported: boolean) => {
     if (preparedEnvironment?.localProcessEnv && unsupported) {
       throw new Error(

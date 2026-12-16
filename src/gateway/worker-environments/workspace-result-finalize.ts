@@ -1,8 +1,12 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendAgentRunFailure } from "../../agents/agent-run-result.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { resolveRequestStreamTransportOverrides } from "../../agents/embedded-agent-runner/run/runtime-resolution.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { recordModelFallbackStop } from "../../agents/failover-error.js";
+import { resolveAvailableAgentHarnessPolicy } from "../../agents/harness/availability.js";
+import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { withSessionPlacementComputer } from "../../agents/session-placement-computer.js";
@@ -24,6 +28,7 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import type { PreparedWorkerComputer } from "./computer-transport.js";
+import { resolveWorkerPlacementCapabilities } from "./placement-capabilities.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
@@ -70,6 +75,30 @@ function workspaceError(error: unknown): string {
     .replace(/\s+/gu, " ")
     .trim();
   return truncateUtf16Safe(message || "cloud worker turn failed", 1_024);
+}
+
+function assertRemoteExecTurnRuntime(turn: SessionPlacementTurnParams): void {
+  const requestTransportOverrides = resolveRequestStreamTransportOverrides(turn.streamParams);
+  const runtime = resolveAvailableAgentHarnessPolicy({
+    provider: turn.resolvedModelSelection?.provider ?? turn.provider ?? "",
+    modelId: turn.resolvedModelSelection?.modelId ?? turn.model ?? "",
+    config: turn.config,
+    agentId: turn.agentId,
+    sessionKey: turn.sessionKey,
+    agentHarnessId: turn.agentHarnessId,
+    agentHarnessRuntimeOverride: turn.agentHarnessRuntimeOverride,
+    ...(requestTransportOverrides ? { modelProvider: { requestTransportOverrides } } : {}),
+    mode: "execution",
+  }).runtime;
+  if (resolveWorkerPlacementCapabilities(runtime).executionMode === "remote-exec") {
+    return;
+  }
+  if (runtime !== OPENCLAW_AGENT_RUNTIME_ID && getRegisteredAgentHarness(runtime) === undefined) {
+    return;
+  }
+  throw new Error(
+    `This remote-exec placement cannot continue ${turn.provider ?? "the selected model"} with runtime ${runtime} on the Gateway; select a compatible runtime or move the session back to the Gateway.`,
+  );
 }
 
 function retainRemoteExecCleanupFailure(error: unknown, diagnostic?: string): Error {
@@ -433,6 +462,7 @@ export async function executeRemoteExecTurn(params: {
     throw new Error("Active remote-exec placement does not match its attached environment");
   }
   params.assertRunCurrent?.();
+  assertRemoteExecTurnRuntime(params.turn);
   const tunnel = await waitForTurnOperation({
     start: () =>
       params.environments.startTunnel({

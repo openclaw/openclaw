@@ -69,6 +69,18 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
     usesWorkerInference: requiredAdmission.usesWorkerInference,
     resolveRuntimeOverride: (identity) =>
       resolveWorkerPlacementRuntimeOverride(options.placements, identity),
+    resolvePlacementExecutionMode: async (identity) => {
+      const projection = await options.placements.readProjection([identity.sessionId], {
+        current: true,
+      });
+      const placement = projection.placements.get(identity.sessionId);
+      return placement &&
+        placement.state !== "local" &&
+        (identity.agentId === undefined || placement.agentId === identity.agentId) &&
+        (identity.sessionKey === undefined || placement.sessionKey === identity.sessionKey)
+        ? placement.executionMode
+        : undefined;
+    },
     assertCompactionSuccessorAllowed: ({ currentTarget }) =>
       assertWorkerPlacementCompactionAllowed(options.placements.get(currentTarget.sessionId)),
     async recoverTerminalTurn(session, assertCurrent) {

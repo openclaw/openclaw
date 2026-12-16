@@ -84,6 +84,7 @@ import {
   type AgentRuntimeIdentityTokenParams,
 } from "../agent-runtime-identity-token.js";
 import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
@@ -635,7 +636,7 @@ export async function finalizeWorkerTurnResult(
   return result;
 }
 
-export function assertSupportedTurn(params: SessionPlacementTurnParams) {
+export function assertSupportedTurn(params: SessionPlacementTurnParams, workerProviderId?: string) {
   assertParticipationWorkerExecution(readRunOperatorAuthority(params)?.participationCeiling);
   if (params.clientTools?.length) {
     throw new Error("Cloud worker turns do not support client-provided tools");
@@ -662,6 +663,10 @@ export function assertSupportedTurn(params: SessionPlacementTurnParams) {
           modelId: modelRef.model,
           agentId: params.agentId,
           sessionKey: params.sessionKey,
+          // A paired device can take ownership while a prepared candidate waits in the lane.
+          // Only implicit routing follows that placement; explicit harness choices still win.
+          placementRuntime:
+            workerProviderId === DEVICE_WORKER_PROVIDER_ID ? OPENCLAW_AGENT_RUNTIME_ID : undefined,
         });
   if (runtime !== OPENCLAW_AGENT_RUNTIME_ID) {
     throw new Error(`Cloud worker turns require the OpenClaw runtime, not ${runtime}`);
