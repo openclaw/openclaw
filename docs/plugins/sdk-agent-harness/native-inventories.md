@@ -26,17 +26,13 @@ When `params.providerIds` is present, restrict discovery to those providers befo
 resolving credentials or contacting native services. An omitted scope requests the
 full picker inventory; `configuredModelRefs` is context, not a discovery filter.
 
-A loader may await the optional `params.onSnapshot(snapshot)` callback to publish
-successive inventories before its load promise settles. Each snapshot replaces
-that runtime's inventory within the requested provider scope, including successful
-empty inventories. Await callbacks in order and do not mutate handed-off rows or
-nested values. Callbacks are valid only during that load; retained callbacks reject
-after settlement or owner retirement. The optional `params.signal` cancels the
-observation when its owning catalog retires. Neither option grants new authority.
-The load promise still returns the final inventory and bounds all observation work.
-Exact-model acquisition can proceed once a matching row is observed; an absent
-model remains unknown until its runtime's scoped observation settles. Other native
-runtimes do not wait for that observation, and ordinary reads use published rows.
+A loader can await optional `params.onSnapshot(snapshot)` to publish inventories
+before its load promise settles. Snapshots replace that runtime's requested
+provider scope, including empty inventories. Await callbacks in order; do not
+mutate handed-off values. Retained callbacks reject after the load settles or its
+observation retires. Optional `params.signal` carries existing-owner cancellation,
+not new authority. Exact-model acquisition can use observed rows immediately;
+absence remains unknown until that runtime's observation settles.
 
 Return `{ entries, outcomes }` to report secret-free discovery outcomes alongside
 the rows. Outcomes use the provider catalog statuses `ready`, `auth-rejected`,

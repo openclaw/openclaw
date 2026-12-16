@@ -1,6 +1,6 @@
 import pLimit from "p-limit";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -153,10 +153,9 @@ export function createPersistentModelCatalogAccess(
   type NativeAcquisition = {
     providers?: readonly string[];
     runtimes: Set<string>;
-    settled: Set<string>;
-    failures: Map<string, unknown>;
+    completed: Map<string, unknown>;
     pendingProviders: Set<string>;
-    observers: Set<() => void>;
+    changed: Deferred;
     catalog?: ModelCatalogSnapshot;
     promise: Promise<ModelCatalogSnapshot>;
   };
@@ -428,6 +427,33 @@ export function createPersistentModelCatalogAccess(
       (!params.isCurrent() ? capturedCatalog : undefined) ?? published.catalog ?? staticCatalog;
     const assertObservationCurrent = () =>
       assertPreparedModelRuntimeInputCurrent(input, isObservationCurrent);
+    const publishNative = (
+      catalog: ModelCatalogSnapshot | undefined,
+      acquiredNative = published.nativeCatalogAcquired,
+      auth?: PreparedModelCatalogAuth,
+    ) => {
+      assertObservationCurrent();
+      if (!params.isCurrent()) {
+        const result = projectInventory(
+          { catalog: catalog ?? readCatalog(), discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [] },
+          params.catalogFacts.configuredRuntimeModels,
+        );
+        setCatalogAuth(result, getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth);
+        return result;
+      }
+      const latest = published;
+      const inventory = catalog ? {
+        runtimeModels: new Map(), providers: new Map(), discoveryOrigins: [],
+        ...latest.inventory,
+        key: inventoryKey, pluginFingerprint, nativeSource,
+        catalog: { ...catalog, authoritative: (latest.inventory?.catalog ?? params.catalogFacts.modelCatalog).authoritative },
+      } : latest.inventory;
+      if (inventory) {
+        setCatalogAuth(inventory.catalog, auth ?? getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ?? currentAuth);
+      }
+      notifyPreparedModelCatalogPublication(publishCatalog({ ...latest, inventory, nativeCatalogAcquired: acquiredNative }, "native"));
+      return published.catalog ?? staticCatalog;
+    };
     const readReadyCatalog = (snapshot = readCatalog()) => {
       assertObservationCurrent();
       const ready =
@@ -468,25 +494,20 @@ export function createPersistentModelCatalogAccess(
       for (;;) {
         assertObservationCurrent();
         const catalog = acquisition.catalog ?? readCatalog();
-        if (acquisition.failures.has(selection.runtime)) {
-          throw acquisition.failures.get(selection.runtime);
+        const failure = acquisition.completed.get(selection.runtime);
+        if (failure !== undefined) {
+          throw failure;
         }
-        if (readReadyCatalog(catalog) || acquisition.settled.has(selection.runtime)) {
+        if (readReadyCatalog(catalog) || acquisition.completed.has(selection.runtime)) {
           return catalog;
         }
-        const changed = createDeferredCore();
-        acquisition.observers.add(changed.resolve);
-        try {
-          const settled = await Promise.race([
-            acquisition.promise.then((completedCatalog) => ({ catalog: completedCatalog })),
-            changed.promise.then(() => undefined),
-          ]);
-          if (settled) {
-            assertObservationCurrent();
-            return settled.catalog;
-          }
-        } finally {
-          acquisition.observers.delete(changed.resolve);
+        const settled = await Promise.race([
+          acquisition.promise,
+          acquisition.changed.promise.then(() => undefined),
+        ]);
+        if (settled) {
+          assertObservationCurrent();
+          return settled;
         }
       }
     };
@@ -506,10 +527,9 @@ export function createPersistentModelCatalogAccess(
     const acquisition: NativeAcquisition = {
       providers: providerIds,
       runtimes,
-      settled: new Set(),
-      failures: new Map(),
+      completed: new Map(),
       pendingProviders: new Set(),
-      observers: new Set(),
+      changed: createDeferredCore(),
       promise: completion.promise,
     };
     nativePending.add(acquisition);
@@ -544,55 +564,13 @@ export function createPersistentModelCatalogAccess(
             : (acquisition.catalog ?? readCatalog());
         },
         onSnapshot: async (observedCatalog, runtime, settled, error) => {
-          assertObservationCurrent();
-          if (params.isCurrent()) {
-            const latest = published;
-            const inventory = {
-              runtimeModels: new Map(),
-              providers: new Map(),
-              discoveryOrigins: [],
-              ...latest.inventory,
-              key: inventoryKey,
-              pluginFingerprint,
-              nativeSource,
-              catalog: {
-                ...observedCatalog,
-                authoritative: (latest.inventory?.catalog ?? params.catalogFacts.modelCatalog)
-                  .authoritative,
-              },
-            };
-            setCatalogAuth(
-              inventory.catalog,
-              getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ??
-                currentAuth,
-            );
-            notifyPreparedModelCatalogPublication(
-              publishCatalog({ ...latest, inventory }, "native"),
-            );
-            acquisition.catalog = published.catalog ?? staticCatalog;
-          } else {
-            const catalog = projectInventory(
-              {
-                catalog: observedCatalog,
-                discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [],
-              },
-              params.catalogFacts.configuredRuntimeModels,
-            );
-            setCatalogAuth(
-              catalog,
-              getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth,
-            );
-            acquisition.catalog = catalog;
-          }
+          acquisition.catalog = publishNative(observedCatalog);
           if (settled) {
-            acquisition.settled.add(runtime);
-            if (error !== undefined) {
-              acquisition.failures.set(runtime, error);
-            }
+            acquisition.completed.set(runtime, error);
           }
-          for (const notify of acquisition.observers) {
-            notify();
-          }
+          const changed = acquisition.changed;
+          acquisition.changed = createDeferredCore();
+          changed.resolve();
         },
         includesProvider: providerIds
           ? (provider) => providerIds.includes(normalizeProvider(provider))
@@ -620,19 +598,7 @@ export function createPersistentModelCatalogAccess(
         if (!completed && failures.length) {
           throw failures[0]!.error;
         }
-        const catalog = projectInventory(
-          {
-            catalog: rawCatalog,
-            discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [],
-          },
-          params.catalogFacts.configuredRuntimeModels,
-        );
-        setCatalogAuth(
-          catalog,
-          getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth,
-        );
-        assertObservationCurrent();
-        return catalog;
+        return publishNative(rawCatalog);
       }
       const nativeAuth =
         !selection && completed && discoveredProviders.length
@@ -640,7 +606,6 @@ export function createPersistentModelCatalogAccess(
           : undefined;
       assertCurrent();
       const latest = published;
-      const latestInventory = latest.inventory;
       const auth =
         getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ?? currentAuth;
       const nativeScope = preparedSyntheticAuthProviderScope(discoveredProviders);
@@ -650,32 +615,10 @@ export function createPersistentModelCatalogAccess(
           )
         : auth;
       const acquiredNative = latest.nativeCatalogAcquired || (!selection && !providerIds);
-      const nextInventory =
-        completed || failures.length
-          ? {
-              catalog: {
-                ...(latestInventory?.catalog ?? rawCatalog),
-                authoritative: (latestInventory?.catalog ?? params.catalogFacts.modelCatalog)
-                  .authoritative,
-              },
-              runtimeModels: latestInventory?.runtimeModels ?? new Map(),
-              key: inventoryKey,
-              pluginFingerprint,
-              nativeSource,
-              providers: latestInventory?.providers ?? new Map(),
-              discoveryOrigins: latestInventory?.discoveryOrigins ?? [],
-              ...(latestInventory?.fullProviderDiscovery
-                ? { fullProviderDiscovery: true as const }
-                : {}),
-            }
-          : latestInventory;
-      if (nextInventory) {
-        if (nativeAuth) {
-          accountCatalog.reconcileAuth(nativeAuth.authStore, (provider) =>
-            nativeScope.has(normalizeProvider(provider)),
-          );
-        }
-        setCatalogAuth(nextInventory.catalog, catalogAuth);
+      if (nativeAuth) {
+        accountCatalog.reconcileAuth(nativeAuth.authStore, (provider) =>
+          nativeScope.has(normalizeProvider(provider)),
+        );
       }
       if (completed) {
         attempt.published(providerIds, "native");
@@ -685,16 +628,16 @@ export function createPersistentModelCatalogAccess(
       for (const failure of failures) {
         attempt.failed(failure.error, failure.providers, "native");
       }
-      const change = publishCatalog(
-        { ...latest, inventory: nextInventory, nativeCatalogAcquired: acquiredNative },
-        "native",
+      const catalog = publishNative(
+        completed || failures.length ? (published.inventory?.catalog ?? rawCatalog) : undefined,
+        acquiredNative,
+        catalogAuth,
       );
-      notifyPreparedModelCatalogPublication(change);
       if (!completed && failures.length && (selection || refresh)) {
         failedProviders = failures.flatMap((failure) => failure.providers ?? []);
         throw failures[0]!.error;
       }
-      return published.catalog ?? staticCatalog;
+      return catalog;
     })
       .catch((error: unknown) => {
         attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);

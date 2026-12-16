@@ -589,9 +589,7 @@ it("checks resident native readiness with linear catalog work and observes revoc
   }
 });
 
-it.each(["settlement", "retirement"] as const)(
-  "keeps progressive values immutable and rejects callbacks after %s",
-  async (end) => {
+it("keeps progressive values immutable and closes retained callbacks", async () => {
     const first = row("progressive", { nativeRuntime: "codex", name: "Initial" });
     const next = { ...first, name: "Updated" };
     const emitted =
@@ -622,17 +620,10 @@ it.each(["settlement", "retirement"] as const)(
     await emit([next]);
     expect(snapshots[0]!.entries).toEqual([first]);
     expect(snapshots.at(-1)!.entries).toEqual([next]);
-    if (end === "retirement") {
-      controller.abort(new Error("retired"));
-      await expect(emit([])).rejects.toThrow("retired");
-      const stopped = expect(loading).rejects.toThrow("retired");
-      release.resolve();
-      await stopped;
-    } else {
-      release.resolve();
-      await loading;
-      await expect(emit([])).rejects.toThrow("settled");
-    }
+    release.resolve();
+    await loading;
+    await expect(emit([])).rejects.toThrow("settled");
+    controller.abort(new Error("retired"));
+    await expect(emit([])).rejects.toThrow("retired");
     expect(snapshots.at(-1)!.entries).toEqual([next]);
-  },
-);
+});

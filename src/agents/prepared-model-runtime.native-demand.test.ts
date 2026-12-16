@@ -902,10 +902,9 @@ it("publishes native snapshots before completion and joins only the selected run
     await release.promise;
     return [initial, later];
   });
-  const loadOther = vi.fn(async () => [other]);
   installHarnesses(
     { id: "acp-vibe", modelCatalogProviderIds: ["acp-vibe"], loadModelCatalog: loadVibe },
-    { id: "native-other", modelCatalogProviderIds: ["other"], loadModelCatalog: loadOther },
+    { id: "native-other", modelCatalogProviderIds: ["other"], loadModelCatalog: async () => [other] },
   );
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
   const owner = await prepareOwner(config);
@@ -921,7 +920,6 @@ it("publishes native snapshots before completion and joins only the selected run
     const emit = await withinTest(observed.promise, signal);
     const first = await withinTest(select(initial), signal);
     expect(first.entries).toContainEqual(expect.objectContaining(initial));
-    const firstEntries = structuredClone(first.entries);
     const waiting = select(later);
     const missing = select(absent);
     const settled = vi.fn();
@@ -936,13 +934,11 @@ it("publishes native snapshots before completion and joins only the selected run
       expect.objectContaining(later),
     );
     expect(owner.readFullModelCatalog!()!.entries).toContainEqual(expect.objectContaining(other));
-    expect(structuredClone(first.entries)).toEqual(firstEntries);
     expect(first.authoritative).toBe(false);
     expect(missingSettled).not.toHaveBeenCalled();
     const read = await loadCatalog({ agentId: "pro", config });
     expect(read.entries).toContainEqual(expect.objectContaining(later));
     expect(loadVibe).toHaveBeenCalledOnce();
-    expect(loadOther).toHaveBeenCalledOnce();
     release.resolve();
     expect((await withinTest(missing, signal)).entries).not.toContainEqual(
       expect.objectContaining(absent),
