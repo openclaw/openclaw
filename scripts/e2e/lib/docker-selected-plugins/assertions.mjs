@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -135,17 +136,21 @@ const onnxPackages = fs.globSync([
   "/app/node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/package.json",
 ]);
 if (!onnxSelected && onnxPackages.length) {
-  const root = readJson("/app/package.json");
-  const shared =
-    root.dependencies?.["onnxruntime-node"] ||
-    root.optionalDependencies?.["onnxruntime-node"] ||
-    fs
-      .globSync([
-        "/app/{extensions,packages}/*/node_modules/onnxruntime-node",
-        "/app/node_modules/.pnpm/*/node_modules/onnxruntime-node",
-      ])
-      .some((dir) => fs.lstatSync(dir).isSymbolicLink());
-  assert(shared, `unexpected onnxruntime-node without a runtime owner: ${onnxPackages.join(", ")}`);
+  const args = [
+    "query",
+    "#onnxruntime-node:not(:extraneous)",
+    "--offline",
+    "--ignore-scripts",
+    "--omit=dev",
+  ];
+  const shared = JSON.parse(execFileSync("npm", args, { cwd: "/app/", encoding: "utf8" }));
+  for (const manifest of onnxPackages) {
+    const dir = fs.realpathSync(path.dirname(manifest));
+    assert(
+      shared.some((pkg) => pkg.realpath === dir),
+      `unexpected onnxruntime-node without a runtime owner: ${manifest}`,
+    );
+  }
 }
 
 console.log(`Selected-plugin runtime proof passed (${process.arch})`);
