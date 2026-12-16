@@ -334,6 +334,17 @@ export async function runProviderEntry(params: {
   }
 
   const fetchFn = resolveProxyFetchFromEnv();
+  const resolveEntryRequest = async () =>
+    params.request?.resolveModelRequest && entry.request
+      ? {
+          ...entry,
+          request: await params.request.resolveModelRequest(
+            entry,
+            Object.keys(entry.request.headers ?? {}),
+            capability !== "audio" && entry.request.auth?.mode === "authorization-bearer",
+          ),
+        }
+      : entry;
 
   if (capability === "audio") {
     if (!provider.transcribeAudio && !provider.transcribeAudioWithContext) {
@@ -348,19 +359,8 @@ export async function runProviderEntry(params: {
     assertMinAudioSize({ size: media.size, attachmentIndex: params.attachmentIndex });
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
-    const resolvedEntry =
-      params.request?.resolveModelRequest && entry.request
-        ? {
-            ...entry,
-            request: await params.request.resolveModelRequest(
-              entry,
-              Object.keys(entry.request.headers ?? {}),
-              false,
-            ),
-          }
-        : entry;
     const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
-      resolvedEntry,
+      await resolveEntryRequest(),
       params.configuredModelIndex,
       params.request?.resolveModelBearerToken,
     );
@@ -480,6 +480,7 @@ export async function runProviderEntry(params: {
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
     config: await resolveSectionRequest(),
+    entry: await resolveEntryRequest(),
     providerId,
   });
   const model =
