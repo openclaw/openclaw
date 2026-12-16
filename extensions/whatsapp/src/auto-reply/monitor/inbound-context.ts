@@ -230,6 +230,7 @@ export async function editGroupHistory(
       } else {
         delete row.id;
         delete row.timestamp;
+        delete row.forwarded;
         const current = histories.get(key);
         if (current?.includes(row)) {
           histories.set(

@@ -127,6 +127,7 @@ import { clearInternalHooks, registerInternalHook } from "openclaw/plugin-sdk/ho
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveWhatsAppGroupToolPolicy } from "../../group-policy.js";
 import { attachWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
+import { editGroupHistory } from "./inbound-context.js";
 import { prepareWhatsAppInboundContext } from "./inbound-dispatch.js";
 import { blockedAdmission, createMonitorContext } from "./monitor.test-support.js";
 import { processMessage } from "./process-message.js";
@@ -417,6 +418,46 @@ describe("processMessage inbound context", () => {
     expect(inboundHistoryBody).toBe(marked);
     expect(refreshedBody).toBe(marked);
     expect(forwardedNote.body).toBe("I sell custom jewellery");
+  });
+
+  it("drops the forwarded marker once a withdrawal empties the queued forwarded note", async () => {
+    const key = "whatsapp:default:group:123@g.us";
+    const forwardedNote = {
+      sender: "Alice (+15550002222)",
+      body: "I sell custom jewellery",
+      forwarded: true as const,
+      timestamp: 1710000000,
+      id: "forwarded-msg-1",
+      senderJid: "15550002222@s.whatsapp.net",
+    };
+    const groupHistories = new Map([[key, [forwardedNote]]]);
+    let refreshedBody: string | undefined;
+    await callProcessMessage({
+      groupHistories,
+      msg: makeBaseMsg({ body: "@bot summarize" }),
+      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        const entry = ctx.InboundHistory?.[0];
+        const refresh = replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+          () => ctx.InboundHistory ?? [],
+          new AbortController().signal,
+          async () => {},
+        );
+        await editGroupHistory(
+          groupHistories,
+          key,
+          {
+            messageId: forwardedNote.id,
+            sender: { jid: forwardedNote.senderJid },
+            authDir: "/tmp/wa-test-auth",
+          },
+          null,
+        );
+        refreshedBody = entry ? refresh?.(entry) : undefined;
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
+    });
+
+    expect(refreshedBody).toBe("");
   });
 
   it("keeps a failed turn's history without replaying it to an overlapping mention", async () => {

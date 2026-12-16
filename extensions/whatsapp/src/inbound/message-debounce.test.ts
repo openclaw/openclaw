@@ -56,4 +56,36 @@ describe("WhatsApp inbound debounce", () => {
   ])("keeps %s as two turns with their own forwarding status", async (_label, input, expected) => {
     expect(await deliver(input)).toEqual(expected);
   });
+
+  it("lets a withdrawal reach a forwarded text still inside the debounce window", async () => {
+    const delivered: string[] = [];
+    const debouncer = createWhatsAppInboundMessageDebouncer({
+      resolveDebounceMs: () => 300,
+      markRead: vi.fn(async () => {}),
+      onError: vi.fn(),
+      onPendingWorkChanged: () => {},
+      onMessage: async (msg) => {
+        delivered.push(msg.payload.body);
+      },
+    });
+    const message = (revision?: "revoke") => ({
+      ...createTestWebInboundMessage({
+        event: { id: "forwarded", timestamp: revision ? 2 : 1, ...(revision ? { revision } : {}) },
+        payload: { body: revision ? "" : "forwarded" },
+        admission: { conversation: { id: JID } },
+        platform: { sender: { jid: JID } },
+      }),
+      ...(revision ? {} : { forwarded: true as const }),
+      receiveOrder: revision ? 2 : 1,
+      readReceipt: { remoteJid: JID, id: "forwarded" },
+    });
+    await debouncer.enqueue(message());
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(delivered).toEqual([]);
+    await debouncer.enqueue(message("revoke"));
+    await debouncer.drain();
+    expect(delivered).toEqual([]);
+  });
 });
