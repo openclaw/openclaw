@@ -326,3 +326,25 @@ it.each([false, true])("uses independent policy session (required=%s)", async (r
     ).toEqual([]);
   });
 });
+
+it.each([false, true])(
+  "carries the admitted sandbox requirement into a native placement (required=%s)",
+  async (required) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await captureRuntimeConfigAsyncReader()();
+      const sessionId = required ? "placed-required" : "placed-optional";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:" + sessionId },
+        { sessionId, updatedAt: 1, ...(required ? { sandbox: "required" as const } : {}) },
+      );
+      const placed = { ...createSandboxTestContext(), placement: true as const };
+      using workspace = await resolveAttemptWorkspaceSandbox({
+        ...runParams(state.workspaceDir, sessionId),
+        config: {},
+        nativePlacementSandbox: placed,
+      });
+      expect(workspace.sandbox).toMatchObject({ placement: true });
+      expect(workspace.sandbox?.required).toBe(required ? true : undefined);
+    });
+  },
+);

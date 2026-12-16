@@ -141,6 +141,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   let preparedWorktreePath: string | undefined;
   let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
+  let placementRequired = false;
   if (params.sessionKey?.trim()) {
     const entry = await readSessionEntryReadOnlyInWorker(
       {
@@ -153,6 +154,14 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       assertCurrent,
     );
     fullAccessConsentSessionId = entry?.fullAccessConsentSessionId;
+    placementRequired =
+      params.nativePlacementSandbox !== undefined &&
+      resolveSessionSandboxGrant({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        entry,
+      }) !== undefined;
     if (sandboxSessionKey !== sessionKey) {
       grant = resolveSessionSandboxGrant({
         cfg: params.config,
@@ -202,7 +211,10 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         : undefined;
       assertCurrent();
       const sandbox =
-        params.nativePlacementSandbox ??
+        (params.nativePlacementSandbox &&
+          (placementRequired
+            ? { ...params.nativePlacementSandbox, required: true as const }
+            : params.nativePlacementSandbox)) ??
         (sandboxRuntime && sandboxRuntimeStatus
           ? await sandboxRuntime.resolveSandboxContext({
               config: params.config,

@@ -144,8 +144,9 @@ session; only `exec`, `process`, and file tools run on the device, in the
 placement's managed workspace, through the `node` sandbox backend (SSH
 environments use the SSH backend). The device needs a current OpenClaw,
 `/bin/sh`, and `python3`; Windows devices can't host OpenClaw sessions. Gateway
-exec approvals apply, and the node's own `tools.exec.security: "deny"` still
-refuses commands. An older node updates when it reconnects; if that fails, its
+exec approvals apply: a command that would need review is refused rather than
+run, so use Full access for device sessions. The node's own
+`tools.exec.security: "deny"` still refuses commands. An older node updates when it reconnects; if that fails, its
 tool calls say it needs an update.
 
 Repository checkpoint and transfer checks require the node's negotiated Git

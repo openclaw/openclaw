@@ -292,8 +292,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         security: configuredSecurity,
         ask: defaults?.ask ?? "off",
       });
+      const placed = host === "sandbox" && defaults?.sandbox?.placement === true;
       const approvalPolicy =
-        host === "sandbox" || defaults?.bypassHostApprovalFloors === true
+        (host === "sandbox" && !placed) || defaults?.bypassHostApprovalFloors === true
           ? undefined
           : resolveExecApprovalsFromFile({
               file: await loadExecApprovalsReadOnlyAsync(),
@@ -330,6 +331,14 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         ask = "off";
       }
       const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
+      if (placed && approvalPolicy?.security === "deny") {
+        throw execDeniedError("exec denied: host=gateway security=deny");
+      }
+      if (placed && !bypassApprovals && (ask !== "off" || security === "allowlist")) {
+        throw execDeniedError(
+          "exec needs command review, which commands on a cloud device can't request yet. Switch this session to Full access, or run it on the Gateway.",
+        );
+      }
 
       const sandbox = host === "sandbox" ? defaults?.sandbox : undefined;
       if (host === "sandbox" && !sandbox) {
