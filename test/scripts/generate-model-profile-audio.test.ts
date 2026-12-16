@@ -51,6 +51,11 @@ const talk = [
   "extensions/studio/model-profiles/talk.yml",
   { provider: "speaker", task: "realtime", classId: "openclaw:talk", mode: "conversation" },
 ] as const satisfies ProfileSource;
+const delegation = [
+  talk[0],
+  talk[1],
+  { ...talk[2], mode: "delegation" },
+] as const satisfies ProfileSource;
 const duplex = [
   talk[0],
   talk[1],
@@ -185,7 +190,13 @@ function generateAudio(
 }
 
 function generateStream(
-  source: typeof talk | typeof stt | typeof inputOnly | typeof batch | typeof commit,
+  source:
+    | typeof talk
+    | typeof delegation
+    | typeof stt
+    | typeof inputOnly
+    | typeof batch
+    | typeof commit,
   settings: Record<string, unknown>,
   options: {
     parent?: Record<string, unknown>;
@@ -565,6 +576,29 @@ it("emits only the selected conversation fields for the manifest voice alias", a
   voice: "sapphire",
   turnDetection: { mode: "server-vad", threshold: 0, prefixPaddingMs: 0, silenceDurationMs: 750 },
 } as const;`);
+});
+
+it("projects only a leaf-owned delegation voice", async () => {
+  const settings = { mode: "delegation", voice: "juniper" };
+  const outputs = await generateStream(delegation, settings);
+  expect(projectedDefaults(outputs, delegation)).toEqual({ voice: "juniper" });
+  await expect(generateStream(delegation, { mode: "delegation" })).rejects.toThrow(
+    "Missing or invalid delegation voice",
+  );
+  for (const fields of [
+    { mode: "conversation" },
+    { turnDetection },
+    { inputTranscriptionModel: "transcribe-test" },
+  ]) {
+    await expect(generateStream(delegation, { ...settings, ...fields })).rejects.toThrow(
+      "Unsupported audio defaults",
+    );
+  }
+  for (const leaf of [{ mode: settings.mode }, { voice: settings.voice }]) {
+    await expect(generateStream(delegation, leaf, { parent: settings })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
 });
 
 it.each([
