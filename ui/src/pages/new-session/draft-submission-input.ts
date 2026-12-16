@@ -1,3 +1,4 @@
+import { submittedTitleLinkChars } from "../../../../src/shared/session-title-input.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
@@ -118,9 +119,8 @@ export function prepareDraftSubmission(
     ? startup.params.titleLinkChars
     : pendingPlacement
       ? pending.titleLinkChars
-      : body.text !== quoted.text &&
-          isGatewayMethodAdvertised(context.gateway.snapshot, "sessions.title.regenerate")
-        ? Math.min(1000, draft.message.trim().length)
+      : isGatewayMethodAdvertised(context.gateway.snapshot, "sessions.title.regenerate")
+        ? submittedTitleLinkChars(draft.message, message)
         : undefined;
   return {
     titleLinkChars,

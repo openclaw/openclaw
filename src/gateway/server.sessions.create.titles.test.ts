@@ -107,7 +107,7 @@ async function cleanupWorktree(context: unknown, storePath: string, key?: string
   await removeOwnedSessionWorktree(key);
 }
 
-test.each(["widget", "command", "typed"])(
+test.each(["widget", "command", "typed", "legacy"])(
   "names a deferred %s topic without treating generated input as a link request",
   async (kind) => {
     const { storePath } = await createSessionStoreDir();
@@ -116,7 +116,12 @@ test.each(["widget", "command", "typed"])(
     titleMocks.generate.mockResolvedValue("Review issue");
     const created = await request<{ key: string }>(
       "sessions.create",
-      { agentId: "main", titleSource, ...(kind === "widget" ? { widgetPrompt: true } : {}) },
+      {
+        agentId: "main",
+        titleSource,
+        ...(kind !== "legacy" ? { titleLinkChars: titleSource.length } : {}),
+        ...(kind === "widget" ? { widgetPrompt: true } : {}),
+      },
       controlUiClient,
     );
     await vi.waitFor(() =>

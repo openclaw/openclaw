@@ -466,7 +466,13 @@ export function normalizeChatSendRequest(params: {
     !explicitOriginResult.value &&
     !controlUiReconnectResume.resumeRequested &&
     !params.trustedSystemInput
-      ? { titleLinkSource: titleLookupText(rawMessage, normalizedAttachments, p.titleLinkChars) }
+      ? {
+          titleLinkSource: titleLookupText(
+            p.message.trim(),
+            normalizedAttachments,
+            p.titleLinkChars,
+          )?.normalize("NFC"),
+        }
       : {}),
     ...(mentions.value ? { mentions: mentions.value } : {}),
     reconnectResumeRequested: controlUiReconnectResume.resumeRequested,

@@ -3,6 +3,7 @@ import {
   captureChatWorkContext,
   formatChatWorkContext,
 } from "../../../../src/chat/work-context.js";
+import { submittedTitleLinkChars } from "../../../../src/shared/session-title-input.js";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
@@ -575,18 +576,15 @@ export async function handleSendChat(
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const sendRunId = recoveryRunId ? `retry:${recoveryRunId}` : generateUUID();
+    const titleLinkChars = submittedTitleLinkChars(
+      inlineEdit || !fromComposer || recoveryRunId ? "" : rawMessage,
+      queuedText.text,
+    );
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),
       text: intent ? quotedMessage : queuedText.text,
-      ...(draft.text !== rawMessage
-        ? {
-            titleLinkChars:
-              quotedMessage === message && message === submitted.text
-                ? Math.min(rawMessage.trim().length, 1000)
-                : 0,
-          }
-        : {}),
+      ...(titleLinkChars !== undefined ? { titleLinkChars } : {}),
       ...(queuedText.mentions ? { mentions: queuedText.mentions } : {}),
       ...(workContext ? { workContext } : {}),
       ...(appContext ? { appContext } : {}),

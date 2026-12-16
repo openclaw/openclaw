@@ -501,3 +501,12 @@ it("keeps captured edit custody when main defaults change", async () => {
     await resetComposerFixture();
   }
 });
+
+it("does not authorize pasted links after editing an unsent message", async () => {
+  const pasted = "https://github.com/example/project/issues/42 " + "x".repeat(1200);
+  const { host } = queueHost([{ text: `Fix this\n\n${pasted}`, titleLinkChars: 8 }]);
+  startEdit(host, "queued-1", `Updated introduction\n\n${pasted}`);
+  await submitQueuedEdit(host);
+  expect(host.chatQueue[0]?.titleLinkChars).toBe(0);
+  expect(host.chatQueue[0]?.text).toContain(pasted);
+});

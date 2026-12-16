@@ -193,6 +193,7 @@ it("does not treat annotated or quoted URLs as typed links", async () => {
   const link = "https://github.com/example/project/issues/42";
   const annotation = await normalizeValue({
     message: `Annotated page ${link}\n\nExplain this`,
+    titleLinkChars: `Annotated page ${link}`.length,
     attachments: [
       { type: "image", mimeType: "image/png", fileName: "annotation.png", content: "YQ==" },
     ],
@@ -201,7 +202,19 @@ it("does not treat annotated or quoted URLs as typed links", async () => {
   expect(
     (await normalizeValue({ message: `> ${link}\n\nExplain this` })).titleLinkSource,
   ).toBeUndefined();
-  expect((await normalizeValue({ message: link })).titleLinkSource).toBe(link);
+  expect((await normalizeValue({ message: link })).titleLinkSource).toBeUndefined();
+  expect(
+    (await normalizeValue({ message: link, titleLinkChars: link.length })).titleLinkSource,
+  ).toBe(link);
+  const long = `${link} ${"x".repeat(1100)}`;
+  expect(
+    (await normalizeValue({ message: `${long}\n\n${link}`, titleLinkChars: 1000 })).titleLinkSource,
+  ).toBe(long.slice(0, 1000));
+  const accented = `Cafe\u0301 ${link}`;
+  expect(
+    (await normalizeValue({ message: `${accented}\n\n${link}`, titleLinkChars: accented.length }))
+      .titleLinkSource,
+  ).toBe(accented.normalize("NFC"));
 });
 it("keeps chat context out of authored text while preserving the model payload", async () => {
   const workContext = { page: "chat", title: "Parser work", sessionKey: "agent:main:parser" };

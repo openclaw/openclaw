@@ -22,13 +22,13 @@ export function titleLookupText(
   ) {
     return undefined;
   }
-  if (titleLinkChars === undefined) {
-    return text;
+  if (!titleLinkChars) {
+    return undefined;
   }
-  if (
-    !titleLinkChars ||
-    (titleLinkChars < text.length && !text.startsWith("\n\n", titleLinkChars))
-  ) {
+  if (titleLinkChars === SESSION_TITLE_SOURCE_MAX_CHARS) {
+    return truncateSessionTitleInput(text);
+  }
+  if (titleLinkChars < text.length && !text.startsWith("\n\n", titleLinkChars)) {
     return undefined;
   }
   return truncateUtf16Safe(text, titleLinkChars);
@@ -62,4 +62,14 @@ export function truncateSessionTitleInput(
     return prefix.slice(0, clipped.index + match[0].length);
   }
   return matchTitleIssueLink(clipped[0]) ? prefix.slice(0, clipped.index).trimEnd() : prefix;
+}
+
+export function submittedTitleLinkChars(typed: string, combined: string) {
+  if (!/https:\/\/github\.com\//iu.test(combined)) {
+    return undefined;
+  }
+  const prefix = typed.trim();
+  return prefix && (combined === prefix || combined.startsWith(`${prefix}\n\n`))
+    ? Math.min(prefix.length, SESSION_TITLE_SOURCE_MAX_CHARS)
+    : 0;
 }

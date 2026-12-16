@@ -276,6 +276,7 @@ it.each(["direct", "committed", "edited"])(
             sessionKey: scope.sessionKey,
             message,
             idempotencyKey: "context-case",
+            titleLinkChars: message.length,
             workContext: { page: "chat", selection: contextOnly },
           },
         });
@@ -347,6 +348,7 @@ it.each(["talk", "widget", "recovery"])(
             sessionKey: scope.sessionKey,
             message,
             idempotencyKey: runId,
+            titleLinkChars: message.length,
             ...(kind === "talk"
               ? { useTalkSettings: true }
               : kind === "widget"
