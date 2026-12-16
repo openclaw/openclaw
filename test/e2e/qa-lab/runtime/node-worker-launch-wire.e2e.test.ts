@@ -416,9 +416,11 @@ describe("node worker launch wire", () => {
             fs.access(path.join(remoteWorkspaceDir, "worker-exec-escaped.txt")),
           ).rejects.toMatchObject({ code: "ENOENT" });
           expect(provider.outsideWriteOutput).toMatch(/escape|outside|containment|workspace/iu);
-          expect(provider.execOutput.split("\n", 1)[0]).toBe(
-            "Exec denied (SYSTEM_RUN_DENIED: approval cannot safely bind this command): printf WORKER_EXEC_ESCAPED > worker-exec-escaped.txt",
-          );
+          expect(JSON.parse(provider.execOutput.split("\n", 1)[0] ?? "")).toMatchObject({
+            status: "error",
+            code: "SYSTEM_RUN_DENIED",
+            error: expect.stringContaining("exec needs command review"),
+          });
 
           const permissionHistory = await operator.request<{ messages?: unknown[] }>(
             "chat.history",
@@ -601,7 +603,6 @@ describe("node worker launch wire", () => {
           markPhase("fixture cleanup");
         },
         async () => {
-          baselineStatusObserved.resolve();
           cleanupStartedAfterMs = Math.round(performance.now() - testStartedAt);
           markPhase("fixture cleanup start");
           const cleanups = {
