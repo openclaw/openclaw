@@ -54,9 +54,9 @@ import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
 import {
-  parseCacheRetention,
   resolveCacheRetention,
   resolveExplicitCachedContent,
+  resolvePromptCacheInputs,
 } from "./prompt-cache-retention.js";
 import type { ProviderThinkLevel } from "./utils.js";
 
@@ -292,21 +292,19 @@ function createStreamFnWithExtraParams(
     return undefined;
   }
   const extraParams = inputExtraParams ?? {};
+  const cacheInputs = resolvePromptCacheInputs(extraParams);
   const selectedRoute = model
     ? { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl }
     : undefined;
 
-  if (
-    Object.hasOwn(extraParams, "cacheRetention") &&
-    parseCacheRetention(extraParams.cacheRetention) === undefined
-  ) {
+  if (Object.hasOwn(extraParams, "cacheRetention") && cacheInputs.retention === undefined) {
     log.warn('ignoring invalid cacheRetention param; expected "none", "short", or "long"');
   }
 
   const streamParams: CacheRetentionStreamOptions = {};
-  if (extraParams.promptCacheTtl === "30m" || extraParams.promptCacheTtl === "12h") {
-    streamParams.promptCacheTtl = extraParams.promptCacheTtl;
-  } else if (extraParams.promptCacheTtl !== undefined) {
+  if (cacheInputs.streamPromptCacheTtl !== undefined) {
+    streamParams.promptCacheTtl = cacheInputs.streamPromptCacheTtl;
+  } else if (cacheInputs.promptCacheTtl !== undefined) {
     log.warn('ignoring invalid promptCacheTtl param; expected "30m" or "12h"');
   }
   if (typeof extraParams.temperature === "number") {
@@ -380,15 +378,7 @@ function createStreamFnWithExtraParams(
     const cacheRetention = hasExtraParams ? resolveModelCacheRetention(callModel) : undefined;
     const cacheRetentionDefault =
       cachePreference &&
-      !(
-        extraParams.cacheRetention !== undefined &&
-        parseCacheRetention(extraParams.cacheRetention) === undefined
-      ) &&
-      !(
-        extraParams.promptCacheTtl !== undefined &&
-        extraParams.promptCacheTtl !== "30m" &&
-        extraParams.promptCacheTtl !== "12h"
-      ) &&
+      resolvePromptCacheInputs(extraParams).allowsProfileDefault &&
       selectedRoute &&
       callModel.provider === selectedRoute.provider &&
       callModel.id === selectedRoute.id &&

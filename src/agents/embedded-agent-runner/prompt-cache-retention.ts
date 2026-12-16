@@ -19,6 +19,21 @@ export function parseCacheRetention(value: unknown): CacheRetention | undefined 
   return value === "none" || value === "short" || value === "long" ? value : undefined;
 }
 
+export function resolvePromptCacheInputs(extraParams: Record<string, unknown> | undefined) {
+  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  const promptCacheTtl = extraParams?.promptCacheTtl;
+  const streamPromptCacheTtl =
+    promptCacheTtl === "30m" || promptCacheTtl === "12h" ? promptCacheTtl : undefined;
+  return {
+    retention,
+    promptCacheTtl,
+    streamPromptCacheTtl,
+    allowsProfileDefault:
+      (extraParams?.cacheRetention === undefined || retention !== undefined) &&
+      (promptCacheTtl === undefined || streamPromptCacheTtl !== undefined),
+  } as const;
+}
+
 export function isGooglePromptCacheEligible(params: {
   modelApi?: string;
   modelId?: string;
@@ -58,9 +73,9 @@ export function resolveCacheRetention(
     return undefined;
   }
 
-  const newVal = parseCacheRetention(extraParams?.cacheRetention);
-  if (newVal) {
-    return newVal;
+  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  if (retention) {
+    return retention;
   }
 
   const legacy = extraParams?.cacheControlTtl;
