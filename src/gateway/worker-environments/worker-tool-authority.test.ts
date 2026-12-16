@@ -42,7 +42,7 @@ vi.mock("../../agents/tools/gateway.js", () => ({
   callGatewayTool: gatewayMocks.callGatewayTool,
 }));
 
-function turn(overrides: TurnOverrides = {}): SessionPlacementTurnParams {
+function turn(overrides: TurnOverrides): SessionPlacementTurnParams {
   return {
     ...placement,
     ...modelRef,
@@ -57,7 +57,7 @@ function turn(overrides: TurnOverrides = {}): SessionPlacementTurnParams {
 }
 
 function resolvedAuthority(
-  overrides: TurnOverrides = {},
+  overrides: TurnOverrides,
   computerAvailable = false,
   assertCurrent = () => {},
 ) {
@@ -70,7 +70,7 @@ function resolvedAuthority(
   });
 }
 
-async function authority(overrides: TurnOverrides = {}, computerAvailable = false) {
+async function authority(overrides: TurnOverrides, computerAvailable = false) {
   const input = turn(overrides);
   const resolved = await resolvedAuthority(input, computerAvailable);
   const { policy, capabilityProfile, exec, execUnavailable } = resolved;
