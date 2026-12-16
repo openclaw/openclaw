@@ -119,6 +119,49 @@ it.each([
   );
 });
 
+it("generates config-only cache policy without adding a selectable model profile", async () => {
+  put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
+  const outputs = await generateModelProfileModules([
+    [cache[0], cacheSource, { ...cache[2], pluginOnly: true }],
+  ]);
+  expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
+    'export const FAST_CACHE_RETENTION = "none" as const;',
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(false);
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+});
+
+it("checks transport-only effort without installing a host binding", async () => {
+  const source = [
+    thinking[0],
+    thinkingSource,
+    {
+      provider,
+      classId: thinkingClass,
+      defaultThinkingLevels: ["low", "medium", "high"],
+      pluginOnly: true,
+    },
+  ] as const satisfies ProfileSource;
+  put(
+    thinkingSource,
+    leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "medium" } }),
+  );
+  const outputs = await generateModelProfileModules([source]);
+  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
+    'export const DEEP_DEFAULT_THINKING_LEVEL = "medium" as const;',
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-thinking.generated.ts")).toBe(false);
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+  put(thinkingSource, leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "max" } }));
+  await expect(generateModelProfileModules([source])).rejects.toThrow(
+    "Unsupported default thinking level",
+  );
+});
+
 it("keeps an unassociated chat profile host-only", async () => {
   const outputs = await generateModelProfileModules([["FAST", cacheSource]]);
   expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(true);
@@ -153,6 +196,26 @@ it.each([
   put(source, { ...profile, spec: { ...profile.spec, common: { behavior: { chat } } } });
   await expect(generateModelProfileModules()).rejects.toThrow(
     "Unsupported built-in chat behavior or ancestry: openclaw/" + profile.metadata.name,
+  );
+});
+
+it("requires compact Tool Search defaults on the built-in base", async () => {
+  files.clear();
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(baseSource, { ...base, spec: baseSpec });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Missing compact Tool Search defaults",
+  );
+});
+
+it("rejects compact presets that would be ignored on a built-in leaf", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(source, { ...profile, spec: { ...profile.spec, "openclaw.ai": base.spec["openclaw.ai"] } });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Only openclaw/base can declare compact Tool Search defaults",
   );
 });
 
@@ -193,6 +256,7 @@ it.each([
   ["vllm", "nemotron-3-super", "high"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
+  ["meta", "muse-spark-standard", "max"],
 ])("rejects %s/%s when the provider would discard %s", async (plugin, name, level) => {
   files.clear();
   setBuiltinLevel(plugin, name, level);
@@ -315,6 +379,7 @@ it("rejects a fallback that would overwrite another host profile", async () => {
 it("publishes a defaults-named fallback beside a manifest binding", async () => {
   const scalar = "extensions/synthetic/model-profiles/defaults.yml";
   put(scalar, cacheLeaf);
+  put("extensions/synthetic/package.json", { openclaw: { extensions: ["./index.ts"] } });
   const plugin = { ...manifest, providerCatalogEntry: "./catalog.ts" };
   put(manifestSource, {
     ...plugin,
@@ -356,6 +421,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "openclaw/synthetic-thinking",
     pluginId: "synthetic",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "synthetic-chat",
     model: "example",
     defaultThinkingLevel: "high",

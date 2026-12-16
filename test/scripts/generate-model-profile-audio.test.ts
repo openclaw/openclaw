@@ -51,6 +51,16 @@ const talk = [
   "extensions/studio/model-profiles/talk.yml",
   { provider: "speaker", task: "realtime", classId: "openclaw:talk", mode: "conversation" },
 ] as const satisfies ProfileSource;
+const delegation = [
+  talk[0],
+  talk[1],
+  { ...talk[2], mode: "delegation" },
+] as const satisfies ProfileSource;
+const duplex = [
+  talk[0],
+  talk[1],
+  { ...talk[2], audio: "pcm16-mono" },
+] as const satisfies ProfileSource;
 const stt = [
   "STT",
   "extensions/studio/model-profiles/stt.yml",
@@ -111,6 +121,11 @@ const turnDetection = {
   silenceDurationMs: 750,
 };
 const realtime = { mode: "conversation", voice: "sapphire", turnDetection };
+const duplexAudio = {
+  mode: "conversation",
+  inputAudio: { encoding: "pcm16", sampleRateHz: 24000, channels: 1 },
+  outputAudio: { encoding: "pcm16", sampleRateHz: 24000, channels: 1 },
+};
 const endpointing = { mode: "streaming", segmentation: { mode: "endpointing", endpointingMs: 0 } };
 
 function resource(name: string, overrides: Record<string, unknown>) {
@@ -175,7 +190,13 @@ function generateAudio(
 }
 
 function generateStream(
-  source: typeof talk | typeof stt | typeof inputOnly | typeof batch | typeof commit,
+  source:
+    | typeof talk
+    | typeof delegation
+    | typeof stt
+    | typeof inputOnly
+    | typeof batch
+    | typeof commit,
   settings: Record<string, unknown>,
   options: {
     parent?: Record<string, unknown>;
@@ -273,6 +294,21 @@ it("rejects a host speech constant that would overwrite the base profile", async
   await expect(
     generateAudio({ speech: { metadata: { namespace: "other", name: "base" } } }, [hostSpeech]),
   ).rejects.toThrow("Duplicate model profile output src/agents/model-profiles/base.generated.ts");
+});
+
+it("keeps a host speech table from replacing the plugin chat bindings", async () => {
+  const speech = resource("plugin-bindings", {
+    extends: "openclaw/base",
+    appliesTo: { providers: ["gradium"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
+    spec: speechSpec(synthesis),
+  });
+  files.set(
+    new URL("extensions/gradium/model-profiles/speech.yml", root).href,
+    JSON.stringify(speech),
+  );
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Duplicate model profile output src/agents/model-profiles/plugin-bindings.generated.ts",
+  );
 });
 
 it("rejects arbitrary speech output paths and host targets for transcription", async () => {
@@ -557,6 +593,115 @@ it("emits only the selected conversation fields for the manifest voice alias", a
 } as const;`);
 });
 
+it("projects only a leaf-owned delegation voice", async () => {
+  const settings = { mode: "delegation", voice: "juniper" };
+  const outputs = await generateStream(delegation, settings);
+  expect(projectedDefaults(outputs, delegation)).toEqual({ voice: "juniper" });
+  await expect(generateStream(delegation, { mode: "delegation" })).rejects.toThrow(
+    "Missing or invalid delegation voice",
+  );
+  for (const fields of [
+    { mode: "conversation" },
+    { turnDetection },
+    { inputTranscriptionModel: "transcribe-test" },
+  ]) {
+    await expect(generateStream(delegation, { ...settings, ...fields })).rejects.toThrow(
+      "Unsupported audio defaults",
+    );
+  }
+  for (const leaf of [{ mode: settings.mode }, { voice: settings.voice }]) {
+    await expect(generateStream(delegation, leaf, { parent: settings })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
+});
+
+it.each([
+  [24000, 24000],
+  [8000, 48000],
+  [16000, 32000],
+])("projects leaf-owned mono PCM audio at %i/%i Hz", async (inputRate, outputRate) => {
+  const defaults = {
+    inputAudio: { ...duplexAudio.inputAudio, sampleRateHz: inputRate },
+    outputAudio: { ...duplexAudio.outputAudio, sampleRateHz: outputRate },
+  };
+  const settings = { mode: "conversation", ...defaults };
+  const outputs = await generateStream(duplex, settings);
+  expect(projectedDefaults(outputs, duplex)).toEqual(defaults);
+  await expect(generateStream(talk, settings)).rejects.toThrow("Unsupported audio defaults");
+});
+
+it.each(["inputAudio", "outputAudio"] as const)(
+  "rejects unsupported duplex %s defaults",
+  async (field) => {
+    for (const audio of [
+      undefined,
+      { ...duplexAudio[field], encoding: "g711_ulaw", sampleRateHz: 8000 },
+      { ...duplexAudio[field], channels: 2 },
+      { ...duplexAudio[field], sampleRateHz: 7999 },
+      { ...duplexAudio[field], sampleRateHz: 48001 },
+    ]) {
+      await expect(generateStream(duplex, { ...duplexAudio, [field]: audio })).rejects.toThrow(
+        "Unsupported realtime audio defaults",
+      );
+    }
+    for (const audio of [
+      { ...duplexAudio[field], encoding: "pcm_f32le" },
+      { ...duplexAudio[field], sampleRateHz: 24000.5 },
+      { ...duplexAudio[field], channels: undefined },
+    ]) {
+      await expect(generateStream(duplex, { ...duplexAudio, [field]: audio })).rejects.toThrow(
+        "Invalid Agent Profile v2",
+      );
+    }
+  },
+);
+
+it.each(["mode", "inputAudio", "outputAudio"])(
+  "requires the complete duplex %s to originate in the leaf",
+  async (field) => {
+    const leaf = Object.fromEntries(Object.entries(duplexAudio).filter(([key]) => key !== field));
+    await expect(generateStream(duplex, leaf, { parent: duplexAudio })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  },
+);
+
+it.each([
+  { voice: "sapphire" },
+  { turnDetection },
+  { inputTranscriptionModel: "transcribe-test" },
+  { noiseReduction: null },
+  { prompt: { text: "Ignored guidance." } },
+  { mode: "delegation" },
+])("rejects unconsumed duplex conversation fields: %j", async (fields) => {
+  await expect(generateStream(duplex, { ...duplexAudio, ...fields })).rejects.toThrow(
+    "Unsupported audio defaults",
+  );
+});
+
+it.each([{ turnDetection: null }, { turnDetection: { mode: "none" } }])(
+  "does not encode native no-VAD policy as portable realtime data: %j",
+  async (fields) => {
+    await expect(generateStream(duplex, { ...duplexAudio, ...fields })).rejects.toThrow(
+      "Invalid Agent Profile v2",
+    );
+  },
+);
+
+it.each([
+  { audio: "unknown" },
+  { inputTranscriptionModel: true },
+  { createResponse: true },
+  { interruptResponse: true },
+])("rejects unsupported duplex association fields: %j", async (fields) => {
+  const association = { ...duplex[2] };
+  Object.assign(association, fields);
+  await expect(
+    generateStream(duplex, duplexAudio, { inventory: [[duplex[0], duplex[1], association]] }),
+  ).rejects.toThrow("Unsupported realtime audio association");
+});
+
 it("emits endpointing alone for a streaming recognizer that owns its input format", async () => {
   const outputs = await generateStream(stt, endpointing);
   expect(outputs.get("extensions/studio/model-profiles/stt.generated.ts")).toContain(
@@ -612,6 +757,7 @@ it("requires canonical resolved modes and valid numeric bounds", async () => {
 
 it.each([
   { source: talk, settings: realtime },
+  { source: duplex, settings: duplexAudio },
   { source: stt, settings: endpointing },
   { source: inputOnly, settings: streamingInput },
   { source: batch, settings: batchPrompt },
@@ -668,6 +814,10 @@ it("rejects duplicate profile entries", async () => {
 it("keeps an audio defaults module alongside the packaged chat manifest and private binding", async () => {
   const audioSource = "extensions/openai/model-profiles/defaults.yml";
   const chatSource = "extensions/openai/model-profiles/chat.yml";
+  files.set(
+    new URL("extensions/openai/package.json", root).href,
+    JSON.stringify({ openclaw: { extensions: ["./index.ts"] } }),
+  );
   files.set(
     new URL(audioSource, root).href,
     JSON.stringify(
@@ -734,6 +884,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "openclaw/synthetic-chat",
     pluginId: "openai",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "openai",
     model: "synthetic-chat",
     defaultThinkingLevel: "high",
@@ -813,6 +964,7 @@ it("validates language and provider formats alongside bounded speech speed", asy
 
 it.each([
   [{ inputTranscriptionModel: true }, { inputTranscriptionModel: "transcribe-test" }],
+  [{ createResponse: true }, { turnDetection: { ...turnDetection, createResponse: false } }],
   [{ interruptResponse: true }, { turnDetection: { ...turnDetection, interruptResponse: false } }],
 ] as const)("requires the conversation leaf to own %j", async (options, field) => {
   const source = [talk[0], talk[1], { ...talk[2], ...options }] as const;
@@ -988,6 +1140,49 @@ it.each([
 });
 
 it.each([
+  { source: stt, settings: endpointing },
+  { source: commit, settings: commitStrategy },
+])(
+  "requires opted-in streaming audio to match the relay and originate in the leaf: %#",
+  async ({ source, settings }) => {
+    const inventory = [
+      [source[0], source[1], { ...source[2], inputAudio: true }],
+    ] as const satisfies readonly ProfileSource[];
+    const { inputAudio } = transcription;
+    const complete = { ...settings, inputAudio };
+    expect(
+      projectedDefaults(await generateStream(source, complete, { inventory }), source),
+    ).toEqual({
+      inputAudio,
+      segmentation: settings.segmentation,
+    });
+    await expect(generateStream(source, complete)).rejects.toThrow("Unsupported audio defaults");
+    await expect(generateStream(source, settings, { inventory })).rejects.toThrow(
+      "Unsupported audio defaults",
+    );
+    await expect(generateStream(source, settings, { inventory, parent: complete })).rejects.toThrow(
+      "non-leaf origin",
+    );
+    for (const invalid of [{ encoding: "pcm16" }, { sampleRateHz: 16000 }, { channels: 2 }]) {
+      await expect(
+        generateStream(
+          source,
+          {
+            ...settings,
+            inputAudio: { ...inputAudio, ...invalid },
+          },
+          { inventory },
+        ),
+      ).rejects.toThrow();
+    }
+  },
+);
+
+it.each([
+  { source: batch, settings: batchPrompt, metadata: { inputAudio: true } },
+  { source: inputOnly, settings: streamingInput, metadata: { inputAudio: true } },
+  { source: commit, settings: commitStrategy, metadata: { inputAudio: false } },
+  { source: stt, settings: endpointing, metadata: { inputAudio: "true" } },
   { source: batch, settings: batchPrompt, metadata: { segmentation: "commit-strategy" } },
   { source: batch, settings: batchPrompt, metadata: { mode: "streaming" } },
   { source: batch, settings: batchPrompt, metadata: { mode: "unknown" } },
