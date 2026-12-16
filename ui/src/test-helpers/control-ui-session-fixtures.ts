@@ -515,6 +515,13 @@ export function createControlUiSessionFixtures(
           if (!isRecord(row) || row.key === spawnedBy) {
             return false;
           }
+          if (
+            isRecord(params) &&
+            params.sidebarChildren === true &&
+            (row.sidebarRoot || row.sidebarParentKey)
+          ) {
+            return !row.sidebarRoot && row.sidebarParentKey === spawnedBy;
+          }
           const controller =
             typeof row.controlOwnerSessionKey === "string" ? row.controlOwnerSessionKey.trim() : "";
           return [controller || row.spawnedBy, row.parentSessionKey].some(
