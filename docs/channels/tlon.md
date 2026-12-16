@@ -408,14 +408,7 @@ so filename characters such as `#` and `?` remain part of the object name.
 
 ## Troubleshooting
 
-```bash
-openclaw status
-openclaw gateway status
-openclaw logs --follow
-openclaw doctor
-```
-
-Common failures:
+Start with the [command ladder](/channels/troubleshooting#command-ladder). Common failures:
 
 - **DMs ignored**: sender not in `dmAllowlist` and no `ownerShip` configured for the approval flow.
 - **Group DMs ignored**: approve the club enablement request or configure `clubRules`; check for

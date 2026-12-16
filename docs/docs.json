@@ -3,6 +3,30 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/channels/discord/troubleshooting",
+      "destination": "/channels/troubleshooting#discord"
+    },
+    {
+      "source": "/channels/feishu/troubleshooting",
+      "destination": "/channels/troubleshooting#feishu"
+    },
+    {
+      "source": "/channels/imessage/troubleshooting",
+      "destination": "/channels/troubleshooting#imessage"
+    },
+    {
+      "source": "/channels/msteams/troubleshooting",
+      "destination": "/channels/troubleshooting#microsoft-teams"
+    },
+    {
+      "source": "/channels/slack/troubleshooting",
+      "destination": "/channels/troubleshooting#slack"
+    },
+    {
+      "source": "/channels/telegram/troubleshooting",
+      "destination": "/channels/troubleshooting#telegram"
+    },
+    {
       "source": "/start/teams",
       "destination": "/start/multiplayer"
     },
@@ -1527,7 +1551,6 @@
                       "channels/discord/voice-channels",
                       "channels/discord/voice-transcripts",
                       "channels/discord/voice-follow",
-                      "channels/discord/troubleshooting",
                       "channels/discord-activities"
                     ]
                   },
@@ -1543,7 +1566,6 @@
                       "channels/imessage/media",
                       "channels/imessage/rich-messages",
                       "channels/imessage/messaging",
-                      "channels/imessage/troubleshooting",
                       "channels/imessage-from-bluebubbles",
                       "announcements/bluebubbles-imessage"
                     ]
@@ -1574,8 +1596,7 @@
                       "channels/msteams/manifest-and-permissions",
                       "channels/msteams/configuration",
                       "channels/msteams/messaging",
-                      "channels/msteams/cards-and-actions",
-                      "channels/msteams/troubleshooting"
+                      "channels/msteams/cards-and-actions"
                     ]
                   },
                   "channels/signal",
@@ -1592,8 +1613,7 @@
                       "channels/slack/messaging",
                       "channels/slack/media",
                       "channels/slack/rich-messages",
-                      "channels/slack/events",
-                      "channels/slack/troubleshooting"
+                      "channels/slack/events"
                     ]
                   },
                   "channels/sms",
@@ -1609,8 +1629,7 @@
                       "channels/telegram/media",
                       "channels/telegram/events",
                       "channels/telegram/transports",
-                      "channels/telegram/mini-app",
-                      "channels/telegram/troubleshooting"
+                      "channels/telegram/mini-app"
                     ]
                   },
                   "channels/whatsapp",
@@ -1646,8 +1665,7 @@
                       "channels/feishu/advanced-configuration",
                       "channels/feishu/dynamic-agents",
                       "channels/feishu/messaging",
-                      "channels/feishu/configuration-reference",
-                      "channels/feishu/troubleshooting"
+                      "channels/feishu/configuration-reference"
                     ]
                   },
                   "channels/line",

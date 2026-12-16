@@ -505,40 +505,18 @@ Per-account aliases inherit the top-level aliases and can add or override names:
 
 ## Troubleshooting
 
-Run this ladder first:
-
-```bash
-openclaw status
-openclaw gateway status
-openclaw logs --follow
-openclaw doctor
-openclaw channels status --probe
-```
-
-Then confirm DM pairing state if needed:
-
-```bash
-openclaw pairing list signal
-```
-
-Common failures:
+Start with the [command ladder](/channels/troubleshooting#command-ladder) and `openclaw pairing list signal`.
 
 - Daemon reachable but no replies: verify `account`, `transport.kind`, the transport URL, and receive mode.
 - Event stream repeatedly closes: inspect the daemon or proxy; a healthy idle stream stays open, and unexpected closure appears as a lost connection in logs and channel status.
-- DMs ignored: sender is pending pairing approval.
-- Group messages ignored: group sender/mention gating blocks delivery.
-- Config validation errors after edits: run `openclaw doctor --fix`.
 - Signal missing from diagnostics: confirm `channels.signal.enabled: true`.
 
 Extra checks:
 
 ```bash
-openclaw pairing list signal
 pgrep -af signal-cli
 openclaw logs --plain --limit 500 | grep -i "signal" | tail -20
 ```
-
-For triage flow: [Channels Troubleshooting](/channels/troubleshooting).
 
 ## Security notes
 
