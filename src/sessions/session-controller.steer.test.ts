@@ -30,6 +30,7 @@ import {
   reserveSessionControllerSource,
   retireSessionControllerInput,
   tryClaimSessionControllerTask,
+  updateSessionControllerSourcePolicy,
   type SessionControllerInput,
   type SessionControllerSourceAdapter,
 } from "./session-controller.mailbox.js";
@@ -42,6 +43,7 @@ import { findSessionControllerOperationByRunId } from "./session-controller.quer
 import { readSessionControllerOperationState } from "./session-controller.state.js";
 import {
   beginSessionControllerQueuedSteer,
+  beginSessionControllerSteer,
   readSessionControllerSteerNow,
   sendSessionControllerSteer,
   sendSessionControllerSteerNow,
@@ -246,6 +248,47 @@ it("prioritizes the retained row when the backend cannot interrupt a tool in pla
   expect(injected).toEqual([]);
   expect(readSessionControllerSteerNow(input)).toBeUndefined();
   expect(await sendSessionControllerSteerNow(input)).toMatchObject({ status: "settled" });
+});
+
+it("delivers a withdrawn Send now correction before older follow-ups", async () => {
+  const release = createDeferredCore();
+  const { input: older, operation } = startTurn({
+    queueMessage: async ({ onQueueAccepted }) => {
+      onQueueAccepted?.(true);
+      await release.promise;
+      throw new MessageInjectionWithdrawnError("Reply interrupted", "steering_closed");
+    },
+  });
+  const delivered: string[] = [];
+  const enqueue = (input: SessionControllerInput, prompt: string) => {
+    const source = createQueueTestRun({ prompt });
+    bindSessionControllerSource(input, source);
+    expect(
+      enqueueFollowupRun(key, source, { mode: "followup", debounceMs: 0 }, "none", async (run) => {
+        delivered.push(run.prompt);
+      }),
+    ).toBe(true);
+  };
+  enqueue(older, "older");
+  const input = reserveSessionControllerSource(key, { policy: { mode: "steer" } });
+  const attempt = expectDefined(
+    await beginSessionControllerSteer({
+      input,
+      target: expectDefined(captureCurrentReplyMessageInjectionTarget(key), "running reply"),
+      text: "correction",
+      options: { waitForTranscriptCommit: true },
+    }),
+    "injection",
+  );
+  expect(await attempt.acceptance).toBe(true);
+  expect(await sendSessionControllerSteerNow(input)).toMatchObject({ status: "interrupted" });
+  release.resolve();
+  expect(await attempt.outcome).toMatchObject({ status: "rejected" });
+  updateSessionControllerSourcePolicy(input, { mode: "steer" });
+  enqueue(input, "correction");
+  operation.complete();
+  await Promise.all([input.settlement.promise, older.settlement.promise]);
+  expect(delivered).toEqual(["correction", "older"]);
 });
 
 describe("submitSessionControllerSteer", () => {

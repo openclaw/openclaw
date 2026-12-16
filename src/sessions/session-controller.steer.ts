@@ -245,7 +245,7 @@ function promoteQueuedSteer(
   updateSessionControllerSourcePolicy(input, { ...input.policy, mode: "interrupt" });
   input.steerOutcome = undefined;
   if (active) {
-    interruptForSteer(active, assertCurrent);
+    interruptForSteer(input, active, assertCurrent);
   }
   input.mailbox.wake();
   return { status: "accepted" };
@@ -308,7 +308,7 @@ export async function sendSessionControllerSteer(
         assertCurrent();
         const result = control.send(input.instance.id);
         if (result.status !== "interrupted" && result.status !== "settled") {
-          interruptForSteer(active, assertCurrent);
+          interruptForSteer(input, active, assertCurrent);
         }
       }
       return { status: "accepted" };
@@ -331,12 +331,20 @@ export async function sendSessionControllerSteer(
   return steer.result;
 }
 
-function interruptForSteer(operation: ReplyOperation, assertCurrent: () => void): boolean {
-  return stopSession({
+function interruptForSteer(
+  input: SessionControllerInput,
+  operation: ReplyOperation,
+  assertCurrent: () => void,
+): boolean {
+  const stopped = stopSession({
     source: "interrupt",
     capture: captureSessionControllerStop({ operations: [operation] }),
     assertCurrent,
   }).aborted;
+  if (stopped && input.injection?.accepted) {
+    input.mailbox.priority = input;
+  }
+  return stopped;
 }
 
 function resolvePendingSteerControl(input: SessionControllerInput) {
@@ -378,7 +386,10 @@ export function readSessionControllerSteerNow(
     return undefined;
   }
   return {
-    status: selected.pending.retry ? "available" : (state?.status ?? "blocked"),
+    status:
+      selected.pending.retry || input.steer?.timing === "after-tool"
+        ? "available"
+        : (state?.status ?? "blocked"),
     tools: state?.tools ?? [],
   };
 }
@@ -414,7 +425,7 @@ export async function sendSessionControllerSteerNow(
       const stopped =
         current.queuedFollowup && !input.injection
           ? promoteQueuedSteer(input, active, assertCurrent).status === "accepted"
-          : interruptForSteer(active, assertCurrent);
+          : interruptForSteer(input, active, assertCurrent);
       if (!stopped) {
         return { status: "settled", tools: [] };
       }

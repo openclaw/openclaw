@@ -525,6 +525,7 @@ export type SessionControllerInput = {
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   steer?: {
+    timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,

@@ -140,6 +140,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
     const runtimeStarted = createDeferred();
     const inputQueued = createDeferred();
     const steerAccepted = createDeferred();
+    let steeringTiming: string | undefined;
     const steerDeclined = createDeferred();
     const releaseSteerCommit = createDeferred();
     const steerTerminal = createDeferred<Record<string, unknown>>();
@@ -322,6 +323,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
             },
             queueMessage: async (text, options, assertCurrent) => {
               assertCurrent();
+              steeringTiming = options?.steeringTiming;
               if (nativeSession) {
                 return steerActiveSessionWithOptionalDeliveryWait(
                   nativeSession,
@@ -471,7 +473,9 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         if (longTool) {
           expect(nativeSession?.getSteeringMessages()).toHaveLength(1);
         }
-        await pendingCustody(false, true);
+        const pending = await pendingCustody(false, true);
+        expect.soft(steeringTiming).toBe("after-tool");
+        expect.soft(pending.input.steerNow?.status).toBe("available");
         releaseSteerCommit.resolve();
         const terminal = await withinTest(steerTerminal.promise, signal);
         expect(terminal.state).toBe("final");

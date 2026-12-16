@@ -129,6 +129,12 @@ export function createChatSendMessageInjectionStarter(params: {
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
   params.sourceRef.input.steer = {
+    timing:
+      params.request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+      !activeSteer &&
+      (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user")
+        ? "after-tool"
+        : undefined,
     retry: async (target, assertCurrent) => {
       const followup = params.sourceRef.input.source;
       return followup ? start(assertCurrent, target, followup) : undefined;
@@ -376,11 +382,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ),
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
-          ...(params.request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
-          !activeSteer &&
-          (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user")
-            ? { steeringTiming: "after-tool" as const }
-            : {}),
+          steeringTiming: params.sourceRef.input.steer?.timing,
           isInboundUserMessage: true,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }

@@ -40,13 +40,39 @@ export function defineQuestionFooterTests({
     const editor = page.locator(".agent-chat__composer-combobox > textarea");
     await editor.fill("Review the release plan");
     await editor.press("Enter");
-    await gateway.waitForRequest("chat.send");
+    const first = await gateway.waitForRequest("chat.send");
+    const active = requireString(requireRecord(first.params).idempotencyKey, "active run");
     await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-    await editor.fill("Keep the existing verification work");
+    const content = "Keep the existing verification work";
+    await gateway.deferNext("chat.send");
+    await editor.fill(content);
     await editor.press("Control+Enter");
-    const queued = page.locator(".chat-queue__item", {
-      hasText: "Keep the existing verification work",
+    const sent = await gateway.waitForRequest("chat.send", { after: 1 });
+    const runId = requireString(requireRecord(sent.params).idempotencyKey, "queued run");
+    const pending = {
+      id: "pending-verification",
+      runId,
+      state: "queued",
+      queued: true,
+      acceptedAt: Date.now(),
+      message: { role: "user", content },
+    };
+    const history = {
+      sessionId: "question-proof",
+      sessionInfo: { key: questionSessionKey, hasActiveRun: true, activeRunIds: [active] },
+      messages: [],
+      pendingInputs: { items: [pending], total: 1, queuedCount: 1 },
+      inputReceipts: [{ runId, state: "pending", queued: true }],
+    };
+    await gateway.setMethodResponse("chat.history", history);
+    await gateway.setMethodResponse("chat.startup", history);
+    await gateway.resolveDeferred("chat.send", { runId, status: "queued" });
+    await gateway.emitGatewayEvent("sessions.changed", {
+      sessionKey: questionSessionKey,
+      agentId: "main",
+      reason: "agent.input.settled",
     });
+    const queued = page.locator(".chat-queue__item", { hasText: content });
     await queued.waitFor();
     await editor.fill("A separate follow-up draft");
     const originalEditor = await editor.elementHandle();
@@ -104,9 +130,11 @@ export function defineQuestionFooterTests({
     }
     await page.setViewportSize({ width: 1200, height: 797 });
     await editor.press("Control+Enter");
-    await page
-      .locator(".chat-queue__item", { hasText: "I can still steer while answering" })
-      .waitFor();
+    const followup = await gateway.waitForRequest("chat.send", { after: 2 });
+    expect(followup.params).toMatchObject({
+      message: "I can still steer while answering",
+      sessionKey: questionSessionKey,
+    });
     await queued.waitFor();
     expect(await panel.getAttribute("class")).not.toContain("--collapsed");
     expect(await gateway.getRequests("question.resolve")).toHaveLength(0);
