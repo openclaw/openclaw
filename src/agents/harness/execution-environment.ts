@@ -48,7 +48,6 @@ import {
 } from "../web-search-tool-policy.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
-  collectHarnessSafeDeniedToolNames,
   policyDeniesAllTools,
   resolveHarnessSafeDenies,
   toolPolicyRestrictsHarnessNativeTools,
@@ -477,7 +476,11 @@ export async function prepareAgentHarnessNativeToolPolicies(
 export function describeAgentHarnessToolPolicyBlock(
   policies: Pick<
     ResolvedPluginHarnessToolPolicies,
-    "senderPolicy" | "groupPolicy" | "runtimePolicies" | "requesterIsSubagent"
+    | "senderPolicy"
+    | "groupPolicy"
+    | "runtimePolicies"
+    | "requesterIsSubagent"
+    | "safeDeniedToolNames"
   >,
   harness: Pick<AgentHarness, "conversationToolPolicyNativeTools">,
 ): { tool?: string; subagent: boolean } {
@@ -488,9 +491,8 @@ export function describeAgentHarnessToolPolicyBlock(
         (toolName) => !isToolAllowedByPolicies(toolName, applied),
       ) ??
       applied
-        .flatMap((policy) => expandToolGroups(policy?.deny ?? []))
-        .map(normalizeToolPolicyName)
-        .find((toolName) => toolName !== "*"),
+        .flatMap((policy) => expandToolGroups(policy?.deny))
+        .find((name) => name !== "*" && !policies.safeDeniedToolNames.includes(name)),
     subagent: policies.requesterIsSubagent,
   };
 }
@@ -687,7 +689,12 @@ export function resolvePluginHarnessToolPolicies(
     policy.runtimeToolPolicyForInheritance,
     requestedToolPolicy,
   ];
-  const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
+  const safeDenyToolNameSet = resolveHarnessSafeDenies(
+    explicitPolicies,
+    safeDenyToolNames,
+    nativeToolNames,
+    params,
+  );
   const profilePolicies = [
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
     mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
@@ -739,7 +746,7 @@ export function resolvePluginHarnessToolPolicies(
       policy.inheritedToolPolicy,
       requestedToolPolicy,
     ],
-    safeDeniedToolNames: collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
+    safeDeniedToolNames: [...(safeDenyToolNameSet ?? [])].toSorted(),
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
     toolPolicyRestricted:
       Boolean(policy.delegatedToolPolicy) ||

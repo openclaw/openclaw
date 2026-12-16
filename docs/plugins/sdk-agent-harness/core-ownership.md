@@ -211,34 +211,45 @@ tools, requester, configured and plugin bundle MCP servers, apps, delegation, an
 threads. Core passes `params.pluginHarnessToolPolicyRestricted` as the prepared
 decision that the native surface must be isolated.
 
-If the native surface exposes several capabilities together, declare their
-standard OpenClaw tool names in `conversationToolPolicyNativeTools`. Core checks
-every requirement against the effective tool profile and provider profile,
-including agent overrides and `alsoAllow`. A missing capability sets the same
-restriction flag. For example, Codex declares its shell and filesystem tools, so
-`messaging` and `minimal` profiles disable native code mode while `coding` and
-`full` keep it available. This declaration does not relax explicit allowlists,
-denylists, sandbox policy, or runtime caps. Omitting it preserves existing
-profile handling for harnesses that enforce native availability independently.
+List every capability the harness provides natively in
+`conversationToolPolicyNativeTools` using standard OpenClaw tool names. Core
+checks each name against the effective tool and provider profiles, including
+agent overrides and `alsoAllow`. A missing capability sets the restriction flag.
+For example, Codex declares its shell and filesystem tools, so `messaging` and
+`minimal` profiles disable native code mode while `coding` and `full` keep it available.
 
-Harnesses with an independently managed native surface can also declare
-`conversationToolPolicySafeDenyTools` using standard OpenClaw tool names. Core
-preserves the native surface only when every expanded deny is a known core tool
-or a plugin tool declared in current manifest metadata, and is also in that
-audited safe list. Core passes the matching names in
+Core expands deny groups and normalizes tool names and aliases before checking
+which denials OpenClaw can enforce without restricting the native surface:
+
+- **Hosted catalog:** If you declare a nonempty native list and omit
+  `conversationToolPolicySafeDenyTools`, core uses the OpenClaw tools hosted on
+  the MCP loopback, excluding native coding tools. This fallback doesn't cover
+  non-core plugin tools.
+- **Audited list:** With `conversationToolPolicySupport: "exact"`, you can set
+  `conversationToolPolicySafeDenyTools` instead. Only listed core tools and
+  listed plugin tools declared in current manifest metadata qualify. An empty
+  list exempts nothing.
+
+Core removes every declared native name from either set, even if you also
+listed it as safe. Core passes the remaining matching denials in
 `params.pluginHarnessToolPolicySafeDeniedTools`. The harness must disable any
-native equivalents for those names. Finite allowlists, undeclared or unknown
-tool names, wildcards, and groups containing any undeclared name remain
-native-surface restrictions. Omit the list to retain the conservative behavior
-where every explicit restriction isolates the native surface. Because omissions
-retain restrictions, new tools cannot silently relax the policy boundary.
+native equivalents. Sandbox policy and runtime caps still apply.
 
-Omit the declaration when any native capability can bypass those layers.
-OpenClaw then visibly rejects explicitly restricted turns before invoking the
-harness. The operator can switch the session to the embedded runtime or upgrade
-the harness. Channel `/btw` side questions with a restrictive direct policy are
-rejected by core and are not covered by this declaration. Other `/btw` forks
-run only the read-only tools the chat's policy allows.
+If every denial qualifies and no other restriction applies, core admits the
+turn. The Gateway withholds denied hosted tools from that turn's MCP loopback
+and rejects calls to them. For example, OpenCode gets `automations` only
+through OpenClaw, so it can run without that tool. Qoder declares `automations`
+natively, so the same denial stops the turn before Qoder receives a prompt.
+
+Finite allowlists, deny wildcards, and any denial outside the safe set still
+restrict the native surface. Without either list, every explicit denial remains
+restrictive. Omit `conversationToolPolicySupport: "exact"` if you can't enforce
+all restrictions. Core rejects restricted turns before invoking such a harness.
+The operator can switch to the embedded runtime or upgrade the harness.
+
+Core rejects channel `/btw` side questions with a restrictive direct policy
+regardless of this declaration. Other `/btw` forks run only the read-only tools
+the chat's policy allows.
 
 A harness that resolves hosted `web_search` availability itself should await
 `resolveWebSearchToolPolicyAsync(...)` from `openclaw/plugin-sdk/agent-harness`.

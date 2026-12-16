@@ -1,5 +1,9 @@
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
-import { isKnownCoreToolId } from "../tool-catalog.js";
+import {
+  isCoreCodingSurfaceToolName,
+  isKnownCoreToolId,
+  listCoreToolFactoryDescriptors,
+} from "../tool-catalog.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import {
   expandToolGroups,
@@ -9,54 +13,46 @@ import {
 
 export type PluginHarnessToolPolicy = { allow?: string[]; deny?: string[] };
 
+const hostedTools = new Set(
+  listCoreToolFactoryDescriptors()
+    .map(({ name }) => normalizeToolPolicyName(name))
+    .filter((name) => !isCoreCodingSurfaceToolName(name)),
+);
+
 export function resolveHarnessSafeDenies(
   policies: Array<PluginHarnessToolPolicy | undefined>,
   auditedToolNames: readonly string[] | undefined,
+  nativeToolNames: readonly string[] | undefined,
   context: Partial<
     Pick<EmbeddedRunAttemptParams, "config" | "workspaceDir" | "preparedModelRuntime">
   >,
 ): ReadonlySet<string> | undefined {
-  if (!auditedToolNames) {
+  if (!auditedToolNames && !nativeToolNames?.length) {
     return undefined;
   }
-  const audited = new Set(auditedToolNames.map(normalizeToolPolicyName));
-  const safe = new Set([...audited].filter(isKnownCoreToolId));
-  const pluginDenies = new Set(
-    policies
-      .flatMap((policy) => expandToolGroups(policy?.deny))
-      .map(normalizeToolPolicyName)
-      .filter((name) => audited.has(name) && !safe.has(name)),
-  );
-  if (pluginDenies.size > 0) {
+  const candidates = auditedToolNames
+    ? new Set(auditedToolNames.map(normalizeToolPolicyName))
+    : hostedTools;
+  const denied = expandToolGroups(policies.flatMap((policy) => policy?.deny ?? []));
+  const safe = new Set(denied.filter((name) => candidates.has(name)));
+  for (const name of nativeToolNames ?? []) {
+    safe.delete(normalizeToolPolicyName(name));
+  }
+  const pluginDenies = [...safe].filter((name) => !isKnownCoreToolId(name));
+  if (auditedToolNames && pluginDenies.length) {
     const declared = buildDeclaredToolAllowlistContext({
       config: context.config,
       workspaceDir: context.workspaceDir,
       metadataSnapshot: context.preparedModelRuntime?.metadataSnapshot,
     });
-    for (const name of declared?.pluginToolNames ?? []) {
-      if (pluginDenies.has(name)) {
-        safe.add(name);
+    const plugins = new Set(Array.from(declared?.pluginToolNames ?? [], normalizeToolPolicyName));
+    for (const name of pluginDenies) {
+      if (!plugins.has(name)) {
+        safe.delete(name);
       }
     }
   }
   return safe;
-}
-
-export function collectHarnessSafeDeniedToolNames(
-  policies: Array<PluginHarnessToolPolicy | undefined>,
-  safeDenyToolNames: ReadonlySet<string> | undefined,
-): string[] {
-  if (!safeDenyToolNames) {
-    return [];
-  }
-  return [
-    ...new Set(
-      policies
-        .flatMap((policy) => expandToolGroups(policy?.deny ?? []))
-        .map(normalizeToolPolicyName)
-        .filter((name) => safeDenyToolNames.has(name)),
-    ),
-  ].toSorted();
 }
 
 export function toolPolicyRestrictsHarnessNativeTools(
@@ -66,14 +62,9 @@ export function toolPolicyRestrictsHarnessNativeTools(
   if (!safeDenyToolNames || !policy || toolPolicyRestrictsTools({ allow: policy.allow })) {
     return toolPolicyRestrictsTools(policy);
   }
-  return expandToolGroups(policy.deny ?? []).some((deniedName) => {
-    const normalized = normalizeToolPolicyName(deniedName);
-    return !safeDenyToolNames.has(normalized);
-  });
+  return expandToolGroups(policy.deny).some((name) => !safeDenyToolNames.has(name));
 }
 
 export function policyDeniesAllTools(policy?: { deny?: string[] }): boolean {
-  return expandToolGroups(policy?.deny ?? []).some(
-    (entry) => normalizeToolPolicyName(entry) === "*",
-  );
+  return expandToolGroups(policy?.deny).includes("*");
 }

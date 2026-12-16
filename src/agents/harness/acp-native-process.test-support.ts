@@ -66,6 +66,7 @@ export async function registerNative(
   config: OpenClawConfig,
   peerName: "owner-agent.mjs" | "approval-effect-agent.mjs",
   peerOptions: {
+    httpMcp?: boolean;
     holdModeControl?: boolean;
     holdNewSession?: boolean;
     holdPromptReply?: boolean;
@@ -93,6 +94,7 @@ export async function registerNative(
     peer,
     peerDirectory,
     ...(peerName === "owner-agent.mjs" ? ["--model-controls"] : []),
+    ...(peerOptions.httpMcp ? ["--http-mcp"] : []),
     ...(peerOptions.holdModeControl ? ["--hold-mode-control"] : []),
     ...(peerOptions.holdNewSession ? ["--hold-new-session"] : []),
     ...(peerOptions.holdPromptReply ? ["--hold-prompt-reply"] : []),

@@ -161,7 +161,8 @@ vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
 const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
   await import("../admitted-run-context.js");
 const { resolveMcpLoopbackClientGrant } = await import("../../gateway/mcp-grant-store.js");
-const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
+const { gateAgentToolExecution, markAgentToolExecutionUnavailable } =
+  await import("../agent-tool-availability.js");
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
 const { setPluginToolMeta } = await import("../../plugins/tool-metadata.js");
 const { attachInternalToolResultContentSource } =
@@ -262,14 +263,30 @@ describe("openHarnessToolLoopback", () => {
     expect(resolveGrant(first.loopback)).toBeUndefined();
   });
 
+  const tool = (name: string): AnyAgentTool => ({
+    name,
+    label: name,
+    description: name,
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+  });
+  it("excludes only gated and run-denied tools without a selection, not native coding tools", async () => {
+    state.extraTools = [
+      gateAgentToolExecution(tool("automations"), "Owner only"),
+      ...["read", "write", "edit"].map(tool),
+    ];
+    state.runPolicyDenied = ["web_fetch"];
+    const { loopback } = await open({ excludedTools: ["sessions_yield"] });
+    expect(state.grantContext?.excludedToolNames).toEqual([
+      "sessions_yield",
+      "web_fetch",
+      "automations",
+    ]);
+    expect(state.grantToolsAllow).toEqual(["message"]);
+    await loopback.close();
+  });
+
   it("serves each selection only its own tools and mints nothing for an empty one", async () => {
-    const tool = (name: string): AnyAgentTool => ({
-      name,
-      label: name,
-      description: name,
-      parameters: { type: "object", properties: {} },
-      execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
-    });
     const plugin = tool("skill_workshop");
     setPluginToolMeta(plugin, { pluginId: "skill-workshop", optional: false });
     const pluginMcp = tool("remote_search");

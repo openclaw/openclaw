@@ -21,6 +21,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import {
+  consumeSubagentCompletionToolHandoff,
+  registerSubagentCompletionToolHandoff,
+} from "../../gateway/subagent-completion-tool-handoff.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import {
@@ -48,7 +52,15 @@ import {
   useNativeProcessFixture,
 } from "./acp-native-process.test-support.js";
 import { AgentHarnessPreflightError } from "./errors.js";
+import {
+  describeAgentHarnessToolPolicyBlock,
+  prepareAgentHarnessNativeToolPolicies,
+  preparePluginHarnessToolPolicies,
+} from "./execution-environment.js";
+import * as loopback from "./host-tool-loopback.js";
+import { getRegisteredAgentHarness } from "./registry.js";
 import { runAgentHarnessAttempt } from "./selection.js";
+import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
 
 useNativeProcessFixture();
 
@@ -121,6 +133,172 @@ async function peerStates(directory: string): Promise<PeerState[]> {
     names.map(async (name) => JSON.parse(await fs.readFile(path.join(directory, name), "utf8"))),
   );
 }
+
+it.each(["automations", "group:automation"])(
+  "checks owner and owner-spawned ACP turns against native capabilities for %s",
+  async (deny) => {
+    await withNativeAttempt(
+      async ({ attempt }) => {
+        const child = "agent:main:dashboard:owner-spawn";
+        await upsertSessionEntry({
+          storePath: attempt.target.storePath,
+          sessionKey: child,
+          entry: {
+            sessionId: "owner-spawn",
+            updatedAt: Date.now(),
+            createdVia: "spawn",
+            spawnedBy: attempt.target.sessionKey,
+            spawnDepth: 1,
+            inheritedToolPolicyVersion: 1,
+          },
+        });
+        for (const provider of ["acp-opencode", "acp-qoder"]) {
+          const harness = getRegisteredAgentHarness(provider)?.harness;
+          assert(harness);
+          for (const sessionKey of [attempt.target.sessionKey, child]) {
+            const policies = await prepareAgentHarnessNativeToolPolicies(
+              {
+                ...attempt.input,
+                provider,
+                senderIsOwner: true,
+                sessionKey,
+                sessionId: sessionKey === child ? "owner-spawn" : attempt.target.sessionId,
+              },
+              harness,
+            );
+            expect(policies.requesterIsSubagent).toBe(sessionKey === child);
+            const preflight = () =>
+              assertPluginHarnessConversationToolPolicySupport(
+                harness,
+                policies.toolPolicyRestricted,
+                () => describeAgentHarnessToolPolicyBlock(policies, harness),
+              );
+            if (provider === "acp-opencode") {
+              expect(preflight).not.toThrow();
+              expect(policies.safeDeniedToolNames).toContain("automations");
+            } else {
+              expect(preflight).toThrow("cannot block `automations`");
+              expect(policies.safeDeniedToolNames).not.toContain("automations");
+            }
+          }
+        }
+      },
+      { tools: { deny: [deny] } },
+    );
+  },
+  60000,
+);
+
+it("names the first unsafe denial after hosted tools with an unspecified sender", async () => {
+  await withNativeAttempt(
+    async ({ attempt }) => {
+      const harness = getRegisteredAgentHarness("acp-opencode")?.harness;
+      assert(harness);
+      const policies = await prepareAgentHarnessNativeToolPolicies(
+        {
+          ...attempt.input,
+          conversationToolPolicy: { deny: [" Cron ", "dashboard"] },
+        },
+        harness,
+      );
+      expect(() =>
+        assertPluginHarnessConversationToolPolicySupport(
+          harness,
+          policies.toolPolicyRestricted,
+          () => describeAgentHarnessToolPolicyBlock(policies, harness),
+        ),
+      ).toThrow("cannot block `unknown_tool`");
+      expect(policies.safeDeniedToolNames).toEqual(["automations", "dashboard"]);
+    },
+    { tools: { deny: ["unknown_tool"] } },
+  );
+});
+
+it("rejects an explicitly safe alias that collides with a native tool", async () => {
+  await withNativeAttempt(
+    async ({ attempt }) => {
+      const harness = getRegisteredAgentHarness("acp-qoder")?.harness;
+      assert(harness);
+      const policies = await preparePluginHarnessToolPolicies(
+        attempt.input,
+        [" Cron "],
+        harness.conversationToolPolicyNativeTools,
+      );
+      expect(() =>
+        assertPluginHarnessConversationToolPolicySupport(
+          harness,
+          policies.toolPolicyRestricted,
+          () => describeAgentHarnessToolPolicyBlock(policies, harness),
+        ),
+      ).toThrow("cannot block `automations`");
+      expect(policies.safeDeniedToolNames).toEqual([]);
+    },
+    { tools: { deny: ["automations"] } },
+    {},
+    "qoder",
+  );
+});
+
+it.each(["opencode", "qoder"])(
+  "enforces a non-owner announce's automations deny on %s",
+  async (agent) => {
+    await withNativeAttempt(
+      async ({ attempt, native }) => {
+        const { input, target } = attempt;
+        const sourceSessionKey = "agent:main:subagent:completed";
+        await upsertSessionEntry({
+          storePath: target.storePath,
+          sessionKey: sourceSessionKey,
+          entry: {
+            sessionId: "completed",
+            updatedAt: Date.now(),
+            spawnedBy: target.sessionKey,
+            spawnDepth: 1,
+            inheritedToolPolicyVersion: 1,
+            inheritedToolDeny: ["automations"],
+          },
+        });
+        const handoff = {
+          sourceSessionKey,
+          targetSessionKey: target.sessionKey,
+          targetSessionId: target.sessionId,
+          idempotencyKey: input.runId,
+          sourceTool: "subagent_announce",
+        };
+        const opened = vi.spyOn(loopback, "openHarnessToolLoopback");
+        const run = runAgentHarnessAttempt({
+          ...input,
+          senderIsOwner: false,
+          inputProvenance: {
+            kind: "inter_session",
+            sourceSessionKey,
+            sourceTool: handoff.sourceTool,
+          },
+          trustedInternalHandoff: consumeSubagentCompletionToolHandoff({
+            ...handoff,
+            handoffId: registerSubagentCompletionToolHandoff(handoff),
+            provider: input.provider,
+            model: input.modelId,
+          }),
+        });
+        if (agent === "qoder") {
+          await expect(run).rejects.toBeInstanceOf(AgentHarnessPreflightError);
+          await expect(run).rejects.toThrow("Qoder cannot block `automations`");
+          expect(await peerStates(native.peerDirectory)).toEqual([]);
+          return;
+        }
+        expect((await run).terminal.kind).toBe("ok");
+        const bridge = await opened.mock.results[0]?.value;
+        expect(bridge?.toolNames).not.toContain("automations");
+        expect(bridge?.toolNames).toContain("dashboard");
+      },
+      { tools: { toolSearch: false } },
+      { httpMcp: true },
+      agent,
+    );
+  },
+  60000,
+);
 
 it.each([
   ["opencode", "OpenCode", "ls", { tools: { profile: "messaging" } }],
