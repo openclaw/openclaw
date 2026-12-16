@@ -313,6 +313,8 @@ openclaw [--dev] [--profile <name>] <command>
     bind
     unbind
     set-identity
+    team create
+    render-blobster <design>
   templates
     create
     draft
@@ -333,7 +335,15 @@ openclaw [--dev] [--profile <name>] <command>
   status
   health
   sessions
+    list
     cleanup
+    tail
+    export-trajectory
+    export-trajectories
+    archive <keys...>
+    delete <keys...>
+    import [catalogId] [threadId]
+    compact <key>
   audit
   tasks
     list
@@ -344,6 +354,7 @@ openclaw [--dev] [--profile <name>] <command>
     cancel
     flow list|show|cancel
   gateway
+    auth-token
     call
     usage-cost
     health
@@ -356,6 +367,8 @@ openclaw [--dev] [--profile <name>] <command>
     uninstall
     start
     stop
+    suspend
+    resume
     restart
     run
   worktrees
