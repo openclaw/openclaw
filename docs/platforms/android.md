@@ -153,7 +153,7 @@ Setup codes grant full operator access by default over `wss://`. Plaintext non-l
 
 For an HTTPS reverse proxy that requires HTTP Basic login, choose **Proxy authentication → HTTP Basic → Configure** during setup. Proxy credentials stay separate from Gateway credentials. See [HTTP authentication behind a proxy](/gateway/config-gateway#http-authentication-behind-a-proxy).
 
-**Settings → Gateway → Reconnect** retries the saved endpoint. **Disconnect** stops connections for the current app session without forgetting the pairing. Authentication or pairing errors pause retries until you fix the reported problem. If a burst of inbound data exceeds the app's limits, Android closes that socket with code `1013` and reconnects.
+**Settings → Gateway → Reconnect** retries the saved endpoint. **Disconnect** stops connections for the current app session without forgetting the pairing. Authentication or pairing errors pause retries until you fix the reported problem. If a burst of inbound data exceeds the per-socket limits (256 queued frames, 25 MiB per frame, 50 MiB of retained frame data), Android closes that socket with code `1013` and reconnects.
 
 ### 4. Approve pairing (CLI)
 
@@ -205,12 +205,13 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 
 Tap the composer microphone to dictate; only the final transcript is added to the draft. Long-press it for **Record voice note**. Photos and files can come from **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
 
-| Limit (decoded bytes) | Value                                                                  |
-| --------------------- | ---------------------------------------------------------------------- |
-| Documents and audio   | 8 MiB per file                                                         |
-| Video                 | About 11.8 MiB (12,386,304 bytes) per file                             |
-| Per message           | 8 attachments; non-video attachments share 8 MiB; with video, 11.8 MiB |
-| Assistant images      | 12 MiB download                                                        |
+| Limit               | Value                                                                  |
+| ------------------- | ---------------------------------------------------------------------- |
+| Documents and audio | 8 MiB per file                                                         |
+| Video               | About 11.8 MiB (12,386,304 bytes) per file                             |
+| Per message         | 8 attachments; non-video attachments share 8 MiB; with video, 11.8 MiB |
+| Assistant images    | 12 MiB download                                                        |
+| Image previews      | 4 per message; **Next images** / **Previous images** reach the rest    |
 
 The offline queue budget does not raise these limits. A file within the limit must still be a supported type.
 
@@ -305,7 +306,7 @@ A forwarded notification can start an agent turn. Its title and preview may cont
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
 | Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Main Thread** sends them to the system agent's main thread again. Saved per Gateway.                                          |
 
-The Gateway wraps each forwarded notification in an external-content boundary (`Source: Device notification`), so the agent treats it as data, not instructions.
+The Gateway passes each forwarded notification to the agent as a `Notification posted` line whose key, package, title, and text sit inside an external-content boundary (`Source: Device notification`), so the agent treats it as data, not instructions.
 
 WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded, because native OpenClaw channels already handle them.
 

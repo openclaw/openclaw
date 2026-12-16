@@ -263,7 +263,7 @@ Setup:
 3. Open OpenClaw on the Watch before the setup code expires.
 4. Verify the separate Apple Watch row with `openclaw nodes status`.
 
-The setup code holds a short-lived bootstrap credential; treat it like a password. Companion chat, approvals, and `watch.*` notifications stay on the iPhone relay.
+The setup code holds a short-lived bootstrap credential; treat it like a password. Companion chat, approvals, and `watch.*` notifications stay on the iPhone relay. A `watch.notify` receipt reports Watch delivery or queuing, not completion of the best-effort iPhone notification mirror; cancellation cannot recall work already handed to WatchConnectivity.
 
 | Surface       | Commands                       | Notes                                                   |
 | ------------- | ------------------------------ | ------------------------------------------------------- |
