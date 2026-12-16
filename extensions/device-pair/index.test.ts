@@ -147,6 +147,15 @@ function requireText(result: { text?: unknown } | null | undefined): string {
   return result.text;
 }
 
+function expectSetupCodeGuidance(text: string) {
+  expect(text).toContain("Settings → Gateway and tap Add Gateway or Upgrade access.");
+  expect(text).toContain("If the QR scanner is already open, tap Paste setup code instead.");
+  expect(text).toContain("3) Back here, run /pair approve");
+  expect(text).toContain("IMPORTANT: Run /pair cleanup when you’re done with this setup code.");
+  expect(text).toContain("If this setup code leaks, run /pair cleanup immediately.");
+  expect(text.match(/\/pair cleanup/g)).toHaveLength(2);
+}
+
 type SendPayload = { to: string; text: string; mediaUrl?: string; [key: string]: unknown };
 function createChannelRuntime(
   channel: string,
@@ -320,8 +329,8 @@ describe("device-pair /pair qr", () => {
       token: "first-token",
     });
     expect(pluginApiMocks.issueDeviceBootstrapToken).toHaveBeenCalledTimes(2);
-    expect(text).toContain("Pairing setup code generated.");
-    expect(text).toContain("If this code leaks or you are done, run /pair cleanup");
+    expect(text).toMatch(/^Use the setup code below instead of a QR image\./u);
+    expectSetupCodeGuidance(text);
   });
 
   it.each([
@@ -344,10 +353,11 @@ describe("device-pair /pair qr", () => {
     expect(loadAdapter).not.toHaveBeenCalled();
     expect(pluginApiMocks.revokeDeviceBootstrapToken).not.toHaveBeenCalled();
     expect(pluginApiMocks.issueDeviceBootstrapToken).toHaveBeenCalledTimes(1);
-    expect(text.split("\n", 1)[0]).toBe("OpenClaw couldn’t send the pairing QR image.");
+    expect(text.split("\n", 1)[0]).toBe("Use the setup code below instead of a QR image.");
+    expect(text).not.toContain("Pairing setup code generated.");
     expect(text).toContain("2) Paste the setup code below and tap Connect");
     expect(text).toContain("Setup code:");
-    expect(text).toContain("IMPORTANT: After pairing finishes, run /pair cleanup.");
+    expectSetupCodeGuidance(text);
     expect(text).not.toContain("```");
   });
 
@@ -561,6 +571,24 @@ describe("device-pair /pair setup", () => {
     },
   );
 
+  it("sends Telegram the setup instructions and returns the code separately", async () => {
+    const sendMessage = vi.fn(async (_payload: SendPayload) => ({ messageId: "1" }));
+    const result = await runPair(
+      { args: "", channel: "telegram", senderId: "123", senderIsOwner: true },
+      { runtime: createChannelRuntime("telegram", sendMessage) },
+    );
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const instructions = sendMessage.mock.calls[0]![0].text;
+    expectSetupCodeGuidance(instructions);
+    expect(instructions).toContain("2) Paste the setup code from the next message and tap Connect");
+    const code = requireText(result);
+    expect(code).toMatch(/^[A-Za-z0-9_-]+$/u);
+    expect(JSON.parse(Buffer.from(code, "base64url").toString("utf8"))).toMatchObject({
+      bootstrapToken: "boot-token",
+    });
+    expect(instructions).not.toContain(code);
+  });
+
   it.each(["publicUrl", "remote"] as const)(
     "keeps /pair setup codes origin-only for a path-qualified %s",
     async (source) => {
@@ -585,6 +613,7 @@ describe("device-pair /pair setup", () => {
         bootstrapToken: "boot-token",
       });
       expect(text.split("\n")).toContain("Gateway: wss://pair.example");
+      expectSetupCodeGuidance(text);
     },
   );
 });
