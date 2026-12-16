@@ -109,9 +109,8 @@ it.each(
         s: { type: "score", score: 0.7, probabilities: { "0": 0.3, "1": 0.7 } },
       },
     });
-    const ctx = context();
+    const ctx = { ...context(), ...(reasoning === undefined ? {} : { reasoning }) };
     ctx.model.id = modelId;
-    if (reasoning !== undefined) ctx.reasoning = reasoning;
     ctx.model.inference!.decision!.confidence = "provider-specific";
     expect(await provider.evaluate(batch, ctx)).toMatchObject({
       status: "ok",

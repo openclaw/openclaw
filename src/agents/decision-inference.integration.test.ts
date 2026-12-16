@@ -976,8 +976,8 @@ it.each([
           expect(resolve).not.toHaveBeenCalled();
           expect(requests).toHaveLength(1);
           expect(usage).toHaveLength(1);
-          if (!native) await success("auto");
           if (!native) {
+            await success("auto");
             resolve.mockImplementation(decisionProfiles({ reasoning: "auto" }, target));
             await success();
             expect(resolve.mock.results.at(-1)?.value).toMatchObject({
@@ -996,7 +996,9 @@ it.each([
             await expect(pending).rejects.toSatisfy(isRecordedModelFallbackStop);
             expect(requests).toHaveLength(count);
             expect(usage).toHaveLength(count);
-            if (!native) await success("auto");
+            if (!native) {
+              await success("auto");
+            }
           }
           const host = registry.decisionProviders.find(
             (entry) => entry.host.provider.id === provider,
