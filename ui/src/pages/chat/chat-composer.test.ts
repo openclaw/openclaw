@@ -634,6 +634,59 @@ it.each(["ArrowUp", "ArrowDown"])(
   },
 );
 
+it.each(["starting", "recording"])(
+  "keeps the goal edit when Escape cancels %s dictation",
+  async (phase) => {
+    const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
+    mockMicrophone().mockResolvedValue(audioFixture().stream);
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    const draft = "Write a picnic checklist and include sunscreen.";
+    const {
+      container,
+      query,
+      textarea,
+      props: owner,
+    } = await mountTalk(
+      { transcription: { ready: true } },
+      {
+        draft,
+        goalDraftMode: {
+          action: "edit",
+          goalId: "picnic",
+          previousDraft: { chatMessage: "" },
+        },
+        onGoalSubmit: vi.fn(async () => true),
+      },
+      true,
+    );
+    voiceButton(container).click();
+    await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+    if (phase === "recording") {
+      processor.mock.results[0]?.value.onaudioprocess?.({
+        inputBuffer: { getChannelData: () => new Float32Array(4096) },
+      });
+      await vi.waitFor(() =>
+        expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull(),
+      );
+    } else {
+      expect(query(".agent-chat__dictation-status")?.textContent).toContain(
+        t("chat.composer.dictationStarting"),
+      );
+    }
+    textarea.focus();
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(textarea.readOnly).toBe(false));
+    expect(query(".agent-chat__goal-mode")).not.toBeNull();
+    expect(owner.goalDraftMode?.action).toBe("edit");
+    expect(textarea.value).toBe(draft);
+    expect(owner.draft).toBe(draft);
+    expect(owner.onSend).not.toHaveBeenCalled();
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(query(".agent-chat__goal-mode")).toBeNull());
+  },
+);
+
 it("does not discover microphones or start Talk when dictation is unavailable", async () => {
   const discover = vi
     .spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs")
