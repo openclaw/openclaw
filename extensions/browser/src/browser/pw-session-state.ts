@@ -32,6 +32,18 @@ function truncateObservedPageText(value: string): string {
   return truncateUtf16Safe(value, MAX_OBSERVED_PAGE_TEXT_CHARS);
 }
 
+function webOrigin(url: string): string | undefined {
+  const parsed = URL.parse(url);
+  return parsed?.protocol === "http:" || parsed?.protocol === "https:" ? parsed.origin : undefined;
+}
+
+function armedResponseCoversSource(
+  armed: ArmedDialogResponse,
+  source: PendingObservedDialog["observationSource"],
+): boolean {
+  return !armed.origin || !source || source.every((origin) => origin === armed.origin);
+}
+
 export function normalizeCdpUrl(raw: string) {
   return raw.replace(/\/$/, "");
 }
@@ -192,17 +204,18 @@ export function ensurePageState(page: Page): PageState {
 
     const armed = state.armedDialogResponse;
     if (armed && performance.now() < armed.expiresAtMonotonicMs) {
-      clearArmedDialogResponse(state);
-      void settleObservedDialog({
-        state,
-        pending,
-        accept: armed.accept,
-        ...(armed.promptText !== undefined ? { promptText: armed.promptText } : {}),
-        closedBy: "armed",
-      }).catch((err: unknown) => abortActionsBlockedByDialog(state, err));
-      return;
-    }
-    if (armed) {
+      if (armedResponseCoversSource(armed, pending.observationSource)) {
+        clearArmedDialogResponse(state);
+        void settleObservedDialog({
+          state,
+          pending,
+          accept: armed.accept,
+          ...(armed.promptText !== undefined ? { promptText: armed.promptText } : {}),
+          closedBy: "armed",
+        }).catch((err: unknown) => abortActionsBlockedByDialog(state, err));
+        return;
+      }
+    } else if (armed) {
       clearArmedDialogResponse(state);
     }
     abortActionsBlockedByDialog(state);
@@ -307,10 +320,12 @@ export function armObservedDialogResponseOnPage(opts: {
   if (!Number.isSafeInteger(timeoutMs)) {
     return;
   }
+  const origin = webOrigin(opts.page.mainFrame().url());
   const response: ArmedDialogResponse = {
     accept: opts.accept,
     expiresAtMonotonicMs: performance.now() + timeoutMs,
     ...(opts.promptText !== undefined ? { promptText: opts.promptText } : {}),
+    ...(origin ? { origin } : {}),
   };
   response.timer = setTimeout(() => {
     state.armedDialogResponse = undefined;

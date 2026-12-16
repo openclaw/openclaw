@@ -78,6 +78,7 @@ export type PendingObservedDialog = ObservedEntry<BrowserObservedDialogRecord> &
 export type ArmedDialogResponse = {
   accept: boolean;
   promptText?: string;
+  origin?: string;
   expiresAtMonotonicMs: number;
   timer?: ReturnType<typeof setTimeout>;
 };

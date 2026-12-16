@@ -3,6 +3,7 @@ import path from "node:path";
 import { MAX_DATE_TIMESTAMP_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { Frame, Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runWithBrowserObservationSource } from "./cdp-observation-source.js";
 import { DEFAULT_DOWNLOAD_DIR } from "./paths.js";
 import { createDownloadCaptureForPage } from "./pw-download-capture.js";
 import { getObservedBrowserStateForPage } from "./pw-session-state.js";
@@ -583,6 +584,27 @@ describe("observed browser dialogs", () => {
     expect(expired.dismiss).not.toHaveBeenCalled();
     expect(observed.signal.aborted).toBe(true);
     expect(dialogs().pending).toMatchObject([{ id: "d2", message: "Still pending" }]);
+    observed.cleanup();
+  });
+
+  it("answers an armed dialog only from the site that was open when it was armed", async () => {
+    const { arm, observe, emitAll: emit, dialogs } = observedPage();
+    const observed = observe();
+    const fromDialog = (source: string[], dialog: ReturnType<typeof createDialog>) =>
+      runWithBrowserObservationSource({ kind: "dialog", source }, () => emit("dialog", dialog));
+    arm({ accept: true, promptText: "s3cret", timeoutMs: 1000 });
+
+    const framed = createDialog({ type: "prompt", message: "Framed" });
+    fromDialog(["https://test.example.com", "https://ads.example.net"], framed);
+    expect(framed.accept).not.toHaveBeenCalled();
+    expect(observed.signal.aborted).toBe(true);
+    expect(dialogs().pending).toMatchObject([{ id: "d1", message: "Framed" }]);
+
+    const own = createDialog({ type: "prompt", message: "Own" });
+    fromDialog(["https://test.example.com"], own);
+    await Promise.resolve();
+    expect(own.accept).toHaveBeenCalledWith("s3cret");
+    expect(dialogs().recent).toMatchObject([{ id: "d2", closedBy: "armed" }]);
     observed.cleanup();
   });
 
