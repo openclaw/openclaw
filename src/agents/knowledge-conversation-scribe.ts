@@ -214,13 +214,13 @@ export class ConversationScribeWork {
   }
 
   recoverBoundary(key: string, offset: number): boolean {
+    // A clipped page leaves its offset pending for the same-offset replacement read.
     return (
       this.previousCursors.get(key)?.recoverBoundary === true &&
       (offset === 0 ||
         (this.nextHistoryOffset.get(key) === offset &&
           !this.historyMessages.has(key) &&
-          !this.completeHistory.has(key) &&
-          !this.incompleteHistory.has(key)))
+          !this.completeHistory.has(key)))
     );
   }
 

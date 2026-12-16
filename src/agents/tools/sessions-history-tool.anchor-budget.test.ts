@@ -129,12 +129,14 @@ it("reopens only the saved conversation boundary when there are no newer message
 });
 
 it.each([
-  { recover: true, first: "toolResult", expected: [1000] },
-  { recover: true, first: "user", expected: [] },
-  { recover: false, first: "toolResult", expected: [] },
+  { recover: true, first: "toolResult", expected: [1000], clipped: false },
+  { recover: true, first: "toolResult", expected: [1000], clipped: true },
+  { recover: true, first: "user", expected: [], clipped: false },
+  { recover: false, first: "toolResult", expected: [], clipped: false },
 ])(
-  "reads a saved boundary after a $first page (recover=$recover)",
-  async ({ recover, first, expected }) => {
+  "reads a saved boundary after a $first page (recover=$recover, clipped=$clipped)",
+  async ({ recover, first, expected, clipped }) => {
+    const content = clipped ? "x".repeat(5000) : "saved";
     const work = ConversationScribeWork.fromPrompt(
       "agent:main:scribe",
       "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
@@ -158,7 +160,7 @@ it.each([
               nextOffset: 1,
             }
           : {
-              messages: [{ role: "assistant", timestamp: 1000, content: "saved" }],
+              messages: [{ role: "assistant", timestamp: 1000, content }],
               offset,
               hasMore: false,
             };
@@ -175,9 +177,19 @@ it.each([
     expect(start.messages).toHaveLength(first === "user" ? 1 : 0);
     observe("sessions_history", start);
     expect((await read(2)).messages).toEqual([]);
-    const end = await read(1);
+    if (clipped) {
+      const partial = await read(1);
+      expect(partial.contentTruncated).toBe(true);
+      observe("sessions_history", partial);
+      expect(() => work.publicationWindow("main", 1000)).toThrow("No complete read");
+      expect((await read(2)).messages).toEqual([]);
+    }
+    const end = clipped
+      ? await readHistory(tool, { conversationOnly: true, limit: 1, offset: 1, maxChars: 64000 })
+      : await read(1);
+    expect(end.contentTruncated).toBe(false);
     expect(end.messages).toEqual(
-      expected.map((timestamp) => expect.objectContaining({ timestamp })),
+      expected.map((timestamp) => expect.objectContaining({ timestamp, content })),
     );
     observe("sessions_history", end);
     if (!recover) {
