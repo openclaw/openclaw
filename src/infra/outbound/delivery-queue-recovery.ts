@@ -20,7 +20,7 @@ import {
   type DeliveryRecoverySummary,
 } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
-import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
+import { resolveOutboundDeliveryChannel } from "./channel-resolution.js";
 import { prepareDeferredDeliveryAdmission } from "./deferred-delivery-admission.js";
 import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 import { OUTBOUND_DELIVERY_LOG_SCOPE } from "./deliver-log.js";
@@ -332,14 +332,14 @@ async function settleQueuedFailure(
       );
       if (settlement.unknownSendCleanup) {
         const cleanup = (
-          await resolveOutboundChannelMessageAdapter({
+          await resolveOutboundDeliveryChannel({
             channel: entry.channel,
             cfg: params.cfg,
             agentId: entry.session?.agentId,
             allowBootstrap: true,
             assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
           })
-        )?.durableFinal?.afterUnknownSendTerminal;
+        ).adapter?.durableFinal?.afterUnknownSendTerminal;
         try {
           await cleanup?.(
             buildUnknownSendContext({
@@ -376,7 +376,7 @@ async function runReconciledSentCommitHooks(params: {
   if (params.entry.legacyPreparedContentUnavailable) {
     return;
   }
-  const adapter = await resolveOutboundChannelMessageAdapter({
+  const { adapter } = await resolveOutboundDeliveryChannel({
     channel: params.entry.channel,
     cfg: params.cfg,
     agentId: params.entry.session?.agentId,
@@ -1041,6 +1041,7 @@ async function processQueuedRecovery(
       channel: entry.channel,
       to: entry.to,
       accountId: entry.accountId,
+      threadId: entry.threadId,
       phase: "recovery",
     },
     {

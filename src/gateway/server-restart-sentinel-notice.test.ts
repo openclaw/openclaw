@@ -32,7 +32,7 @@ const {
 } = vi.hoisted(() => ({
   sendDurableMessageBatch: vi.fn(),
   recoveryDeliver: vi.fn(),
-  resolveOutboundChannelMessageAdapter: vi.fn(() => undefined),
+  resolveOutboundDeliveryChannel: vi.fn(async () => ({})),
   sleep: vi.fn(async () => {}),
   hookRunner: {
     hasHooks: vi.fn((name?: string) => name === "message_sent"),
@@ -53,7 +53,7 @@ vi.mock("../infra/outbound/deliver.js", () => ({
 
 vi.mock("../infra/outbound/channel-resolution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/outbound/channel-resolution.js")>()),
-  resolveOutboundChannelMessageAdapter: mocks.resolveOutboundChannelMessageAdapter,
+  resolveOutboundDeliveryChannel: mocks.resolveOutboundDeliveryChannel,
 }));
 
 vi.mock("../utils/sleep.js", () => ({ sleep: mocks.sleep }));
@@ -133,7 +133,7 @@ describe("restart sentinel notice recovery", () => {
     setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
     sendBatch.mockReset();
     recover.mockReset();
-    mocks.resolveOutboundChannelMessageAdapter.mockClear();
+    mocks.resolveOutboundDeliveryChannel.mockClear();
     mocks.sleep.mockClear();
     hooks.hasHooks.mockClear();
     hooks.hasHooks.mockImplementation((name?: string) => name === "message_sent");

@@ -35,7 +35,7 @@ import {
 
 const resolveAdapter = vi.hoisted(() => vi.fn());
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: resolveAdapter,
+  resolveOutboundDeliveryChannel: async (...args:unknown[])=>({adapter:await resolveAdapter(...args)}),
 }));
 
 describe("exhausted delivery producer recovery", () => {

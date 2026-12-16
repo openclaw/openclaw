@@ -6,6 +6,7 @@ import type {
 } from "../../channels/message/types.js";
 import { unknownSendReconciliationKinds } from "../../channels/message/types.js";
 import { createChannelRegistryLoader } from "../../channels/plugins/registry-loader.js";
+import { deliveryThreadIssue } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelOutboundAdapter,
   ChannelOutboundPayloadContext,
@@ -46,6 +47,10 @@ const loadChannelPluginFromRegistry = createChannelRegistryLoader((entry) => ent
 
 export async function createChannelHandler(params: ChannelHandlerParams): Promise<ChannelHandler> {
   const { plugin, pluginRegistry } = await loadBootstrappedChannelPlugin(params);
+  const issue = plugin && deliveryThreadIssue(plugin,params.threadId);
+  if (issue) {
+    throw new PlatformMessageNotDispatchedError(issue,{ cause: new Error(issue),retryable:false });
+  }
   const handler = withPluginRuntimeRegistryScope(pluginRegistry, () =>
     createPluginHandler({ ...params, outbound: plugin?.outbound, message: plugin?.message }),
   );

@@ -57,9 +57,13 @@ const COMPLETION_RETENTION = {
   maxEntries: 2_000,
 } as const;
 const resolveOutboundChannelMessageAdapterMock = vi.hoisted(() => vi.fn());
+const resolveDeliveryPluginMock = vi.hoisted(() => vi.fn());
 const sleepMock = vi.hoisted(() => vi.fn<(ms: number) => Promise<void>>());
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: resolveOutboundChannelMessageAdapterMock,
+  resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
+    plugin:resolveDeliveryPluginMock(),
+    adapter:await resolveOutboundChannelMessageAdapterMock(...args),
+  }),
 }));
 vi.mock("../../utils/sleep.js", () => ({ sleep: sleepMock }));
 function mockCallRecord(mock: { mock: { calls: unknown[][] } }) {
@@ -269,6 +273,7 @@ describe("delivery-queue recovery", () => {
   beforeEach(() => {
     deliver = vi.fn().mockResolvedValue([]);
     resolveOutboundChannelMessageAdapterMock.mockReset();
+    resolveDeliveryPluginMock.mockReset();
     sleepMock.mockReset();
     sleepMock.mockResolvedValue(undefined);
   });
@@ -549,6 +554,29 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
+  it.each([true,false])("uses the persisted thread during recovery with current support=%s",async(threads)=>{
+    const id=await enqueue({channel:"demo-channel-a",to:"channel:room",accountId:"work",threadId:"007"});
+    const admitDeferredDelivery=vi.fn(()=>({status:"allowed"}));
+    resolveDeliveryPluginMock.mockReturnValue({id:"demo-channel-a",capabilities:{threads}});
+    resolveOutboundChannelMessageAdapterMock.mockReturnValue({durableFinal:{admitDeferredDelivery}});
+    deliver = vi.fn(async (params: SendParams) => {
+      await startSend(id, params, true);
+      return [{channel:"demo-channel-a",messageId:"thread-reply"}];
+    });
+    const {result}=await recover({deliver});
+    if (threads) {
+      expect(result).toMatchObject({recovered:1});
+      const route = {channel:"demo-channel-a",to:"channel:room",accountId:"work",threadId:"007"};
+      expect(admitDeferredDelivery).toHaveBeenCalledWith(expect.objectContaining({...route,phase:"recovery"}));
+      expect(mockCallRecord(deliver)).toMatchObject(route);
+    } else {
+      expect(result).toEqual(RECOVERY_SUMMARY.failed);
+      expect(deliver).not.toHaveBeenCalled();
+      expect(admitDeferredDelivery).not.toHaveBeenCalled();
+    }
+    expect(readOutboundQueueStatus(tmpDir(), id)).toBeUndefined();
+  });
+
   it("rejects blocked rows before backoff or reconciliation", async () => {
     const { auditEvents } = captureAuditEvents();
     const id = await enqueue({

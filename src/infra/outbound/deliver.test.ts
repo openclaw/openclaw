@@ -2521,13 +2521,29 @@ describe("deliverOutboundPayloads", () => {
     expect(sendMatrix).not.toHaveBeenCalled();
   });
 
+  it("rejects unsupported threads before queue admission and direct transport handoff",async()=>{
+    const sendText=vi.fn();
+    setTestPlugin({
+      id:"matrix",capabilities:{chatTypes:["group"],threads:false},
+      outbound:createTestOutbound({sendText}),
+    });
+    const delivery={cfg:{},channel:"matrix" as const,to:"!room",payloads:[{text:"hello"}],threadId:"child",conversationReadOrigin:"direct-operator" as const};
+    await expect(deliverOutboundPayloads(delivery)).rejects.toThrow(/does not support thread delivery/);
+    await expect(deliverOutboundPayloadsInternal(delivery)).rejects.toMatchObject({
+      message: expect.stringContaining("does not support thread delivery"),
+      retryable:false,
+    });
+    expect(queueMocks.enqueueDelivery).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
   it("emits one terminal failure without queueing when preparation metadata is rejected", async () => {
     hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
     const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
     const abortController = new AbortController();
     const errorMessage = "metadata unavailable";
     const resolutionSpy = vi
-      .spyOn(channelResolution, "resolveOutboundChannelMessageAdapter")
+      .spyOn(channelResolution, "resolveOutboundDeliveryChannel")
       .mockRejectedValueOnce(new Error(errorMessage));
     const cfg: OpenClawConfig = {};
     const events: TrustedMessageAuditEvent[] = [];

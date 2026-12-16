@@ -2,13 +2,14 @@ import type {
   ChannelMessageDeferredDeliveryAdmissionContext,
   ChannelMessageDeferredDeliveryAdmissionResult,
 } from "../../channels/message/types.js";
-import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
+import { deliveryThreadIssue } from "../../channels/plugins/thread-actions.js";
+import { resolveOutboundDeliveryChannel } from "./channel-resolution.js";
 
 export async function prepareDeferredDeliveryAdmission(
   params: ChannelMessageDeferredDeliveryAdmissionContext,
   owner?: { agentId?: string; assertCurrent?: () => void },
 ): Promise<() => ChannelMessageDeferredDeliveryAdmissionResult> {
-  const adapter = await resolveOutboundChannelMessageAdapter({
+  const { plugin, adapter } = await resolveOutboundDeliveryChannel({
     channel: params.channel,
     cfg: params.cfg,
     agentId: owner?.agentId,
@@ -17,6 +18,10 @@ export async function prepareDeferredDeliveryAdmission(
   });
   return () => {
     owner?.assertCurrent?.();
+    const reason = plugin && deliveryThreadIssue(plugin, params.threadId);
+    if (reason) {
+      return { status: "permanent_rejection", reason };
+    }
     return adapter?.durableFinal?.admitDeferredDelivery?.(params) ?? { status: "allowed" };
   };
 }

@@ -36,7 +36,7 @@ import {
 const resolveOutboundChannelMessageAdapterMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Recovery controls only external reconciliation, not plugin discovery.
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: resolveOutboundChannelMessageAdapterMock,
+  resolveOutboundDeliveryChannel: async (...args:unknown[])=>({adapter:await resolveOutboundChannelMessageAdapterMock(...args)}),
 }));
 
 async function closeConversationAgentDatabases() {

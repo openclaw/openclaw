@@ -294,6 +294,7 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
   channel: string;
   to: string;
   accountId?: string | null;
+  threadId?: string | number | null;
   phase: "live" | "recovery";
 };
 

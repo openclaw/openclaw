@@ -15,7 +15,7 @@ import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
 import { throwIfAborted } from "./abort.js";
 import {
-  resolveOutboundChannelMessageAdapter,
+  resolveOutboundDeliveryChannel,
   resolveOutboundChannelPluginAsync,
 } from "./channel-resolution.js";
 import { prepareDeferredDeliveryAdmission } from "./deferred-delivery-admission.js";
@@ -318,6 +318,7 @@ async function runOutboundDeliveryWithQueue(
           channel,
           to,
           accountId: params.accountId,
+          threadId: params.threadId,
           phase: "live",
         },
         {
@@ -431,12 +432,12 @@ async function runOutboundDeliveryWithQueue(
   const isTextOnlyChannelData =
     params.retryAmbiguousFinalText === true
       ? (
-          await resolveOutboundChannelMessageAdapter({
+          await resolveOutboundDeliveryChannel({
             cfg: params.cfg,
             agentId: params.session?.agentId,
             channel,
           })
-        )?.durableFinal?.isTextOnlyChannelData
+        ).adapter?.durableFinal?.isTextOnlyChannelData
       : undefined;
   const deliveryParams: InternalDeliverOutboundPayloadsParams = {
     ...params,

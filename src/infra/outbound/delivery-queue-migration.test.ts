@@ -54,7 +54,7 @@ vi.mock("../../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: () => hookMocks,
 }));
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: channelMocks.resolveOutboundChannelMessageAdapter,
+  resolveOutboundDeliveryChannel: async (...args:unknown[])=>({adapter:await channelMocks.resolveOutboundChannelMessageAdapter(...args)}),
 }));
 vi.mock("./delivery-completion.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./delivery-completion.js")>();

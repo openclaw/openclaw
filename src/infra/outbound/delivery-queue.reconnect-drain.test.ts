@@ -39,7 +39,7 @@ const migrateLegacyPendingOutboundDeliveriesMock = vi.hoisted(() =>
 );
 vi.mock("../../utils/sleep.js", () => ({ sleep: sleepMock }));
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: resolveOutboundChannelMessageAdapterMock,
+  resolveOutboundDeliveryChannel: async (...args:unknown[])=>({adapter:await resolveOutboundChannelMessageAdapterMock(...args)}),
 }));
 vi.mock("./delivery-queue-migration.js", () => ({
   migrateLegacyPendingOutboundDeliveries: migrateLegacyPendingOutboundDeliveriesMock,
