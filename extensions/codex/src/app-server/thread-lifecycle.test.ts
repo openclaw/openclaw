@@ -1329,6 +1329,36 @@ describe("Codex app-server supervised branch lifecycle", () => {
     }
   });
 
+  it("does not fork an empty source that becomes active during pagination", async () => {
+    const attempt = createThreadLifecycleParams();
+    await seedPendingSupervisionBinding(attempt);
+    let listed = false;
+    const request = createLifecycleRequest(async (method: string) => {
+      if (method === "thread/read") {
+        const thread = sourceThread({
+          threadId: sourceThreadId,
+          status: listed ? "active" : "idle",
+        });
+        return { thread: { ...thread, historyMode: "paginated" } };
+      }
+      if (method === "thread/turns/list") {
+        listed = true;
+        return { data: [] };
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+    await expect(
+      startOrResumeThread({ ...lifecycleOptions(attempt), client: { request } as never }),
+    ).rejects.toThrow("source changed after Continue");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "config/read",
+      "configRequirements/read",
+      "thread/read",
+      "thread/turns/list",
+      "thread/read",
+    ]);
+  });
+
   it("replays only the frozen paginated turn before a supervised send", async () => {
     const attempt = createThreadLifecycleParams();
     const lastTurnId = "frozen";

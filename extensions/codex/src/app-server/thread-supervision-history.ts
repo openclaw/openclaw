@@ -19,10 +19,9 @@ export async function readCodexSupervisionHistory(
     return thread;
   };
   const thread = await read(false);
-  if (
-    thread.status?.type === "active" &&
-    (purpose === "continue" || (typeof purpose === "object" && purpose.throughTurnId === null))
-  ) {
+  const requiresIdle =
+    purpose === "continue" || (typeof purpose === "object" && purpose.throughTurnId === null);
+  if (requiresIdle && thread.status?.type === "active") {
     return { thread };
   }
   if (thread.historyMode !== "paginated") {
@@ -34,7 +33,7 @@ export async function readCodexSupervisionHistory(
   let importing = false;
   let latestUserMessageCount: number | undefined;
   const result = async () => ({
-    thread: { ...(purpose === "continue" ? await read(false) : thread), turns: turns.toReversed() },
+    thread: { ...(requiresIdle ? await read(false) : thread), turns: turns.toReversed() },
     latestUserMessageCount,
   });
   for await (const page of turnPages()) {
