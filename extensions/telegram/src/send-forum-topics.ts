@@ -217,7 +217,7 @@ export async function controlForumTopicTelegram(
       return {
         ...result,
         warning:
-          "Telegram applied the change. The local topic record may be stale. Check the topic in Telegram before retrying.",
+          "Change applied. Local state may be stale. Check the topic in Telegram before retrying.",
       };
     }
   });
