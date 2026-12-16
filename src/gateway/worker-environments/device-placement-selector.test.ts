@@ -7,10 +7,16 @@ import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js"
 import { selectDevicePlacementCandidates } from "./device-placement-selector.js";
 import { bindDeviceWorkerAvailability, type DeviceWorkerAvailability } from "./device-provider.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 const WORKER_REQUIREMENT: DevicePlacementRequirement = {
   requiredNodeCommands: [],
   consumesWorkerSlot: true,
+};
+const OPENCLAW_REQUIREMENT: WorkerDevicePlacementRequirement = {
+  requiredNodeCommands: [],
+  consumesWorkerSlot: false,
+  sandboxExec: true,
 };
 const REMOTE_REQUIREMENT: DevicePlacementRequirement = {
   requiredNodeCommands: ["runtime.exec"],
@@ -107,7 +113,7 @@ describe("paired-device automatic placement selection", () => {
     expectError(
       await selectNodes([nodeEnvironment("outdated", 0)], {
         runtimeId: "openclaw",
-        requirement: { requiredNodeCommands: [], consumesWorkerSlot: false, sandboxExec: true },
+        requirement: OPENCLAW_REQUIREMENT,
         configureNode: (node) => {
           delete node.workerHost.sandboxExec;
         },

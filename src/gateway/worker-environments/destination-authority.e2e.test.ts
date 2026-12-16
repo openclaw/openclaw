@@ -24,6 +24,7 @@ import {
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../../infra/node-commands.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import * as projectClones from "../../projects/project-clone.js";
@@ -201,7 +202,11 @@ process.stdin.pipe(child.stdin);
               adapter.listCurrentNodes = async () => {
                 const nodes = await listNodes();
                 for (const current of nodes) {
-                  Object.assign(current.workerHost, { capturedExecPolicy: true, promptContext: 1 });
+                  Object.assign(current.workerHost, {
+                    capturedExecPolicy: true,
+                    promptContext: 1,
+                    sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
+                  });
                 }
                 return nodes;
               };
