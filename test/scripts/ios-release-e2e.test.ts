@@ -1191,20 +1191,27 @@ it.each([
 );
 
 it.each(
-  ["none", "source", "cleanup", "cancel"].filter(
+  ["none", "source", "cleanup", "cancel", "write", "rename"].filter(
     (failure) => failure !== "cancel" || process.platform !== "win32",
   ),
 )("finalizes capability completion after %s failure", (failure) => {
   const root = tempDirs.make("ios-capability-finalization-");
   const output = path.join(root, "proof.json");
   const hook = path.join(root, "native-hook.mjs");
+  const ownedMarker = path.join(root, "owned-resource");
+  const fsHook = path.join(root, "fs-hook.mjs");
+  const cliUrl = pathToFileURL(path.resolve("scripts/ios-simulator-capabilities.ts")).href;
   const nativeUrl = pathToFileURL(path.resolve("scripts/lib/ios-release-e2e-native.ts")).href;
   const nativeSource = `
+      import { writeFile, rm } from "node:fs/promises";
       export async function createNativeDependencies(options) {
         return {
           dependencies: {
             signal: options.signal,
-            create: async () => ({
+            create: async () => {
+              await writeFile(${JSON.stringify(ownedMarker)}, "owned");
+              await options.onProgress();
+              return {
               prepare: async () => {},
               testCapabilities: async () => ({ testNodes: [{
                 nodeType: "UI test bundle",
@@ -1214,8 +1221,12 @@ it.each(
                     nodeIdentifier: "SimulatorCapabilityFidelityUITests/" + name + "()",
                     result: "Passed" }))
               }] }),
-              cleanup: async () => {}
-            })
+              cleanup: async () => {
+                await options.onProgress();
+                await rm(${JSON.stringify(ownedMarker)});
+              }
+              };
+            }
           },
           assertCurrentSource: async () => {
             if (${JSON.stringify(failure)} === "source") throw new Error("source changed");
@@ -1235,9 +1246,28 @@ it.each(
       }
     `;
   writeFileSync(
+    fsHook,
+    `import * as fs from "node:fs/promises";
+     import {existsSync} from "node:fs";
+     let failed=false;
+     function fail(operation) {
+       if (!failed && operation === ${JSON.stringify(failure)} && existsSync(${JSON.stringify(ownedMarker)})) {
+         failed=true;
+         throw new Error("receipt write unavailable");
+       }
+     }
+     export const mkdir=fs.mkdir;
+     export async function writeFile(...args) { fail("write"); return fs.writeFile(...args); }
+     export async function rename(...args) { fail("rename"); return fs.rename(...args); }`,
+  );
+  writeFileSync(
     hook,
     `import { registerHooks } from "node:module";
-       registerHooks({ load(url, context, nextLoad) {
+       registerHooks({ resolve(specifier, context, nextResolve) {
+         return specifier === "node:fs/promises" && context.parentURL === ${JSON.stringify(cliUrl)}
+           ? {url: ${JSON.stringify(pathToFileURL(fsHook).href)}, shortCircuit: true}
+           : nextResolve(specifier, context);
+       }, load(url, context, nextLoad) {
          return url === ${JSON.stringify(nativeUrl)}
            ? { format: "module", source: ${JSON.stringify(nativeSource)}, shortCircuit: true }
            : nextLoad(url, context);
@@ -1274,6 +1304,10 @@ it.each(
     ],
   });
   expect(proof.errors).toHaveLength(passed ? 0 : 1);
+  expect(existsSync(ownedMarker)).toBe(false);
+  if (failure === "write" || failure === "rename") {
+    expect(proof.errors).toEqual(["proof-write:failed"]);
+  }
   if (failure === "cancel") expect(proof.errors).toEqual(["native-test:cancelled"]);
 });
 

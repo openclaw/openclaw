@@ -44,11 +44,26 @@ async function main() {
   };
   await mkdir(path.dirname(output), { recursive: true });
   let pendingWrite = Promise.resolve();
+  let proofWriteFailed = false;
   const writeProof = () => {
-    const bytes = `${JSON.stringify(proof, null, 2)}\n`;
     pendingWrite = pendingWrite.then(async () => {
-      await writeFile(`${output}.tmp`, bytes, { mode: 0o600 });
-      await rename(`${output}.tmp`, output);
+      if (proofWriteFailed) {
+        proof.status = "failed";
+        proof.complete = false;
+      }
+      try {
+        const bytes = `${JSON.stringify(proof, null, 2)}\n`;
+        await writeFile(`${output}.tmp`, bytes, { mode: 0o600 });
+        await rename(`${output}.tmp`, output);
+      } catch {
+        if (!proofWriteFailed) {
+          console.error("Simulator capability receipt write failed.");
+          (proof.errors as string[]).push("proof-write:failed");
+        }
+        proofWriteFailed = true;
+        proof.status = "failed";
+        proof.complete = false;
+      }
     });
     return pendingWrite;
   };
@@ -68,7 +83,7 @@ async function main() {
     const result = await runSimulatorCapabilities(native.dependencies);
     proof.trials = result.trials;
     await native.assertCurrentSource();
-    proof.status = result.complete ? "passed" : "failed";
+    proof.status = result.complete && !proofWriteFailed ? "passed" : "failed";
   } catch (error) {
     const failure = error instanceof OperationError ? error : operationError("native-test", error);
     (proof.errors as string[]).push(failure.message);
