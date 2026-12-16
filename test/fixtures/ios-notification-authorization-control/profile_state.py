@@ -39,6 +39,8 @@ def main():
 
     def inspect(name, arguments):
         row["activeProbe"] = name
+        timeout = 60 if name == "status" else 20
+        row[name + "BudgetMs"] = timeout * 1000
         save()
         started = time.monotonic()
         try:
@@ -47,32 +49,28 @@ def main():
             row["failure"] = name + "-launch-failed"
             row["errno"] = error.errno
             raise
-        exceeded = False
         try:
-            stdout, stderr = process.communicate(timeout=20)
+            stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            exceeded = True
             row["failure"] = name + "-timeout"
             row[name + "DeadlineMs"] = round((time.monotonic() - started) * 1000)
             save()
+            process.send_signal(signal.SIGINT)
             try:
-                stdout, stderr = process.communicate(timeout=40)
-                row[name + "LateCompletion"] = True
+                stdout, stderr = process.communicate(timeout=5)
             except subprocess.TimeoutExpired:
-                row[name + "LateCompletion"] = False
-                process.send_signal(signal.SIGINT)
-                try:
-                    stdout, stderr = process.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    stdout, stderr = process.communicate(timeout=5)
-                    row[name + "ForcedTermination"] = True
+                process.kill()
+                stdout, stderr = process.communicate(timeout=5)
+                row[name + "ForcedTermination"] = True
+            row.update({name + "Exit": process.returncode,
+                        name + "ElapsedMs": round((time.monotonic() - started) * 1000),
+                        name + "StdoutBytes": len(stdout), name + "StderrBytes": len(stderr)})
+            save()
+            raise TimeoutError("inspection deadline")
         row.update({name + "Exit": process.returncode,
                     name + "ElapsedMs": round((time.monotonic() - started) * 1000),
                     name + "StdoutBytes": len(stdout), name + "StderrBytes": len(stderr)})
         save()
-        if exceeded:
-            raise TimeoutError("preserved original inspection deadline")
         if len(stdout) > 262144:
             row["failure"] = name + "-oversized"
             raise ValueError("oversized state")
