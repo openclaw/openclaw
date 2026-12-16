@@ -122,7 +122,7 @@ it.each([
 it("generates config-only cache policy without adding a selectable model profile", async () => {
   put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
   const outputs = await generateModelProfileModules([
-    [cache[0], cacheSource, { ...cache[2], configOnly: true }],
+    [cache[0], cacheSource, { ...cache[2], pluginOnly: true }],
   ]);
   expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
     'export const FAST_CACHE_RETENTION = "none" as const;',
@@ -130,6 +130,35 @@ it("generates config-only cache policy without adding a selectable model profile
   expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(false);
   expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
     "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+});
+
+it("checks transport-only effort without installing a host binding", async () => {
+  const source = [
+    thinking[0],
+    thinkingSource,
+    {
+      provider,
+      classId: thinkingClass,
+      defaultThinkingLevels: ["low", "medium", "high"],
+      pluginOnly: true,
+    },
+  ] as const satisfies ProfileSource;
+  put(
+    thinkingSource,
+    leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "medium" } }),
+  );
+  const outputs = await generateModelProfileModules([source]);
+  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
+    'export const DEEP_DEFAULT_THINKING_LEVEL = "medium" as const;',
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-thinking.generated.ts")).toBe(false);
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+  put(thinkingSource, leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "max" } }));
+  await expect(generateModelProfileModules([source])).rejects.toThrow(
+    "Unsupported default thinking level",
   );
 });
 

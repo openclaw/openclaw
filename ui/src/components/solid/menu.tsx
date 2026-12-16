@@ -271,7 +271,6 @@ export function Menu(props: BranchProps): JSX.Element {
       menuRoot.request(false, "return");
     }
   };
-  onSettled(() => overlay.bindSurface(surface));
   const binding = useMenuMachine(overlay, direction, activate, initialIdentity.binding, {
     ids: { trigger: initialIdentity.triggerId },
     pointerFocus: () => props.pointerFocus ?? "menu",
@@ -283,13 +282,6 @@ export function Menu(props: BranchProps): JSX.Element {
         node.hasAttribute("data-search") &&
         node.closest('[role="menu"]') === overlay.surface,
     );
-  onSettled(() =>
-    registerMenuShortcuts(
-      overlay.surface,
-      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
-      searchInput,
-    ),
-  );
   const searchKeydown = nativeListener(
     "keydown",
     (event) => {
@@ -393,6 +385,12 @@ export function Menu(props: BranchProps): JSX.Element {
     }
   };
   onSettled(() => {
+    overlay.bindSurface(surface);
+    const disconnectShortcuts = registerMenuShortcuts(
+      surface,
+      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
+      searchInput,
+    );
     const disconnectAnchor = anchor.connect();
     let disconnectSpacing: (() => void) | undefined;
     const disconnectControl = control.connect(
@@ -411,6 +409,7 @@ export function Menu(props: BranchProps): JSX.Element {
       },
     );
     return () => {
+      disconnectShortcuts();
       disconnectControl();
       disconnectSpacing?.();
       disconnectAnchor();
