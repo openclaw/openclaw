@@ -114,7 +114,6 @@ export const buildTelegramMessageContext = async ({
   bot,
   cfg,
   account,
-  ownerAgentId,
   historyLimit,
   dmHistoryLimit,
   dmPolicy,
@@ -156,7 +155,6 @@ export const buildTelegramMessageContext = async ({
     const scope = resolveTelegramTopicNameCacheScope({
       cfg,
       accountId: account.accountId,
-      ownerAgentId,
       direct,
     });
     return resolveTelegramForumTopicMetadata({ msg, threadId, scope });

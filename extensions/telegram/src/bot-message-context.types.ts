@@ -92,7 +92,6 @@ export type BuildTelegramMessageContextParams = {
   resolveDirectAvatar?: (ctx: TelegramContext, cfg: OpenClawConfig) => string | undefined;
   cfg: OpenClawConfig;
   account: { accountId: string };
-  ownerAgentId?: string;
   historyLimit: number;
   dmHistoryLimit: number;
   dmPolicy: DmPolicy;

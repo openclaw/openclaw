@@ -48,6 +48,29 @@ describe("topic-name-cache", () => {
     await expect(getTopicMetadata(-100123, 43)).resolves.toBeUndefined();
   });
 
+  it("does not revive an old automatic DM name from a creation reply after eviction", async () => {
+    const chat = { id: 42, type: "private" as const, first_name: "User" };
+    const recovered = await resolveTelegramForumTopicMetadata({
+      msg: {
+        message_id: 9,
+        date: 2,
+        chat,
+        text: "follow up",
+        reply_to_message: {
+          message_id: 7,
+          date: 1,
+          chat,
+          forum_topic_created: { name: "Old draft", icon_color: 7322096, is_name_implicit: true },
+        },
+      },
+      scope: "expired",
+      threadId: 7,
+    });
+    expect(recovered.topicName).toBeUndefined();
+    expect(recovered.implicitName).toBeUndefined();
+    expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
+  });
+
   it("applies icon removal after learning a topic from its creation reply", async () => {
     const chat = { id: 42, type: "private" as const, first_name: "User" };
     await resolveTelegramForumTopicMetadata({

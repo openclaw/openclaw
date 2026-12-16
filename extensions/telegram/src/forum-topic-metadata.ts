@@ -31,7 +31,13 @@ export async function resolveTelegramForumTopicMetadata(params: {
   // Seed a cold cache from the creation message before applying a newer icon or status edit.
   const reply = msg.reply_to_message;
   const replyCreated = reply?.forum_topic_created;
-  if (reply && replyCreated?.name) {
+  // A historical implicit DM name may predate a manual rename. Only a live
+  // creation can establish naming intent after the cached title has expired.
+  if (
+    reply &&
+    replyCreated?.name &&
+    !(msg.chat.type === "private" && replyCreated.is_name_implicit)
+  ) {
     const replyCreatorUserId = reply.message_id === threadId ? reply.from?.id : undefined;
     const topic = await getTopicMetadata(chatId, threadId, scope);
     if (!topic || (topic.creatorUserId === undefined && replyCreatorUserId !== undefined)) {
