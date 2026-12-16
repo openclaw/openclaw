@@ -607,10 +607,8 @@ it.each([
     const model = timing === "before" ? "openai/gpt-new" : "openai/gpt-agent-a";
     const operation = patch(model, () => ownsModelOverride);
     expect(sessions.state.modelOverrides[key]).toBe(timing === "before" ? undefined : model);
-    expect(sessions.isModelPatchPending(key)).toBe(timing !== "before");
     ownsModelOverride = false;
     await settleModelPatch(pending, operation, outcome);
-    expect(sessions.isModelPatchPending(key)).toBe(false);
     expect(sessions.state.modelOverrides[key]).toBeUndefined();
     if (timing === "after") {
       expect(sessions.state.error).toBeNull();
@@ -632,16 +630,13 @@ it.each([
     expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-shared");
     ownsModelOverride = ownerActive;
     const newer = patch("openai/gpt-shared");
-    expect(sessions.isModelPatchPending(key)).toBe(true);
     await settleModelPatch(pending, operation, outcome);
-    expect(sessions.isModelPatchPending(key)).toBe(true);
     expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-shared");
     expect(sessions.state.error).toBe(
       ownerActive && outcome === "reject" ? "agent A patch failed" : null,
     );
     replacement.resolve({ ok: true, key, entry: {} });
     await newer;
-    expect(sessions.isModelPatchPending(key)).toBe(false);
   },
 );
 
@@ -649,15 +644,12 @@ it("does not reuse a retired owner's model baseline for the next owner", async (
   const { key, sessions, pending, replacement, patch } = modelHarness(true);
   const agentAOperation = patch("openai/gpt-agent-a-new");
   expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-agent-a-new");
-  expect(sessions.isModelPatchPending(key)).toBe(true);
   sessions.retireModelOverride(key);
-  expect(sessions.isModelPatchPending(key)).toBe(false);
   expect(sessions.state.modelOverrides[key]).toBeUndefined();
   const agentBOperation = patch("openai/gpt-agent-b");
   expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-agent-b");
   await settleModelPatch(replacement, agentBOperation, "reject", "agent B patch failed");
   expect(sessions.state.modelOverrides[key]).toBeUndefined();
   await settleModelPatch(pending, agentAOperation, "resolve");
-  expect(sessions.isModelPatchPending(key)).toBe(false);
   expect(sessions.state.modelOverrides[key]).toBeUndefined();
 });

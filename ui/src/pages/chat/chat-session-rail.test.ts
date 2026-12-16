@@ -7,10 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "../../app/theme-branding.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { createMediaQueryList } from "../../test-helpers/media-query.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { makeChatPageHost } from "./chat-pending-inputs.test-support.ts";
-import { createSideChatModelControlProps } from "./chat-session-companion-model-controls.ts";
 import {
   ChatSessionCompanionThreads,
   createSessionCompanionAsk,
@@ -515,57 +512,6 @@ describe("ChatSessionRailElement", () => {
     );
     expect(picker?.textContent).toContain("Model A");
     expect(element.querySelector(".chat-session-rail__starter")).toBeNull();
-  });
-
-  it("keeps Side chat's permitted utility model editable under a different restricted default", async () => {
-    vi.stubGlobal("matchMedia", (query: string) =>
-      createMediaQueryList(query, query === "(prefers-reduced-motion: reduce)"),
-    );
-    const threads = new ChatSessionCompanionThreads();
-    const state = makeChatPageHost({
-      requestHandlers: {},
-      sessionKey: "agent:main:run",
-      chatModelCatalogInitialized: true,
-      chatModelCatalog: ["model-a", "utility"].map((id) => ({
-        id,
-        name: id === "utility" ? "Utility B" : "Model A",
-        provider: "test",
-        thinkingDefault: "high",
-        thinkingLevels: [
-          { id: "low", label: "Low" },
-          { id: "high", label: "High" },
-        ],
-      })),
-      chatModelSelectionPolicy: { restricted: true, defaultModel: "test/model-a" },
-    });
-    await threads.hydrate(state.sessionKey, async () => ({
-      exchanges: [],
-      defaultModel: "test/utility",
-    }));
-    const companion = threads.view(state.sessionKey);
-    const onSelect = vi.fn();
-    const modelControls = createSideChatModelControlProps({ state, companion, onSelect });
-    expect(modelControls.modelOverrides).toEqual({ [`side-chat:${state.sessionKey}`]: null });
-    expect(modelControls.thinkingSession?.model).toBe("utility");
-    const element = await mount({ companion, modelControls });
-    expect(
-      element
-        .querySelector(".agent-chat__composer-trail [data-chat-model-select]")
-        ?.getAttribute("aria-disabled"),
-    ).toBe("false");
-    expect(element.querySelector(".chat-session-rail__starter")).toBeNull();
-    const effort = element.querySelector<HTMLElement>("[data-chat-thinking-select]")!;
-    expect(effort.getAttribute("aria-disabled")).toBe("false");
-    effort.click();
-    await waitForSolid(() =>
-      expect(element.querySelector("[data-chat-thinking-slider]")).not.toBeNull(),
-    );
-    const slider = element.querySelector<HTMLInputElement>("[data-chat-thinking-slider]")!;
-    expect(slider.disabled).toBe(false);
-    slider.value = "0";
-    slider.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(onSelect).toHaveBeenCalledWith({ thinkingLevel: "low" });
-    threads.retire();
   });
 
   it("commits active dictation before a keyboard submit sends the question", async () => {

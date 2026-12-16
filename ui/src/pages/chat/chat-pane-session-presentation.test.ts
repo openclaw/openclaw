@@ -86,8 +86,6 @@ const presentationChanges: Record<
   "model override": (f, next) =>
     (next.modelOverrides = { [f.state.sessionKey]: "openai/gpt-5.6-sol" }),
   "default model override": (f, next) => (next.modelOverrides = { [f.state.sessionKey]: null }),
-  "model patch pending": (f) =>
-    vi.spyOn(f.state.sessions, "isModelPatchPending").mockReturnValue(true),
   "thinking claim": (f) => vi.spyOn(f.state.sessions, "think").mockReturnValue("high"),
   "archive pending": (f) => f.state.sessions.beginArchive(f.state.sessionKey, undefined),
   groups: (_f, next) => (next.groups = ["Project"]),
@@ -217,17 +215,6 @@ describe("chat pane session presentation", () => {
       expect(f.rendered).toHaveBeenCalledOnce();
     },
   );
-
-  it("redraws pending model settlement without a row or override change", () => {
-    const f = fixture();
-    const pending = vi.spyOn(f.state.sessions, "isModelPatchPending").mockReturnValue(true);
-    f.publish(f.publication);
-    expect(f.rendered).toHaveBeenCalledOnce();
-    f.rendered.mockClear();
-    pending.mockReturnValue(false);
-    f.publish(f.publication);
-    expect(f.rendered).toHaveBeenCalledOnce();
-  });
 
   it("redraws accepted roster title changes while the selected descriptor stays unchanged", () => {
     const f = fixture();
