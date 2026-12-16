@@ -20,19 +20,27 @@ import {
 } from "./pr-baseline-native.test-support.js";
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-function createFixture(root: string, restoredRule = "") {
+function createFixture(
+  root: string,
+  restoredRule = "",
+  ruleFile = ".gitignore",
+  additionPath = "docs/added.md",
+) {
   const f = createBaselineFixture(root, 2, "IMPORTANT", (repo) => {
+    if (ruleFile !== ".gitignore") {
+      writeFileSync(join(repo, ruleFile), "# original rules\n");
+    }
     writeFileSync(join(repo, "docs/unchanged.md"), "preserve unchanged baseline\n");
     mkdirSync(join(repo, "nested"));
     writeFileSync(join(repo, "nested/held.md"), "source\n");
   });
-  const paths = ["docs/fix-0.md", "docs/fix-1.md", "docs/added.md"];
+  const paths = ["docs/fix-0.md", "docs/fix-1.md", additionPath];
   const added = Buffer.from([0, 10, 128, 255, 13]);
   writeFileSync(join(f.repo, paths[2]!), added);
   f.git(f.repo, "add", "--", paths[2]!);
   if (restoredRule) {
-    appendFileSync(join(f.repo, ".gitignore"), restoredRule);
-    paths.push(".gitignore");
+    appendFileSync(join(f.repo, ruleFile), restoredRule);
+    paths.push(ruleFile);
   }
   writeFileSync(join(f.repo, "nested/held.md"), "target\n");
   const baseline = f.advanceMain("upstream change");
@@ -49,7 +57,10 @@ function createFixture(root: string, restoredRule = "") {
   writeFileSync(zero, "");
   writeFileSync(addition, "");
   if (restoredRule) {
-    writeFileSync(leaf(".gitignore"), "");
+    writeFileSync(leaf(ruleFile), "");
+    if (ruleFile !== ".gitignore") {
+      f.prepGit("config", "core.excludesFile", leaf(ruleFile));
+    }
   }
   const bindingRef = "refs/openclaw/pr-workflow-bindings/42";
   const binding = f.prepGit("rev-parse", bindingRef);
@@ -112,6 +123,8 @@ function createFixture(root: string, restoredRule = "") {
     index,
     rawIndex,
     journal,
+    ruleFile,
+    additionPath,
     baseline,
   };
 }
@@ -120,24 +133,69 @@ const fixture = reuseBaselineFixture(createFixture);
 
 describe.skipIf(process.platform === "win32")("sealed preparation working-file recovery", () => {
   it.each([
-    { ignored: true, setup: reuseBaselineFixture((root) => createFixture(root, "/docs/*.md\n")) },
+    {
+      ignored: true,
+      installed: false,
+      setup: reuseBaselineFixture((root) => createFixture(root, "/docs/*.md\n")),
+    },
+    {
+      ignored: true,
+      installed: true,
+      setup: reuseBaselineFixture((root) => createFixture(root, "/docs/*.md\n")),
+    },
+    {
+      ignored: true,
+      installed: true,
+      setup: reuseBaselineFixture((root) =>
+        createFixture(root, "/\uFEFFnote\n", ".gitignore", "\uFEFFnote"),
+      ),
+    },
+    {
+      ignored: true,
+      installed: false,
+      setup: reuseBaselineFixture((root) => createFixture(root, "/docs/*.md\n", ".saved-excludes")),
+    },
     {
       ignored: false,
+      installed: false,
       setup: reuseBaselineFixture((root) => createFixture(root, "/docs/*.md\n!/docs/added.md\n")),
     },
   ])(
-    "checks restored ignore rules against the source index (ignored=$ignored)",
-    ({ ignored, setup }) => {
-      const { f, run, authority, missing, zero, addition, added, args, target } = setup();
-      const result = run();
+    "checks restored ignore rules against the source index (ignored=$ignored, previously installed=$installed, case %#)",
+    ({ ignored, installed, setup }) => {
+      const {
+        f,
+        run,
+        authority,
+        missing,
+        zero,
+        addition,
+        added,
+        args,
+        target,
+        plan,
+        select,
+        ruleFile,
+        additionPath,
+      } = setup();
+      if (installed) {
+        writeFileSync(addition, added);
+      }
+      const prior = lstatSync(addition);
+      const selection = installed
+        ? select({ ...plan, entries: plan.entries.filter(({ path }) => path !== additionPath) })
+        : undefined;
+      const result = run({}, selection);
       authority();
       if (ignored) {
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain(
-          "Selected ignored file would block preparation replay: docs/added.md",
+          "Ignored file would block preparation replay: " + additionPath,
         );
         expect(existsSync(missing)).toBe(false);
-        for (const path of [zero, addition, join(f.worktree, ".gitignore")]) {
+        expect(lstatSync(addition).ino).toBe(prior.ino);
+        expect(readFileSync(addition)).toEqual(installed ? added : Buffer.alloc(0));
+        for (const path of [zero, join(f.worktree, ruleFile)]) {
           expect(readFileSync(path)).toHaveLength(0);
         }
         expect(

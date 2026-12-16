@@ -462,7 +462,9 @@ itself is interrupted, its private `.pending-*` directory is incomplete;
 preserve it when inspecting the result.
 
 Before publishing the backup, recovery refuses selected untracked files that
-Git ignores under either the current rules or the rules the batch will restore.
+Git currently ignores. If the batch restores a `.gitignore` or Git's
+configured excludes file, it also checks the resulting rules against untracked
+paths ordinary replay would touch, including additions already at target bytes.
 Recovery installs only the selected target bytes. After an interruption,
 repeat the exact sealed command. It verifies the archive and remaining
 preimages before continuing. Once installation of a missing file starts, a

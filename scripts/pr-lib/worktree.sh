@@ -97,10 +97,11 @@ require_no_foreign_untracked() {
     done
 }
 
-require_no_ignored_transition_paths() {
+list_untracked_transition_paths() {
   local pr="$1"
   local source="$2"
   local target="$3"
+  shift 3
   local file
   # Keep ls-files' literal subtree matching: check-ignore on a directory misses
   # ignored descendants that restore would delete. Bound argv; skip empty diffs.
@@ -122,7 +123,12 @@ require_no_ignored_transition_paths() {
         fi
       done
     done |
-    xargs -0 -r -s 32768 "${OPENCLAW_PR_GIT:-${GIT_EXEC:-git}}" ls-files --others --ignored --exclude-standard -z -- |
+    xargs -0 -r -s 32768 "${OPENCLAW_PR_GIT:-${GIT_EXEC:-git}}" ls-files --others "$@" -z --
+}
+
+require_no_ignored_transition_paths() {
+  local pr="$1" file
+  list_untracked_transition_paths "$@" --ignored --exclude-standard |
     while IFS= read -r -d '' file; do
       refuse_review_transition "$pr" "ignored file '$file' would be overwritten by the journaled transition."
       return 1

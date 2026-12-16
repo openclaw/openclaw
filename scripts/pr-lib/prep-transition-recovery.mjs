@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { prepTransitionAuthority } from "./baseline-refresh.mjs";
 import {
   readRegular,
@@ -234,17 +235,61 @@ function refuseIgnored(paths, gitOptions = [], cwd = ".") {
   }
 }
 
-function checkRestoredIgnoreRules(rows, parents, admin) {
-  const rules = rows.filter(({ path }) => basename(path).toLowerCase() === ".gitignore");
+function nulPaths(bytes) {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+    .decode(bytes)
+    .split("\0")
+    .filter(Boolean);
+}
+
+function checkRestoredIgnoreRules(rows, pr, transition, admin) {
+  const excludes = text("config", "--path", "--default=", "--get", "core.excludesFile");
+  const excludesPath =
+    excludes && (fs.existsSync(excludes) ? fs.realpathSync(excludes) : resolve(excludes));
+  const restoredExcludes = rows.find(({ path }) => resolve(path) === excludesPath);
+  const rules = rows.filter(
+    (row) => row === restoredExcludes || basename(row.path).toLowerCase() === ".gitignore",
+  );
   if (!rules.length) {
     return;
   }
+  const paths = rows.map(({ path }) => path);
+  const indexed = new Set(
+    nulPaths(git(["--literal-pathspecs", "ls-files", "--cached", "-z", "--", ...paths])),
+  );
+  // Ordinary replay also sees unselected additions already installed by the interrupted restore.
+  const untracked = execFileSync(
+    "/bin/bash",
+    [
+      "-eo",
+      "pipefail",
+      "-c",
+      'source "$1"; shift; list_untracked_transition_paths "$@"',
+      "prep-ignore",
+      fileURLToPath(new URL("./worktree.sh", import.meta.url)),
+      pr,
+      transition.source,
+      transition.target,
+    ],
+    {
+      maxBuffer: maxBytes,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+    },
+  );
+  const candidates = new Set([
+    ...nulPaths(untracked),
+    ...paths.filter((path) => !indexed.has(path)),
+  ]);
+  if (!candidates.size) {
+    return;
+  }
+  const parents = new Set([...candidates, ...rules.map(({ path }) => path)].flatMap(ancestors));
   for (const parent of parents) {
     requireDirectory(parent);
   }
   const blobs = targetBlobs(rules);
-  // Use Git's real index and excludes with just the selected leaves and their
-  // ancestor rules. No live destination changes while Git evaluates the batch.
+  // Only ancestor rules and restored rule bytes are needed. The live checkout
+  // and index supplied the candidate names before the preview was created.
   const preview = fs.mkdtempSync(resolve(".local", "prep-ignore-"));
   try {
     for (const parent of parents) {
@@ -253,9 +298,6 @@ function checkRestoredIgnoreRules(rows, parents, admin) {
       if (stat(path)?.isFile()) {
         fs.copyFileSync(path, join(preview, path));
       }
-    }
-    for (const { path } of rows) {
-      fs.writeFileSync(join(preview, path), "");
     }
     for (const { path, target } of rules) {
       fs.writeFileSync(join(preview, path), blobs.get(target.slice(7)));
@@ -268,18 +310,29 @@ function checkRestoredIgnoreRules(rows, parents, admin) {
       "-c",
       "core.fsmonitor=false",
     ];
-    const excludes = text("config", "--path", "--default=", "--get", "core.excludesFile");
     if (excludes) {
-      const restored = rules.find(({ path }) => resolve(path) === resolve(excludes));
       options.push(
         "-c",
-        "core.excludesFile=" + (restored ? join(preview, restored.path) : resolve(excludes)),
+        "core.excludesFile=" +
+          (restoredExcludes ? join(preview, restoredExcludes.path) : resolve(excludes)),
       );
     }
-    refuseIgnored(
-      rows.map(({ path }) => path),
-      options,
-      preview,
+    // The native ls-files query above enumerated descendants and excluded tracked
+    // leaves. Ask Git about those concrete names under the resulting rules.
+    let ignored;
+    try {
+      ignored = git([...options, "check-ignore", "--no-index", "-z", "--stdin"], {
+        cwd: preview,
+        input: [...candidates].map((path) => "./" + path + "\0").join(""),
+      });
+    } catch (error) {
+      if (error.status === 1 && !error.stderr?.length) {
+        return;
+      }
+      throw error;
+    }
+    throw new Error(
+      "Ignored file would block preparation replay: " + nulPaths(ignored)[0].slice(2),
     );
   } finally {
     fs.rmSync(preview, { recursive: true });
@@ -403,7 +456,7 @@ export function recoverPreparationFiles(
   const original = (row) => row.workingEntry !== null;
   const stagedName = (row) => (original(row) ? row.name : row.name + ".ready");
   const parents = [...new Set(rows.flatMap((row) => row.ancestors))].toSorted();
-  checkRestoredIgnoreRules(rows, parents, admin);
+  checkRestoredIgnoreRules(rows, pr, transition, admin);
   const emptyPaths = rows.filter(original).map((row) => row.path);
   function checkParents(row, manifest) {
     for (const path of row.ancestors) {
