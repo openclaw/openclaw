@@ -18,8 +18,8 @@ type DashboardSessionTitleRequest = {
   agentId: string;
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
-  request: Pick<NormalizedChatSendRequest, "normalizedAttachments" | "rawMessage" | "workContext">;
-  committedText?: string;
+  request: Pick<NormalizedChatSendRequest, "normalizedAttachments" | "rawMessage">;
+  submittedText?: string;
   sessionKey: string;
   storePath: string;
 };
@@ -64,6 +64,7 @@ export function scheduleCreatedDashboardSessionTitle(
     cfg,
     context,
     request: { rawMessage: titleSource, normalizedAttachments: [] },
+    submittedText: titleSource,
     sessionKey: created.key,
     storePath: created.storePath,
   });
@@ -73,9 +74,8 @@ export function scheduleChatDashboardSessionTitle(
   params: DashboardSessionTitleRequest,
   retryAfter?: Promise<void>,
 ): void {
-  const authoredText = params.request.workContext?.text ?? params.request.rawMessage;
   const titleSource = buildDashboardSessionTitleSource({
-    message: params.committedText ?? authoredText,
+    message: params.request.rawMessage,
     attachments: params.request.normalizedAttachments,
   });
   if (
@@ -90,7 +90,7 @@ export function scheduleChatDashboardSessionTitle(
       sessionId: params.admittedSessionId,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
-      currentUserMessage: authoredText,
+      currentUserMessage: params.submittedText,
       userMessage: titleSource,
       ...(retryAfter ? { retryAfter } : {}),
       onFallback: () =>

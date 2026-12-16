@@ -320,7 +320,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const titleScope = { agentId, cfg, context, sessionKey };
+  const titleScope = {
+    agentId,
+    cfg,
+    context,
+    sessionKey,
+    submittedText: request.workContext?.text ?? request.rawMessage,
+  };
   if (userTurn.titleInput) {
     void userTurn.titleInput.then(({ anchor, message }) => {
       if (anchor.sessionKey !== sessionKey) {
@@ -347,12 +353,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           ...titleScope,
           admittedSessionId: anchor.sessionId,
           storePath: anchor.storePath,
-          request: {
-            rawMessage: request.rawMessage,
-            workContext: request.workContext,
-            normalizedAttachments,
-          },
-          committedText: rawMessage,
+          request: { rawMessage, normalizedAttachments },
         },
         titleTurn.promise,
       );

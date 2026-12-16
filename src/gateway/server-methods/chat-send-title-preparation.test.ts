@@ -88,7 +88,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       failOnWarn = false,
       normalized?: Pick<
         Parameters<typeof scheduleChatDashboardSessionTitle>[0],
-        "request" | "committedText"
+        "request" | "submittedText"
       >,
     ) => {
       const failed = createDeferredCore<never>();
@@ -292,7 +292,13 @@ it.each(["direct", "committed", "edited"])(
         if (committedText) {
           await append(committedText);
         }
-        await start(request.rawMessage, undefined, true, { request, committedText });
+        await start(request.rawMessage, undefined, true, {
+          request: {
+            rawMessage: committedText ?? request.rawMessage,
+            normalizedAttachments: request.normalizedAttachments,
+          },
+          submittedText: request.workContext?.text ?? request.rawMessage,
+        });
         await finish();
         expect(lookup.mock.calls.map(([text]) => text)).toEqual(
           mode !== "edited" && message.includes("https:") ? [message] : [],
@@ -304,3 +310,15 @@ it.each(["direct", "committed", "edited"])(
     }
   },
 );
+
+it("names a dashboard Talk transcript without looking up the spoken URL", async () => {
+  await withTitle({}, async ({ start, finish, scope, append }) => {
+    const text = "Read https://github.com/example/voice/issues/42";
+    lookup.mockReset();
+    await append(text);
+    await start(text);
+    await finish("Voice request");
+    expect(lookup).not.toHaveBeenCalled();
+    expect(loadSessionEntry(scope)?.displayName).toBe("Voice request");
+  });
+});
