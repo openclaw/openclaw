@@ -3,7 +3,7 @@ import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtim
 import { t } from "../../../lib/reactive/i18n.ts";
 import { FAVORITES_GROUP, type ChatModelPickerOption } from "./chat-model-picker-options.ts";
 
-export function modelAuthState(options: ChatModelPickerOption[]) {
+function modelAuthState(options: ChatModelPickerOption[]) {
   if (
     !options.length ||
     !options.every(

@@ -223,7 +223,8 @@ const catalog = {
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
       resume: "Resume",
-      clearPaused: "Clear",
+      resumePaused: "Resume paused",
+      clearPaused: "Clear paused",
       clearPausedQueue: "Clear paused messages",
       removeQueuedMessage: "Remove queued message",
       reorderQueuedMessage: "Reorder queued message with the arrow keys",
@@ -237,6 +238,8 @@ const catalog = {
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
+        somePausedByStop: "{count} paused",
+        paused: "Paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
         sending: "Sending…",
@@ -308,8 +311,7 @@ const catalog = {
       "Keep or clear the draft and pending messages in this session first, or open another non-Incognito session. Your saved copy is unchanged.",
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
-    outboxRecoveryFull:
-      "There are more saved messages than we can show. Review or delete the copies below to make room. The remaining messages are still saved in this browser.",
+    outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
     outboxRecoveryDraft: "Draft",
     outboxRecoveryQueued: "Unsent",
     outboxRecoverySource: "from {chat}",
@@ -362,7 +364,7 @@ const catalog = {
       unavailable: "Unavailable",
       retryFor: "{action} {name}",
       failureDeliveryFailed: "OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
-      failureFileTooLarge: "Too large to attach. Look for this file in Files.",
+      failureFileTooLarge: "This file is too large to attach.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
       showInChatFor: "Show {name} in chat",

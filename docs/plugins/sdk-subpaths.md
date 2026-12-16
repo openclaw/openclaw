@@ -107,9 +107,10 @@ viewer cannot open displays the pane's normal error state. Docking grants no
 additional session access.
 
 The optional `context` supplies an untrusted reference that the composer shows
-as a removable "Working on" line naming `title`, or the dock `label` when
-`title` is omitted. It joins the next accepted send only: a send the host
-refuses keeps it attached, and each `openSession` call attaches it again.
+as a removable attachment chip labeled with `title` or, if omitted, the dock
+`label`. The reference accompanies only the next accepted send. If the host
+refuses the send, the reference stays attached. Each `openSession` call
+attaches it again.
 `page` can name a plugin page; `detail` is a flat record of string fields.
 The host retains up
 to four detail fields in sorted key order, omits empty or oversized keys,
@@ -316,6 +317,16 @@ runtime splinters have been removed; bundled-only helpers are private-local.
     | `plugin-sdk/global-singleton` | Private-local after July 2026; Process-local singleton and map helpers |
     | `plugin-sdk/group-activation` | Private-local after July 2026; Narrow group activation mode and command parsing helpers |
   </Accordion>
+
+For official plugins already using the JavaScript-only provider helpers,
+move `generateOAuthState` from `openclaw/plugin-sdk/provider-auth-runtime` to
+`openclaw/plugin-sdk/provider-oauth-runtime`. The state stays opaque.
+
+Replace `parseOAuthCallbackInput` with `parseOAuthAuthorizationInput(input, { state })`
+from the same OAuth module. The new parser also accepts a bare code. If your flow
+requires the full redirect URL and a returned state, keep both checks. Handle a
+thrown parse error where the old helper returned `{ error }`. The deprecated
+one-argument parser can return `{}` and does not validate the expected state.
 
 `createBoundedProviderBinaryStream` requires a request `cleanup` callback.
 Stream cancellation and `release()` start source cancellation, unlock the reader,

@@ -136,6 +136,56 @@ describe("elevenlabs speech provider", () => {
     expect(result).toMatchObject({ fileExtension: ".opus", voiceCompatible: true });
   });
 
+  it("uses the generated speed and playback format within each delivery mode", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+      return {
+        ...actual,
+        ELEVENLABS_SPEECH_DEFAULTS: {
+          ...actual.ELEVENLABS_SPEECH_DEFAULTS,
+          speed: 1.1,
+          outputFormat: "opus",
+        },
+      };
+    });
+    try {
+      const factory = await import("./speech-provider-factory.js");
+      const profiled = factory.buildElevenLabsSpeechProvider({ formatErrorMessage });
+      const providerConfig = { ...request.providerConfig, voiceSettings: { speed: 0.9 } };
+      const providerOverrides = { voiceSettings: { speed: 0.8 }, outputFormat: "mp3_44100_128" };
+      for (const [method, target, settings, expected, format] of [
+        ["synthesize", "audio-file", {}, 1.1, "opus_48000_64"],
+        ["synthesize", "voice-note", {}, 1.1, "opus_48000_64"],
+        ["streamSynthesize", "audio-file", {}, 1.1, "opus_48000_64"],
+        ["synthesizeTelephony", "telephony", {}, 1.1, "pcm_22050"],
+        ["synthesize", "audio-file", { providerConfig }, 0.9, "opus_48000_64"],
+        [
+          "streamSynthesize",
+          "audio-file",
+          { providerConfig, providerOverrides },
+          0.8,
+          "mp3_44100_128",
+        ],
+      ] as const) {
+        fetchMock.mockClear();
+        mockResponse(new Response(new Uint8Array([1, 2, 3])));
+        const synthesize = expectDefined(profiled[method], method);
+        const result = await synthesize({ ...request, target, ...settings });
+        if ("release" in result) {
+          await result.release?.();
+        }
+        const { body, url } = sentRequest();
+        expect(url.searchParams.get("output_format")).toBe(format);
+        expect(result.outputFormat).toBe(format);
+        expect(body, `${method} ${target}`).toHaveProperty("voice_settings.speed", expected);
+      }
+    } finally {
+      vi.doUnmock("./model-profiles/speech.generated.js");
+      vi.resetModules();
+    }
+  });
+
   it("keeps general speech playable when a raw output format is saved", async () => {
     const config = provider.resolveConfig?.({
       cfg: {},

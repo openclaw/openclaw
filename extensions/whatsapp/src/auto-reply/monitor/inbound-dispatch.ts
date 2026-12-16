@@ -74,6 +74,7 @@ type VisibleReplyTarget = Partial<WhatsAppReplyContext>;
 
 type SenderContext = {
   id?: string;
+  aliases?: string[];
   name?: string;
   e164?: string;
 };
@@ -276,6 +277,7 @@ export async function prepareWhatsAppInboundContext(params: {
     from: conversationId,
     sender: {
       id: params.sender.id ?? params.sender.e164,
+      aliases: params.sender.aliases,
       name: params.sender.name,
       isSelf,
     },

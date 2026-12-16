@@ -45,6 +45,14 @@ for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromi
 and code warming. It uses the existing 2-class runner and 20-minute deadline;
 Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
 
+The standalone Testbox artifact-build workflow skips PRs limited to
+`scripts/lib/ci-node-test-plan.mts` and other paths outside its trigger. The planner
+does not run in the Testbox build or setup; listed build and setup inputs still
+trigger the workflow, including mixed PRs. The root and UI TypeScript configs
+and the AI package build config are explicit inputs. Manual dispatch and main CI
+coverage remain unchanged. Revisit this exact-file exclusion if the planner
+becomes a build or setup dependency.
+
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained
 module graphs exhaust a 16 GB runner on Bun. The CI shard keeps its original file
@@ -586,6 +594,16 @@ Build, QA and test orchestration restore the same [protected Node compile cache]
 
 Scheduled current-main artifact builds also [publish their completed build-all cache](/ci/pipeline#job-ordering-and-failure-reporting) without another declaration compile. The full warmer keeps its release profile; PRs and manual runs do not publish this archive.
 
+SDK-only declaration builds on already-throttled Linux CI hosts use four Go workers
+and a 6 GiB soft memory limit when CPU affinity and fully visible cgroup CPU quotas admit
+four workers, at least 15 GiB of memory capacity is available, and the existing
+native-emission heap admission passes. The settings
+are paired: explicit `GOMAXPROCS` or `GOMEMLIMIT` tuning, an explicit low-memory
+mode, and smaller or unknown hosts retain their existing policy. Other declaration
+groups and build steps keep their budgets. `build-all` uses the same environment
+owner as the SDK compiler, preserving caller tuning and applying the budget to
+the writer's native preparation work too.
+
 Cold artifact builds that already select a same-revision published-driver candidate run the full build and verify its public SDK exports once. Packaging uses those completed declarations instead of first generating SDK-only declarations and then replacing them with the unified set. Dist-cache restores and other unmarked paths still generate unified declarations before packaging. Docker preparation, job dependencies, and test selection are unchanged.
 
 In-process Gateway test configs use [exclusive plan admission within existing packed jobs](/ci/capacity#measured-shard-weights).
@@ -625,7 +643,7 @@ prepares its required declarations. Only a successful preparation step
 enables prebuilt consumption, so the children reuse its JavaScript, assets, and
 freshness stamps instead of starting another full build.
 
-Vitest transform-cache generations include direct Vitest configs at every depth and the shared `test/vitest/` inputs, except the two database-worker membership inventories, unit-fast discovery inventory, and the E2E config factory. Each project fingerprints its declaring config and imported config dependencies; the E2E factory also supplies its canonical file when loaded through a wrapper. E2E-only config edits therefore invalidate E2E transforms while preserving unrelated unit transforms. Shared compiler, helper, dependency, and schema inputs retain their invalidation. Generations exclude the generated `.ci-harness` checkout so CI consumers and the protected warmer hash the same source inputs. Node bytecode caching remains enabled for ordinary Vitest runs; Vitest owns the worker-level coverage safeguard described in [local testing](/reference/test/local#core-commands).
+Vitest transform-cache generations include direct Vitest configs at every depth and the shared `test/vitest/` inputs, except the two database-worker membership inventories, unit-fast discovery inventory, and the E2E config factory. Each project fingerprints its declaring config and imported config dependencies; the E2E factory also supplies its canonical file when loaded through a wrapper. E2E-only config edits therefore invalidate E2E transforms while preserving unrelated unit transforms. Shared compiler, helper, dependency, and schema inputs retain their invalidation. Generations exclude the generated `.ci-harness` checkout so CI consumers and the protected warmer hash the same source inputs. Node bytecode caching remains enabled for ordinary Vitest runs; Vitest owns the worker-level coverage safeguard described in [local testing](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#core-commands).
 
 Transform keys also include each project's dependency optimizer directory. This
 prevents cached UI imports from mixing separate projects' Lit instances when a
@@ -825,7 +843,7 @@ Every section heading from the previous single-page version keeps its anchor her
 
 ## Related
 
-- [Tests](/reference/test)
+- [Tests](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md)
 - [Scripts](/help/scripts)
 - [Maturity scorecard](/maturity/scorecard)
 - [Install overview](/install)

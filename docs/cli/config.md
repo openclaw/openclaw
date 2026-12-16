@@ -272,7 +272,9 @@ the provider docs and verify behavior on the selected runtime and provider.
 
 ## Values
 
-Values parse as JSON5 when possible; otherwise they are treated as raw strings. Use `--strict-json` to require standard JSON with no string fallback (JSON5-only syntax such as comments, trailing commas, or unquoted keys is then rejected). `--json` is a legacy alias for `--strict-json` on `config set`.
+`config set` parses values as JSON5 when possible and treats other input as a raw string. Use `--strict-json` to require standard JSON. It rejects comments, trailing commas, unquoted keys, and other invalid JSON.
+
+For input parsing, `--json` is a deprecated alias for `--strict-json`. Keep using `--dry-run --json` when a script needs the validation result as JSON. This combination also requires strict JSON for a positional value.
 
 ```bash
 openclaw config set agents.defaults.typingMode "never"

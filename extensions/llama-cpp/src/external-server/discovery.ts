@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { buildOpenAICompatibleLiveModels } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { discoverOpenAICompatibleLocalModels } from "openclaw/plugin-sdk/provider-setup";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   LLAMA_CPP_SERVER,
   LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
@@ -21,6 +22,7 @@ export async function discoverLlamaServer(params: {
   signal?: AbortSignal;
   useRuntimeDefaults?: boolean;
   requireAppListener?: boolean;
+  availabilityOnly?: boolean;
   configuredModels?: readonly { id: string }[];
 }) {
   const endpoint = resolveLlamaServerEndpoint(params.baseUrl, params.server ?? LLAMA_CPP_SERVER);
@@ -41,6 +43,7 @@ export async function discoverLlamaServer(params: {
     healthPath: "/health",
     modelsPathOrder: "server-first",
     routerModelProps: true,
+    discoverRuntimeContext: !params.availabilityOnly,
     timeoutMs: LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
     signal: params.signal,
     rawResult: true,
@@ -55,15 +58,32 @@ export async function discoverLlamaServer(params: {
       error: new Error("Llama app listener was not identified"),
     };
   }
+  if (params.availabilityOnly) {
+    return result.health === "ready"
+      ? { kind: "success" as const, endpoint, models: [] }
+      : { kind: "unreachable" as const, endpoint, error: new Error("Llama is not ready") };
+  }
   const catalog = buildOpenAICompatibleLiveModels(
     result.rows.map(({ model }) => model),
     { baseUrl: endpoint.inferenceBaseUrl, models: [] },
   );
   const catalogById = new Map(catalog.map((model) => [model.id, model]));
   const configuredModelIds = new Set(params.configuredModels?.map(({ id }) => id));
+  // Preserve download progress for setup before filtering out unusable models.
+  const statuses = result.matchedLocalListener
+    ? new Set(result.rows.map(({ model }) => asOptionalRecord(model.status)?.value))
+    : undefined;
+  const download = (["downloading", "incomplete"] as const).find((state) => statuses?.has(state));
   return {
     kind: "success" as const,
     endpoint,
+    ...(result.matchedLocalListener && result.health === "ready"
+      ? { readyApp: true as const }
+      : {}),
+    ...(result.matchedLocalListener && result.health === "loading"
+      ? { appLoading: true as const }
+      : {}),
+    ...(download ? { download } : {}),
     models: result.rows.flatMap(({ model, props }) => {
       const mapped = mapLlamaServerModel(
         model,
@@ -74,6 +94,9 @@ export async function discoverLlamaServer(params: {
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
         return [];
+      }
+      if (result.matchedLocalListener && entry.name) {
+        mapped.config.name = entry.name;
       }
       if (entry.inference) {
         mapped.config.inference = entry.inference;

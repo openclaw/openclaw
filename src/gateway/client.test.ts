@@ -861,36 +861,32 @@ describe("GatewayClient connect auth payload", () => {
     },
   );
 
-  it.each([{ name: "default operator clients", options: {} }])(
-    "pauses $name after a permanent protocol mismatch",
-    async ({ options }) => {
-      const onReconnectPaused = vi.fn();
-      const client = createClient({
-        url: "ws://127.0.0.1:18789",
-        deviceIdentity: null,
-        onReconnectPaused,
-        ...options,
-      });
+  it("pauses default operator clients after a permanent protocol mismatch", async () => {
+    const onReconnectPaused = vi.fn();
+    const client = createClient({
+      url: "ws://127.0.0.1:18789",
+      deviceIdentity: null,
+      onReconnectPaused,
+    });
 
-      const { ws, connect } = await startClientAndConnect({ client });
-      await expectNoReconnectAfterConnectFailure({
-        client,
-        firstWs: ws,
-        connectId: connect.id,
-        failureDetails: {
-          code: "PROTOCOL_MISMATCH",
-          expectedProtocol: PROTOCOL_VERSION + 1,
-        },
-        failureMessage: "incompatible gateway version",
-      });
+    const { ws, connect } = await startClientAndConnect({ client });
+    await expectNoReconnectAfterConnectFailure({
+      client,
+      firstWs: ws,
+      connectId: connect.id,
+      failureDetails: {
+        code: "PROTOCOL_MISMATCH",
+        expectedProtocol: PROTOCOL_VERSION + 1,
+      },
+      failureMessage: "incompatible gateway version",
+    });
 
-      expect(onReconnectPaused).toHaveBeenCalledWith({
-        code: 1008,
-        reason: "connect failed",
-        detailCode: "PROTOCOL_MISMATCH",
-      });
-    },
-  );
+    expect(onReconnectPaused).toHaveBeenCalledWith({
+      code: 1008,
+      reason: "connect failed",
+      detailCode: "PROTOCOL_MISMATCH",
+    });
+  });
 
   async function retryAfterComputerUseRejection(ws: MockWebSocket) {
     emitConnectFailure(
