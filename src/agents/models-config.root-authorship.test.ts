@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
@@ -453,20 +455,22 @@ it.each([
   async ({ thinkingLevelMap, expected, alias }) => {
     const id = "fixture-model";
     const route = { baseUrl: native.baseUrl, api: "openai-responses" } as const;
-    const listed = modelDefinition(id, {
+    const staticRow = {
+      id,
       compat: {
         supportedReasoningEfforts: ["low", "medium", "high"],
         reasoningEffortMap: { high: "low" },
       },
       thinkingLevelMap: { high: "low" },
-    });
+    };
+    const listed = modelDefinition(id, staticRow);
     metadata = createPluginMetadataSnapshotFixture({
       plugins: [
         {
           ...catalogOwner,
           modelCatalog: {
             discovery: { fixture: "static" },
-            providers: { fixture: { ...route, models: [listed] } },
+            providers: { fixture: { ...route, models: [staticRow] } },
           },
         },
       ],
@@ -516,6 +520,63 @@ it.each([
     expect(registry.find("fixture", id)?.thinkingLevelMap).toEqual(expected);
     expect(extractModelCompat(registry.find("fixture", id))?.reasoningEffortMap?.high).toBe(alias);
     expect(configured.thinkingLevelMap).toEqual(thinkingLevelMap);
+  },
+);
+
+it.each([undefined, "high"] as const)(
+  "reads an already overlaid v2026.12.12 row until its owner supplies a new map (%s)",
+  async (defaultThinkingLevel) => {
+    const id = "gpt-5.1";
+    const route = { baseUrl: native.baseUrl, api: "openai-responses" } as const;
+    const compat = {
+      ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
+      supportedReasoningEfforts: ["low", "medium", "high"],
+    };
+    const configured = modelDefinition(id, { thinkingLevelMap: { high: "max" } });
+    const saved = { ...configured, compat };
+    await replacePersistedPluginModelCatalogs({
+      agentDir,
+      pluginCatalogWrites: {
+        "plugins/catalog-owner/catalog.json": JSON.stringify({
+          generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+          providers: { fixture: { ...route, models: [saved] } },
+        }),
+      },
+    });
+    const providers = { fixture: { ...route, models: [configured] }, custom: manualProvider };
+    const original = structuredClone(providers);
+    const removed = { fixture: { ...route, models: [] } };
+    function check(
+      declarations: Record<string, ModelProviderConfig>,
+      mapping: string,
+      effort: string,
+    ) {
+      const row = readCatalog(declarations).find("fixture", id);
+      assert(row);
+      expect(row.thinkingLevelMap).toEqual({ high: mapping });
+      const request = buildOpenAIResponsesParams(row, { messages: [] }, { reasoning: "high" });
+      const { body } = serializeModelRequestBody(request);
+      const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+      expect(payload).toMatchObject({ model: id, reasoning: { effort } });
+    }
+    check(providers, "max", "high");
+    await refresh(providers, "custom");
+    check(providers, "max", "high");
+    check(removed, "max", "high");
+
+    const listed = modelDefinition(id, { compat, thinkingLevelMap: { high: "medium" } });
+    discoverProviders.mockResolvedValue([discovery({ ...route, models: [listed] })]);
+    await captureProviderCatalogExpiries(
+      () =>
+        ensureModels(configForProviders(providers), agentDir, {
+          ...context(),
+          providerDiscoveryProviderIds: ["fixture"],
+        }),
+      { refresh: true, providerIds: ["fixture"] },
+    );
+    check(providers, "medium", "medium");
+    check(removed, "medium", "medium");
+    expect(providers).toEqual(original);
   },
 );
 

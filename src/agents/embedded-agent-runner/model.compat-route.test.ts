@@ -369,15 +369,20 @@ describe("model route compatibility", () => {
     },
   );
 
-  it.each(["max", "low"])(
-    "checks %s against inherited model effort without an alias",
-    async (replacement) => {
+  it.each([
+    ["max", "high"],
+    ["low", "high"],
+    ["max", undefined],
+    ["low", undefined],
+  ] as const)(
+    "checks %s against inherited model effort without an alias and with default %s",
+    async (replacement, defaultThinkingLevel) => {
       const id = "gpt-5.1";
       const fixture = createCatalogFixture(catalogRoute, id, {
         reasoning: true,
         thinkingLevelMap: { high: "medium" },
         compat: {
-          defaultThinkingLevel: "high",
+          ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
           supportedReasoningEfforts: ["low", "medium", "high"],
         },
       });

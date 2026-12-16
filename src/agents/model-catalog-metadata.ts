@@ -94,15 +94,15 @@ function mergeThinkingFields(
     inherited = entries.length ? Object.fromEntries(entries) : undefined;
   }
   let overlay = configured.thinkingLevelMap;
-  if (
-    overlay &&
+  const preserveProfile =
     (ownsThinkingProfile(base.compat) || request?.catalogOwned) &&
-    !ownsThinkingProfile(configured.compat)
-  ) {
+    !ownsThinkingProfile(configured.compat);
+  if (overlay && (preserveProfile || (request && inherited))) {
     const offered = request?.compat?.thinkingLevels;
-    const declared = request
-      ? listDeclaredModelThinkingLevels({ ...base, compat: request.compat })
-      : [];
+    const declared =
+      request && preserveProfile
+        ? listDeclaredModelThinkingLevels({ ...base, compat: request.compat })
+        : [];
     overlay = Object.fromEntries(
       Object.entries(overlay).filter(([level, value]) => {
         if (value === null) {
@@ -110,14 +110,18 @@ function mergeThinkingFields(
         }
         const previous = inherited?.[level];
         if (
-          !request ||
-          previous === null ||
-          (offered?.length && !offered.includes(level)) ||
-          (typeof previous === "string" &&
-            typeof value === "string" &&
-            !request.accepts(level, value) &&
-            request.accepts(level, previous))
+          request &&
+          typeof previous === "string" &&
+          typeof value === "string" &&
+          !request.accepts(level, value) &&
+          request.accepts(level, previous)
         ) {
+          return false;
+        }
+        if (!preserveProfile) {
+          return true;
+        }
+        if (!request || previous === null || (offered?.length && !offered.includes(level))) {
           return false;
         }
         return (
