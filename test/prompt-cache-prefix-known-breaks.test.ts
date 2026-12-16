@@ -3,6 +3,7 @@ import type { WireRequest } from "./helpers/fake-model-transports.js";
 import {
   historyChange,
   instructionChange,
+  isSilentTurnMerge,
   prefixChange,
   webFetchDirectoryChange,
 } from "./prompt-cache-prefix-randomized.test-support.js";
@@ -37,12 +38,13 @@ describe("prefix changes", () => {
   it("lets an instruction refresh replace the system prompt but preserves tools and history", () => {
     const previous = request(["u1", "a1"]);
     const changed = { ...request(["u1", "a1", "u2"]), system: "updated rules" };
-    expect(instructionChange(previous, changed)).toBeUndefined();
+    expect(instructionChange(previous, changed).change).toBeUndefined();
     expect(
-      instructionChange(previous, { ...changed, tools: request([], ["write"]).tools }),
+      instructionChange(previous, { ...changed, tools: request([], ["write"]).tools }).change,
     ).toMatch(/^tools /);
     expect(
-      instructionChange(previous, { ...changed, messages: request(["rewritten", "a1"]).messages }),
+      instructionChange(previous, { ...changed, messages: request(["rewritten", "a1"]).messages })
+        .change,
     ).toMatch(/^message 0:/);
     expect(prefixChange(previous, changed)).toMatch(/^system /);
   });
@@ -56,27 +58,57 @@ describe("prefix changes", () => {
       ]);
     const previous = { ...request(["u1", "a1"]), system: system(remove) };
     const changed = { ...request(["u1", "a1", "u2"]), system: system(!remove) };
-    expect(webFetchDirectoryChange(previous, changed)).toBeUndefined();
+    expect(webFetchDirectoryChange(previous, changed).change).toBeUndefined();
     expect(
       webFetchDirectoryChange(previous, {
         ...changed,
         system: system(!remove, "unrelated change"),
-      }),
+      }).change,
     ).toMatch(/^system /);
     expect(
       webFetchDirectoryChange(previous, {
         ...changed,
         system: changed.system.replace("capabilities=true", "capabilities=false"),
-      }),
+      }).change,
     ).toMatch(/^system /);
     expect(
-      webFetchDirectoryChange(previous, { ...changed, tools: request([], ["write"]).tools }),
+      webFetchDirectoryChange(previous, { ...changed, tools: request([], ["write"]).tools }).change,
     ).toMatch(/^tools /);
     expect(
       webFetchDirectoryChange(previous, {
         ...changed,
         messages: request(["rewritten", "a1"]).messages,
-      }),
+      }).change,
     ).toMatch(/^message 0:/);
+  });
+
+  it("composes a validated instruction refresh with a silent-turn merge", () => {
+    const message = (...text: string[]) =>
+      JSON.stringify({
+        role: "user",
+        content: text.map((value) => ({ type: "text", text: value })),
+      });
+    const previous = { ...request([]), messages: [message("silent")] };
+    const current = {
+      ...previous,
+      system: "updated instructions",
+      messages: [message("silent", "next turn")],
+    };
+    const comparison = instructionChange(previous, current);
+    expect(comparison.change).toMatch(/^message 0:/);
+    expect(isSilentTurnMerge(previous, comparison.request)).toBe(true);
+    expect(isSilentTurnMerge(previous, current)).toBe(false);
+    expect(
+      isSilentTurnMerge(previous, {
+        ...comparison.request,
+        tools: request([], ["write"]).tools,
+      }),
+    ).toBe(false);
+    expect(
+      isSilentTurnMerge(previous, {
+        ...comparison.request,
+        messages: [message("rewritten", "next turn")],
+      }),
+    ).toBe(false);
   });
 });

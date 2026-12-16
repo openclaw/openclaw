@@ -52,14 +52,12 @@ export function historyChange(previous: WireRequest, current: WireRequest): stri
   return prefixChange(previous, { ...current, system: previous.system, tools: previous.tools });
 }
 
-export function instructionChange(previous: WireRequest, current: WireRequest): string | undefined {
-  return prefixChange(previous, { ...current, system: previous.system });
+export function instructionChange(previous: WireRequest, current: WireRequest) {
+  const request = { ...current, system: previous.system };
+  return { request, change: prefixChange(previous, request) };
 }
 
-export function webFetchDirectoryChange(
-  previous: WireRequest,
-  current: WireRequest,
-): string | undefined {
+export function webFetchDirectoryChange(previous: WireRequest, current: WireRequest) {
   const withoutWebFetch = (system: string) => {
     const matches = [...system.matchAll(/Deferred tools: ([^\\"\r\n]+)/g)];
     if (matches.length !== 1) {
@@ -92,7 +90,7 @@ export function webFetchDirectoryChange(
   const after = withoutWebFetch(current.system);
   return before && after && before.count !== after.count && before.system === after.system
     ? instructionChange(previous, current)
-    : prefixChange(previous, current);
+    : { request: current, change: prefixChange(previous, current) };
 }
 
 function prng(seed: number) {
@@ -167,7 +165,7 @@ export function prefixChange(previous: WireRequest, current: WireRequest): strin
 const SILENT_MERGE_APIS = new Set<Api>(["bedrock-converse-stream"]);
 const SILENT_MERGE = "silent-merge";
 
-function isSilentTurnMerge(previous: WireRequest, current: WireRequest): boolean {
+export function isSilentTurnMerge(previous: WireRequest, current: WireRequest): boolean {
   if (previous.system !== current.system || previous.tools !== current.tools) {
     return false;
   }
@@ -471,11 +469,13 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         await settle();
       };
       const expectSystemRefresh = (index: number, marker: string) => {
-        const previous = target[index - 1]!.request;
+        const previous = target[index - 1]?.request;
         const current = target[index]!.request;
-        expect(previous.system).not.toContain(marker);
         expect(current.system).toContain(marker);
-        systemRefreshes.add(current);
+        if (previous) {
+          expect(previous.system).not.toContain(marker);
+          systemRefreshes.add(current);
+        }
       };
       let toolsWidened = false;
       let switched = false;
@@ -539,12 +539,15 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             case "skillAdded": {
               const skillDir = path.join(fixture.workspaceDir, "skills", `probe-skill-${step}`);
               await fs.mkdir(skillDir, { recursive: true });
-              const skillVersion = getSkillsSnapshotVersion(fixture.workspaceDir);
+              const skillVersion =
+                before > 0 ? getSkillsSnapshotVersion(fixture.workspaceDir) : undefined;
               await fs.writeFile(
                 path.join(skillDir, "SKILL.md"),
                 `---\nname: probe-skill-${step}\ndescription: Probe skill added mid-session.\n---\n\nReply probe.\n`,
               );
-              await reached(() => getSkillsSnapshotVersion(fixture.workspaceDir) > skillVersion);
+              if (skillVersion !== undefined) {
+                await reached(() => getSkillsSnapshotVersion(fixture.workspaceDir) > skillVersion);
+              }
               await send(TARGET, `TARGET after skill ${step}`);
               expectSystemRefresh(before, `probe-skill-${step}`);
               break;
@@ -625,19 +628,24 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
           const previous = target[index - 1]!;
           const current = target[index]!;
           const firstOfStep = target.findIndex((entry) => entry.step === current.step) === index;
+          const comparison =
+            toolSearch && current.kind === "toolsChanged" && firstOfStep
+              ? webFetchDirectoryChange(previous.request, current.request)
+              : systemRefreshes.has(current.request)
+                ? instructionChange(previous.request, current.request)
+                : {
+                    request: current.request,
+                    change: prefixChange(previous.request, current.request),
+                  };
           const change =
             !toolSearch && current.kind === "toolsChanged" && firstOfStep
               ? historyChange(previous.request, current.request)
-              : current.kind === "toolsChanged" && firstOfStep
-                ? webFetchDirectoryChange(previous.request, current.request)
-                : systemRefreshes.has(current.request)
-                  ? instructionChange(previous.request, current.request)
-                  : prefixChange(previous.request, current.request);
+              : comparison.change;
           const rebuild = REBUILD_KINDS.has(current.kind) && firstOfStep;
           const silentMerge =
             SILENT_MERGE_APIS.has(api) &&
             journey.slice(0, current.step).includes("silent") &&
-            isSilentTurnMerge(previous.request, current.request);
+            isSilentTurnMerge(previous.request, comparison.request);
           if (change && !rebuild && silentMerge) {
             matched.add(SILENT_MERGE);
           }
