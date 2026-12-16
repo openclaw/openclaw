@@ -106,7 +106,7 @@ it("reopens only the saved conversation boundary when there are no newer message
   const read = (messages: unknown[], offset = 0) => {
     const { tool } = historyFixture(
       { messages, offset, hasMore: false },
-      { historyAfter: () => 1000 },
+      { historyAfter: () => 1000, recoverBoundary: (_, page) => page === 0 },
     );
     return readHistory(tool, { conversationOnly: true, offset });
   };
@@ -125,6 +125,81 @@ it("reopens only the saved conversation boundary when there are no newer message
   expect(await read([])).toMatchObject({ messages: [] });
   expect(await read([{ ...boundary, content: "x".repeat(70000) }])).toMatchObject({
     contentTruncated: true,
+  });
+});
+
+it.each([
+  { recover: true, first: "toolResult", expected: [1000] },
+  { recover: true, first: "user", expected: [] },
+  { recover: false, first: "toolResult", expected: [] },
+])(
+  "reads a saved boundary after a $first page (recover=$recover)",
+  async ({ recover, first, expected }) => {
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    )!;
+    const observe = (name: string, details: Record<string, unknown>) =>
+      work.observe(name, { details }, false);
+    observe("sessions_list", { sessions: [{ key: "main", updatedAt: 1200 }], hasMore: false });
+    observe("knowledge_plan_conversations", {
+      pending: ["main"],
+      covered: [],
+      previousCursors: [{ sessionKey: "main", through: 1000, recoverBoundary: recover }],
+    });
+    const { tool } = historyFixture(
+      ({ params }) => {
+        const { offset } = params as { offset: number };
+        return offset === 0
+          ? {
+              messages: [{ role: first, timestamp: 1100, content: "later" }],
+              offset,
+              hasMore: true,
+              nextOffset: 1,
+            }
+          : {
+              messages: [{ role: "assistant", timestamp: 1000, content: "saved" }],
+              offset,
+              hasMore: false,
+            };
+      },
+      {
+        historyAfter: (key) => work.historyAfter(key),
+        recoverBoundary: (key: string, offset: number) => work.recoverBoundary(key, offset),
+      },
+    );
+    const read = (offset: number) =>
+      readHistory(tool, { conversationOnly: true, limit: 1, offset });
+    expect((await read(1)).messages).toEqual([]);
+    const start = await read(0);
+    expect(start.messages).toHaveLength(first === "user" ? 1 : 0);
+    observe("sessions_history", start);
+    expect((await read(2)).messages).toEqual([]);
+    const end = await read(1);
+    expect(end.messages).toEqual(
+      expected.map((timestamp) => expect.objectContaining({ timestamp })),
+    );
+    observe("sessions_history", end);
+    if (!recover) {
+      expect(work.check()).toBeUndefined();
+    } else {
+      expect(work.publicationWindow("main", first === "user" ? 1100 : 1000)).toBe(1200);
+    }
+  },
+);
+
+it("skips a receiptless boundary instead of requesting a one-time publication", async () => {
+  const { tool } = historyFixture(
+    {
+      messages: [{ role: "assistant", content: "saved", timestamp: 1000 }],
+      offset: 0,
+      hasMore: false,
+    },
+    { historyAfter: () => 1000, recoverBoundary: () => false },
+  );
+  expect(await readHistory(tool, { conversationOnly: true, offset: 0 })).toMatchObject({
+    messages: [],
+    hasMore: false,
   });
 });
 

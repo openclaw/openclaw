@@ -490,6 +490,7 @@ async function readMatchingActivityPages(options: {
 
 export function createSessionsHistoryTool(opts?: {
   historyAfter?: (key: string) => number | undefined;
+  recoverBoundary?: (key: string, offset: number) => boolean;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
@@ -742,7 +743,10 @@ export function createSessionsHistoryTool(opts?: {
             const visible = historyWindow(
               messages,
               after,
-              conversationOnly && pageOffset === 0 && !windowReset,
+              conversationOnly &&
+                pageOffset !== undefined &&
+                !windowReset &&
+                opts?.recoverBoundary?.(displayKey, pageOffset),
             );
             const activity = projection
               ? projectActivityHistory(visible, { ...projection, activity: page.activity })

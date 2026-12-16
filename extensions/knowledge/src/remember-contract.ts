@@ -120,7 +120,13 @@ export const ConversationPlan = Type.Object(
   {
     pending: Type.Array(Type.String()),
     previousCursors: Type.Optional(
-      Type.Array(Type.Object({ sessionKey: Type.String(), through: Type.Integer() })),
+      Type.Array(
+        Type.Object({
+          sessionKey: Type.String(),
+          through: Type.Integer(),
+          recoverBoundary: Type.Optional(Type.Literal(true)),
+        }),
+      ),
     ),
     covered: Type.Array(
       Type.Object({

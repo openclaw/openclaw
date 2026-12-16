@@ -441,6 +441,7 @@ function* createOpenClawToolsSteps(
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     sandboxed: options?.sandboxed,
@@ -666,6 +667,8 @@ function* createOpenClawToolsSteps(
       ...sessionLookupToolOptions,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            recoverBoundary: (key: string, offset: number) =>
+              typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
             historyAfter: (key: string) => {
               const stamp: unknown = historyAfter(key);
               return typeof stamp === "number" ? stamp : undefined;
