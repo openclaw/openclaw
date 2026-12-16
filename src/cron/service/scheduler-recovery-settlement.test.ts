@@ -7,7 +7,6 @@ import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
-  withTestTimeout,
 } from "../../../test/helpers/promise.js";
 import type { SqliteWorkerReply, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -187,7 +186,11 @@ it.for(schedulerRecoveryOutcomes)(
       cron.resumeScheduling();
       if (outcome === "stop-before-adoption") {
         const atPhase = <T>(name: string, work: PromiseLike<T>) =>
-          withTestTimeout(work, 15_000, `committed scheduler reply stalled at ${name}`);
+          withinTest(work, signal).catch((error: unknown) => {
+            throw new Error(`committed scheduler reply at ${name}: ${String(error)}`, {
+              cause: error,
+            });
+          });
         const receiptId = await atPhase("native startup reply", committed.promise);
         const active = () =>
           readActiveCronRunReceiptsInDatabase(openOpenClawStateDatabase().db, state.deps.storeKey, [
