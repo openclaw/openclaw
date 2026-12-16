@@ -651,6 +651,18 @@ describe("control command parsing", () => {
     ).toBe(expected);
   });
 
+  it("uses group mention preparation without changing direct-message text", async () => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { routed: { groupChat: { mentionPatterns: ["RoboClaw"] } } } },
+    };
+    const options = { channel: "telegram", agentId: "routed" };
+    const grouped = { ...options, groupContext: { Provider: "telegram" } };
+    expect(await hasExecutableCommand("RoboClaw /think high", cfg, options)).toBe(false);
+    expect(await hasExecutableCommand("RoboClaw /think high", cfg, grouped)).toBe(true);
+    expect(await hasExecutableCommand("RoboClaw /stop!", cfg, grouped)).toBe(true);
+    expect(await hasExecutableCommand("RoboClaw /etc/openclaw", cfg, grouped)).toBe(false);
+  });
+
   it("recognizes registered plugin syntax and channel aliases without executing it", async () => {
     const handler = vi.fn(async () => ({ text: "ok" }));
     registerPluginCommand("buffer-command-test", {

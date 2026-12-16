@@ -3,8 +3,10 @@ import { matchPluginCommand } from "../plugins/commands.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
+import { isAbortRequestText } from "./reply/abort-primitives.js";
 import { isBangCommandInput } from "./reply/bash-command-input.js";
 import { stripInboundMetadata } from "./reply/strip-inbound-meta.js";
+import type { MsgContext } from "./templating.js";
 
 function normalizeControlCommandBody(text?: string, options?: CommandNormalizeOptions): string {
   return normalizeCommandBody(stripInboundMetadata(text?.trim() ?? ""), options);
@@ -33,10 +35,27 @@ export { hasControlCommand as isControlCommandMessage };
 export async function hasExecutableCommand(
   text: string,
   cfg: OpenClawConfig,
-  options: CommandNormalizeOptions & { channel: string; agentId?: string },
+  options: CommandNormalizeOptions & {
+    channel: string;
+    agentId?: string;
+    groupContext?: MsgContext;
+  },
 ): Promise<boolean> {
-  const body = normalizeControlCommandBody(text, options);
-  if (isBangCommandInput(body) || hasNormalizedControlCommand(body, cfg)) {
+  const raw = stripInboundMetadata(text.trim());
+  const prepared = options.groupContext
+    ? (await import("./reply/mentions.js")).stripMentions(
+        raw,
+        options.groupContext,
+        cfg,
+        options.agentId,
+      )
+    : raw;
+  const body = normalizeCommandBody(prepared, options);
+  if (
+    isAbortRequestText(body, options) ||
+    isBangCommandInput(body) ||
+    hasNormalizedControlCommand(body, cfg)
+  ) {
     return true;
   }
   if (!body.startsWith("/")) {

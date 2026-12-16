@@ -510,88 +510,96 @@ describe("Telegram durable ingress coalescing", () => {
     },
   );
 
-  it.for(["command", "inline directive", "routed model alias", "unauthorized sender"] as const)(
-    "keeps the buffered original for a pre-flush $0 edit",
-    async (kind, { signal }) => {
-      const { monitor } = await createMonitor({
-        config: {
-          agents: {
-            entries: {
-              main: {},
-              routed: { models: { "openai/gpt-test": { alias: "route-model" } } },
-            },
-          },
-          bindings: [
-            {
-              agentId: "routed",
-              match: { channel: "telegram", peer: { kind: "group", id: "-111" } },
-            },
-            { agentId: "main", match: { channel: "telegram", accountId: "default" } },
-          ],
-          messages: { groupChat: { visibleReplies: "automatic" } },
-          channels: {
-            telegram: {
-              dmPolicy: "allowlist",
-              allowFrom: ["111"],
-              groupPolicy: "allowlist",
-              groupAllowFrom: ["111"],
-              groups: { "*": { requireMention: false } },
+  it.for([
+    "command",
+    "inline directive",
+    "routed model alias",
+    "group prefix",
+    "unauthorized sender",
+  ] as const)("keeps the buffered original for a pre-flush $0 edit", async (kind, { signal }) => {
+    const { monitor } = await createMonitor({
+      config: {
+        agents: {
+          entries: {
+            main: {},
+            routed: {
+              models: { "openai/gpt-test": { alias: "route-model" } },
+              groupChat: { mentionPatterns: ["RoboClaw"] },
             },
           },
         },
-      });
-      useIngressTimers();
-      const original = textUpdate({ updateId: 711, messageId: 1, text: "Friday" });
-      const message = {
-        ...original.message,
-        ...(kind === "routed model alias"
-          ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
-          : {}),
-      };
-      const mention = `@${telegramBotInfoForTest.username}`;
-      monitor.start();
-      try {
-        await monitor.admit({ ...original, message });
-        await monitor.waitForIdle();
-        await monitor.admit({
-          update_id: 712,
-          edited_message: {
-            ...message,
-            edit_date: message.date,
-            text:
-              kind === "command"
-                ? "/reset"
-                : kind === "inline directive"
-                  ? "/etc/openclaw /think high"
+        bindings: [
+          {
+            agentId: "routed",
+            match: { channel: "telegram", peer: { kind: "group", id: "-111" } },
+          },
+          { agentId: "main", match: { channel: "telegram", accountId: "default" } },
+        ],
+        messages: { groupChat: { visibleReplies: "automatic" } },
+        channels: {
+          telegram: {
+            dmPolicy: "allowlist",
+            allowFrom: ["111"],
+            groupPolicy: "allowlist",
+            groupAllowFrom: ["111"],
+            groups: { "*": { requireMention: false } },
+          },
+        },
+      },
+    });
+    useIngressTimers();
+    const original = textUpdate({ updateId: 711, messageId: 1, text: "Friday" });
+    const message = {
+      ...original.message,
+      ...(kind === "routed model alias" || kind === "group prefix"
+        ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
+        : {}),
+    };
+    const mention = `@${telegramBotInfoForTest.username}`;
+    monitor.start();
+    try {
+      await monitor.admit({ ...original, message });
+      await monitor.waitForIdle();
+      await monitor.admit({
+        update_id: 712,
+        edited_message: {
+          ...message,
+          edit_date: message.date,
+          text:
+            kind === "command"
+              ? "/reset"
+              : kind === "inline directive"
+                ? "/etc/openclaw /think high"
+                : kind === "group prefix"
+                  ? "RoboClaw /think high"
                   : kind === "routed model alias"
                     ? `${mention} /route-model`
                     : "Monday",
-            ...(kind === "command"
-              ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
-              : kind === "unauthorized sender"
-                ? { from: { id: 222, is_bot: false, first_name: "Other" } }
-                : kind === "routed model alias"
-                  ? { entities: [{ type: "mention" as const, offset: 0, length: mention.length }] }
-                  : {}),
-          },
-        });
-        await monitor.waitForIdle();
-        const dispatched = captureNextDownstreamTurn();
-        await vi.advanceTimersByTimeAsync(300);
-        const turn = await withinTest(dispatched, signal);
-        await monitor.waitForDeferredClaims();
-        expect(turn.RawBody).toBe("Friday");
-        if (kind === "routed model alias") {
-          expect(turn.SessionKey).toMatch(/^agent:routed:/);
-        }
-        expect(turn.CommandSource).toBeUndefined();
-        expect(downstreamTurns).toHaveBeenCalledOnce();
-        expect(runtimeErrors).toEqual([]);
-      } finally {
-        await monitor.stop();
+          ...(kind === "command"
+            ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
+            : kind === "unauthorized sender"
+              ? { from: { id: 222, is_bot: false, first_name: "Other" } }
+              : kind === "routed model alias"
+                ? { entities: [{ type: "mention" as const, offset: 0, length: mention.length }] }
+                : {}),
+        },
+      });
+      await monitor.waitForIdle();
+      const dispatched = captureNextDownstreamTurn();
+      await vi.advanceTimersByTimeAsync(300);
+      const turn = await withinTest(dispatched, signal);
+      await monitor.waitForDeferredClaims();
+      expect(turn.RawBody).toBe("Friday");
+      if (kind === "routed model alias" || kind === "group prefix") {
+        expect(turn.SessionKey).toMatch(/^agent:routed:/);
       }
-    },
-  );
+      expect(turn.CommandSource).toBeUndefined();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(runtimeErrors).toEqual([]);
+    } finally {
+      await monitor.stop();
+    }
+  });
 
   it.for([
     {

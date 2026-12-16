@@ -2,7 +2,6 @@ import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
 import { hasExecutableCommand } from "openclaw/plugin-sdk/command-detection";
-import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -215,10 +214,15 @@ export function createTelegramMessagePipeline({
     if (refreshed.every((entry, index) => entry === entries[index])) {
       return entries;
     }
+    const botUsername = entries[0]?.ctx.me?.username;
     const commandOptions = {
-      botUsername: entries[0]?.ctx.me?.username,
+      botUsername,
       channel: "telegram",
       agentId,
+      groupContext:
+        entries[0]?.msg.chat.type === "private"
+          ? undefined
+          : { Provider: "telegram", AccountId: accountId, BotUsername: botUsername },
     };
     for (const source of [entries, refreshed]) {
       const parts = assemble(source.map((entry) => entry.msg));
@@ -227,7 +231,6 @@ export function createTelegramMessagePipeline({
       );
       if (
         parts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0) ||
-        isAbortRequestText(text, commandOptions) ||
         (await hasExecutableCommand(text, readConfig(), commandOptions))
       ) {
         return entries;
