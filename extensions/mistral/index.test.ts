@@ -45,8 +45,8 @@ it("keeps standalone defaults separate from the registered static catalog", asyn
   }
   expect(
     Object.fromEntries(
-      standalone.models.flatMap(({ id, compat }) =>
-        compat?.defaultThinkingLevel === undefined ? [] : [[id, compat.defaultThinkingLevel]],
+      standalone.models.flatMap(({ id: modelId, compat }) =>
+        compat?.defaultThinkingLevel === undefined ? [] : [[modelId, compat.defaultThinkingLevel]],
       ),
     ),
   ).toEqual({

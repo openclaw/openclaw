@@ -14,8 +14,10 @@ import {
   clearLiveCatalogCacheForTests,
   type LiveModelCatalogFetchGuard,
 } from "../../plugin-sdk/provider-catalog-live-runtime.js";
+import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
+import { resolvePluginCapabilityCatalogContext } from "../../plugins/loader-runtime-load.js";
 import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import {
@@ -27,7 +29,7 @@ import {
   captureProfileDefaultSources,
   hasProfileDefaultOrigin,
 } from "../../plugins/provider-manifest-defaults.js";
-import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
+import { createPluginRegistry } from "../../plugins/registry.js";
 import { disposePluginRegistryInstances } from "../../plugins/runtime.js";
 import type { OpenClawPluginApi } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -121,7 +123,12 @@ async function registerMistral(bundledRoot: string) {
   const { default: plugin } = await loadBundledPluginFacade<{
     default: { register(api: OpenClawPluginApi): void };
   }>({ pluginId: provider, artifactBasename: "index.js" });
-  const fixture = createTestPluginRegistry();
+  const fixture = createPluginRegistry({
+    logger: { info() {}, warn() {}, error() {} },
+    runtime: createPluginRuntimeMock(),
+    resolveCapabilityCatalogContext: resolvePluginCapabilityCatalogContext,
+    activateGlobalSideEffects: false,
+  });
   onTestFinished(async () => {
     await disposePluginRegistryInstances(fixture.registry);
   });
