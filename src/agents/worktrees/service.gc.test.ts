@@ -421,6 +421,48 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
+  it("stops retired template discovery when the sweep budget is closed", async () => {
+    let clock = Date.now();
+    const generations = [];
+    for (let index = 0; index < 3; index++) {
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey: `commit-${index}`,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: `commit-${index}`,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+      });
+      await template!.release();
+      generations.push(template!);
+    }
+    const retired = generations.slice(0, 2);
+    for (const template of retired) {
+      await fs.rm(template.path, { recursive: true, force: true });
+    }
+    const probe = vi.spyOn(worktreeGit, "worktreePathExists");
+    const closed = vi.fn(() => false);
+    try {
+      await service.collectArtifacts({ admitOrphanRemoval: closed });
+
+      expect(closed.mock.calls).toEqual([[true]]);
+      const probed = probe.mock.calls.map(([target]) => target);
+      expect(probed).not.toEqual(expect.arrayContaining([retired[0]!.path]));
+      expect(probed).not.toEqual(expect.arrayContaining([retired[1]!.path]));
+      expect(await listTemplatesAsync(env)).toHaveLength(3);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await service.collectArtifacts({ admitOrphanRemoval: () => true });
+    expect((await listTemplatesAsync(env)).map(({ id }) => id)).toEqual([generations[2]!.id]);
+  });
+
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
