@@ -32,6 +32,7 @@ import { SessionMetadataUnavailableError } from "../../state/session-metadata-un
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { persistApprovedCliUserTurnTranscript } from "./cli-run-transcript.js";
+import { cliBackendLog } from "./log.js";
 import {
   hasCliSessionTranscript,
   loadCliSessionContextEngineMessages,
@@ -55,6 +56,43 @@ function createRecorder(target: ReturnType<typeof targetIn>, text: string, times
     updateMode: "none",
   });
 }
+
+it("reports the first active CLI history truncation for each session at warn", async () => {
+  await withOpenClawTestState({ label: "cli-history-truncation-log" }, async ({ stateDir }) => {
+    const first = targetIn(stateDir);
+    const second = {
+      ...first,
+      sessionId: "other-cli",
+      sessionKey: "agent:main:other-cli",
+    };
+    const oversized = "x".repeat(5 * 1024 * 1024);
+    for (const target of [first, second]) {
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+      await createRecorder(target, oversized).persistApproved();
+      await createRecorder(target, "retained message", 2).persistApproved();
+    }
+
+    const warn = vi.spyOn(cliBackendLog, "warn").mockImplementation(() => undefined);
+    const debug = vi.spyOn(cliBackendLog, "debug").mockImplementation(() => undefined);
+    try {
+      for (const target of [first, first, second]) {
+        const history = await loadCliSessionContextEngineMessages({ sessionTarget: target });
+        expect(history).toEqual([
+          expect.objectContaining({ role: "user", content: "retained message" }),
+        ]);
+      }
+      const warning = "cli session history truncated to bounded active context";
+      expect(warn.mock.calls).toEqual([
+        [`${warning}: ${first.sessionId}`],
+        [`${warning}: ${second.sessionId}`],
+      ]);
+      expect(debug.mock.calls).toEqual([[`${warning}: ${first.sessionId}`]]);
+    } finally {
+      warn.mockRestore();
+      debug.mockRestore();
+    }
+  });
+});
 
 it("reads CLI presence under a transcript lock after an earlier write settles", async ({
   signal,
