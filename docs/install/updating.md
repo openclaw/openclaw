@@ -731,6 +731,13 @@ the shell's CLI version. Check `openclaw status`, `openclaw doctor`, or
 `openclaw update` or use the CLI from the service's install root. Changing only
 the Node executable in a service definition does not update its OpenClaw package.
 
+When `npm install -g` replaces the package of a running Gateway, the Gateway
+restarts itself only after the install finishes, when the package's postinstall
+removes its `.openclaw-lifecycle-pending` marker. Until then, requests that need
+a file npm has not written yet fail with the installation-changed error and its
+`openclaw gateway restart` hint. An install with `--ignore-scripts` keeps the
+marker, so the Gateway does not restart itself; run `openclaw gateway restart`.
+
 Gateway startup warns when the `openclaw` command on the Gateway's own `PATH`
 reports a different version than the Gateway. The Gateway puts the directory of
 its own Node executable first on that `PATH`, so with Node in `/usr/bin` a

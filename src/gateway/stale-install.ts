@@ -269,13 +269,12 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
   return observer.legacyTrialCheck;
 }
 
-const PACKAGE_LIFECYCLE_MARKERS = [
-  PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
-  LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
-];
-
+/** Postinstall removes these markers once npm has written the whole package. */
 async function isPackageLifecyclePending(root: string): Promise<boolean> {
-  for (const marker of PACKAGE_LIFECYCLE_MARKERS) {
+  for (const marker of [
+    PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
+    LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
+  ]) {
     try {
       await fs.access(path.join(root, marker));
       return true;
@@ -296,25 +295,18 @@ async function readInstalledIdentity(root: string): Promise<InstallationIdentity
   return { version, buildId };
 }
 
-async function isInstallationManifestPresent(root: string): Promise<boolean> {
-  try {
-    await fs.access(path.join(root, "package.json"));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
+// npm removes the old package before it writes the new one, so a missing chunk records the
+// replacement only once the new manifest exists and the lifecycle marker is gone.
 function settleMissingChunkReplacement(observer: InstallationObserver): void {
   const root = observer.installationRoot ?? observer.root;
   if (!root || observer.replacement || observer.settle) {
     return;
   }
   observer.settle = (async () => {
-    if (!(await isInstallationManifestPresent(root)) || (await isPackageLifecyclePending(root))) {
-      return;
+    await fs.access(path.join(root, "package.json"));
+    if (!(await isPackageLifecyclePending(root))) {
+      recordReplacement(observer, await readInstalledIdentity(root));
     }
-    recordReplacement(observer, await readInstalledIdentity(root));
   })()
     .catch(() => {})
     .finally(() => {

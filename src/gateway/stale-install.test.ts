@@ -60,6 +60,32 @@ async function writeManifest(): Promise<void> {
   await fs.writeFile(path.join(fixture.root, "package.json"), JSON.stringify({ name: "openclaw" }));
 }
 
+async function countSyncFsCalls(run: () => unknown): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  const restore: Array<() => void> = [];
+  try {
+    for (const key of Object.keys(syncFs).filter(
+      (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
+    )) {
+      const descriptor = Object.getOwnPropertyDescriptor(syncFs, key)!;
+      Object.defineProperty(syncFs, key, {
+        ...descriptor,
+        value: new Proxy(descriptor.value, {
+          apply(fn, receiver, args) {
+            counts[key] = (counts[key] ?? 0) + 1;
+            return Reflect.apply(fn, receiver, args);
+          },
+        }),
+      });
+      restore.push(() => Object.defineProperty(syncFs, key, descriptor));
+    }
+    await run();
+  } finally {
+    restore.toReversed().forEach((undo) => undo());
+  }
+  return counts;
+}
+
 function registerReplacement() {
   const handoff = vi.fn();
   dispose = owner.registerGatewayInstallationReplacementHandler(handoff);
@@ -227,30 +253,12 @@ describe("running installation replacement", () => {
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {
     const handoff = registerReplacement();
     await writeIdentity("2026.9.4", "build-before");
-    const counts: Record<string, number> = {};
-    const restore: Array<() => void> = [];
-    try {
-      for (const key of Object.keys(syncFs).filter(
-        (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
-      )) {
-        const descriptor = Object.getOwnPropertyDescriptor(syncFs, key)!;
-        Object.defineProperty(syncFs, key, {
-          ...descriptor,
-          value: new Proxy(descriptor.value, {
-            apply(fn, receiver, args) {
-              counts[key] = (counts[key] ?? 0) + 1;
-              return Reflect.apply(fn, receiver, args);
-            },
-          }),
-        });
-        restore.push(() => Object.defineProperty(syncFs, key, descriptor));
-      }
-      await owner.checkGatewayInstallationReplacement();
-      await owner.checkGatewayInstallationReplacement();
-    } finally {
-      restore.toReversed().forEach((undo) => undo());
-    }
-    expect(counts).toEqual({});
+    expect(
+      await countSyncFsCalls(async () => {
+        await owner.checkGatewayInstallationReplacement();
+        await owner.checkGatewayInstallationReplacement();
+      }),
+    ).toEqual({});
     expectPending(handoff);
   });
 
@@ -495,29 +503,11 @@ describe("running installation replacement", () => {
   it("does not read the installation filesystem synchronously for a missing chunk", async () => {
     const handoff = registerReplacement();
     await writeManifest();
-    const counts: Record<string, number> = {};
-    const restore: Array<() => void> = [];
-    try {
-      for (const key of Object.keys(syncFs).filter(
-        (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
-      )) {
-        const descriptor = Object.getOwnPropertyDescriptor(syncFs, key)!;
-        Object.defineProperty(syncFs, key, {
-          ...descriptor,
-          value: new Proxy(descriptor.value, {
-            apply(fn, receiver, args) {
-              counts[key] = (counts[key] ?? 0) + 1;
-              return Reflect.apply(fn, receiver, args);
-            },
-          }),
-        });
-        restore.push(() => Object.defineProperty(syncFs, key, descriptor));
-      }
-      expect(owner.classifyGatewayStaleInstall(missingChunk("dist/runtime.js"))).not.toBeNull();
-    } finally {
-      restore.toReversed().forEach((undo) => undo());
-    }
-    expect(counts).toEqual({});
+    expect(
+      await countSyncFsCalls(() => {
+        expect(owner.classifyGatewayStaleInstall(missingChunk("dist/runtime.js"))).not.toBeNull();
+      }),
+    ).toEqual({});
     await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
   });
 
