@@ -352,6 +352,7 @@ export const dispatchTelegramMessage = async (
             : incoming;
         shouldLabelTopic =
           !entry?.label?.trim() &&
+          entry?.topicNameSource !== "explicit" &&
           intent !== "explicit" &&
           (intent === "automatic" ||
             topicNameBeforeLabel === "New Thread" ||
@@ -549,12 +550,18 @@ export const dispatchTelegramMessage = async (
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
+        const sessionKey = dispatchContext.ctxPayload.SessionKey;
+        const current = sessionKey
+          ? (await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)).entry
+          : undefined;
         const observed = await getTopicMetadata(
           dispatchContext.chatId,
           topicThreadId,
           topicNameScope,
         );
         if (
+          current?.label?.trim() ||
+          current?.topicNameSource === "explicit" ||
           (isDmTopic ? observed?.implicitName === false : observed?.implicitName !== true) ||
           (observed?.name !== undefined && observed.name !== topicNameBeforeLabel)
         ) {

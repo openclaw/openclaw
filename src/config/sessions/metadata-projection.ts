@@ -228,8 +228,23 @@ export function projectSessionMetaPatch(params: {
   );
   const clientCapabilities = params.prepared.clientCapabilities;
   const clientPatch = clientCapabilities !== undefined ? { clientCapabilities } : null;
+  const title = params.prepared.privateThreadTitle;
+  const metadataPatch =
+    title &&
+    !internalTurn &&
+    (title.source === "explicit" || params.existing?.topicNameSource !== "explicit")
+      ? {
+          ...clientPatch,
+          topicName: title.name,
+          topicNameSource:
+            title.source ??
+            (params.existing?.topicName === title.name
+              ? params.existing.topicNameSource
+              : undefined),
+        }
+      : clientPatch;
   if (!groupPatch && !origin) {
-    return clientPatch;
+    return metadataPatch;
   }
   const existingOrigin = sessionDeliveryOrigin(params.existing);
   const nextProvider = origin?.provider;
@@ -264,15 +279,8 @@ export function projectSessionMetaPatch(params: {
 
   const patch: Partial<SessionEntry> = {
     ...groupPatch,
-    ...clientPatch,
+    ...metadataPatch,
   };
-  const title = params.prepared.privateThreadTitle;
-  if (title) {
-    patch.topicName = title.name;
-    patch.topicNameSource =
-      title.source ??
-      (params.existing?.topicName === title.name ? params.existing.topicNameSource : undefined);
-  }
   const existingTelegramTopicName = normalizeOptionalString(params.existing?.topicName);
   const keepExistingTelegramTopicOriginLabel =
     origin?.threadId != null &&
