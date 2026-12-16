@@ -145,7 +145,7 @@ suite.define(() => {
           const composer = pane.locator(".agent-chat__composer-combobox textarea");
           const stop = pane.getByRole("button", { name: "Stop", exact: true });
           const steer = pane.getByRole("button", {
-            name: "Steer this reply",
+            name: "Interrupt the current step and send now",
             exact: true,
           });
           const history = pane.getByText(historyText, { exact: true });
@@ -185,7 +185,7 @@ suite.define(() => {
             expectExactImageBytes(await readOutboxPayloadBytes(page, payload.key), expectedBytes);
             expect(requests[0]?.params).toMatchObject({
               message,
-              queueMode: "steer",
+              queueMode: "interrupt",
               sessionKey: "agent:main:main",
               idempotencyKey: sends[0]?.runId,
             });

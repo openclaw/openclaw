@@ -11,6 +11,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
+import { chatFollowUpQueueMode } from "../../lib/chat/follow-up-mode.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
@@ -558,14 +559,16 @@ export async function handleSendChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
-    const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
+    const applyRunPolicy = host.connected && (hasDirectSessionRun(host) || awaitingInitialHistory);
     const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : inlineEdit
         ? (inlineEdit.source.queueMode ?? "queue")
         : (opts.followUpMode ??
-          host.chatFollowUpMode ??
-          normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
+          chatFollowUpQueueMode(
+            host.chatFollowUpMode ??
+              normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode),
+          ));
     const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
     const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);

@@ -30,7 +30,6 @@ import {
   captureReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
 import {
-  beginSessionControllerSourceInjection,
   bindSessionControllerSource,
   reserveSessionControllerSource,
   retireSessionControllerInput,
@@ -131,7 +130,7 @@ async function fixture(
     ) => {
       const queued = user(text);
       setSteeringMessageIdentity(queued, identity);
-      agent.steer(queued);
+      agent.admitSteeringMessage(queued, "after-tool")();
     },
     subscribe: (
       listener: Parameters<
@@ -366,7 +365,7 @@ it("shows a steer accepted during a model request until the next model turn take
 }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(false, signal, false, true);
-    expect((await f.page()).items[0]?.steerNow).toEqual({ status: "blocked", tools: [] });
+    expect((await f.page()).items[0]?.steerNow).toEqual({ status: "available", tools: [] });
     f.released.resolve();
     await f.finishRun();
     expect(await f.attempt.outcome).toMatchObject({ status: "accepted" });
@@ -410,7 +409,7 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(false, signal, true);
     expect((await f.page()).items[0]?.steerNow).toEqual({
-      status: "blocked",
+      status: "available",
       tools: ["held_tool"],
     });
     for (const role of ["view", "none"] as const) {
@@ -418,24 +417,7 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
     }
     const readOnly = { ...f.client, connect: { ...f.client.connect, scopes: ["operator.read"] } };
     expect(await f.send(readOnly)).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
-    expect(await f.send(f.client, { sessionId: "replaced" })).toEqual([
-      true,
-      { status: "blocked", tools: ["held_tool"] },
-    ]);
     expect((await f.send(f.client, { sessionKey: "agent:main:foreign" }))[0]).toBe(false);
-    expect(f.interruption).not.toHaveBeenCalled();
-    expect(await f.send()).toEqual([true, { status: "blocked", tools: ["held_tool"] }]);
-    const ownSessionWriter = {
-      ...f.client,
-      connect: {
-        ...f.client.connect,
-        scopes: ["operator.sessions.read", "operator.sessions.write"],
-      },
-    };
-    expect(await f.send(ownSessionWriter)).toEqual([
-      true,
-      { status: "blocked", tools: ["held_tool"] },
-    ]);
     const otherWriter = roleClient("write", "steer-other-writer");
     otherWriter.connect.scopes = ["operator.sessions.read", "operator.sessions.write"];
     expect(await f.send(otherWriter)).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
@@ -461,9 +443,36 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
   });
 });
 
+it.for([false, true])(
+  "interrupts the active reply and drains the original queued input once (retryQueued=%s)",
+  async (retryQueued, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      await using f = await fixture(false, signal, true);
+      const writer = {
+        ...f.client,
+        connect: {
+          ...f.client.connect,
+          scopes: ["operator.sessions.read", "operator.sessions.write"],
+        },
+      };
+      expect(await f.send(writer, retryQueued ? { retryQueued: true } : {})).toEqual([
+        true,
+        retryQueued ? { status: "accepted" } : { status: "interrupted", tools: ["held_tool"] },
+      ]);
+      expect(f.cancel).toHaveBeenCalledOnce();
+      expect(f.input.abortSignal.aborted).toBe(false);
+      f.released.resolve();
+      f.cleanup.resolve();
+      await f.finishRun();
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      expect(f.dispatch.mock.calls[0]?.[0].prompt).toBe("Use the correction.");
+    });
+  },
+);
+
 it("reconciles proven queued retry withdrawal after its admission ACK", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-    await using f = await fixture(false, signal, true, true);
+    await using f = await fixture(true, signal, true);
     f.input.steer = {
       retry: (target, assertCurrent) =>
         beginSessionControllerQueuedSteer({
@@ -477,19 +486,11 @@ it("reconciles proven queued retry withdrawal after its admission ACK", async ({
     const pending = expectDefined(f.input.injection, "native input still pending").settled;
     f.steeringClosed.abort();
     expect(await withinTest(pending, signal)).toBe(false);
-    const page = await f.page();
-    expect(page.items[0]).toMatchObject({
-      queued: true,
-      state: "queued",
-      steerOutcome: { status: "queued", reason: "target_ended" },
-    });
-    const sendNow = beginSessionControllerSourceInjection(f.input, { retryWithdrawnSteer: true });
-    expect(await f.send(f.client, { retryQueued: true })).toEqual([
-      true,
-      { status: "queued", reason: "busy" },
-    ]);
-    sendNow.finish(false);
-    expect(f.requests).toHaveLength(1);
+    expect(f.cancel).toHaveBeenCalledOnce();
+    expect((await f.page()).items[0]?.steerOutcome).toBeUndefined();
     expect(f.dispatch).not.toHaveBeenCalled();
+    f.cleanup.resolve();
+    await f.finishRun();
+    expect(f.dispatch).toHaveBeenCalledOnce();
   });
 });

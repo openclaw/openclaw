@@ -67,7 +67,9 @@ describe("chat appearance preferences", () => {
       serverQueueMode: "steer",
     });
 
-    expect(container.textContent).toContain("Overriding server default (steer)");
+    expect(container.textContent).toContain(
+      "Overriding server default (Queue until the current step finishes)",
+    );
     const reset = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) => button.textContent?.trim() === "Reset to server default",
     );

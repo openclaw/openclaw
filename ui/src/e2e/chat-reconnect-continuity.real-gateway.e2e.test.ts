@@ -386,8 +386,10 @@ suite.define(() => {
           await expect.poll(provider.requests, { timeout: 15_000 }).toBe(original.index);
           await original.append(partial);
           await assistant(partial).waitFor();
+          await link.disconnect();
+          await waitForControlUiGatewayReconnecting(page);
           await composer.fill(sibling);
-          await exactButton(page, "Queue message").click();
+          await composer.press("Enter");
           const row = pane.locator(".chat-queue__item", { hasText: sibling });
           await row.waitFor();
           expect(prompts()).toEqual([active]);
@@ -396,8 +398,6 @@ suite.define(() => {
             "active turn",
           );
           await capture("queued", row, stop);
-          await link.disconnect();
-          await waitForControlUiGatewayReconnecting(page);
           await stop.click();
           const paused = pane.getByText("Queue paused", { exact: true });
           await paused.waitFor();

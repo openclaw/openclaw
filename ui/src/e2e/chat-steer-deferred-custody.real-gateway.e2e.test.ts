@@ -136,7 +136,6 @@ describe.skipIf(!variant)("Task proof: actual deferred steering custody", () => 
           key: sessionKey,
           agentId: "main",
           label: "Deferred steering proof",
-          toolOverrides: { webSearch: true },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         await waitForControlUiGatewayReady(page);
@@ -156,11 +155,11 @@ describe.skipIf(!variant)("Task proof: actual deferred steering custody", () => 
         await stop.waitFor();
         await rpc(page, "sessions.patch", {
           key: sessionKey,
-          toolOverrides: { webSearch: false },
+          elevatedLevel: "off",
         });
         await composer.fill(correction);
         const before = wire.frames.length;
-        await composer.press("Control+Enter");
+        await composer.press("Enter");
         await expect.poll(() => wire.requests("chat.send").length).toBe(2);
         const sent = wire.requests("chat.send")[1]!.frame;
         expect(sent.params).toMatchObject({

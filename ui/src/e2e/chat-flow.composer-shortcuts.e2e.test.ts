@@ -368,8 +368,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat`);
 
       const initialText = "keep the shortcut run active";
-      const initialSend = await sendChat(page, gateway, initialText);
-      const runId = requireString(initialSend.idempotencyKey, "active run");
+      await sendChat(page, gateway, initialText);
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
 
       const followUpText = "use the alternate follow-up action";
@@ -385,44 +384,14 @@ suite.define(() => {
       expect(await tooltipContent.locator("kbd").count()).toBe(2);
       await composer.press("Control+Enter");
 
-      if (followUpMode === "steer") {
-        const queuedRow = page.locator(".chat-queue__item", { hasText: followUpText });
-        await queuedRow.waitFor();
-        await expectRequestCountStable(gateway, "chat.send", 1);
-        await gateway.setMethodResponse("chat.history", {
-          messages: [chatMessage("user", initialText)],
-          sessionId: "session:agent:main:main",
-          sessionInfo: {
-            key: "main",
-            hasActiveRun: false,
-            activeRunIds: [],
-            lastRunId: runId,
-            status: "done",
-          },
-          thinkingLevel: null,
-        });
-        await gateway.emitChatFinal({ runId, text: "The original run is done." });
-        const sends = await waitForRequests(gateway, "chat.send", 2);
-        const queuedParams = requireRecord(sends[1]?.params);
-        expect(queuedParams).toMatchObject({
-          message: followUpText,
-          sessionKey: "agent:main:main",
-        });
-        expect(queuedParams).not.toHaveProperty("queueMode");
-        await queuedRow.waitFor({ state: "detached" });
-        await expectRequestCountStable(gateway, "chat.send", 2);
-      } else {
-        const sends = await waitForRequests(gateway, "chat.send", 2);
-        const steerParams = requireRecord(sends[1]?.params);
-        expect(steerParams).toMatchObject({
-          deliver: false,
-          message: followUpText,
-          queueMode: "steer",
-          sessionKey: "agent:main:main",
-        });
-        expect(steerParams).not.toHaveProperty("expectedRunId");
-        expect(steerParams).not.toHaveProperty("expectedLeafEntryId");
-      }
+      const sends = await waitForRequests(gateway, "chat.send", 2);
+      expect(sends[1]?.params).toMatchObject({
+        deliver: false,
+        message: followUpText,
+        queueMode: followUpMode === "steer" ? "steer" : "interrupt",
+        sessionKey: "agent:main:main",
+      });
+      await expectRequestCountStable(gateway, "chat.send", 2);
     },
   );
 });

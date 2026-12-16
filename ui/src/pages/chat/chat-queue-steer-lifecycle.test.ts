@@ -3,7 +3,6 @@ import { createComponent, createSignal, merge } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
@@ -11,9 +10,9 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { buildPendingInputQueueItems, getChatPendingInputs } from "./chat-pending-inputs.ts";
-import { retryQueuedChatMessage, steerQueuedChatMessage } from "./chat-send-actions.ts";
+import { retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
@@ -43,15 +42,7 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       seq: 1,
       idempotencyKey: "active-run:user",
     });
-    const queued = {
-      id: "queued-steer",
-      text: "Take over the other work too",
-      createdAt: 2_000,
-      sendRunId: "steer-send",
-      sendState: "waiting-idle" as const,
-      sessionKey,
-      agentId: "main",
-    };
+    const queued = { text: "Take over the other work too", id: "", sendRunId: "" };
     const history: ChatHistoryResult = {
       messages: [original],
       sessionId: "queue-steer-session",
@@ -72,6 +63,7 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
     let requests = 0;
     let host = makeChatHost({
       sessionKey,
+      chatFollowUpMode: "queue",
       chatMessagesBySession: new Map(),
       requestHandlers: {
         "chat.history": history,
@@ -100,17 +92,10 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
     vi.spyOn(host.sessions, "reconcileMutation").mockResolvedValue({ status: "refreshed" });
     vi.spyOn(host.sessions, "listBranches").mockResolvedValue([]);
     await loadChatHistory(host);
-    expect(
-      admitQueuedMessageForSession(
-        host,
-        captureChatOutboxAdmission(host, sessionKey, "main"),
-        queued,
-      ),
-    ).toBe(true);
     const container = document.createElement("div");
     const recovery = document.createElement("div");
     document.body.append(container, recovery);
-    let sending: Promise<void> | undefined;
+    let sending: Promise<unknown> | undefined;
     const [queueProps, setQueueProps] = createSignal<Parameters<typeof renderChatQueueSolid>[0]>({
       queue: [],
       onQueueRemove: vi.fn(),
@@ -149,9 +134,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         canAbort: true,
         queue: host.chatQueue,
         displayQueue: [...buildPendingInputQueueItems(display.queuedInputs), ...display.queue],
-        onQueueSteer: (id) => {
-          sending = steerQueuedChatMessage(host, id);
-        },
         onQueueRemove: vi.fn(),
       });
       const thread = projectTranscriptChain(
@@ -194,12 +176,11 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       };
     };
     try {
-      expect(snapshot()).toEqual({
-        thread: [original.content, "Already visible output."],
-        queue: [queued.text],
-      });
-      container.querySelector<HTMLButtonElement>(".chat-queue__steer")!.click();
+      sending = handleSendChat(host, queued.text);
       await requested.promise;
+      expect(host.chatQueue[0]).toMatchObject({ queueMode: "steer", text: queued.text });
+      queued.id = host.chatQueue[0]!.id;
+      queued.sendRunId = host.chatQueue[0]!.sendRunId!;
       const delivered = [original.content, "Already visible output.", queued.text];
       expect.soft(snapshot(), "request dispatch").toEqual({ thread: delivered, queue: [] });
       let deferred = false;

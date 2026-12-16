@@ -38,7 +38,7 @@ const enSettings = {
       "Desktop only. On mobile, Enter adds a new line; use the Send button to send.",
     sendShortcutEnter: "Enter",
     followUpMode: "Follow-ups while the agent is working",
-    followUpModeQueue: "Queue until the reply ends",
+    followUpModeQueue: "Queue until the current step finishes",
     followUpModeServer: "Server default ({mode})",
     followUpModeLoading: "Loading…",
     followUpModeOverriding: "Overriding server default ({mode})",

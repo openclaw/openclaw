@@ -212,12 +212,12 @@ describe("chat submission handoff", () => {
   });
 
   it.each([
-    { policy: "default", submitting: true },
-    { policy: "steer", submitting: true },
-    { policy: "queue", submitting: false },
+    { policy: "default", mode: undefined },
+    { policy: "steer", mode: "interrupt" },
+    { policy: "queue", mode: "steer" },
   ] as const)(
     "preserves active-run $policy admission alongside an older FIFO row during the input yield",
-    async ({ policy, submitting }) => {
+    async ({ policy, mode }) => {
       const host = makeChatHost({
         chatMessage: "follow up on the active run",
         chatRunId: "active-run",
@@ -241,26 +241,18 @@ describe("chat submission handoff", () => {
       let handoffState: ChatQueueItem["sendState"];
       const accepted = await submitAcrossBrowserInput(host, (queued) => {
         expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 0 });
-        expect(queued.queueMode).toBe(policy === "steer" ? "steer" : undefined);
+        expect(queued.queueMode).toBe(mode);
         handoffState = host.chatQueue.find((item) => item.id === queued.id)?.sendState;
         expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       });
 
       expect(accepted).toBe(true);
       const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
-      expect(sends).toHaveLength(submitting ? 1 : 0);
-      if (submitting) {
-        const payload = requireRecord(sends[0]?.[1], "active-run default send");
-        expect(payload.message).toBe("follow up on the active run");
-        expect(payload.queueMode).toBe(policy === "steer" ? "steer" : undefined);
-      } else {
-        expect(host.chatQueue.map((item) => item.text)).toEqual([
-          "older queued input",
-          "follow up on the active run",
-        ]);
-        expect(host.chatQueue.every((item) => item.sendState === "waiting-idle")).toBe(true);
-      }
-      expect(handoffState).toBe(submitting ? "submitting" : "waiting-idle");
+      expect(sends).toHaveLength(1);
+      const payload = requireRecord(sends[0]?.[1], "active-run default send");
+      expect(payload.message).toBe("follow up on the active run");
+      expect(payload.queueMode).toBe(mode);
+      expect(handoffState).toBe("submitting");
       expect(host.chatQueue.find((item) => item.id === predecessorSnapshot.id)).toEqual(
         predecessorSnapshot,
       );

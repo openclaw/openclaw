@@ -268,35 +268,27 @@ A device ID, catalog row, or display identity does not supply that authority.
 
 ### Chat input reconciliation
 
-`chat.steerNow` accelerates an already accepted steer without stopping its run.
-Pass `{ sessionKey, sessionId, runId, agentId? }`, using the pending input's
-submission `runId`. The method requires current session write access
-(`operator.write`, or `operator.sessions.write` for the caller's own session).
-It targets the exact run that accepted that input; a replaced session is rejected.
-This is the ordinary **Send now** intent. Omit `retryQueued` for this action.
+`chat.steerNow` interrupts work for a pending message. Pass
+`{ sessionKey, sessionId, runId, agentId? }` with the input's submission
+`runId`. The caller needs current session write access (`operator.write` or
+`operator.sessions.write` for the caller's own session).
 
-Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
-safe interruption was requested for the captured tool calls; their recorded
-interruption results still precede steering delivery. For `exec`, this ends the
-wait, not the command, which keeps running in the background. `idle` means no
-running tool needed interruption. `blocked`
-lists running tools that cannot safely be interrupted, and changes nothing.
-`unavailable` means the selected runtime cannot perform the action. `settled`
-means this input no longer has pending steering work. Repeated requests cannot
-interrupt later tools. Confirm consumption through the normal input receipts.
+**Send now** targets the reply that accepted the message. Its result is
+`{ status, tools }` (`ChatSteerNowResultSchema`). An `interrupted` result means
+OpenClaw requested tool interruption or interrupted the captured reply.
+The controller waits for cleanup before starting a new turn. A tool that
+can end its wait may leave a background command running. A `settled` result
+means the target no longer has pending work for this input.
 
 Pending `chat.history` items expose `steerNow: { status: "available" | "blocked",
-tools: string[] }` only while the captured runtime owns the steer. An empty
-blocked tool list indicates an unsupported runtime. Clients offer **Send now**
-only for `available`; blocked state should explain why the input must wait.
-`sessions.changed` with reason `agent.input.steering` refreshes this projection.
+tools: string[] }`. Offer **Send now** for `available`. Refresh on
+`sessions.changed` events with reason `agent.input.steering`.
 
-For **Steer** on a queued followup, add `retryQueued: true` to the same request.
-The current reply, including a later turn, can accept the original submission
-with its attachments and its own question policy. A steered message uses the
-active reply’s model, including a fallback model, rather than the queued
-message’s model selection. This does not change the session’s model selection
-or interrupt tools.
+For **Steer** on a queued follow-up, add `retryQueued: true`. The Gateway
+targets the current reply. If it cannot interrupt the tool and inject the
+message in place, it prioritizes the original input and interrupts the reply.
+The next turn goes through ordinary admission with the original attachments
+and caller permissions.
 
 The result (`ChatSteerResultSchema`) has no tools list:
 
@@ -306,10 +298,9 @@ The result (`ChatSteerResultSchema`) has no tools list:
   operation holds the input).
 - `settled` means the input is no longer available for retry.
 
-A refused or provably withdrawn input keeps its queue position. The
-`agent.input.steering` event refreshes its `chat.history` row, where `steerOutcome`
-holds the last refusal until retry or retirement. This live state does not survive
-a Gateway restart. An uncertain delivery must not be replayed.
+If the runtime confirms it withdrew the input after acceptance, the Gateway
+can prioritize the same message for the next turn. An uncertain delivery must
+not be replayed. `agent.input.steering` refreshes the row after a change.
 
 For a send that must reach a previously resolved physical session, pass its
 `sessionKey` and `expectedSessionId` to `chat.send`. The Gateway checks the ID

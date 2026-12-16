@@ -226,7 +226,11 @@ function MediaDeviceField(props: {
 }
 export function ChatPreferencesSection(props: ConfigProps) {
   const followUpSelection = createMemo(() => props.chatFollowUpMode ?? "server");
-  const serverQueueMode = createMemo(() => props.serverQueueMode ?? t("chat.followUpModeLoading"));
+  const serverQueueMode = createMemo(() =>
+    props.serverQueueMode === "steer"
+      ? t("chat.followUpModeQueue")
+      : (props.serverQueueMode ?? t("chat.followUpModeLoading")),
+  );
   const followUpDescription = () =>
     props.chatFollowUpMode
       ? t("chat.followUpModeOverriding", {

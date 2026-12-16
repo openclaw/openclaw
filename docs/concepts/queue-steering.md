@@ -18,7 +18,7 @@ An older followup does not disable steering for later input. OpenClaw tries each
 
 ## Runtime boundary
 
-Steering ends a running wait, not the work behind it: a steer that arrives while the agent waits on a background command (`exec` waiting for its result, a `process` poll, an `agents_wait` wait, or a computer `wait`) ends that wait at once. The tool result says `Interrupted by a new message.`, the command or child keeps running and still reports when it finishes, and the steer reaches the model in the same turn. Other running tool calls are not interrupted. An assistant message's tool calls are a committed plan until one of them starts executing:
+Outside Control UI Queue, a steer that arrives while the agent waits on a background command (`exec` waiting for its result, a `process` poll, an `agents_wait` wait, or a computer `wait`) ends that wait at once. The tool result says `Interrupted by a new message.`, the command or child keeps running and still reports when it finishes, and the steer reaches the model in the same turn. Other running tool calls are not interrupted. An assistant message's tool calls are a committed plan until one of them starts executing:
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
@@ -34,15 +34,12 @@ checked before model dispatch, including after a failed Code Mode cell. It does 
 extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
-In the Control UI, each waiting correction shows its status below the message.
-When the runtime reports a running tool, the status reads **Waiting for the
-current step to finish**. Otherwise, it reads "The agent will see this
-before its next reply." Some runtimes cannot report tool activity.
-
-Session writers see **Send now** instead on the newest message that can
-interrupt the running tools without stopping the run. Each interrupted tool
-records the interruption before the next model decision. Repeated clicks do
-not reinject the message or interrupt later work.
+In the Control UI, **Queue** lets the running tool finish, including an
+interruptible wait. The agent receives your message before its next model
+request. Choose **Steer** on a queued message or **Send now** below a pending
+message to interrupt the step. OpenClaw interrupts supported tools in place.
+If the reply cannot take the message, OpenClaw interrupts that reply and
+runs the original input after cleanup. A new turn uses the sender's permissions.
 
 Interrupting a local `exec` or a `process` poll only stops the wait: the command
 keeps running as a background process, its exit still wakes the session, and the
@@ -53,7 +50,7 @@ interruption. A required Code Mode cell waiting solely on shell commands or
 `process` polls can yield its wait to a pending steer without stopping the commands.
 The correction reaches the next model decision, and `wait` collects the original
 cell's result.
-Other unsupported calls keep waiting for their normal runtime boundary.
+Without an explicit interruption, other calls keep their normal runtime boundary.
 
 Internal updates, including subagent completion reports, also use this steering boundary. These updates can be hidden from the chat transcript and do not appear in the user message queue. A skipped tool therefore does not necessarily mean a user message is waiting; the agent processes the incoming update before deciding which tools to call next.
 
@@ -75,16 +72,10 @@ A non-interruptible tool still has a steering boundary after completion, so it
 does not trigger immediate followup fallback. Provider token-stream state alone
 does not determine whether the local steering queue can accept input.
 
-After that fallback, **Send now** stays below the waiting message while the
-original run still has supported, interruptible tools running. Clicking it stops
-those tool calls through the same cleanup path. The queued message keeps its
-place and is delivered once when the run can accept it or the next turn starts.
-The action never targets a later run. Unsupported tools keep the wait explanation.
+After fallback, **Send now** targets only the original reply. **Steer** on a
+queued follow-up targets the reply running when you click it. Neither action
+resubmits a copy of the message. **Stop** ends the current turn.
 
-Queued follow-ups show **Queued behind the current turn** in the Control UI,
-including messages whose steering attempt fell back to the queue. **Steer** asks
-the active reply to use that message, even if a new turn has started. If the
-reply refuses it or returns it to the queue before using it, the row explains why. **Stop** ends the current turn. **Send now** keeps its original target.
 Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,
 `followup_barrier_wait`, and `successor_barrier_wait` timings under the same prefix.

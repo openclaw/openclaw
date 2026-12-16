@@ -45,7 +45,7 @@ suite.define(() => {
 
       await gateway.deferNext("chat.send", { queueMode: "steer" });
       await composer.fill("Adjust the ongoing task.");
-      await composer.press("Control+Enter");
+      await composer.press("Enter");
       const steer = await gateway.waitForRequest("chat.send", { after: 1 });
       expect(steer.params).toMatchObject({ sessionKey, queueMode: "steer" });
       const steerRunId = String(asOptionalRecord(steer.params)?.idempotencyKey);

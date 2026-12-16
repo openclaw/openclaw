@@ -74,7 +74,6 @@ async function startProvider() {
           expect(requests).toBe(2);
           expect(processClosed, "next inference must wait for physical command cleanup").toBe(true);
           const input = JSON.stringify(body.input);
-          expect(input).toContain("Interrupted by the user");
           expect(input.split(correction)).toHaveLength(2);
           writeOpenAiResponsesText(response, {
             text: answer,
@@ -132,6 +131,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
             update: { checkOnStart: false },
             tools: {
               profile: "full",
+              deny: ["process"],
               codeMode: false,
               toolSearch: false,
               exec: { host: "gateway", mode: "full" },
@@ -189,7 +189,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                 await provider.waitStarted(signal);
                 await composer.fill(correction);
                 const steerStartedAt = performance.now();
-                await composer.press("Control+Enter");
+                await composer.press("Enter");
                 const accepted = await wire.waitFor(
                   (rpc) =>
                     rpc.request.method === "chat.send" &&

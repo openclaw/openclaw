@@ -426,7 +426,10 @@ export async function sendPreparedChatQueueItem(
                     row.placement?.state ?? "",
                   ),
               );
-            if (prepared.queueMode !== "steer" && ack.messageSeq === undefined && setupHeld) {
+            if (
+              (steering && ack.status === "started" && ack.messageSeq !== undefined) ||
+              (prepared.queueMode !== "steer" && ack.messageSeq === undefined && setupHeld)
+            ) {
               void loadChatHistory(host, { deferBranches: true });
             }
           }

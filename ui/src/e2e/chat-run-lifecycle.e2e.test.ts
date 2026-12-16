@@ -535,9 +535,6 @@ suite.define(() => {
     await stop.waitFor({ state: "visible" });
     const composer = page.locator(".agent-chat__input textarea");
 
-    await composer.fill("wait for Resume");
-    await composer.press("Enter");
-    await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
     await gateway.setOnline(false);
     await expect
       .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
@@ -545,6 +542,9 @@ suite.define(() => {
     await stop.waitFor({ state: "visible" });
     expect(await stop.isEnabled()).toBe(true);
 
+    await composer.fill("wait for Resume");
+    await composer.press("Enter");
+    await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
     await stop.click();
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
     await composer.fill("keep this draft");

@@ -1602,7 +1602,7 @@ const startupEnglish = {
 
     sendShortcutModifierEnter: "⌘/Ctrl+Enter",
 
-    followUpModeSteer: "Steer this reply",
+    followUpModeSteer: "Interrupt the current step and send now",
 
     catalogOutputTruncated: "[Output truncated]",
     onboardingDisabled: "Disabled during setup",

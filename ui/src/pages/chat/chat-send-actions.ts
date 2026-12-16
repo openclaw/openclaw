@@ -93,7 +93,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, QUEUED_MESSAGE_STEER_CONFLICT_ERROR);
     return;
   }
-  const item = updateQueuedMessage(host, id, (entry) => ({ ...entry, queueMode: "steer" }));
+  const item = updateQueuedMessage(host, id, (entry) => ({ ...entry, queueMode: "interrupt" }));
   if (!item) {
     setChatError(host, chatOfflineQueueStorageError());
     return;

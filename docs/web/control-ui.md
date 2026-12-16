@@ -503,24 +503,16 @@ non-success outcomes remain visible even when collapsed, such as
 Still-streaming assistant text stays at the bottom of its run, below saved output, and
 takes its transcript position once saved.
 
-While steering waits for a running tool, the message appears as an ordinary user
-bubble. Waiting steers are delivered together, so one small **Send now** link
-appears under the newest steer that can interrupt. Session writers can click it
-to interrupt supported running tools and deliver the waiting steers sooner,
-keeping the same agent run alive. The model receives a tool result explaining
-the user interruption. The link sits in the slot the message's footer actions use
-once it is delivered, so spacing stays the same.
+While the agent is working, **Queue** sends your message to the agent for its
+next step. The current tool finishes first. If the agent is writing, it can
+finish its current response. A different queue policy set for the session or
+server can keep follow-ups separate.
 
-While the agent is writing, the label below your message says "The agent
-will see this before its next reply." The current reply can still finish
-first. This label also appears during an automation in the chat or when
-the runtime cannot report tool activity. When the runtime reports a tool
-that is still running, the label reads **Waiting for the current step to
-finish**. If **Send now** is refused, the message keeps its status without a
-separate error.
-
-Tools that cannot be interrupted safely include Code Mode aggregate tools and
-native or remote backends, which do not support tool-only interruption.
+Choose **Steer** on a queued message or **Send now** below a waiting message
+to interrupt the current step. OpenClaw ends the wait when it can. Otherwise
+it interrupts the current reply and starts the correction once cleanup finishes.
+A command already running in the background can continue. If the current reply
+uses different permissions, OpenClaw runs your message under your own permissions.
 
 Accepted steering messages keep their saved transcript positions. Earlier saved
 output stays above the message; later answers and live output appear below it,

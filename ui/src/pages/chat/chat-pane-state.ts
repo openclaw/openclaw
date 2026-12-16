@@ -6,6 +6,7 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { isChatControlCommand, isModelIndependentChatCommand } from "../../lib/chat/commands.ts";
 import {
+  chatFollowUpQueueMode,
   resolveControlUiFollowUpMode,
   resolveControlUiServerQueueMode,
 } from "../../lib/chat/follow-up-mode.ts";
@@ -106,7 +107,9 @@ export function createChatPaneSendActions(
       }
       return state.handleSendChat(
         undefined,
-        followUpModeOverride ? { followUpMode: followUpModeOverride } : undefined,
+        followUpModeOverride
+          ? { followUpMode: chatFollowUpQueueMode(followUpModeOverride) }
+          : undefined,
         submissionAction,
       );
     },

@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -99,7 +100,7 @@ export function createChatSendMessageInjectionStarter(params: {
   abortSignal: AbortSignal;
   request: Pick<
     NormalizedChatSendRequest,
-    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer"
+    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo"
   >;
   session: Pick<
     PreparedChatSendSession,
@@ -375,6 +376,11 @@ export function createChatSendMessageInjectionStarter(params: {
           ),
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
+          ...(params.request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+          !activeSteer &&
+          (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user")
+            ? { steeringTiming: "after-tool" as const }
+            : {}),
           isInboundUserMessage: true,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
