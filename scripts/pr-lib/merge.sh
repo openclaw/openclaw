@@ -306,7 +306,8 @@ merge_verify() {
     echo "Reviewed head requires matching GitHub preparation; refresh review, proof and preparation after a push." >&2
     return 1
   fi
-  local github_pending=false
+  local github_pending=false retry_route="the same command"
+  [ -z "$reviewed_head" ] || retry_route=--reviewed-head
   if [ "${MERGE_USE_PRIOR_CI_ADMIN:-false}" = true ] &&
     { [ "${GATES_MODE:-}" != github_pending ] || [ "${HOSTED_GATES_TARGET_HEAD_SHA:-}" != "$PREP_HEAD_SHA" ]; }; then
     echo "Prior-CI admin admission requires exact-head github_pending preparation." >&2
@@ -402,11 +403,7 @@ merge_verify() {
   MERGE_TRANSPORT=$(printf '%s\n' "$checks_response" | jq -er '.transport') || return 1
   checks_json=$(printf '%s\n' "$checks_response" | jq -c '.payload') || return 1
   if [ "$github_pending" = true ] && [ "$MERGE_TRANSPORT" != graphql ]; then
-    if [ -n "$reviewed_head" ]; then
-      echo "No merge requested; retry --reviewed-head after GraphQL quota returns." >&2
-    else
-      echo "GitHub auto-merge requires GraphQL quota; no merge was requested." >&2
-    fi
+    echo "No merge requested; retry $retry_route after GraphQL quota returns." >&2
     return 1
   fi
   # merge_run calls this function in an OR-list, disabling Bash errexit.
@@ -465,11 +462,7 @@ merge_verify() {
          else (.bucket == "pending" or .bucket == "skipping") end)))' >/dev/null || return 1
   elif [ "$failed_required" -gt 0 ]; then
     if [ "$github_pending" = true ]; then
-      if [ -n "$reviewed_head" ]; then
-        echo "Required checks are failing; retry --reviewed-head after checks pass." >&2
-      else
-        echo "Required checks are failing; fix them before requesting auto-merge." >&2
-      fi
+      echo "Required checks are failing; retry $retry_route after checks pass." >&2
       return 1
     fi
     if [ "${MERGE_TRANSPORT:-graphql}" = rest ]; then
