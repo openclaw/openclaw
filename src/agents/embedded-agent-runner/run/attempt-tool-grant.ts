@@ -11,8 +11,8 @@ import { restrictToolOperations } from "../../tool-operation-policy.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   resolveEmbeddedAttemptToolConstructionPlan,
-  shouldCreateBundleLspRuntimeForAttempt as shouldCreateLspForPolicy,
-  shouldCreateBundleMcpRuntimeForAttempt as shouldCreateMcpForPolicy,
+  shouldCreateBundleLspRuntimeForAttempt,
+  shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
 
 export function applyEmbeddedToolGrant<T extends { name: string }>(
@@ -69,12 +69,12 @@ function hasConcreteTool(names: readonly string[], matches: (name: string) => bo
   });
 }
 
-export function shouldCreateBundleMcpRuntimeForAttempt({
+export function shouldCreateBundleMcpRuntimeForGrant({
   toolsAllow,
   ...params
-}: HostParams<Parameters<typeof shouldCreateMcpForPolicy>[0]>): boolean {
+}: HostParams<Parameters<typeof shouldCreateBundleMcpRuntimeForAttempt>[0]>): boolean {
   if (!isExactToolGrant(toolsAllow)) {
-    return shouldCreateMcpForPolicy({ ...params, toolsAllow });
+    return shouldCreateBundleMcpRuntimeForAttempt({ ...params, toolsAllow });
   }
   let namespaces: string[] | undefined;
   return (
@@ -95,13 +95,13 @@ export function shouldCreateBundleMcpRuntimeForAttempt({
   );
 }
 
-export function shouldCreateBundleLspRuntimeForAttempt({
+export function shouldCreateBundleLspRuntimeForGrant({
   toolsAllow,
   ...params
-}: HostParams<Parameters<typeof shouldCreateLspForPolicy>[0]>): boolean {
+}: HostParams<Parameters<typeof shouldCreateBundleLspRuntimeForAttempt>[0]>): boolean {
   return isExactToolGrant(toolsAllow)
     ? params.toolsEnabled &&
         !params.disableTools &&
         hasConcreteTool(toolsAllow.allow, (name) => name.startsWith("lsp_"))
-    : shouldCreateLspForPolicy({ ...params, toolsAllow });
+    : shouldCreateBundleLspRuntimeForAttempt({ ...params, toolsAllow });
 }

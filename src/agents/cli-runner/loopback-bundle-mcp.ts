@@ -16,7 +16,7 @@ import type { BundleMcpToolRuntime } from "../agent-bundle-mcp-types.js";
 import { applyFinalEffectiveToolPolicy } from "../embedded-agent-runner/effective-tool-policy.js";
 import {
   applyEmbeddedToolGrant,
-  shouldCreateBundleMcpRuntimeForAttempt,
+  shouldCreateBundleMcpRuntimeForGrant,
 } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { cliBackendLog } from "./log.js";
@@ -69,7 +69,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
     return undefined;
   }
   const toolsAllow = params.runtimeToolsAllow ?? run.cliToolAvailability?.openClaw;
-  const enabled = shouldCreateBundleMcpRuntimeForAttempt({
+  const enabled = shouldCreateBundleMcpRuntimeForGrant({
     toolsEnabled: true,
     disableTools: run.disableTools,
     toolsAllow,
