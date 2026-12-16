@@ -20,6 +20,7 @@ import {
   resolveOpenClawInstallationRootSync,
   resolveOpenClawPackageRootSync,
 } from "../infra/openclaw-root.js";
+import { isPackageLifecyclePending } from "../infra/package-lifecycle-pending.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { listActiveDiagnosticPhases } from "../logging/diagnostic-phase.js";
@@ -77,6 +78,7 @@ type InstallationObserver = {
   onReplacement: (fact: GatewayInstallationReplacement) => void;
   replacement?: GatewayInstallationReplacement;
   check?: Promise<boolean>;
+  settle?: Promise<void>;
   readiness?: PreparedReadinessChecker;
   legacyTrial?: LegacyTrial;
   legacyTrialChecked?: boolean;
@@ -264,6 +266,37 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
   return observer.legacyTrialCheck;
 }
 
+async function readInstalledIdentity(root: string): Promise<InstallationIdentity | undefined> {
+  const metadata = asNullableRecord(
+    await readInstallationMetadata(path.join(root, "dist", "build-info.json")),
+  );
+  const version = normalizeNullableString(metadata?.version);
+  const buildId = normalizeNullableString(metadata?.buildId);
+  if (!version || version.length > 96 || !buildId || buildId.length > 96) {
+    return undefined;
+  }
+  return { version, buildId };
+}
+
+// npm removes the old package before it writes the new one, so a missing chunk records the
+// replacement only once the new manifest exists and the lifecycle marker is gone.
+function settleMissingChunkReplacement(observer: InstallationObserver): void {
+  const root = observer.installationRoot ?? observer.root;
+  if (!root || observer.replacement || observer.settle) {
+    return;
+  }
+  observer.settle = (async () => {
+    await fs.access(path.join(root, "package.json"));
+    if (!(await isPackageLifecyclePending(root))) {
+      recordReplacement(observer, await readInstalledIdentity(root));
+    }
+  })()
+    .catch(() => {})
+    .finally(() => {
+      observer.settle = undefined;
+    });
+}
+
 export async function checkGatewayInstallationReplacement(): Promise<boolean> {
   const observer = installationState.observer;
   if (observer?.readiness) {
@@ -282,20 +315,19 @@ export async function checkGatewayInstallationReplacement(): Promise<boolean> {
   if (observer.check) {
     return observer.check;
   }
-  observer.check = readInstallationMetadata(path.join(root, "dist", "build-info.json"))
-    .then(async (value) => {
-      const metadata = asNullableRecord(value);
-      const version = normalizeNullableString(metadata?.version);
-      const buildId = normalizeNullableString(metadata?.buildId);
-      if (!version || version.length > 96 || !buildId || buildId.length > 96) {
+  observer.check = readInstalledIdentity(root)
+    .then(async (onDisk) => {
+      if (!onDisk) {
         return false;
       }
-      const replaced = version !== observer.running.version || buildId !== observer.running.buildId;
+      const replaced =
+        onDisk.version !== observer.running.version || onDisk.buildId !== observer.running.buildId;
       if (
         replaced &&
+        !(await isPackageLifecyclePending(root)) &&
         !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey)))
       ) {
-        recordReplacement(observer, { version, buildId });
+        recordReplacement(observer, onDisk);
       }
       return replaced;
     })
@@ -347,7 +379,7 @@ export function classifyGatewayStaleInstall(error: unknown): {
     return null;
   }
   if (observer) {
-    recordReplacement(observer);
+    settleMissingChunkReplacement(observer);
   }
   const restartCommand = formatCliCommand("openclaw gateway restart");
   return {

@@ -20,7 +20,7 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-it("continuation-skip keeps the pinned workspace prompt without re-injecting it on the next turn", async ({
+it("continuation-skip keeps unchanged workspace bytes and sends an edited file on the next turn", async ({
   signal,
 }) => {
   const state = await createOpenClawTestState({
@@ -140,6 +140,17 @@ it("continuation-skip keeps the pinned workspace prompt without re-injecting it 
       expect(JSON.stringify(initialSystemPrompt)).toContain(sentinel);
       expect(initialSystemPrompt).toEqual(first.input[0]);
       expect(JSON.stringify(appendedContext)).not.toContain(sentinel);
+
+      const editedSentinel = `BSKIP-EDITED-${randomUUID()}`;
+      await fs.writeFile(
+        path.join(state.workspaceDir, "AGENTS.md"),
+        `# Continuation proof workspace\n\nSentinel ${editedSentinel}\n`,
+      );
+      const edited = await turn("Which sentinel applies now?");
+      const [editedSystemPrompt, ...editedHistory] = edited.input;
+      expect(JSON.stringify(editedSystemPrompt)).toContain(editedSentinel);
+      expect(JSON.stringify(editedSystemPrompt)).not.toContain(sentinel);
+      expect(JSON.stringify(editedHistory)).not.toContain(editedSentinel);
     } finally {
       try {
         await disconnectGatewayClient(client);

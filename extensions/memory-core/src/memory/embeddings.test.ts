@@ -252,6 +252,8 @@ describe("createEmbeddingProvider", () => {
     expect(fallbackCreate).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "ollama", model: expectedModel }),
     );
+    expect(fallbackCreate.mock.calls[0]![0]).not.toHaveProperty("dimensions");
+
     expect(result.provider?.model).toBe(expectedModel);
   });
 
