@@ -147,15 +147,16 @@ While an agent is preparing:
   check. Confirmed database failures still fail readiness.
 
 Missing or changed required indexes also defer the agent; the Gateway rebuilds
-them atomically and logs their names. Lock contention and worker overload retry
-up to four times. If contention persists, the agent stays degraded: let competing
+them atomically and logs their names. Lock contention and worker overload get
+up to four attempts. If contention persists, the agent stays degraded: let competing
 work finish and restart the Gateway. This does not need Doctor. Corruption,
 incompatible schemas, and changed file identity are terminal.
 
 Progress logs every 60 seconds (`agent database startup preparation still
-running`) report `agentId`, `phase`, `elapsedMs`, and `phaseElapsedMs`. The outcome
-is `agent database recovered after background inspection and preparation` or
-`agent database remains degraded`, with `phaseDurationsMs`. These are wall times
+running`) report `agentId`, `phase`, `elapsedMs`, and `phaseElapsedMs`; the
+`publication-wait` phase also names `publishingAgentId`. The outcome is
+`agent database recovered after background inspection and preparation` or
+`agent database remains degraded`, with total `elapsedMs` and `phaseDurationsMs`. These are wall times
 and do not prove corruption.
 
 To act on a degraded agent, check `openclaw gateway call agents.list --json` or the
@@ -354,7 +355,9 @@ the first observation and resets when the Gateway restarts.
 
 The warning shows WAL and database sizes, checkpointed and total frames, the last
 complete checkpoint, the blocked count, and up to eight tracked active readers. An
-empty reader list means the blocker is untracked or in another process.
+empty reader list means the blocker is untracked or in another process. SQLite
+can report `busy=0` for an incomplete PASSIVE checkpoint; fewer checkpointed than
+total frames still counts as blocked.
 
 If the warning persists, capture `openclaw status --deep` output and run
 `openclaw gateway restart`. Report the captured output if the warning returns. Do
