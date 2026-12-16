@@ -7,6 +7,7 @@ import {
   withControlUiBasePath,
 } from "./markdown.test-support.ts";
 import {
+  HIGHLIGHTABLE_CODE_RE,
   prewarmSanitizedMarkdown,
   toSanitizedMarkdownContent,
   toSanitizedMarkdownHtml,
@@ -304,5 +305,23 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(html).not.toContain("\u0000");
     expect(locale).not.toHaveBeenCalled();
     locale.mockRestore();
+  });
+
+  it("defers medium interactive code blocks to the worker when Worker is available", () => {
+    const previousWorker = globalThis.Worker;
+    vi.stubGlobal("Worker", vi.fn());
+    try {
+      const lines = Array.from(
+        { length: 20 },
+        (_, index) => `const value${index} = ${index};`,
+      ).join("\n");
+      const html = toSanitizedMarkdownHtml(`\`\`\`ts\n${lines}\n\`\`\``, {
+        codeBlockInteraction: "interactive",
+      });
+      expect(html).toContain('data-code-highlight="ts"');
+      expect(HIGHLIGHTABLE_CODE_RE.test(html)).toBe(false);
+    } finally {
+      vi.stubGlobal("Worker", previousWorker);
+    }
   });
 });

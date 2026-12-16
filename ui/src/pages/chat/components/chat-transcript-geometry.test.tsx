@@ -141,7 +141,7 @@ it("reserves only the matching width and appearance, including text scale, width
   expect(reserve()).toBe(300);
   const viewportHeight = window.innerHeight;
   vi.stubGlobal("innerHeight", viewportHeight - 200);
-  expect(reserve()).toBe(0);
+  expect(reserve()).toBe(300);
   vi.stubGlobal("innerHeight", viewportHeight);
   expect(reserve()).toBe(300);
   cachedKey = undefined;

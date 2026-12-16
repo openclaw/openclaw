@@ -580,4 +580,19 @@ describe("session navigation intent prefetch", () => {
       request.mock.calls.filter((call) => sessionKeyFromCall(call).endsWith("failed")),
     ).toHaveLength(1);
   });
+
+  it("starts prefetch immediately on pointerdown without waiting for the hover delay", async () => {
+    const sessionKey = "agent:main:pointerdown-fast";
+    const request = vi.fn(async () => historyResult(sessionKey));
+    updatePrefetch(prefetchState(request, [row(sessionKey, NOW - 1)]));
+
+    const item = document.createElement("button");
+    item.dataset.sessionKey = sessionKey;
+    host.append(item);
+    item.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
+
+    await advancePrefetch(1);
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([sessionKey]);
+    expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey })).not.toBeNull();
+  });
 });

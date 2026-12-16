@@ -16,8 +16,8 @@ type HighlightResult = {
   readonly highlighted: boolean;
 };
 
-const HIGHLIGHT_CACHE_LIMIT = 32;
-const HIGHLIGHT_CACHE_CHARS = 2_000_000;
+const HIGHLIGHT_CACHE_LIMIT = 256;
+const HIGHLIGHT_CACHE_CHARS = 4_000_000;
 const highlightCache = new Map<string, { result: HighlightResult; chars: number }>();
 let highlightCacheChars = 0;
 
@@ -329,7 +329,11 @@ export class MarkdownCodeHighlights {
       const deadline = performance.now() + 8;
       do {
         const chunk = reply.chunks![block.next]!;
-        if (!block.wrapper.classList.contains("is-expanded") && chunk.to > reply.previewEnd) {
+        if (
+          block.wrapper.classList.contains("is-collapsible") &&
+          !block.wrapper.classList.contains("is-expanded") &&
+          chunk.to > reply.previewEnd
+        ) {
           return;
         }
         const fragment = (sanitizer ??= DOMPurify(window)).sanitize(

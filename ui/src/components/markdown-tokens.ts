@@ -7,6 +7,7 @@ import {
   markdownCodeBlockLayout,
   markdownCodeClass,
   highlightCodeHtml,
+  shouldDeferCodeHighlight,
 } from "./markdown-code-blocks.ts";
 import type { MarkdownRenderEnv } from "./markdown-render-options.ts";
 import { isMarkdownBlockArtText } from "./markdown-text.ts";
@@ -85,7 +86,13 @@ export function renderMarkdownTokens(
       hiddenLineCount: hidden,
       long,
     } = markdownCodeBlockLayout(token.content, lang);
-    const deferredHighlight = interactive && long && hidden > 0 && !open;
+    const deferredHighlight =
+      !open &&
+      shouldDeferCodeHighlight(token.content, {
+        interactive,
+        long,
+        hiddenLineCount: hidden,
+      });
     const highlighted = open || deferredHighlight ? null : highlightCodeHtml(token.content, lang);
     const code = element("code", deferredHighlight ? { "data-code-highlight": lang } : {});
     const className = markdownCodeClass(lang, highlighted ?? "");
