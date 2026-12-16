@@ -713,6 +713,12 @@ export async function projectUsageCostQuartersInWorker(params: {
             continue;
           }
           const checkedState = current.entries.get(key)?.checked;
+          if (mutation !== undefined && !checkedState) {
+            incomplete = true;
+            counts.pending += 1;
+            staleSessionFiles.add(file.sourcePath);
+            continue;
+          }
           let fresh: boolean;
           if (checkedState) {
             fresh = checkedState.fresh;

@@ -68,7 +68,7 @@ export type UsageCostRollupFacts = Pick<
   UsageCostRollupEnvelope,
   "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
 > & {
-  lastUserTimestamp?: number;
+  lastUserTimestamp?: number | null;
 };
 
 export const USAGE_COST_ROLLUP_FACTS_PREFIXES = [
@@ -85,9 +85,7 @@ export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedA
     checkpoint: entry.checkpoint,
     scannedAt: entry.scannedAt,
     ...(entry.includesTimedUsage ? { includesTimedUsage: true } : {}),
-    ...(entry.rollup.lastUserTimestamp !== undefined
-      ? { lastUserTimestamp: entry.rollup.lastUserTimestamp }
-      : {}),
+    lastUserTimestamp: entry.rollup.lastUserTimestamp ?? null,
   });
 }
 
@@ -149,7 +147,9 @@ function parseUsageCostRollupFacts(
       (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
       typeof record.scannedAt !== "number" ||
       (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true) ||
-      (record.lastUserTimestamp !== undefined && typeof record.lastUserTimestamp !== "number")
+      (record.lastUserTimestamp !== undefined &&
+        record.lastUserTimestamp !== null &&
+        typeof record.lastUserTimestamp !== "number")
     ) {
       return undefined;
     }

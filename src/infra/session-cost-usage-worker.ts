@@ -42,6 +42,7 @@ import {
 import {
   readBehindSessionUsageSourcesPageInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
+  readSessionUsageSourceCheckpointsByPrefixInDatabase,
   readSessionUsageSourceCheckpointsInDatabase,
   readSessionUsageSourceRowsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
@@ -411,7 +412,7 @@ export async function executeUsageCostWorker(
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
   const [quarterGaps, sourceUpdates, sqliteCheckpoints] = await readCacheOrEmpty(
     (db) => {
-      const checkpoints = readSessionUsageSourceCheckpointsInDatabase(db);
+      const checkpoints = readSessionUsageSourceCheckpointsInDatabase(db, gapIds);
       if (checkpoints !== undefined) {
         const updates = new Map<string, number>();
         for (const [key, cp] of checkpoints) {
@@ -835,7 +836,10 @@ export async function executeUsageCostWorker(
         return undefined;
       }
       const rollup = sessionUsageRollupFromRows(sourceEntry.rows);
-      if (sourceEntry.facts.lastUserTimestamp !== undefined) {
+      if (
+        sourceEntry.facts.lastUserTimestamp !== undefined &&
+        sourceEntry.facts.lastUserTimestamp !== null
+      ) {
         rollup.lastUserTimestamp = sourceEntry.facts.lastUserTimestamp;
       }
       return {
@@ -852,8 +856,13 @@ export async function executeUsageCostWorker(
     let priorPartitions: UsageCostPartition[] = [];
     let priorQuarterDates: ReadonlySet<string> = new Set();
     if (sqliteCheckpoints !== undefined) {
+      const canResumeFromTables =
+        file.kind === "jsonl"
+          ? sqliteFacts?.lastUserTimestamp !== undefined
+          : sqliteFacts?.checkpoint.kind === "sqlite" &&
+            sqliteCheckpoint?.appliedSeq === sqliteFacts.checkpoint.maxSeq;
       if (
-        file.kind === "jsonl" &&
+        canResumeFromTables &&
         !rebuild &&
         sqliteFacts?.includesTimedUsage &&
         canUseUsageCostRollupForPartial({ checkpoint: sqliteFacts.checkpoint, file })
@@ -907,13 +916,14 @@ export async function executeUsageCostWorker(
       unreadable.set(file.sourcePath, error);
       let carried: UsageCostRollupEntry | undefined;
       if (sqliteCheckpoints !== undefined) {
-        const keptKey = sqliteCheckpoint
-          ? filePath
-          : archivePrefix
-            ? [...sqliteCheckpoints.keys()].find(
-                (key) => key.startsWith(archivePrefix) && key !== filePath,
-              )
-            : undefined;
+        let keptKey: string | undefined = sqliteCheckpoint ? filePath : undefined;
+        if (!keptKey && archivePrefix) {
+          const prefixed = await readCacheOrEmpty(
+            (db) => readSessionUsageSourceCheckpointsByPrefixInDatabase(db, archivePrefix),
+            () => [],
+          );
+          keptKey = prefixed.find((cp) => cp.rollupKey !== filePath)?.rollupKey;
+        }
         carried = keptKey ? await loadSqliteRollupEntry(keptKey) : undefined;
       } else {
         const kept =
@@ -1030,9 +1040,13 @@ export async function executeUsageCostWorker(
     for (const [currentKey, prefix] of missingArchiveRollups) {
       if (canPruneArchive(currentKey)) {
         if (sqliteCheckpoints !== undefined) {
-          for (const [key, cp] of sqliteCheckpoints) {
-            if (key.startsWith(prefix) && key !== currentKey) {
-              await pruner.prune({ key, valueJson: "", updatedAt: cp.updatedAt });
+          const prefixed = await readCacheOrEmpty(
+            (db) => readSessionUsageSourceCheckpointsByPrefixInDatabase(db, prefix),
+            () => [],
+          );
+          for (const cp of prefixed) {
+            if (cp.rollupKey !== currentKey) {
+              await pruner.prune({ key: cp.rollupKey, valueJson: "", updatedAt: cp.updatedAt });
               changed = true;
             }
           }

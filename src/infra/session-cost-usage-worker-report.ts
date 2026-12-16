@@ -458,6 +458,8 @@ export async function projectUsageCostSessionsInWorker(params: {
               startMs: operation.startMs,
               endMs: operation.endMs,
               includeUntimestamped: operation.includeUntimestamped,
+              budget: cacheBudget,
+              throwIfCancelled,
             });
             const rows: SessionCostUsageRollupRow[] = [];
             const tableEntries = new Map<string, UsageCostRollupEntry>();

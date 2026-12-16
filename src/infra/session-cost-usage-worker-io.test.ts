@@ -262,8 +262,8 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
         totalCost: 3,
       });
       expect(await cached(0)).toMatchObject({
-        summaries: [{ totalTokens: 3 }],
-        cacheStatus: { status: "fresh" },
+        summaries: [null],
+        cacheStatus: { status: "partial", staleFiles: 0 },
       });
       await expectNoRead(probe, "transcript-stats");
       await probe.clear();
