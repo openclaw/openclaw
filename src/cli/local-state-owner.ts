@@ -4,6 +4,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
+  type GatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
@@ -89,6 +90,7 @@ export async function runWithLocalStateOwner<T>(params: {
   databaseEngine?: "configured";
   databaseAccess?: "none";
   requiredCapabilities?: readonly string[];
+  clientCaps?: GatewayClientCap[];
   scopes?: readonly OperatorScope[];
   timeoutMs?: number | null;
   expectFinal?: boolean;
@@ -255,9 +257,10 @@ export async function runWithLocalStateOwner<T>(params: {
           timeoutMs,
           expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
           caps:
-            params.method === "infer model run" && gatewayMethod === "agent"
+            (primary ? params.clientCaps : undefined) ??
+            (params.method === "infer model run" && gatewayMethod === "agent"
               ? [MODEL_RUN_OUTPUT]
-              : undefined,
+              : undefined),
           signal: requestOptions?.signal
             ? AbortSignal.any([controller.signal, requestOptions.signal])
             : controller.signal,
