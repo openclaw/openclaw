@@ -41,7 +41,7 @@ import {
   callableAgentToolNames,
   type buildConfiguredAgentSystemPrompt,
 } from "../../system-prompt-config.js";
-import { buildSystemPromptReport } from "../../system-prompt-report.js";
+import { buildSystemPromptReport, measureSystemPromptText } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
@@ -477,7 +477,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       warning: params.bootstrap.bootstrapPromptWarning,
     }),
     sandbox: params.setup.sandboxReport,
-    systemPrompt: attemptSystemPrompt.systemPrompt,
+    systemPrompt: attemptSystemPrompt.systemPrompt.trim(),
     injectedWorkspaceFiles: params.bootstrap.bootstrapInjectionStats,
     skillsPrompt: attemptSystemPrompt.skillsPrompt,
     tools: params.effectiveTools,
@@ -507,8 +507,29 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
-    registerSystemPromptTransform: (transform: (prompt: string) => string) => {
+    registerSystemPromptTransform: (
+      transform: (prompt: string) => string,
+      options?: { replacesBase: boolean },
+    ) => {
       transforms.push(transform);
+      if (options?.replacesBase) {
+        // A full hook replacement drops the workspace on this attempt and every tool refresh.
+        reportInputs.injectedWorkspaceFiles = [];
+        systemPromptReport.injectedWorkspaceFiles = [];
+        delete reportInputs.bootstrapTruncation;
+        delete systemPromptReport.bootstrapTruncation;
+      }
+    },
+    recordPublishedSystemPrompt: (prompt: string) => {
+      // Hooks and session pins can replace the rendered text without changing any tool schemas.
+      const published = prompt.trim();
+      if (published !== reportInputs.systemPrompt) {
+        reportInputs.systemPrompt = published;
+        Object.assign(
+          systemPromptReport,
+          measureSystemPromptText(published, reportInputs.skillsPrompt),
+        );
+      }
     },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const cacheReadFork =
@@ -611,13 +632,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             nextSystemPrompt.systemPrompt,
           );
           const systemPrompt = permissionNotice ? `${composed}\n\n${permissionNotice}` : composed;
+          reportInputs.systemPrompt = systemPrompt.trim();
+          reportInputs.skillsPrompt = nextSystemPrompt.skillsPrompt;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({
               ...reportInputs,
               generatedAt: Date.now(),
-              systemPrompt,
-              skillsPrompt: nextSystemPrompt.skillsPrompt,
               tools,
               catalogEntries,
             }),
