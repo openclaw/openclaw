@@ -1,4 +1,4 @@
-import { HTTPFetchError, type messagingApi } from "@line/bot-sdk";
+import { HTTPFetchError } from "@line/bot-sdk";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,9 +11,9 @@ import {
 import { lineResult } from "./channel.sendPayload.test-support.js";
 import { deliver } from "./delivery.test-support.js";
 import {
-  createPendingLineResponse,
+  expectStalledQuotaRejection,
   LINE_QUOTA_ACCOUNT,
-  stubLineApiFetch,
+  stubLineQuota,
 } from "./probe.test-support.js";
 import { runLinePushWithRetries } from "./send-retry.js";
 
@@ -39,13 +39,16 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       body: "invalid rich message",
     });
 
-  const createRejectRichBatch = () =>
-    vi.fn(async (_to: string, messages: messagingApi.Message[]) => {
+  function rejectRichBatches(chunks?: string[]) {
+    const deps = createDeps(chunks && { chunkMarkdownText: () => chunks });
+    deps.pushMessagesLine.mockImplementation(async (_to, messages) => {
       if (messages.some((message) => message.type === "flex")) {
         throw createRichRejection();
       }
       return lineResult("push", "u1");
     });
+    return deps;
+  }
 
   function deliverAfterQuotaRejection() {
     return deliver(
@@ -56,41 +59,20 @@ describe("deliverLineAutoReply HTTP recovery", () => {
   }
 
   it("keeps a stalled allowance from holding back the webhook reply failure", async () => {
-    vi.useFakeTimers();
-    const pending = createPendingLineResponse({ type: "none" });
-    const fetchMock = stubLineApiFetch(pending.response);
-    let delivered: Promise<unknown> | undefined;
-    try {
-      const rejection = createHttpError(429);
-      createDeps({
-        pushMessagesLine: (async () => {
-          throw rejection;
-        }) as LineAutoReplyDeps["pushMessagesLine"],
-      });
-
-      delivered = deliverAfterQuotaRejection();
-      const settled = expect(delivered).rejects.toThrow("429 - provider rejected the request");
-      await vi.advanceTimersByTimeAsync(2_500);
-      await settled;
-      expect(fetchMock).toHaveBeenCalledOnce();
-      expect(pending.cancel).toHaveBeenCalledOnce();
-    } finally {
-      pending.finish();
-      await vi.runAllTimersAsync();
-      await delivered?.catch(() => {});
-    }
+    await expectStalledQuotaRejection(
+      () => {
+        createDeps().pushMessagesLine.mockRejectedValue(createHttpError(429));
+        return deliverAfterQuotaRejection();
+      },
+      (delivery) => expect(delivery).rejects.toThrow("429 - provider rejected the request"),
+    );
   });
 
   it("names the spent allowance once the reply token is gone", async () => {
     const rejection = createHttpError(429);
-    const pushMessagesLine = vi.fn().mockRejectedValue(rejection);
-    createDeps({
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
-    });
-    const fetchMock = stubLineApiFetch(
-      Response.json({ type: "limited", value: 200 }),
-      Response.json({ totalUsage: 200 }),
-    );
+    const { pushMessagesLine } = createDeps();
+    pushMessagesLine.mockRejectedValue(rejection);
+    const fetchMock = stubLineQuota(200, 200);
 
     await expect(deliverAfterQuotaRejection()).rejects.toThrow(
       "LINE refused the push: 200/200 monthly messages used.",
@@ -112,10 +94,8 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     },
   ])("does not replay a possibly accepted reply after $label", async ({ error }) => {
     const onReplyError = vi.fn();
-    const replyMessageLine = vi.fn().mockRejectedValue(error);
-    const { pushMessagesLine } = createDeps({
-      replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
-    });
+    const { replyMessageLine, pushMessagesLine } = createDeps();
+    replyMessageLine.mockRejectedValue(error);
 
     await expect(
       deliver({ text: "do not duplicate this reply" }, {}, { onReplyError }),
@@ -130,10 +110,8 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       cause: Object.assign(new Error("getaddrinfo failed"), { code: "ENOTFOUND" }),
     });
     const onReplyError = vi.fn();
-    const replyMessageLine = vi.fn().mockRejectedValue(error);
-    const { pushMessagesLine } = createDeps({
-      replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
-    });
+    const { replyMessageLine, pushMessagesLine } = createDeps();
+    replyMessageLine.mockRejectedValue(error);
 
     await expect(
       deliver({ text: "preserve the reply" }, {}, { onReplyError }),
@@ -170,10 +148,8 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       visibleReplySent: true,
     });
     const onReplyError = vi.fn();
-    const replyMessageLine = vi.fn().mockRejectedValue(acceptedError);
-    const { pushMessagesLine } = createDeps({
-      replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
-    });
+    const { replyMessageLine, pushMessagesLine } = createDeps();
+    replyMessageLine.mockRejectedValue(acceptedError);
 
     await expect(deliver({ text }, {}, { onReplyError })).resolves.toMatchObject({
       status: "partial",
@@ -191,10 +167,8 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       new Error("activity store unavailable"),
       { messageIds: ["line-push-final"], visibleReplySent: true },
     );
-    const pushMessagesLine = vi.fn().mockRejectedValue(acceptedError);
-    const { replyMessageLine } = createDeps({
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
-    });
+    const { replyMessageLine, pushMessagesLine } = createDeps();
+    pushMessagesLine.mockRejectedValue(acceptedError);
 
     const result = await deliver({ text: "already delivered" }, {}, { replyToken: undefined });
 
@@ -248,10 +222,8 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       headers: new Headers(),
       body: "quota exceeded",
     });
-    const pushMessagesLine = vi.fn().mockRejectedValue(quotaError);
-    createDeps({
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
-    });
+    const { pushMessagesLine } = createDeps();
+    pushMessagesLine.mockRejectedValue(quotaError);
 
     await expect(deliverCard(lineData, "Choose one", { replyToken: undefined })).rejects.toBe(
       quotaError,
@@ -277,12 +249,8 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     }
 
     const lineData = card();
-    const pushMessagesLine = vi.fn(async () => {
-      throw ambiguousFailure;
-    });
-    createDeps({
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
-    });
+    const { pushMessagesLine } = createDeps();
+    pushMessagesLine.mockRejectedValue(ambiguousFailure);
 
     await expect(deliverCard(lineData, "do not duplicate", { replyToken: undefined })).rejects.toBe(
       ambiguousFailure,
@@ -292,14 +260,12 @@ describe("deliverLineAutoReply HTTP recovery", () => {
 
   it("recovers quick replies from a rejected rich-only push", async () => {
     const lineData = card(["A"]);
-    const pushMessagesLine = vi.fn(async (_to: string, messages: messagingApi.Message[]) => {
+    const { pushMessagesLine } = createDeps();
+    pushMessagesLine.mockImplementation(async (_to, messages) => {
       if (messages[0]?.type === "flex") {
         throw createRichRejection();
       }
       return lineResult("push", "u1");
-    });
-    createDeps({
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
     const result = await deliverCard(lineData, undefined, { replyToken: undefined });
@@ -313,11 +279,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
   it("retries only text from the failed mixed overflow batch", async () => {
     const chunks = sixChunks();
     const lineData = card();
-    const pushMessagesLine = createRejectRichBatch();
-    createDeps({
-      chunkMarkdownText: () => chunks,
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
-    });
+    const { pushMessagesLine } = rejectRichBatches(chunks);
 
     const result = await deliverCard(lineData, "six chunks", { replyToken: undefined });
 
@@ -336,13 +298,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
 
   it("recovers text after definitive reply and push rejections", async () => {
     const lineData = card();
-    const replyMessageLine = vi.fn(async () => {
+    const { replyMessageLine, pushMessagesLine } = rejectRichBatches();
+    replyMessageLine.mockImplementation(async () => {
       throw createRichRejection();
-    });
-    const pushMessagesLine = createRejectRichBatch();
-    createDeps({
-      replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
     const result = await deliverCard(lineData, "hello");
@@ -358,14 +316,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
   it("recovers only unattempted overflow after an ambiguous reply failure", async () => {
     const chunks = sixChunks();
     const lineData = card(["A"]);
-    const replyMessageLine = vi.fn(async () => {
+    const { replyMessageLine, pushMessagesLine } = rejectRichBatches(chunks);
+    replyMessageLine.mockImplementation(async () => {
       throw new Error("reply transport failed");
-    });
-    const pushMessagesLine = createRejectRichBatch();
-    createDeps({
-      chunkMarkdownText: () => chunks,
-      replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
     const result = await deliverCard(lineData, "six chunks");
@@ -388,11 +341,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
   it("retries text and quick replies from the unattempted push tail", async () => {
     const chunks = sixChunks();
     const lineData = card(["A"]);
-    const pushMessagesLine = createRejectRichBatch();
-    createDeps({
-      chunkMarkdownText: () => chunks,
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
-    });
+    const { pushMessagesLine } = rejectRichBatches(chunks);
 
     const result = await deliverCard(lineData, "six chunks", { replyToken: undefined });
 
