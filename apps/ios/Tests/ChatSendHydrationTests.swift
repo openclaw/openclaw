@@ -15,7 +15,7 @@ private actor ChatSendHydrationGateway {
     }
 
     enum OpeningHistory: CaseIterable {
-        case bundled, unavailable, unsupported, legacy
+        case bundled, unavailable, unsupported, legacy, offsetOnly
     }
 
     private let openingHistory: OpeningHistory?
@@ -227,7 +227,15 @@ private actor ChatSendHydrationGateway {
                 payload["key"] = key
                 payload["initialHistory"] = ["ok": true, "payload": [
                     "sessionKey": key, "sessionId": "readiness-session", "deltaCursor": "opening-tip",
+                    "hasMore": true, "olderCursor": "opening-older",
                     "messages": self.historyMessages(sessionKey: "agent:main:main"),
+                ]] as [String: Any]
+            case .offsetOnly:
+                let key = try XCTUnwrap(params["key"] as? String)
+                payload["key"] = key
+                payload["initialHistory"] = ["ok": true, "payload": [
+                    "sessionKey": key, "hasMore": true, "nextOffset": 32,
+                    "messages": [["role": "assistant", "content": [["type": "text", "text": "Recent reply"]]]],
                 ]] as [String: Any]
             case .unavailable:
                 payload["initialHistory"] = ["ok": false, "error": ["code": "UNAVAILABLE"]] as [String: Any]
@@ -254,6 +262,13 @@ private actor ChatSendHydrationGateway {
                 code: "INVALID_REQUEST",
                 message: "invalid chat.history params: at root: unexpected property 'maxBytes'",
                 details: [:])))
+            return
+        }
+        if self.openingHistory == .offsetOnly, params["maxBytes"] != nil {
+            try self.respond(socket: socket, id: id, payload: [
+                "sessionKey": Self.sessionKey(params), "hasMore": true, "nextOffset": 32,
+                "messages": [["role": "assistant", "content": [["type": "text", "text": "Recent reply"]]]],
+            ])
             return
         }
         if self.historyRefusalsRemaining > 0 {
@@ -422,11 +437,12 @@ final class ChatSendHydrationTests: XCTestCase {
         let subscriptions = await fixture.subscriptionReads
         let standalone = await fixture.historyReads
         let legacy = outcome == .legacy
+        let retriesHistory = legacy || outcome == .offsetOnly
         XCTAssertEqual(subscriptions, outcome == .unsupported || legacy ? 2 : 1, "subscription frames: \(outcome)")
-        XCTAssertEqual(standalone, outcome == .bundled ? 0 : (legacy ? 2 : 1), "standalone history frames: \(outcome)")
+        XCTAssertEqual(standalone, outcome == .bundled ? 0 : (retriesHistory ? 2 : 1), "history frames: \(outcome)")
         let openingBudgets = await fixture.bundledHistoryMaxBytes
         XCTAssertEqual(openingBudgets, [256 * 1024], "bundled opening must carry the history byte cap")
-        if legacy {
+        if retriesHistory {
             let historyBudgets = await fixture.historyMaxBytes
             XCTAssertEqual(historyBudgets, [256 * 1024, nil])
         }
@@ -440,7 +456,7 @@ final class ChatSendHydrationTests: XCTestCase {
         let repeatedReads = await fixture.historyReads
         let cursors = await fixture.historyCursors
         XCTAssertEqual(repeatedSubscriptions, subscriptions)
-        XCTAssertEqual(repeatedReads, standalone + (legacy ? 2 : 1), "A same-session reload must read fresh history")
+        XCTAssertEqual(repeatedReads, standalone + (retriesHistory ? 2 : 1), "Reload must read fresh history")
         XCTAssertEqual(cursors, outcome == .bundled ? ["opening-tip"] : [])
         model.detachTransport()
         await gateway.disconnect()

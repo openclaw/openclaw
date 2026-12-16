@@ -1608,7 +1608,7 @@ struct LocalFixtureChatTransportTests {
 }
 
 extension IOSGatewayChatTransportTests {
-    @Test(arguments: [nil, "tip-1"] as [String?], ["none", "maxBytes", "other"])
+    @Test(arguments: [nil, "tip-1"] as [String?], ["none", "maxBytes", "other", "offset"])
     func `history pages preserve cursor budgets and decode delta envelopes`(
         cursor: String?, rejection: String) async throws
     {
@@ -1628,13 +1628,22 @@ extension IOSGatewayChatTransportTests {
                     let params = try #require(frame["params"] as? [String: Any])
                     #expect(frame["method"] as? String == "chat.history")
                     try await recorder.append(JSONSerialization.data(withJSONObject: params))
-                    if rejection != "none", await recorder.snapshot().count == 1 {
+                    if ["maxBytes", "other"].contains(rejection), await recorder.snapshot().count == 1 {
                         let field = rejection == "maxBytes" ? "maxBytes" : "sessionKey"
                         try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
                             id: id,
                             code: "INVALID_REQUEST",
                             message: "invalid chat.history params: at root: unexpected property '\(field)'",
                             details: [:])))
+                        return
+                    }
+                    if rejection == "offset", cursor == nil, params["maxBytes"] != nil {
+                        let payload: [String: Any] = [
+                            "sessionKey": "agent:main:main", "messages": [], "hasMore": true, "nextOffset": 32,
+                        ]
+                        try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                            "type": "res", "id": id, "ok": true, "payload": payload,
+                        ])))
                         return
                     }
                     let payload = #"""
@@ -1693,7 +1702,7 @@ extension IOSGatewayChatTransportTests {
                 #expect(error.code == "INVALID_REQUEST")
             }
             let requests = await recorder.snapshot()
-            let retried = rejection == "maxBytes" && cursor == nil
+            let retried = ["maxBytes", "offset"].contains(rejection) && cursor == nil
             #expect(requests.count == (retried ? 2 : 1))
             let data = try #require(requests.first)
             let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])

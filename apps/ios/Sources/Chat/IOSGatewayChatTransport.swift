@@ -972,14 +972,23 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
             await self.gateway.currentRoute()
         }
         var params = request.params
+        if route == nil { params.removeValue(forKey: "maxBytes") }
         while true {
             do {
-                return try await self.gateway.request(
+                let payload = try await self.gateway.request(
                     method: request.method,
                     params: params,
                     timeoutMs: request.timeoutMs,
                     ifCurrentRoute: route,
                     as: OpenClawChatHistoryPayload.self)
+                // Older Gateways accept the budget but cannot page the omitted rows by cursor.
+                if cursor == nil, params["maxBytes"] != nil,
+                   payload.hasMore == true, payload.olderCursor == nil
+                {
+                    params.removeValue(forKey: "maxBytes")
+                    continue
+                }
+                return payload
             } catch {
                 // Protocol-4 Gateways before the byte-budget field still support an opening read.
                 guard cursor == nil, params["maxBytes"] != nil,
