@@ -10,6 +10,7 @@ import { readCurrentProjectionSnapshot } from "../config/sessions/session-access
 import { resolveSqliteTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-read-scope.js";
 import { toDatabaseOptions } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -134,7 +135,7 @@ it("incrementally scans appended messages and invalidates on branch switch or re
           content: [{ type: "file", title: "branch.txt", data: "aGk=" }],
         },
       });
-      await waitForSessionTranscriptProjection(scope);
+      await waitForSessionTranscriptIndexReconcile(toDatabaseOptions(resolved));
       const branched = readSummaries();
       expect(branched.value.artifacts.map((artifact) => artifact.title)).toEqual(["branch.txt"]);
 
@@ -143,6 +144,7 @@ it("incrementally scans appended messages and invalidates on branch switch or re
         type: "reset",
         id: "reset-1",
         parentId: "branch-1",
+        reason: "new",
         timestamp: new Date(1000).toISOString(),
       });
       await appendTranscriptMessage(scope, {
@@ -153,7 +155,7 @@ it("incrementally scans appended messages and invalidates on branch switch or re
           content: [{ type: "file", title: "after-reset.txt", data: "b2s=" }],
         },
       });
-      await waitForSessionTranscriptProjection(scope);
+      await waitForSessionTranscriptIndexReconcile(toDatabaseOptions(resolved));
       const afterReset = readSummaries();
       expect(afterReset.value.artifacts.map((artifact) => artifact.title)).toEqual([
         "after-reset.txt",
