@@ -20,8 +20,8 @@ import {
   hasTerminalMainSessionTranscriptNewerThanRegistryAsync,
   resolveSessionLifecycleTimestampsAsync,
 } from "../../config/sessions/lifecycle-read.js";
-import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import { projectSessionDeliveryChange } from "../../config/sessions/metadata-projection.js";
+import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import {
   resolveChannelResetConfig,
   resolveSessionResetPolicy,
