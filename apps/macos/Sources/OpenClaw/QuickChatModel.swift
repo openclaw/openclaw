@@ -466,8 +466,6 @@ final class QuickChatModel {
         self.setRoutingTarget(nil)
         self.frontmostAppName = self.frontmostAppNameProvider()
         self.clearTextContext()
-        self.textContextCaptureMessage = nil
-        self.cancelTextContextCapture()
         self.resetDictationState()
         self.resetModelControls()
         self.targetSessionOverride = nil
@@ -640,6 +638,8 @@ final class QuickChatModel {
     }
 
     func clearTextContext() {
+        self.cancelTextContextCapture()
+        self.textContextCaptureMessage = nil
         self.textContext = nil
         self.clearCapturedRetry()
     }
@@ -807,8 +807,6 @@ final class QuickChatModel {
         // Captured AX text is presentation-scoped: hiding the bar must erase it so a
         // later recipient can never inherit stale focused-app context.
         self.clearTextContext()
-        self.textContextCaptureMessage = nil
-        self.cancelTextContextCapture()
         self.resetDictationState()
         // Model patches are persistent session mutations. Let an accepted selection
         // settle even though its presentation-scoped controls are being discarded.
@@ -922,7 +920,7 @@ final class QuickChatModel {
 
     private func setRoutingTarget(_ target: OpenClawChatSessionTarget?) {
         let previous = self.conversationTarget
-        if self.routingTarget != target { self.clearCapturedRetry() }
+        if self.routingTarget != target { self.clearTextContext() }
         defer {
             let current = self.conversationTarget
             if previous != current { self.onConversationChanged?(current) }

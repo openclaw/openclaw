@@ -497,19 +497,23 @@ struct QuickChatModelTests {
         #expect(model.sessionKey == "agent:work:main")
     }
 
-    @Test func `override send uses canonical session key verbatim`() async {
+    @Test func `recent conversation receives only its own message at the canonical session key`() async {
         var sentRoute: OpenClawChatSessionTarget?
-        let model = self.makeModel(sendHandler: { sessionKey, agentID, _, _, _, _ in
+        var sentMessage: String?
+        let model = self.makeModel(sendHandler: { sessionKey, agentID, message, _, _, _ in
             sentRoute = OpenClawChatSessionTarget(sessionKey: sessionKey, agentID: agentID)
+            sentMessage = message
             return "started"
         })
         await self.prepare(model)
+        model.replaceTextContext(QuickChatTextContext(appName: "TextEdit", windowTitle: "Plan", text: "Private"))
         let key = "agent:ops:discord:channel:release"
         model.selectSessionOverride(QuickChatSessionTargetOverride(key: key, displayName: "Release"))
         model.text = "hello"
 
         #expect(await model.send())
         #expect(sentRoute == OpenClawChatSessionTarget(sessionKey: key, agentID: nil))
+        #expect(sentMessage == "hello")
     }
 
     @Test func `global override preserves selected global agent`() async {
