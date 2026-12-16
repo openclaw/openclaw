@@ -70,16 +70,16 @@ openclaw-chat-session-rail {
   display: flex;
   min-width: 0;
   flex-direction: column;
-}
 
-.chat-session-rail__exchange > .chat-group {
-  --chat-avatar-column: 0px;
-  --chat-avatar-gap: 0px;
-  --chat-group-inset: 0px;
-}
+  & > .chat-group {
+    --chat-avatar-column: 0px;
+    --chat-avatar-gap: 0px;
+    --chat-group-inset: 0px;
+  }
 
-.chat-session-rail__exchange > .chat-group.user {
-  --chat-message-column-max: 82%;
+  & > .chat-group.user {
+    --chat-message-column-max: 82%;
+  }
 }
 
 .chat-session-rail__hint {

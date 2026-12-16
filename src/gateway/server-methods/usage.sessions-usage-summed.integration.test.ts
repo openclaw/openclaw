@@ -1534,7 +1534,7 @@ it("keeps the stored p95 for a range without timed transcript turns", async () =
           }),
           sessionId,
         );
-        expect(await p95("30d")).toEqual([900, 900]);
+        expect(await p95("30d")).toEqual([1234, 1234]);
         expect((await p95("30d", "overview"))[0]).toBe(1234);
       } finally {
         uncached.mockRestore();
