@@ -94,6 +94,17 @@ it("keeps the same activity mounted when a live call acquires a saved message", 
   expect(coalesceToolActivityMessages([other])[0]!.key).not.toBe(key);
 });
 
+it("separates a call and its result when a user message starts another turn", () => {
+  const { call: start, output } = invocation("check");
+  const rows = coalesceToolActivityMessages([
+    item({ ...start, runId: "run" }, "start"),
+    item({ role: "user", content: "One more check." }, "follow-up"),
+    item({ ...output, runId: "run" }, "end"),
+  ]);
+  expect(rows).toHaveLength(3);
+  expect(rows[0]!.key).not.toBe(rows[2]!.key);
+});
+
 it.each([false, true])("replaces history placeholders (live first: %s)", (liveFirst) => {
   const history = call();
   const live = call("running", true);
