@@ -416,6 +416,9 @@ describe("memory forget", () => {
     expect(tombstones()).toEqual([]);
     expect((await forget("unrelated", true)).artifacts.memoryFiles).toBe(0);
     expect(await h.read("MEMORY.md")).toBe(joined);
+    const example = `~~~\n${joined}~~~\n`;
+    await h.write("MEMORY.md", example);
+    expect((await forget("first", true)).artifacts.memoryFiles).toBe(0);
   });
 
   it("attaches a standalone marker only to its immediately preceding session citation", () => {
@@ -529,7 +532,7 @@ describe("memory forget", () => {
     for (const boundary of ["\n\nUnrelated note.\n", "\n- Neighbor.\n"]) {
       const prefix = citation + boundary;
       const result = scrubMemoryContent({
-        content: `${prefix}  Excerpt <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n`,
+        content: `${prefix}  [main/sessions/main/target#L2] Excerpt <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n`,
         sessionIds: new Set(["target"]),
         agentId: "main",
         entryKeys: new Set(),
@@ -673,7 +676,7 @@ describe("memory forget", () => {
     expect((await readText(file)).trim()).toBe("");
   });
 
-  it("attaches standalone markers only to the rendered copy of duplicated session entries", async () => {
+  it("forgets the published excerpt but preserves copied markers and other citations", async () => {
     const sessionId = "project";
     await h.seedSession(sessionId);
     for (const content of ["First private launch detail.", "Second private launch detail."]) {
@@ -702,13 +705,21 @@ describe("memory forget", () => {
     const [first, second] = (await readText(file)).trim().split("\n\n");
     expect(first).toContain("[main/sessions/main/project#");
     const correction = `[main/sessions/main/${archive}#L2] Keep this correction.\n`;
-    const marker = first!.slice(first!.indexOf("<!--"));
+    const markerStart = first!.indexOf("<!--");
+    const marker = first!.slice(markerStart);
+    const corpus = h.path("memory", ".dreams", "session-corpus");
+    await fs.mkdir(corpus, { recursive: true });
+    await fs.writeFile(path.join(corpus, "2026-08-26.txt"), first!.slice(2, markerStart));
+    const examples =
+      `~~~md\n${first}\n~~~\n\n    ${first}\n\n` +
+      `- [main/sessions/main/other#L1] Keep this note. ${marker}\n\n` +
+      `Unrelated note. ${marker}\n\n`;
     await fs.writeFile(
       file,
-      correction + marker + "\n\n" + second!.slice(2).replace(" <!--", "\n<!--") + "\n",
+      examples + correction + marker + "\n\n" + second!.slice(2).replace(" <!--", "\n<!--") + "\n",
     );
     await forget(sessionId);
-    expect(await readText(file)).toBe(correction);
+    expect(await readText(file)).toBe(examples + correction);
   });
 
   it("forgets imported excerpts by exact session id, not a filename prefix", async () => {

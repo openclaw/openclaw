@@ -3,6 +3,7 @@ import { parseUsageCountedSessionIdFromFileName } from "openclaw/plugin-sdk/sess
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   assertSeparateSessionImports,
+  hasSelectedSessionImport,
   removeSessionImports,
   type SessionImportSources,
 } from "./session-import-item.js";
@@ -91,6 +92,10 @@ export function scrubMemoryContent(params: {
     const imported = retained.get(index + originalLength - lines.length);
     if (imported) {
       index += imported.lineCount - 1;
+      continue;
+    }
+    // A copied marker rejected by the Markdown parser is not a legacy quotation.
+    if (hasSelectedSessionImport(lines[index]!, params.agentId, params.sessionIds)) {
       continue;
     }
     if (

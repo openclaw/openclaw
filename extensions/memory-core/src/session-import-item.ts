@@ -2,7 +2,7 @@ import MarkdownIt from "markdown-it";
 
 const IMPORT_PREFIX = "<!-- openclaw:session-import:";
 const IMPORT_IDENTITY = /<!-- openclaw:session-import:([^:\s]+):([^:\s]+):([\w-]{43}) -->/gu;
-const IMPORT_MARKER = new RegExp(`(?:^|\\s)${IMPORT_IDENTITY.source}\\s*$`, "u");
+const STANDALONE_MARKER = new RegExp(`^${IMPORT_IDENTITY.source}\\s*$`, "u");
 const IMPORT_CITATION = /\[([^/\s]+)\/sessions\/([^\]]+)#L\d+\]/u;
 const markdown = new MarkdownIt("commonmark").disable("inline");
 
@@ -46,6 +46,7 @@ export function assertSeparateSessionImports(
   sessionIds: ReadonlySet<string>,
   source: string,
 ) {
+  let code: Set<number> | undefined;
   for (const [index, line] of lines.entries()) {
     const first = line.indexOf(IMPORT_PREFIX);
     if (first < 0 || !line.includes(IMPORT_PREFIX, first + 1)) {
@@ -57,6 +58,10 @@ export function assertSeparateSessionImports(
       markers.some((marker) => marker[1] === agentId && sessionIds.has(marker[2]!)) &&
       markers.some((marker) => marker[1] !== markers[0]![1] || marker[2] !== markers[0]![2])
     ) {
+      code ??= importSourceSpans(lines.join("\n")).code;
+      if (code.has(index)) {
+        continue;
+      }
       throw new Error(
         `Cannot forget joined session imports at ${source}:${index + 1}. Split the imports onto separate lines, keeping each excerpt with its marker, then retry Forget.`,
       );
@@ -82,15 +87,7 @@ function matchesCitation(
     : citation[2] === `${agentId}/${sessionId}`;
 }
 
-function markerInLine(
-  line: string,
-  citation: RegExpExecArray | null | undefined,
-  sources?: SessionImportSources,
-) {
-  const trailing = IMPORT_MARKER.exec(line);
-  if (trailing || !citation) {
-    return trailing;
-  }
+function markerInLine(line: string, citation: RegExpExecArray, sources?: SessionImportSources) {
   for (const marker of line.matchAll(IMPORT_IDENTITY)) {
     if (matchesCitation(marker, citation, sources)) {
       return marker;
@@ -110,9 +107,15 @@ function importSourceSpans(content: string) {
   >();
   const comments = new Map<number, { quoteDepth: number; content: string }>();
   const ranges = new Map<number, { end: number; topLevel: boolean }>();
+  const code = new Set<number>();
   let quoteDepth = 0;
   let paragraph = false;
   for (const token of markdown.parse(content, {})) {
+    if ((token.type === "fence" || token.type === "code_block") && token.map) {
+      for (let i = token.map[0]; i < token.map[1]; i++) {
+        code.add(i);
+      }
+    }
     if (token.type === "blockquote_open" || token.type === "blockquote_close") {
       quoteDepth += token.nesting;
     }
@@ -141,7 +144,7 @@ function importSourceSpans(content: string) {
     }
     paragraph = token.type === "paragraph_open";
   }
-  return { citations, comments, ranges };
+  return { citations, comments, ranges, code };
 }
 
 function indexSessionImportItems(
@@ -153,30 +156,37 @@ function indexSessionImportItems(
   if (!content.includes(IMPORT_PREFIX)) {
     return items;
   }
-  const { citations, comments, ranges } = importSourceSpans(content);
+  const { citations, comments, ranges, code } = importSourceSpans(content);
   let nextImport = lines.length;
   for (let start = lines.length - 1; start >= 0; start--) {
+    if (code.has(start)) {
+      continue;
+    }
     const first = lines[start]!;
     const range = ranges.get(start);
     const span = citations.get(start);
-    const citation = span?.citation ?? IMPORT_CITATION.exec(first);
-    const limit = span?.end ?? range?.end;
-    let marker = markerInLine(first, limit ? citation : null, sources);
+    let marker = span
+      ? markerInLine(first, span.citation, sources)
+      : STANDALONE_MARKER.exec(comments.get(start)?.content ?? first);
     let end = start + 1;
-    if (limit && (marker || citation)) {
+    if (span) {
+      const limit = span.end;
       const stop = Math.min(limit + 1, nextImport);
       for (let i = end; i < stop; i++) {
+        if (code.has(i) || (citations.has(i) && lines[i]!.includes(IMPORT_PREFIX))) {
+          break;
+        }
         const comment = comments.get(i);
-        if (i === limit && (!comment || comment.quoteDepth !== (span?.quoteDepth ?? 0))) {
+        if (i === limit && (!comment || comment.quoteDepth !== span.quoteDepth)) {
           break;
         }
         const line = comment?.content ?? lines[i]!;
-        const next = markerInLine(line, i < limit ? citation : null, sources);
-        if (i === limit && (!next || i !== end || line.slice(0, next.index).trim())) {
+        const next = markerInLine(line, span.citation, sources);
+        if (i === limit && (!next || i !== end || !STANDALONE_MARKER.test(line))) {
           break;
         }
         if (next) {
-          if (marker || !citation || !matchesCitation(next, citation, sources)) {
+          if (marker) {
             break;
           }
           items.delete(i);
@@ -203,7 +213,7 @@ function indexSessionImportItems(
         separator,
         lineCount: end - start + (separator ? 1 : 0),
       });
-      if (span && matchesCitation(marker, span.citation, sources)) {
+      if (span) {
         nextImport = start;
       }
     }
