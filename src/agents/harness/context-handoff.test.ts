@@ -191,9 +191,14 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
   push(withContextHandoff(reply(B, "after idle"), { idle: true, omitted: 10 }));
   expect(reload(entries)).not.toContainEqual(goal);
   entries.pop();
-  push(Object.assign(reply(A, ""), { stopReason: "error", content: [] }));
-  expect(reload(entries)).toContainEqual(goal);
-  entries.pop();
+  for (const failed of [
+    Object.assign(reply(A, ""), { stopReason: "error", content: [] }),
+    Object.assign(reply(A, "NO_REPLY"), { stopReason: "aborted" }),
+  ]) {
+    push(failed);
+    expect(reload(entries)).toContainEqual(goal);
+    entries.pop();
+  }
   const firstKept = entries[0]!;
   entries.push({
     type: "compaction",

@@ -11,7 +11,7 @@ import {
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
-import { createReplayAnswerPredicate } from "../replay-history-sanitization.js";
+import { createReplayAnswerPredicate } from "../replay-answer.js";
 import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
 import { requestImagePressure } from "./request-image-pressure.js";

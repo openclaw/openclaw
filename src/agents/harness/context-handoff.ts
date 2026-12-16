@@ -19,7 +19,7 @@ import {
   type HandoffAnchor,
 } from "../../shared/context-handoff-anchor.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
+import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-answer.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Hard ceiling for a switch view. */
