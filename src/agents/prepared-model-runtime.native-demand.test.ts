@@ -890,6 +890,79 @@ describe("native selection authority", () => {
   });
 });
 
+it("returns refreshed native rows before their observation finishes", async ({ signal }) => {
+  const config = nativeConfig("custom/saved-model", {});
+  const initial = nativeModel("acp-vibe", "native-model", "acp-vibe", "Initial model");
+  const refreshed = { ...initial, name: "Refreshed model" };
+  const published = createDeferredCore();
+  const release = createDeferredCore();
+  const loadNative = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async () => [initial]);
+  installHarnesses({
+    id: "acp-vibe",
+    authBootstrap: "harness",
+    modelCatalogProviderIds: ["acp-vibe", "mistral"],
+    loadModelCatalog: loadNative,
+  });
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  const owner = await prepareOwner(config, { refresh: true, wait: true });
+  const pick = createPicker(config, { provider: initial.provider });
+  await pick();
+  loadNative.mockImplementationOnce(async ({ onSnapshot }) => {
+    await onSnapshot!([refreshed]);
+    published.resolve();
+    await release.promise;
+    return [refreshed];
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let responseFinished = false;
+  const response = pick(true).then((result) => {
+    responseFinished = true;
+    return result;
+  });
+  const calls: Promise<unknown>[] = [response];
+  try {
+    await withinTest(published.promise, signal);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(responseFinished, "published native rows did not finish the refresh response").toBe(
+      true,
+    );
+    const expected = { provider: refreshed.provider, id: refreshed.id, name: refreshed.name };
+    const foreground = await withinTest(response, signal);
+    expectModels(foreground, [expected], {
+      pendingProviders: expect.arrayContaining([initial.provider]),
+    });
+    const coalesced = pick(true);
+    calls.push(coalesced);
+    expectModels(await withinTest(coalesced, signal), [expected], {
+      pendingProviders: expect.arrayContaining([initial.provider]),
+    });
+    const completed = owner.loadFullModelCatalog!({
+      refresh: true,
+      wait: true,
+      providerIds: [initial.provider],
+    });
+    calls.push(completed);
+    const settled = vi.fn();
+    void completed.then(settled);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(settled).not.toHaveBeenCalled();
+    release.resolve();
+    await withinTest(completed, signal);
+    expect(owner.readFullModelCatalog!()?.pendingProviders ?? []).not.toContain(initial.provider);
+    expect(owner.readFullModelCatalog!()?.entries).toContainEqual(
+      expect.objectContaining(refreshed),
+    );
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+    await Promise.allSettled(calls);
+  }
+});
+
 it("starts uncovered runtimes when a full catalog queues behind scoped Vibe", async ({
   signal,
 }) => {
