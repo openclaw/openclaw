@@ -9,6 +9,7 @@ export {
   isExactSemVer,
   hasFiveCronFields,
   isTemplateMcpEndpoint,
+  TEMPLATE_ID_PATTERN,
   isTemplatePackageManagerArtifactPinned,
 } from "../../scripts/lib/template-portability.mjs";
 

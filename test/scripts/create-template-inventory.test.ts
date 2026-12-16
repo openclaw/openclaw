@@ -42,6 +42,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     payload: { kind: "agentTurn", message: "Collect the field notes." },
   });
   const guarded = routine("Guarded");
+  const limited = routine("Read only");
   const cliResults = {
     "agents list": [
       { id: "other", workspace, identityAvatarUrl: "data:image/png;base64,AAAA" },
@@ -117,6 +118,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         },
         { ...routine("Quiet"), idleOnly: true },
         { ...routine("Named"), sessionTarget: "session:notes" },
+        { ...limited, payload: { ...limited.payload, toolsAllow: ["read"] } },
         { ...guarded, payload: { ...guarded.payload, skipIfScratchEmpty: true } },
         { ...routine("Business"), activeHours: { start: "09:00", end: "17:00" } },
         routine("Exact", "0 * * * *", 0),
@@ -138,10 +140,12 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         headers: { Authorization: "synthetic-private-value" },
         requestTimeoutMs: 45000,
       },
+      Notes: { url: "https://other.example.test/mcp" },
+      empty: { command: "notes-client", args: [""] },
       office: { url: "http://192.168.1.10:8080/mcp", transport: "streamable-http" },
       relative: { command: "node", args: ["server.js"], cwd: "/opt/notes" },
-      script: { command: "node", args: ["./server.js"] },
-      bare: { command: "node", args: ["server.js"] },
+      script: { command: "notes-client", args: ["./server.js"] },
+      bare: { command: "node", args: ["server"] },
       nested: { command: "bin/notes" },
       configfile: { command: "notes", args: ["--config=/opt/notes/config.json"] },
       local: { command: "/home/author/only-on-this-machine" },
@@ -225,10 +229,10 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   expect(saved.warnings).toEqual(
     expect.arrayContaining([
       "Skipped the local connection because it needs settings from this computer.",
-      ...["Quiet", "Business", "Exact", "Named", "Guarded"].map((name) =>
+      ...["Quiet", "Business", "Exact", "Named", "Guarded", "Read only"].map((name) =>
         expect.stringContaining(name),
       ),
-      ...["relative", "configfile", "script", "bare", "nested"].map((name) =>
+      ...["relative", "configfile", "script", "bare", "nested", "Notes", "empty"].map((name) =>
         expect.stringContaining(name),
       ),
       expect.stringMatching(/protected.*headers/),
@@ -283,13 +287,18 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       );
     }
   }
-  cliResults["config get"].tools.profile = "full";
-  writeFileSync(join(workspace, "fixture.json"), JSON.stringify(cliResults));
-  run("--draft", draftId);
-  await using full = await prepareTemplateDraft(target);
-  expect(reviewedManifest(full)).toMatchObject({
-    value: { agent: { tools: { allow: ["read", "message"] } } },
-  });
+  for (const access of [{ profile: "full" }, { allow: ["*"] }]) {
+    const tools = { ...access, deny: ["exec"] };
+    writeFileSync(
+      join(workspace, "fixture.json"),
+      JSON.stringify({ ...cliResults, "config get": { tools } }),
+    );
+    run("--draft", draftId);
+    await using full = await prepareTemplateDraft(target);
+    expect(reviewedManifest(full)).toMatchObject({
+      value: { agent: { tools: { allow: ["read", "message"], deny: ["exec"] } } },
+    });
+  }
   writeFileSync(
     join(workspace, "fixture.json"),
     JSON.stringify({

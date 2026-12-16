@@ -23,6 +23,7 @@ import {
   isCanonicalClawHubPackageName,
   hasFiveCronFields,
   isTemplateMcpEndpoint,
+  TEMPLATE_ID_PATTERN,
   isTemplatePackageManagerArtifactPinned,
   isExactSemVer,
   isPortableTemplateAvatar,
@@ -73,7 +74,7 @@ export function templateManifestWorkspaceConflictsWithPath(
 }
 
 const agentId = nonEmptyString.regex(
-  /^[a-z][a-z0-9_-]{0,63}$/,
+  TEMPLATE_ID_PATTERN,
   "Agent id must start with a lowercase letter and contain only lowercase letters, digits, underscores, or hyphens.",
 );
 const exactVersion = nonEmptyString.refine(
@@ -497,7 +498,7 @@ const manifestSchema = z
     plugins: z.array(dependencySchema).optional().default([]),
     mcpServers: z
       .record(
-        nonEmptyString.regex(/^[a-z][a-z0-9_-]{0,63}$/, "Invalid MCP server name."),
+        nonEmptyString.regex(TEMPLATE_ID_PATTERN, "Invalid MCP server name."),
         mcpServerSchema,
       )
       .optional()

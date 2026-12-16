@@ -11,6 +11,7 @@ import {
   isExactSemVer,
   hasFiveCronFields,
   isTemplateMcpEndpoint,
+  TEMPLATE_ID_PATTERN,
   isTemplatePackageManagerArtifactPinned,
 } from "../../../scripts/lib/template-portability.mjs";
 
@@ -232,13 +233,14 @@ function summarizeAutomations(result, agentId, warnings) {
     }
     if (
       job.payload.skipIfScratchEmpty ||
+      (job.payload.toolsAllow && !job.payload.toolsAllow.includes("*")) ||
       job.trigger ||
       job.pacing ||
       job.deleteAfterRun ||
       !["main", "isolated"].includes(session)
     ) {
       warnings.push(
-        `Skipped “${job.name}” because a template can’t keep its run conditions or chat.`,
+        `Skipped “${job.name}” because a template can’t keep its run conditions, tool limits or chat.`,
       );
       continue;
     }
@@ -300,12 +302,15 @@ async function copyTools(agentId, tools, warnings) {
     ...(tools.deny?.length ? { deny: tools.deny } : {}),
     ...(tools.fs?.workspaceOnly ? { fs: { workspaceOnly: true } } : {}),
   };
-  if (!tools.profile && tools.alsoAllow?.length) {
+  const all = tools.allow?.includes("*");
+  const profile = tools.profile ?? (all ? "full" : undefined);
+  const allow = !all && tools.allow?.length ? tools.allow : undefined;
+  const alsoAllow = profile && tools.alsoAllow?.length ? tools.alsoAllow : undefined;
+  if (!profile && tools.alsoAllow?.length) {
     warnings.push("Skipped extra tools because this agent inherits its tool profile.");
-    return { ...pick(tools, ["allow"]), ...restrictions };
   }
-  if (!tools.profile || tools.allow?.length || tools.profile === "minimal") {
-    return { ...pick(tools, ["profile", "allow", "alsoAllow"]), ...restrictions };
+  if (!profile || allow || profile === "minimal") {
+    return { profile, allow, alsoAllow, ...restrictions };
   }
   const catalog = await cliJson([
     "gateway",
@@ -320,16 +325,19 @@ async function copyTools(agentId, tools, warnings) {
   }
   const grants = catalog.value.groups.flatMap((group) =>
     group.tools
-      .filter((tool) => tools.profile === "full" || tool.defaultProfiles.includes(tools.profile))
+      .filter((tool) => profile === "full" || tool.defaultProfiles.includes(profile))
       .map((tool) => tool.id),
   );
   if (!grants.length) {
     throw new Error("The tool profile has no portable tools. Check the agent’s tool settings.");
   }
-  return { allow: [...new Set([...grants, ...(tools.alsoAllow ?? [])])], ...restrictions };
+  return { allow: [...new Set([...grants, ...(alsoAllow ?? [])])], ...restrictions };
 }
 
 function copyConnection(name, server) {
+  if (!TEMPLATE_ID_PATTERN.test(name)) {
+    return `Skipped the ${name} connection because its name isn’t supported in templates.`;
+  }
   const localWarning = `Skipped the ${name} connection because it needs settings from this computer.`;
   const common = {
     toolFilter: server.toolFilter,
@@ -341,16 +349,19 @@ function copyConnection(name, server) {
     if (server.cwd || /[/\\]/.test(server.command) || localPath(server.command)) {
       return localWarning;
     }
-    const interpreter =
-      /^(?:node(?:js)?|bun|deno|python(?:\d+(?:\.\d+)?)?|ruby|perl|[bz]?sh)(?:\.exe)?$/i;
+    const interpreter = /^(?:node(?:js)?|bun|deno|ruby|perl|[bz]?sh)(?:\.exe)?$/i;
+    const python = /^python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i;
     if (
-      interpreter.test(server.command) &&
-      server.args?.some((arg) => !arg.startsWith("-") && /\.(?:[cm]?[jt]s|py|rb|pl|sh)$/i.test(arg))
+      interpreter.test(server.command) ||
+      (python.test(server.command) && server.args?.[0] !== "-m")
     ) {
       return localWarning;
     }
     const args = [];
     for (const [index, arg] of (server.args ?? []).entries()) {
+      if (!arg || arg.trim() !== arg) {
+        return `Skipped the ${name} connection because a command argument isn’t supported in templates.`;
+      }
       const value =
         arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
       if (localPath(value)) {

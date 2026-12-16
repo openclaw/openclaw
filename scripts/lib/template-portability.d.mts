@@ -1,3 +1,4 @@
+export const TEMPLATE_ID_PATTERN: RegExp;
 export function isExactSemVer(value: string): boolean;
 export function isTemplatePackageManagerArtifactPinned(
   command: string,
