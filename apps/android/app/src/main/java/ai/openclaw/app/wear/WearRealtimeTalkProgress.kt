@@ -19,8 +19,18 @@ internal data class WearRealtimeTalkProgress(
   val openConsults: Set<RealtimeAgentConsult> = emptySet(),
   val answeringConsults: Set<RealtimeAgentConsult> = emptySet(),
   val replyPending: Boolean = false,
+  val consultSeen: Boolean = false,
 ) {
-  fun consultOpened(consult: RealtimeAgentConsult): WearRealtimeTalkProgress = copy(openConsults = openConsults + consult)
+  fun userTranscriptFinalized(): WearRealtimeTalkProgress = if (consultSeen || outputActive) this else copy(replyPending = true)
+
+  fun providerReady(): WearRealtimeTalkProgress = if (consultSeen) this else replyEnded()
+
+  fun consultOpened(consult: RealtimeAgentConsult): WearRealtimeTalkProgress =
+    copy(
+      openConsults = openConsults + consult,
+      consultSeen = true,
+      replyPending = consultSeen && replyPending,
+    )
 
   fun consultAnswerSubmitting(consult: RealtimeAgentConsult): WearRealtimeTalkProgress = if (consult in openConsults) copy(answeringConsults = answeringConsults + consult) else this
 

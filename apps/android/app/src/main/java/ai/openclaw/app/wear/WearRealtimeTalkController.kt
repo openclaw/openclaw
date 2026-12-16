@@ -345,6 +345,10 @@ internal class WearRealtimeTalkController(
       }
 
     when (obj["type"].asStringOrNull()) {
+      "ready" -> {
+        updateProgressIfCurrent(owner, currentSessionId, WearRealtimeTalkProgress::providerReady)
+      }
+
       "audio" -> {
         val encoded = obj["audioBase64"].asStringOrNull() ?: return
         if (encoded.length > OUTPUT_QUEUE_BASE64_CHAR_CAPACITY) {
@@ -368,7 +372,7 @@ internal class WearRealtimeTalkController(
           synchronized(lifecycleStateLock) {
             if (!isCurrent(owner, currentSessionId)) return
             offerOutput(bytes).also { accepted ->
-              if (accepted) updateProgress(WearRealtimeTalkProgress::outputQueued)
+              if (accepted) updateProgress { it.outputQueued() }
             }
           }
         if (!queued) failOutputLink(owner, currentSessionId)
@@ -466,7 +470,10 @@ internal class WearRealtimeTalkController(
           "assistant" -> WearRealtimeTalkRole.ASSISTANT
           else -> return
         }
-      upsertConversation(role, text, final)
+      val preview = upsertConversation(role, text, final)
+      updateProgress(preview) {
+        if (role == WearRealtimeTalkRole.USER && final) it.userTranscriptFinalized() else it
+      }
     }
   }
 
@@ -667,7 +674,7 @@ internal class WearRealtimeTalkController(
     synchronized(lifecycleStateLock) {
       if (!isCurrent(owner, activeSessionId)) return true
       val drained = SystemClock.elapsedRealtime() >= playbackEndsAtMillis
-      if (drained) updateProgress(WearRealtimeTalkProgress::outputDrained)
+      if (drained) updateProgress { it.outputDrained() }
       drained
     }
 
@@ -693,7 +700,7 @@ internal class WearRealtimeTalkController(
     role: WearRealtimeTalkRole,
     text: String,
     final: Boolean,
-  ) {
+  ): List<WearRealtimeTalkEntry> {
     val entries = conversation.toMutableList()
     val entryId = streamingEntryIds[role] ?: UUID.randomUUID().toString()
     val index = entries.indexOfFirst { entry -> entry.id == entryId }
@@ -727,23 +734,22 @@ internal class WearRealtimeTalkController(
             item.copy(text = WearReplyText.preview(item.text), textTruncated = true, fullTextAvailable = false)
           }
         }.asReversed()
-    setSnapshot(
-      _snapshot.value.copy(
-        conversation =
-          conversation.map { item ->
-            val preview = WearReplyText.preview(item.text)
-            item.copy(text = preview, textTruncated = item.textTruncated || preview != item.text)
-          },
-      ),
-    )
+    return conversation.map { item ->
+      val preview = WearReplyText.preview(item.text)
+      item.copy(text = preview, textTruncated = item.textTruncated || preview != item.text)
+    }
   }
 
-  private fun updateProgress(transform: (WearRealtimeTalkProgress) -> WearRealtimeTalkProgress) {
+  private fun updateProgress(
+    entries: List<WearRealtimeTalkEntry> = _snapshot.value.conversation,
+    transform: (WearRealtimeTalkProgress) -> WearRealtimeTalkProgress,
+  ) {
     progress = transform(progress)
     val state = deriveWatchStatus(progress)
     setSnapshot(
       _snapshot.value.copy(
         active = true,
+        conversation = entries,
         listening = state == ActiveTalkState.Listening,
         speaking = state == ActiveTalkState.Speaking,
         status = state.status,
@@ -760,7 +766,7 @@ internal class WearRealtimeTalkController(
   ) {
     synchronized(lifecycleStateLock) {
       if (!isCurrent(owner, sessionId)) return
-      updateProgress(transform)
+      updateProgress(transform = transform)
     }
   }
 

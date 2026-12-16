@@ -1215,7 +1215,40 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
-  fun `a final user transcript does not change the watch status`() =
+  fun `keeps agent working past the watch override until direct audio arrives without a response start`() =
+    runTest {
+      val row = TransitionRow(this, "direct reply")
+      assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
+      with(row) {
+        relay(USER_TURN, WearRealtimeTalkStatus.THINKING)
+        advanceTimeBy(2_000L)
+        runCurrent()
+        expect(WearRealtimeTalkStatus.THINKING)
+        relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
+        playbackEnds(WearRealtimeTalkStatus.LISTENING)
+      }
+      assertTrue(row.controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `a delayed final transcript cannot reopen a failed consult`() =
+    runTest {
+      val row = TransitionRow(this, "late transcript without another output event")
+      assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
+      with(row) {
+        relay(consultToolCall("call-1"), WearRealtimeTalkStatus.THINKING)
+        agentRunEnds("run-1", "error", null, WearRealtimeTalkStatus.THINKING)
+        submitFails("call-1", WearRealtimeTalkStatus.LISTENING)
+        relay(USER_TURN, WearRealtimeTalkStatus.LISTENING)
+        advanceTimeBy(2_000L)
+        runCurrent()
+        expect(WearRealtimeTalkStatus.LISTENING)
+      }
+      assertTrue(row.controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `a final user transcript cannot outlive a consult`() =
     runTest {
       var failToolCall = false
       var failSubmit = false
@@ -1234,7 +1267,7 @@ class WearRealtimeTalkControllerTest {
       fun status() = controller.snapshot.value.status
 
       controller.handleGatewayEvent("talk.event", USER_TURN)
-      assertEquals("transcript without a consult", WearRealtimeTalkStatus.LISTENING, status())
+      assertEquals("transcript before the first consult", WearRealtimeTalkStatus.THINKING, status())
 
       fun consultCalled(): Int {
         val index = ++consults
@@ -1442,10 +1475,32 @@ class WearRealtimeTalkControllerTest {
         relay(consultToolCall("call-1"), thinking)
         relay("""{"relaySessionId":"relay-1","type":"ready"}""", thinking)
       }
-      row("final user transcript") {
-        relay(USER_TURN, listening)
+      row("successive direct replies and silent endings") {
+        relay(USER_TURN, thinking)
         relay(relayAudio(), speaking)
         playbackEnds(listening)
+        relay(USER_TURN, thinking)
+        relay(turnEnded, listening)
+        relay(USER_TURN, thinking)
+        relay(bargeIn, listening)
+        relay(USER_TURN, thinking)
+        relay("""{"relaySessionId":"relay-1","type":"ready"}""", listening)
+      }
+      row("a failed first consult takes over the direct reply wait") {
+        relay(USER_TURN, thinking)
+        relay(consultToolCall("call-1"), thinking)
+        agentRunEnds("run-1", "error", null, thinking)
+        submitReturns("call-1", listening)
+      }
+      row("a delayed transcript after a completed consult and playback") {
+        relay(consultToolCall("call-1"), thinking)
+        agentRunEnds("run-1", "final", "Done", thinking)
+        relay(consultResult("call-1"), thinking)
+        submitReturns("call-1", thinking)
+        relay(relayAudio(), speaking)
+        relay(turnEnded, speaking)
+        playbackEnds(listening)
+        relay(USER_TURN, listening)
       }
       row("final user transcript while a consult is open") {
         relay(consultToolCall("call-1"), thinking)
@@ -1592,7 +1647,7 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
-  fun `a failed consult whose error was delivered leaves the next question like any other`() =
+  fun `a failed consult whose error was delivered does not start a transcript wait for the next question`() =
     runTest {
       val row = TransitionRow(this, "delivered error result, reply ends, next question")
       assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
@@ -1612,7 +1667,7 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
-  fun `a failed result submit without a delivery leaves the next question like any other`() =
+  fun `a failed result submit without a delivery does not start a transcript wait for the next question`() =
     runTest {
       val row = TransitionRow(this, "failed submit without delivery, turn ends, next question")
       assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))

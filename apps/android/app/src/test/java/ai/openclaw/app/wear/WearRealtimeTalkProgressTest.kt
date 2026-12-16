@@ -61,7 +61,7 @@ class WearRealtimeTalkProgressTest {
   @Test
   fun `the end of a reply turn ends only the wait for that reply`() {
     val consult = consult("call-1")
-    val waiting = WearRealtimeTalkProgress(replyPending = true).consultOpened(consult)
+    val waiting = WearRealtimeTalkProgress(replyPending = true, consultSeen = true).consultOpened(consult)
 
     assertEquals(waiting.copy(replyPending = false), waiting.replyEnded())
     assertEquals(ActiveTalkState.Listening, deriveWatchStatus(WearRealtimeTalkProgress(replyPending = true).replyEnded()))
@@ -76,7 +76,7 @@ class WearRealtimeTalkProgressTest {
     assertSame(open, open.consultResultDelivered("call-1"))
     assertSame(answering, answering.consultResultDelivered("call-2"))
     assertEquals(
-      WearRealtimeTalkProgress(replyPending = true),
+      WearRealtimeTalkProgress(replyPending = true, consultSeen = true),
       answering.consultResultDelivered("call-1"),
     )
   }
@@ -87,9 +87,9 @@ class WearRealtimeTalkProgressTest {
     val open = WearRealtimeTalkProgress().consultOpened(consult)
 
     for (ended in listOf(open.consultCancelled("call-1"), open.consultClosed(consult), open.outputCleared(turnCancelled = true))) {
-      assertEquals(WearRealtimeTalkProgress(), ended)
+      assertEquals(WearRealtimeTalkProgress(consultSeen = true), ended)
       val late = ended.consultAnswerSubmitting(consult).consultResultDelivered("call-1").consultClosed(consult)
-      assertEquals(WearRealtimeTalkProgress(), late)
+      assertEquals(ended, late)
     }
   }
 
@@ -98,7 +98,7 @@ class WearRealtimeTalkProgressTest {
     val first = consult("call-1")
     val second = consult("call-2")
     val both = WearRealtimeTalkProgress().consultOpened(first).consultOpened(second).consultAnswerSubmitting(second)
-    val onlySecond = WearRealtimeTalkProgress(openConsults = setOf(second), answeringConsults = setOf(second))
+    val onlySecond = WearRealtimeTalkProgress(openConsults = setOf(second), answeringConsults = setOf(second), consultSeen = true)
 
     assertEquals(onlySecond, both.consultCancelled("call-1"))
     assertEquals(onlySecond, both.consultClosed(first))
@@ -117,7 +117,7 @@ class WearRealtimeTalkProgressTest {
         .consultOpened(newer)
         .consultClosed(old)
 
-    assertEquals(WearRealtimeTalkProgress(openConsults = setOf(newer)), progress)
+    assertEquals(WearRealtimeTalkProgress(openConsults = setOf(newer), consultSeen = true), progress)
     assertEquals(ActiveTalkState.Thinking, deriveWatchStatus(progress))
   }
 
