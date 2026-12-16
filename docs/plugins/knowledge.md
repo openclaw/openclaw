@@ -53,11 +53,13 @@ structured vault that your agent reads, updates, and cites automatically:
 
 If you use Memory Core, open **Settings → Memory → Overview** and select
 **Switch to Knowledge**. This changes memory search for all agents and
-leaves your other memory settings alone.
+leaves your other memory settings alone. Knowledge doesn't support automatic
+recall from past private chats through **Remember across conversations**.
 
 The guided switch keeps Memory Core on if changes require a restart, or if
-any agent searches extra paths, conversation transcripts, or notes outside
-the supported file names. This keeps those sources searchable. Profile
+any agent uses extra search paths, file exclusions, conversation search, or
+notes outside the supported file names. This keeps those sources searchable
+and prevents excluded notes from being imported. Profile
 instructions in `USER.md` still load separately at the start of a session.
 
 Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)

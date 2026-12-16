@@ -2491,13 +2491,13 @@ const enSettings = {
       title: "Knowledge is available",
       check: "Check your memory import",
       description:
-        "Switch all agents to Knowledge and see where each memory came from. Each agent uses its own model to import its saved notes. Your original files stay in place.",
+        "Switch all agents to Knowledge to see where memories come from. Each agent uses its own model to import saved notes. Your files stay in place. Knowledge can’t automatically recall past private chats.",
       pending:
         "Keep this page open while each agent imports its memories. This can take a few minutes.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
       paths:
-        "Memory Core is still on. Knowledge can’t import notes from extra files or folders. Keep Memory Core to search them.",
+        "Memory Core is still on. This import can’t include extra files or folders and can’t skip notes you’ve excluded from search.",
       sessions:
         "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
       notes:

@@ -272,18 +272,16 @@ export default definePluginEntry({
             if (!search) {
               continue;
             }
-            if (search.extraPaths.length || search.searchSources.includes("sessions")) {
-              respond(true, { blocked: search.extraPaths.length ? "paths" : "sessions" });
+            if (search.extraPaths.length || search.excludePaths.length) {
+              respond(true, { blocked: "paths" });
+              return;
+            }
+            if (search.searchSources.includes("sessions")) {
+              respond(true, { blocked: "sessions" });
               return;
             }
             const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
-            const files = await listWorkspaceMemoryFiles(
-              workspace,
-              [],
-              undefined,
-              undefined,
-              search.excludePaths,
-            );
+            const files = await listWorkspaceMemoryFiles(workspace);
             if (
               files.some((file) => {
                 const relative = path.relative(workspace, file).split(path.sep).join("/");

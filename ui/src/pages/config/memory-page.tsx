@@ -647,7 +647,11 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     const current = () => upgrade === operation;
     const sameAgent = () => application.settingsAgentSelection.state.selectedId === id;
     let failure: string | undefined;
-    const patchSettings = async (client: GatewayClient, baseHash: string, memory: string | null) => {
+    const patchSettings = async (
+      client: GatewayClient,
+      baseHash: string,
+      memory: string | null,
+    ) => {
       try {
         const { hash } = await client.request<{ hash: string }>("config.patch", {
           baseHash,
