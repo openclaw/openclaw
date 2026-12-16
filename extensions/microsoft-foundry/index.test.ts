@@ -722,6 +722,42 @@ describe("microsoft-foundry plugin", () => {
     expect(normalizeAlias(overrides)).toMatchObject(expected);
   });
 
+  it("only corrects misleading GPT deployment ids for recognized backing models", () => {
+    const resolveClasses = expectDefined(
+      registerProvider().resolveModelProfileClasses,
+      "Foundry profile classes",
+    );
+    const selected = {
+      provider: providerId,
+      modelId: "gpt-5-prod",
+      classes: ["openclaw:gpt-5-prompt", "caller"],
+      runtime: "embedded",
+      task: "chat",
+    } as const;
+    for (const catalogCanonicalModelId of ["gpt-4o", "claude-fable-5", "o3", "deepseek-v4-pro"]) {
+      expect(resolveClasses({ ...selected, catalogCanonicalModelId })).toEqual(["caller"]);
+    }
+    for (const catalogCanonicalModelId of [
+      undefined,
+      "",
+      "production",
+      "production alias",
+      "o4ops",
+      "gpt-5",
+      "gpt-5.4",
+    ]) {
+      expect(resolveClasses({ ...selected, catalogCanonicalModelId })).toBeUndefined();
+    }
+    const neutral = { ...selected, modelId: "prod", classes: ["caller"] };
+    for (const catalogCanonicalModelId of ["gpt-5", "gpt-50", "gpt-5.4 sales", "tenant/gpt-5.4"]) {
+      expect(resolveClasses({ ...neutral, catalogCanonicalModelId })).toBeUndefined();
+    }
+    const recognized = { ...neutral, catalogCanonicalModelId: "GPT-5-mini" };
+    expect(resolveClasses(recognized)).toEqual(["caller", "openclaw:gpt-5-prompt"]);
+    expect(resolveClasses({ ...recognized, runtime: "codex" })).toBeUndefined();
+    expect(resolveClasses({ ...recognized, provider: "other" })).toBeUndefined();
+  });
+
   it.each(["openai-responses", "openai-completions"] as const)(
     "wraps only %s replay streams",
     async (api) => {
@@ -803,6 +839,33 @@ describe("microsoft-foundry plugin", () => {
       ["deployment-fable", `${endpoint}/anthropic`],
     ]);
     expect(result.defaultModel).toBe("microsoft-foundry/deployment-gpt5");
+    const registered = registerProvider();
+    const resolveClasses = expectDefined(
+      registered.resolveModelProfileClasses,
+      "Foundry profile classes",
+    );
+    const normalize = expectDefined(registered.normalizeResolvedModel, "Foundry normalization");
+    const classes = expectDefined(provider.models, "discovered deployments").map(
+      ({ id, name, params }) => {
+        const model = expectDefined(
+          normalize({ provider: providerId, modelId: id, model: makeModel({ id, name, params }) }),
+          "normalized deployment",
+        );
+        expect(model).toMatchObject({ id, params: { canonicalModelId: name } });
+        return resolveClasses({
+          provider: providerId,
+          modelId: id,
+          catalogCanonicalModelId:
+            typeof model.params?.canonicalModelId === "string"
+              ? model.params.canonicalModelId
+              : undefined,
+          runtime: "embedded",
+          task: "chat",
+          classes: ["caller"],
+        });
+      },
+    );
+    expect(classes).toEqual([["caller", "openclaw:gpt-5-prompt"], undefined, undefined]);
     expect(provider.models?.[0]).toMatchObject({
       input: ["text", "image"],
       compat: { supportsStore: false, maxTokensField: "max_completion_tokens" },
