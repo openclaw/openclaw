@@ -140,6 +140,16 @@ describe("worker turn steering", () => {
         () => {},
       ),
     ).rejects.toMatchObject({ runtimeReason: "injection_unsupported" });
+    const sendFrame = vi.fn(() => true);
+    steering.attach(sendFrame, false);
+    await expect(
+      steering.messageInjection.queueMessage(
+        "correction",
+        { steeringTiming: "after-tool" },
+        () => {},
+      ),
+    ).rejects.toMatchObject({ runtimeReason: "injection_unsupported" });
+    expect(sendFrame).not.toHaveBeenCalled();
     expect(options.onQueueSettled).not.toHaveBeenCalled();
   });
 

@@ -108,6 +108,12 @@ export function createWorkerTurnSteering(params: {
       }
       return await existing.result.promise;
     }
+    if (options?.steeringTiming === "after-tool") {
+      throw new MessageInjectionTargetUnavailableError(
+        "This worker cannot wait for the current tool before delivering a message",
+        "injection_unsupported",
+      );
+    }
     if (options?.abortSignal?.aborted) {
       throw new MessageInjectionTargetUnavailableError(
         "queued steering message was cancelled before acceptance",
