@@ -1,27 +1,35 @@
 import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
+import {
+  buildConversationRef,
+  normalizeConversationPeerId,
+} from "../../routing/conversation-ref.js";
+import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
-import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { buildConversationIdentity } from "./conversation-identity.js";
 import type { SessionEntry } from "./types.js";
 
-export function directThreadTitleRef(
-  route: DeliveryContext | undefined,
-  nativeDirectUserId?: string,
-) {
-  if (route?.threadId == null) {
+export type DirectThreadTitleOwner = {
+  channel: string;
+  accountId: string;
+  peerId: string;
+  threadId: string | number;
+};
+
+export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
+  const channel = normalizeOptionalLowercaseString(owner.channel);
+  const accountId = normalizeOptionalAccountId(owner.accountId);
+  const peer = normalizeOptionalString(owner.peerId);
+  const threadId = owner.threadId != null ? String(owner.threadId).trim() : undefined;
+  if (!channel || !accountId || !peer || !threadId) {
     return undefined;
   }
-  const identity = buildConversationIdentity({
-    channel: route.channel,
-    accountId: route.accountId,
-    kind: "direct",
-    peerId: nativeDirectUserId ?? route.to,
-    deliveryTarget: route.to,
-    threadId: route.threadId,
-  });
-  return identity?.threadId ? identity.conversationRef : undefined;
+  const peerId = normalizeConversationPeerId(channel, peer);
+  return peerId ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" }) : undefined;
 }
 
 export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRoute" | "delivery">) {
@@ -29,16 +37,14 @@ export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRou
     return entry.topicNameRoute;
   }
   const origin = sessionDeliveryOrigin(entry);
-  if (origin?.threadId == null) {
-    return directThreadTitleRef(deliveryContextFromSession(entry));
-  }
-  return directThreadTitleRef(
-    {
+  if (origin?.threadId != null) {
+    return directThreadTitleRef({
       channel: origin.provider,
-      to: origin.to,
       accountId: origin.accountId,
+      peerId: origin.nativeDirectUserId ?? origin.to,
       threadId: origin.threadId,
-    },
-    origin.nativeDirectUserId,
-  );
+    });
+  }
+  const route = deliveryContextFromSession(entry);
+  return directThreadTitleRef({ ...route, peerId: route?.to });
 }

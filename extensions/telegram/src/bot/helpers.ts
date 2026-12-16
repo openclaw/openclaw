@@ -404,7 +404,7 @@ export function telegramPrivateTopicRoute(
     ? {
         channel: "telegram",
         accountId,
-        to: buildTelegramInboundOriginTarget(chatId, thread),
+        peerId: String(chatId),
         threadId: thread.id,
       }
     : undefined;
