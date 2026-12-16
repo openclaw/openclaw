@@ -1,0 +1,155 @@
+import { applyProviderPayloadHook, buildOpenAICompletionsParams } from "@openclaw/ai/transports";
+import { expectDefined } from "@openclaw/normalization-core";
+import { assert, expect, it } from "vitest";
+import { configuredModelCatalogEntry } from "../../src/agents/model-catalog-entry.js";
+import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
+import {
+  resolveProviderThinkingLevel,
+  resolveThinkingSelectionForModel,
+} from "../../src/auto-reply/thinking.js";
+import { createAssistantMessageEventStream } from "../../src/llm/utils/event-stream.js";
+import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../../src/test-utils/plugin-registration.js";
+import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
+
+const modelId = "mimo-v2.6-pro";
+const profileId = "openclaw/xiaomi-mimo-2-6-pro";
+const plans = ["xiaomi", "xiaomi-token-plan"];
+const route = { modelId, wireModelId: modelId, runtime: "openclaw" };
+
+it.each(plans)("binds the exact %s Pro model and inherits base tools", (provider) => {
+  const previous = prepareCandidateModelProfile({ ...route, provider });
+  const { resolved, codeMode, toolSearch } = previous.modelProfile;
+  expect(resolved.profileId).toBe(profileId);
+  expect(resolved.selection.source).toBe("model");
+  expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual(["openclaw/base", profileId]);
+  expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+  expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+    profileId,
+    packIdentity: "openclaw/built-in",
+    inherited: false,
+  });
+  const base = { profileId: "openclaw/base", inherited: true };
+  expect(codeMode?.origins.enabled).toMatchObject(base);
+  expect(toolSearch?.origins.searchDefaultLimit).toMatchObject(base);
+  for (const change of [
+    { provider: "mimo" },
+    { modelId: "mimo-v2.6-flash" },
+    { modelId: "mimo-v2.6-pro-ultraspeed" },
+    { modelId: "MIMO-V2.6-PRO" },
+    { runtime: "fixture-native" },
+    { config: { agents: { defaults: { modelProfile: "openclaw/base" } } } },
+  ]) {
+    const next = prepareCandidateModelProfile({ ...route, provider, previous, ...change });
+    expect(next.modelProfile.resolved.profileId).toBe("openclaw/base");
+  }
+});
+
+it.each(plans)("keeps %s cold selection and sends the active profile default", async (provider) => {
+  const plugin = await loadBundledProviderPlugin("xiaomi");
+  const { providers } = await registerProviderPlugin({ plugin, id: "xiaomi", name: "Xiaomi" });
+  const owner = requireRegisteredProvider(providers, provider);
+  const result = await runProviderStaticCatalog({ provider: owner });
+  assert(result && "provider" in result);
+  const providerConfig = result.provider;
+  const model = expectDefined(
+    providerConfig.models.find((entry) => entry.id === modelId),
+    modelId,
+  );
+  const row = configuredModelCatalogEntry({ provider, id: modelId, model, providerConfig });
+  expect(row).toMatchObject({
+    api: "openai-completions",
+    reasoning: true,
+    compat: { codeMode: "preferred" },
+  });
+  expect(row.compat).not.toHaveProperty("defaultThinkingLevel");
+  expect(row.compat).not.toHaveProperty("thinkingLevels");
+  const preparedModelProfile = prepareCandidateModelProfile({ ...route, provider });
+  const select = (overrides: Parameters<typeof resolveThinkingSelectionForModel>[0] = {}) =>
+    resolveThinkingSelectionForModel({
+      provider,
+      model: modelId,
+      agentRuntime: route.runtime,
+      providerPolicySource: { providers: [{ provider: owner }] },
+      catalog: [row],
+      preparedModelProfile,
+      ...overrides,
+    });
+  const high = { requestedLevel: "high", level: "high", supported: true };
+  const medium = { requestedLevel: "medium", level: "medium", supported: true };
+  expect(select({ providerPolicySource: { providers: [] } })).toStrictEqual(medium);
+  expect(select({ preparedModelProfile: undefined })).toStrictEqual(high);
+  expect(select({ catalog: [{ ...row, thinkingLevelMap: { high: null } }] })).toStrictEqual(medium);
+  expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual({
+    requestedLevel: "low",
+    level: "low",
+    supported: true,
+  });
+  const ordinary = select();
+  expect(ordinary).toStrictEqual({ ...high, requestedProfileDefault: true });
+  const alternate = (wireModelId: string, level: "max" | "adaptive" = "max") =>
+    prepareThinkingProfileFixture({ provider, modelId, wireModelId, level });
+  const preparedMax = alternate(modelId);
+  const maximum = select({ preparedModelProfile: preparedMax });
+  expect(maximum).toStrictEqual({
+    requestedLevel: "max",
+    level: "max",
+    supported: true,
+    requestedProfileDefault: true,
+  });
+  expect(
+    select({
+      preparedModelProfile: alternate(modelId, "adaptive"),
+    }),
+  ).toStrictEqual({
+    requestedLevel: "adaptive",
+    level: "high",
+    supported: false,
+    requestedProfileDefault: true,
+  });
+  const alias = { ...row, id: "deployment" };
+  const catalogResolver = () => alias;
+  expect(select({ catalogResolver, preparedModelProfile: preparedMax })).toStrictEqual(high);
+  expect(select({ catalogResolver, preparedModelProfile: alternate(alias.id) })).toStrictEqual(
+    maximum,
+  );
+  const off = { requestedLevel: "off", level: "off", supported: true };
+  const explicit = select({ level: "off", preparedModelProfile: preparedMax });
+  expect(explicit).toStrictEqual(off);
+  expect(select({ configuredReasoning: false })).toStrictEqual(off);
+
+  const wire = makeProviderModelFixture<"openai-completions">({
+    provider,
+    id: modelId,
+    api: "openai-completions",
+    baseUrl: providerConfig.baseUrl,
+    reasoning: row.reasoning,
+  });
+  const requests: unknown[] = [];
+  for (const { level } of [ordinary, maximum, explicit]) {
+    const wrapped = owner.wrapStreamFn?.({
+      provider,
+      modelId,
+      model: wire,
+      thinkingLevel: resolveProviderThinkingLevel({ provider, model: modelId, level }),
+      streamFn: async (wireModel, context, options) => {
+        const payload = buildOpenAICompletionsParams(wireModel, context, undefined);
+        requests.push(await applyProviderPayloadHook(options, payload, wireModel));
+        return createAssistantMessageEventStream();
+      },
+    });
+    assert(wrapped);
+    await wrapped(wire, { messages: [{ role: "user", content: "hello", timestamp: 0 }] });
+  }
+  expect(requests).toMatchObject([
+    { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "high" },
+    { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "max" },
+    { model: modelId, thinking: { type: "disabled" } },
+  ]);
+  expect(requests[2]).not.toHaveProperty("reasoning_effort");
+});

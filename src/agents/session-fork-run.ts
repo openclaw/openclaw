@@ -1,9 +1,11 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
+import { expectDefined } from "@openclaw/normalization-core";
 import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
+import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
@@ -13,13 +15,17 @@ import {
   composeSessionSourceAssertion,
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
-import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import {
+  readActiveTranscriptEntryAnchorAsync,
+  readSessionTranscriptAnchorsAsync,
+} from "../config/sessions/session-transcript-anchor-read.js";
 import type { SessionTranscriptAnchorEntry } from "../config/sessions/session-transcript-anchor-read.types.js";
 import { retainCompletedTurnTranscriptAnchor } from "../config/sessions/session-transcript-authority.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
@@ -32,6 +38,11 @@ import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
+import type {
+  SubagentForkedTurnParams,
+  SubagentForkedTurnResult,
+  SubagentForkedTurnSource,
+} from "../plugins/runtime/types.js";
 import { getBackgroundOwnerLane } from "../process/background-work.js";
 import { isExpectedRunCancellation } from "../process/expected-run-cancellation.js";
 import {
@@ -42,23 +53,32 @@ import {
   normalizeInputProvenance,
   SESSION_FORK_SOURCE_TOOL,
 } from "../sessions/input-provenance.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
+  assertOperatorModelAllowed,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
+  type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
 import { resolveAgentDir } from "./agent-scope-config.js";
+import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
+import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import {
   readLiveSessionForkRequest,
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
+import { parseToolSurfaceCheckpoint } from "./embedded-agent-runner/session-tool-checkpoint.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import type { ModelRef } from "./model-ref-shared.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
@@ -67,6 +87,7 @@ import {
 } from "./session-fork-requester.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { resolveSessionModelRef, resolveSessionSpeedModelRef } from "./session-model-ref.js";
+import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import { SESSIONS_YIELD_MARKER } from "./sessions-yield-context.js";
 import {
   compactionEstimateLimit,
@@ -74,58 +95,53 @@ import {
 } from "./sessions/context-token-pressure.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
+import type { NormalizedUsage } from "./usage.js";
 
-/**
- * A background agent run on a copy of one session's conversation, through one completed
- * transcript entry. The fork sends the session's own request (system prompt, tool definitions,
- * prompt-cache key and history) and appends its prompt, so the provider serves the session's
- * cached prefix. Every session tool stays listed; only the listed `tools` may execute. It never
- * writes the source transcript. A reset, replacement, or rewrite of the reviewed history stops it.
- * Tools see the source through `inputProvenance` (`sourceTool: "session_fork"`).
- */
-type SessionForkRunParams = {
-  config: OpenClawConfig;
-  /** The completed transcript entry the fork reads through. */
-  source: TranscriptEntryAnchor;
-  prompt: string;
-  /** Tools the fork may execute, as admitted by `prepareSessionFork`; empty for a tool-free fork. */
-  tools: readonly string[];
-  /** Caller-chosen id, so the caller can find what the fork's tools recorded even when it fails. */
-  runId: string;
-  /** Owner label for admission, lane and diagnostics, such as `core:skill-workshop`. */
-  owner: string;
-  model: { provider: string; model: string; authProfileId?: string };
-  /** The session's durable workspace, never a throwaway worktree. */
-  workspaceDir: string;
-  /** The finished turn's requester; its current policy is checked again for the run. */
-  requester?: SessionForkRequester;
-  /** Plugin-owned tools added for this run; the source session's deny policy still applies. */
-  runtimePluginToolGrant?: RuntimePluginToolGrant;
-  timeoutMs: number;
-  /** Output token limit; the session's own when omitted. */
-  maxTokens?: number;
-  /**
-   * Send one read-only prewarm of the session's cached prefix (`StreamOptions.cachePrewarm`):
-   * no output, no tools, the session's own tool choice, never a CLI turn. Refused without the
-   * session's pinned prompt, since a rebuilt prompt would write a new prefix instead.
-   */
-  cachePrewarm?: true;
-  /**
-   * Answer the prompt in one tool-free request on the session's cached prefix (an idle summary):
-   * the same pin, embedded route and no-compaction rules as a prewarm, but with output. The
-   * prompt takes no cache checkpoint, since no later request reads it.
-   */
-  cachedReply?: true;
-  abortSignal?: AbortSignal;
-  /** The caller's own liveness, rechecked with the source fences (for example, a feature switch). */
-  assertCallerCurrent?: () => void;
-  /** The run's execution phases, as the embedded runner reports them. */
-  onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
-  /** The exact source generation the fork read, reported before the model runs. */
-  onSourceAdmitted?: (entry: { sessionId: string; lifecycleRevision?: string | null }) => void;
+/** Current-turn input appended after the forked history: images and live block delivery. */
+type SessionForkTurnInput = Pick<
+  RunEmbeddedAgentParams,
+  "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak"
+>;
+
+type SessionForkModel = {
+  provider: string;
+  model: string;
+  authProfileId?: string;
+  authProfileIdSource?: "auto" | "user";
 };
 
-// Retain initiating input across long tool loops without hydrating every result body.
+type SessionForkRunParams = SessionForkTurnInput & {
+  config: OpenClawConfig;
+  /** Runs for this owner may proceed concurrently within the background budget. */
+  concurrentOwner?: true;
+  source: TranscriptEntryAnchor;
+  prompt: string;
+  readOnly?: boolean;
+  tools: readonly string[];
+  /** Subset of `tools` the parent request need not list for the fork to replay it. */
+  optionalTools?: readonly string[];
+  runId: string;
+  owner: string;
+  model: SessionForkModel;
+  workspaceDir: string;
+  requester?: SessionForkRequester;
+  runtimePluginToolGrant?: RuntimePluginToolGrant;
+  timeoutMs: number;
+  maxTokens?: number;
+  cachePrewarm?: true;
+  sourceTarget?: SessionTranscriptTargetBinding;
+  cachedReply?: true;
+  toolRefusalNote?: string;
+  abortSignal?: AbortSignal;
+  assertCallerCurrent?: () => void;
+  onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
+  onSourceAdmitted?: (entry: {
+    sessionId: string;
+    lifecycleRevision?: string | null;
+    readOnly: boolean;
+  }) => void;
+};
+
 const FORK_TURN_SEARCH_LIMITS = {
   maxBytes: 8_388_608,
   maxEvents: 20_000,
@@ -133,23 +149,15 @@ const FORK_TURN_SEARCH_LIMITS = {
 } as const;
 
 type SessionForkTurn = {
-  /** Undefined for a turn stored before requester recording; callers use session facts. */
   requester?: SessionForkRequester;
   model?: { provider: string; model: string };
 };
 
-/** Steering joins a running turn; the turn's requester is its initiating input. */
-export function isSteeredTurnInput(message: object): boolean {
-  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  return typeof meta?.steerTargetRunId === "string";
+/** The session has no saved message to fork from yet. */
+export class SessionForkNoContextError extends Error {
+  override name = "SessionForkNoContextError";
 }
 
-/**
- * Facts of the turn a fork reads through: the requester its initiating user message recorded and
- * the model its last provider response ran on. The search stops at that turn's initiating input,
- * within a bounded window. Returns undefined when that window no longer holds the input
- * (too large or compacted mid-turn), so callers refuse instead of guessing the requester.
- */
 export async function readSessionForkTurn(
   source: TranscriptEntryAnchor,
   signal?: AbortSignal,
@@ -165,8 +173,6 @@ export async function readSessionForkTurn(
       continue;
     }
     const message: { role?: unknown; provider?: unknown; model?: unknown } = entry.message;
-    // Delivery mirrors and other OpenClaw-authored rows are assistant messages no provider
-    // answered; taking their marker as the model sends the fork to a model that does not exist.
     if (
       !model &&
       message.role === "assistant" &&
@@ -191,12 +197,6 @@ export async function readSessionForkTurn(
   return undefined;
 }
 
-/**
- * The model a fork runs on: the anchored turn's (else the session's), on the credential the
- * session's own turns use when the provider matches (a user pin or an automatic rotation). The
- * fork's internal session has no stored selection, so without this it could bill another
- * profile and miss the turn's cache.
- */
 export function resolveSessionForkModel(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -229,28 +229,19 @@ export function resolveSessionForkModel(params: {
   };
 }
 
-/**
- * Admits a fork before any model call: every fork tool must pass the source session's policy.
- * Returns the session's durable workspace (never a throwaway worktree), or undefined to refuse.
- * Throws for a model the fork's built-in runtime cannot call.
- */
 export async function prepareSessionFork(params: {
   config: OpenClawConfig;
   source: Pick<TranscriptEntryAnchor, "agentId" | "sessionKey" | "storePath">;
   tools: readonly string[];
+  optionalTools?: readonly string[];
   model: { provider: string; model: string };
   workspaceDir: string;
-  /** The anchored turn's conversation facts, with the fork caller's owner flag. */
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-}): Promise<{ workspaceDir: string } | undefined> {
-  // exec is not on the owner-only list: a fork runs it only for a caller with owner authority.
+}): Promise<{ workspaceDir: string; tools: string[]; optionalTools?: string[] } | undefined> {
   if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
     return undefined;
   }
-  // A fork always runs on OpenClaw's built-in runtime. A model that only a plugin agent runtime
-  // serves (an ACP agent's own models) has no provider there, so name that instead of failing
-  // the run with "Unknown model".
   const { provider, model: modelId } = params.model;
   if (!findNormalizedProviderValue(params.config.models?.providers, provider)) {
     const [{ resolveProviderRefOwnership }, { resolveAgentHarnessSelectionDecision }] =
@@ -282,7 +273,6 @@ export async function prepareSessionFork(params: {
     storePath: params.source.storePath,
     projection: "list",
   });
-  // A managed-worktree session records its durable workspace for every turn entry point.
   const workspaceDir = entry?.worktree?.canonicalWorkspaceDir ?? params.workspaceDir;
   const { policy } = await prepareConversationCapabilityProfile({
     config: params.config,
@@ -308,12 +298,20 @@ export async function prepareSessionFork(params: {
     policy.subagentPolicy,
     policy.inheritedToolPolicy,
   ];
-  return params.tools.every((tool) => isToolAllowedByPolicies(tool, policies))
-    ? { workspaceDir }
-    : undefined;
+  const allowed = (tool: string) => isToolAllowedByPolicies(tool, policies);
+  if (!params.tools.every(allowed)) {
+    return undefined;
+  }
+  const optionalTools = (params.optionalTools ?? []).filter(
+    (tool) => allowed(tool) && !params.tools.includes(tool),
+  );
+  return {
+    workspaceDir,
+    tools: [...params.tools, ...optionalTools],
+    ...(optionalTools.length ? { optionalTools } : {}),
+  };
 }
 
-/** The delivery channel a session records; a carried requester takes precedence. */
 function sessionConversationFacts(entry: SessionEntry | undefined) {
   const delivery = deliveryContextFromSession(entry);
   return {
@@ -324,10 +322,6 @@ function sessionConversationFacts(entry: SessionEntry | undefined) {
   };
 }
 
-/**
- * The session's last system prompt checkpoint on this model and history. The model view keeps
- * only checkpoint navigation, so the entry is hydrated from the transcript.
- */
 export async function readSessionForkPin(
   manager: SessionManager,
   scope: TranscriptEntryAnchor,
@@ -349,25 +343,27 @@ export async function readSessionForkPin(
     includeEntry: true,
   });
   reader.assertCurrent();
-  const data = isIndexedSessionEntry(event) && event.type === "custom" ? event.data : undefined;
-  const route = isRecord(data) ? parseSystemPromptRouteKey(data.routeKey) : undefined;
+  const data =
+    isIndexedSessionEntry(event) && event.type === "custom"
+      ? parseToolSurfaceCheckpoint(event.data)
+      : undefined;
+  const route = parseSystemPromptRouteKey(data?.routeKey);
   const historyId =
     entries.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? null;
   if (
-    !isRecord(data) ||
+    !data ||
     typeof data.prefix !== "string" ||
-    !Array.isArray(data.tools) ||
     data.historyId !== historyId ||
     route?.provider !== model.provider ||
     route.model !== model.model
   ) {
     return undefined;
   }
-  // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
-  const tools = data.tools as SessionForkPin["tools"];
   return {
     prefix: data.prefix,
-    tools,
+    tools: data.tools,
+    unresolvedToolNames: data.unresolvedToolNames,
+    reservedNodeNames: data.reservedNodeNames,
     ...(typeof route.personalProfile === "string"
       ? { personalProfile: route.personalProfile }
       : {}),
@@ -380,23 +376,14 @@ type BranchMessage = Extract<BranchEntry, { type: "message" }>["message"];
 type ToolCallBlock = Extract<AssistantHistoryMessage["content"][number], { type: "toolCall" }>;
 
 export type TrailingToolBatch = {
-  /** Branch index of the batch's assistant message. */
   index: number;
   assistant: AssistantHistoryMessage;
   results: Extract<BranchMessage, { role: "toolResult" }>[];
-  /** Calls in the batch with no recorded result. */
   outstanding: ToolCallBlock[];
-  /** A sessions_yield marker follows the batch. */
   yieldMarker: boolean;
-  /** Peer mail the yield withdrew from the queue, persisted between results and marker. */
   withdrawnMail: boolean;
 };
 
-/**
- * The latest batch: the last assistant message and the tool results recorded after it. Peer
- * mail still queued when the turn yielded is persisted after those results and before the
- * yield marker; it extends the batch. Any other later user input starts a new turn.
- */
 export function readTrailingToolBatch(
   branch: readonly BranchEntry[],
 ): TrailingToolBatch | undefined {
@@ -444,11 +431,6 @@ export function readTrailingToolBatch(
   return undefined;
 }
 
-/**
- * A tool call still running at the fork's anchor gets a non-error result saying so, so the
- * fork does not read the call as failed. The model view has no persistence target: these
- * results exist only in the fork. Behind withdrawn peer mail a result cannot follow its call.
- */
 async function markRunningToolCalls(manager: SessionManager): Promise<void> {
   const batch = readTrailingToolBatch(manager.getBranch());
   if (!batch || batch.withdrawnMail) {
@@ -471,18 +453,10 @@ async function markRunningToolCalls(manager: SessionManager): Promise<void> {
   }
 }
 
-/**
- * `cancelled` marks an expected stop: the caller's signal, a Gateway restart drain, or the
- * source session changing under the fork. Anything else is a failure.
- */
 type SessionForkOutcome =
   | { ok: true; result: EmbeddedAgentRunResult }
   | { ok: false; error: unknown; cancelled: boolean };
 
-/**
- * Runs the fork, then the caller's settlement (for example, announcing what the fork's tools
- * committed) inside the same detached admission, so a graceful restart waits for both.
- */
 export async function runSessionFork<T>(
   params: SessionForkRunParams,
   settle: (outcome: SessionForkOutcome) => Promise<T>,
@@ -490,8 +464,6 @@ export async function runSessionFork<T>(
   const abortSignal = params.abortSignal
     ? AbortSignal.any([getGatewayRestartDrainSignal(), params.abortSignal])
     : getGatewayRestartDrainSignal();
-  // The foreground root has closed by the time a background owner forks. Admit this detached
-  // run independently; a real Gateway drain still refuses it.
   return await runWithGatewayDetachedWorkAdmission(
     async () => {
       let outcome: SessionForkOutcome;
@@ -590,7 +562,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         sessionManager = bounded;
       }
     }
-    // Deleting, replacing, or resetting the source session must not revive its captured evidence.
     let sourceEntry: SessionTranscriptAnchorEntry | undefined;
     await readSessionTranscriptAnchorsAsync(
       scoped,
@@ -651,7 +622,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       abortSignal,
     );
+  const permissionMode = params.readOnly ? "read-only" : sourceEntry.permissionMode;
   params.onSourceAdmitted?.({
+    readOnly: permissionMode === "read-only",
     sessionId: sourceEntry.sessionId,
     lifecycleRevision: sourceEntry.lifecycleRevision ?? null,
   });
@@ -678,8 +651,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     }
     try {
       if (validatedWriteToken === undefined || readWriteToken() !== validatedWriteToken) {
-        // The reader retains writer admission through this callback. Reuse its
-        // authority until an owning session or transcript writer publishes a change.
         validatedWriteToken = undefined;
         await readSessionTranscriptAnchorsAsync(
           scoped,
@@ -710,8 +681,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   const assertSourceCurrent = composeSessionSourceAssertion([
     Object.assign(
       () => {
-        // Model liveness follows admitted entry facts; each effect separately
-        // revalidates the completed-turn anchor and retains its exact write receipt.
         assertScopeCurrent();
         if (!sourceLifetime.entry) {
           assertReceiptCurrent(validatedWriteToken);
@@ -741,7 +710,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     projection: "list",
   });
   const agentDir = resolveAgentDir(config, agentId);
-  // Keep the transcript's durable cwd, but prepare sandbox execution exactly as a parent turn.
   const executionWorkspaceDir =
     entry?.worktree &&
     resolveSandboxRuntimeStatus({
@@ -766,14 +734,11 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
   });
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
-  // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
-  // request carry the session's system prompt and tool definitions too.
   const cacheRead = params.cachePrewarm ?? params.cachedReply;
   if (cacheRead && (live || !pin || params.tools.length > 0)) {
     throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
   }
   await markRunningToolCalls(sessionManager);
-  // Background runs stay out of the Control UI and never project into a user session.
   registerAgentRunContext(runId, {
     agentId,
     sessionId: forkSession.sessionId,
@@ -785,6 +750,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   });
   try {
     abortSignal.throwIfAborted();
+    // The source conversation's peer: a fork reads the history window its turns read.
+    const routePeerId = (await resolveCurrentSessionPrimaryConversation(source))?.routeContext
+      ?.peerId;
+    abortSignal.throwIfAborted();
     const { runEmbeddedAgent } = await import("./embedded-agent.js");
     const result = await runEmbeddedAgent({
       agentId,
@@ -793,10 +762,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       preparedRunAdmission,
       sessionId: forkSession.sessionId,
       sessionKey: forkSession.sessionKey,
-      // Policy, sandbox and inherited restrictions follow the source conversation.
       sandboxSessionKey: sessionKey,
       sandboxAgentId: agentId,
       ...sessionConversationFacts(entry),
+      ...(routePeerId ? { conversationRoutePeerId: routePeerId } : {}),
       ...params.requester,
       ...(params.runtimePluginToolGrant
         ? { runtimePluginToolGrant: params.runtimePluginToolGrant }
@@ -809,35 +778,38 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       sessionManager,
       workspaceDir: executionWorkspaceDir,
-      permissionMode: sourceEntry.permissionMode,
+      permissionMode,
       abortSignal,
       prompt: params.prompt,
+      ...(params.images?.length ? { images: params.images } : {}),
+      ...(params.onBlockReply ? { onBlockReply: params.onBlockReply } : {}),
+      ...(params.blockReplyChunking ? { blockReplyChunking: params.blockReplyChunking } : {}),
+      ...(params.blockReplyBreak ? { blockReplyBreak: params.blockReplyBreak } : {}),
       provider: params.model.provider,
       model: params.model.model,
       ...(params.model.authProfileId
-        ? { authProfileId: params.model.authProfileId, authProfileIdSource: "user" as const }
+        ? {
+            authProfileId: params.model.authProfileId,
+            authProfileIdSource: params.model.authProfileIdSource ?? ("user" as const),
+          }
         : {}),
       runId,
-      lane: getBackgroundOwnerLane(params.owner),
+      lane: getBackgroundOwnerLane(
+        params.owner,
+        params.concurrentOwner ? { concurrent: true } : {},
+      ),
       agentHarnessId: "openclaw",
       agentHarnessRuntimeOverride: "openclaw",
-      // Background work never spends interactive capacity on retries or fallbacks.
       modelSelectionLocked: true,
       modelFallbacksOverride: [],
       retryTransientErrors: false,
       allowAuthProfileFallback: false,
       authProfileFailurePolicy: "local_transient",
-      // A subscription login runs on its own CLI, within plan limits; API keys keep the replay.
-      // A prewarm or cached reply reads the cache the session's own embedded turns wrote, so it
-      // stays embedded.
       ...(cacheRead ? {} : { cliBackendDispatch: "subscription-auth" as const }),
       requestedRouteResolution: "resolved",
       sessionPersistence: "detached",
-      // The source's prewarms count on the cache-TTL clock, so the copy prunes as the source would.
       ...(entry?.promptCacheKeepWarm ? { promptCacheKeepWarm: entry.promptCacheKeepWarm } : {}),
-      // A cache read is one request; it never compacts the copy it reads.
       ...(cacheRead ? { disableCompactionRecovery: true } : {}),
-      // Every session tool stays listed for the provider's cached prefix; the run gates execution.
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
         cliHistorySource: {
@@ -848,17 +820,21 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
+        ...(params.cachePrewarm && params.sourceTarget
+          ? { sourceTarget: params.sourceTarget }
+          : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
+        ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
+        ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
-      // Thinking and fast-mode service tier affect prompt-cache routing; follow the session.
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
       fastMode: fastModeState.requestMode,
       fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
-      silentExpected: true,
+      silentExpected: !params.onBlockReply,
       allowEmptyAssistantReplyAsSilent: true,
       terminalReplyExpectation: "optional",
       cleanupBundleMcpOnRunEnd: true,
@@ -880,4 +856,198 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     clearAgentRunContext(runId);
     cleanupSessionResources(forkSession.sessionId);
   }
+}
+
+type SessionForkTurnOutcome = Parameters<SubagentForkedTurnParams<unknown>["onSettled"]>[0];
+
+export async function forkSessionLatestTurn<T>(
+  input: SessionForkTurnInput & {
+    cfg: OpenClawConfig;
+    agentId: string;
+    owner: string;
+    session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
+    entryId?: string;
+    prompt: string;
+    readOnly?: boolean;
+    tools: readonly string[];
+    optionalTools?: readonly string[];
+    requester?: SessionForkRequester;
+    runtimePluginToolGrant?: RuntimePluginToolGrant;
+    override?: { provider: string; model: string };
+    authorizeModelOverride?: (model: ModelRef, authProfileId?: string) => void;
+    /**
+     * The caller's current model selection (for example a channel-pinned model) to use instead of
+     * the latest turn's model. The session's selected auth profile still applies when the provider
+     * matches, unless `auth` carries the caller's already resolved selection.
+     */
+    currentModel?: {
+      provider: string;
+      model: string;
+      auth?: { profileId?: string; source?: "auto" | "user" };
+    };
+    /** Runs for this owner may proceed concurrently within the background budget. */
+    concurrentOwner?: true;
+    /** Appended to the refusal the fork model reads for a tool outside its allowlist. */
+    toolRefusalNote?: string;
+    operatorAuthority: AdmittedRunOperatorAuthority | undefined;
+    runId: string;
+    timeoutMs: number;
+    maxTokens?: number;
+    abortSignal: AbortSignal;
+    assertCurrent: () => void;
+    run: <R>(work: () => Promise<R>) => Promise<R>;
+    onSettled: (
+      outcome: SessionForkTurnOutcome,
+      usage: NormalizedUsage | undefined,
+    ) => Promise<T> | T;
+  },
+): Promise<SubagentForkedTurnResult<T>> {
+  const { cfg, agentId, session, assertCurrent } = input;
+  const scope = {
+    agentId,
+    sessionId: session.sessionId,
+    sessionKey: session.key,
+    storePath: session.storePath,
+  };
+  const entryId =
+    input.entryId ??
+    (await SessionManager.openModelContextAsync(scope, { signal: input.abortSignal }))
+      .getBranch()
+      .findLast((entry) => entry.type === "message")?.id;
+  assertCurrent();
+  if (!entryId) {
+    throw new SessionForkNoContextError(`No active session context for "${session.key}".`);
+  }
+  const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
+  assertCurrent();
+  if (!source) {
+    throw new Error(`Session "${session.key}" has no active entry "${entryId}".`);
+  }
+  const turn = await readSessionForkTurn(source, input.abortSignal);
+  assertCurrent();
+  if (!turn && input.tools.length > 0) {
+    throw new Error(`Session "${session.key}" no longer holds the input of entry "${entryId}".`);
+  }
+  const {
+    sessionModel,
+    turnModel,
+    model: sessionForkModel,
+  } = resolveSessionForkModel({
+    cfg,
+    agentId,
+    entry: session.entry,
+    turnModel: input.currentModel ?? turn?.model,
+  });
+  const override = input.override ? splitTrailingAuthProfile(input.override.model) : undefined;
+  const model = override
+    ? {
+        provider: expectDefined(input.override?.provider, "override provider"),
+        model: override.model,
+        ...(override.profile ? { authProfileId: override.profile } : {}),
+      }
+    : input.currentModel?.auth && sessionForkModel
+      ? {
+          provider: sessionForkModel.provider,
+          model: sessionForkModel.model,
+          ...(input.currentModel.auth.profileId
+            ? {
+                authProfileId: input.currentModel.auth.profileId,
+                authProfileIdSource: input.currentModel.auth.source ?? ("user" as const),
+              }
+            : {}),
+        }
+      : sessionForkModel;
+  if (!model) {
+    throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+  }
+  const ownModel =
+    !override?.profile &&
+    [turnModel, sessionModel].some(
+      (own) => own !== undefined && own.provider === model.provider && own.model === model.model,
+    );
+  if (override && !ownModel) {
+    expectDefined(input.authorizeModelOverride, "model override authorization")(
+      model,
+      override.profile,
+    );
+  }
+  assertOperatorModelAllowed(input.operatorAuthority, model);
+  const requester = input.requester ?? {
+    ...turn?.requester,
+    senderIsOwner: input.operatorAuthority?.grant.owner === true,
+  };
+  const prepared = await prepareSessionFork({
+    config: cfg,
+    source,
+    tools: input.tools,
+    optionalTools: input.optionalTools,
+    model,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    requester,
+    runtimePluginToolGrant: input.runtimePluginToolGrant,
+  });
+  assertCurrent();
+  if (!prepared) {
+    return { status: "refused", reason: "tool_policy" };
+  }
+  let admitted: SubagentForkedTurnSource | undefined;
+  let readOnly: boolean | undefined;
+  const value = await input.run(() =>
+    runSessionFork(
+      {
+        config: cfg,
+        source,
+        prompt: input.prompt,
+        readOnly:
+          input.readOnly === true ||
+          resolveEffectiveSessionReadOnly({
+            participationCeiling: input.operatorAuthority?.participationCeiling,
+          }),
+        images: input.images,
+        onBlockReply: input.onBlockReply,
+        blockReplyChunking: input.blockReplyChunking,
+        blockReplyBreak: input.blockReplyBreak,
+        tools: prepared.tools,
+        optionalTools: prepared.optionalTools,
+        runId: input.runId,
+        owner: input.owner,
+        concurrentOwner: input.concurrentOwner,
+        toolRefusalNote: input.toolRefusalNote,
+        model,
+        workspaceDir: prepared.workspaceDir,
+        requester,
+        runtimePluginToolGrant: input.runtimePluginToolGrant,
+        timeoutMs: input.timeoutMs,
+        maxTokens: input.maxTokens,
+        abortSignal: input.abortSignal,
+        assertCallerCurrent: assertCurrent,
+        onSourceAdmitted: (entry) => {
+          readOnly = entry.readOnly;
+          admitted = {
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision ?? null,
+          };
+        },
+      },
+      async (outcome) => {
+        assertCurrent();
+        const base = { runId: input.runId, readOnly, ...(admitted ? { source: admitted } : {}) };
+        if (!outcome.ok) {
+          return await input.onSettled(
+            { ...base, ok: false, error: outcome.error, cancelled: outcome.cancelled },
+            undefined,
+          );
+        }
+        const text = outcome.result.payloads
+          ?.filter((payload) => !payload.isError && payload.text)
+          .map((payload) => payload.text)
+          .join("\n");
+        return await input.onSettled(
+          { ...base, ok: true, ...(text ? { text } : {}) },
+          outcome.result.meta?.agentMeta?.usage,
+        );
+      },
+    ),
+  );
+  return { status: "settled", runId: input.runId, value };
 }

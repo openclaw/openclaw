@@ -38,7 +38,6 @@ export const LEGACY_CONFIG_MIGRATIONS: LegacyConfigMigrationSpec[] = [
   LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER,
 ];
 
-// Only the durable Doctor cutover may remove these supported legacy inputs.
 const LEGACY_HEARTBEAT_CONFIG_RULES: LegacyConfigRule[] = [
   {
     path: ["agents", "defaults", "heartbeat"],
@@ -84,7 +83,6 @@ const LEGACY_HEARTBEAT_CONFIG_RULES: LegacyConfigRule[] = [
   },
 ];
 
-/** Aggregated legacy config rules used for doctor preview issue detection. */
 export const LEGACY_CONFIG_MIGRATION_RULES: LegacyConfigRule[] = [
   ...LEGACY_HEARTBEAT_CONFIG_RULES,
   ...LEGACY_CONFIG_MIGRATIONS.flatMap((migration) => migration.legacyRules ?? []),

@@ -17,6 +17,7 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
@@ -40,6 +41,7 @@ import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -274,7 +276,6 @@ describe("Gateway automation policy", () => {
   );
 
   it("never stores an authored inference binding from any entry point", async () => {
-    // Only stored rows from older releases may carry a binding; new input never can.
     const authored = {
       version: 1,
       provider: "openai",
@@ -284,11 +285,9 @@ describe("Gateway automation policy", () => {
       source: "user",
     };
     await withCron(async ({ cron, tool, invoke, readJobs }) => {
-      // cron.add over RPC: the closed protocol schema refuses the field.
       expect(
         (await invoke("cron.add", { ...jobInput, name: "rpc add", inferenceBinding: authored }))[0],
       ).toBe(false);
-      // Plugin and declarative registration: the plugin service cron normalizes its input.
       const pluginCron = expectDefined(
         createPluginServiceCronGetter({
           getCron: () => cron,
@@ -298,7 +297,6 @@ describe("Gateway automation policy", () => {
         })(),
         "plugin service cron",
       );
-      // The plugin contract requires a description and a cron expression schedule.
       const pluginInput = {
         ...jobInput,
         name: "plugin add",
@@ -307,13 +305,11 @@ describe("Gateway automation policy", () => {
         inferenceBinding: authored,
       };
       await pluginCron.add(pluginInput);
-      // The plugin contract returns `unknown`; read the stored row instead.
       const plugin = expectDefined(
         (await readJobs()).jobs.find((job) => job.name === "plugin add"),
         "plugin job",
       );
       const ids = [plugin.id];
-      // cron.update over RPC, and a released client's reminder account edit.
       const reminder = await cron.add({
         ...jobInput,
         name: "reminder",
@@ -331,7 +327,6 @@ describe("Gateway automation policy", () => {
       }
       const pluginPatch = { description: "plugin edit", inferenceBinding: authored };
       await pluginCron.update(plugin.id, pluginPatch);
-      // The model-facing automations tool.
       setRuntimeConfigSnapshot(managed);
       await withModelTurn("operator", async (identity) => {
         const automation = tool(identity);
@@ -353,7 +348,6 @@ describe("Gateway automation policy", () => {
       expect(jobs.map((job) => job.id)).toEqual(expect.arrayContaining(ids));
       for (const job of jobs) {
         expect(job, job.name).not.toHaveProperty("inferenceBinding");
-        // No pin: the run selects its account like a chat turn.
         expect(resolveCronLegacyPinnedProfileId(job, "openai")).toBeUndefined();
       }
     });
@@ -442,7 +436,6 @@ describe("Gateway automation policy", () => {
       await withCron(async ({ cron, invoke, readJobs }) => {
         const job = await cron.add(command ? commandJob : jobInput);
         const before = await readJobs();
-        // Keep admin grants to prove command policy independently of caller-scope filtering.
         setRuntimeConfigSnapshot(commandRestricted);
         await withModelTurn("operator", async (identity) => {
           const grant = expectDefined(
@@ -467,7 +460,6 @@ describe("Gateway automation policy", () => {
       const before = await readJobs();
       setRuntimeConfigSnapshot(commandRestricted);
       await withModelTurn("operator", async (identity) => {
-        // The tool resolves the stored kind before sending a typed RPC payload.
         await expect(
           tool(identity).execute("kindless", {
             action: "update",
@@ -529,6 +521,92 @@ describe("Gateway automation policy", () => {
           bindCronManagementGrant(identity.operationalRunInstance.runId, config) !== undefined,
         ).toBe(managementAllowed);
       });
+    },
+  );
+});
+
+it("refuses enabled host command creation for a sandbox-required role without saving a job", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = rolePolicyConfig();
+      const commandScopes: GatewayOperatorRoleDefinition["scopes"] = [
+        "operator.read",
+        "operator.write",
+        "operator.admin",
+      ];
+      for (const role of ["write", "view"] as const) {
+        expectDefined(cfg.gateway?.roles?.definitions?.[role], "command role").scopes =
+          commandScopes;
+      }
+      expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
+      setRuntimeConfigSnapshot(cfg);
+      const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
+      const { cron, context, readJobs } = fixture;
+      try {
+        for (const role of ["write", "view"] as const) {
+          const profileId = expectDefined(
+            roleClient(role, `command-create-${role}`).authenticatedUserProfile,
+            "command creator",
+          ).profileId;
+          const { client } = await recoveryFixture(state.stateDir, profileId, {
+            config: cfg,
+            context,
+            tokenlessDevice: true,
+            scopes: commandScopes,
+          });
+          client.internal = { ...client.internal, operatorAccessAuthority: null };
+          using device = {
+            ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
+            [Symbol.dispose]() {
+              this.release();
+            },
+          };
+          for (const enabled of [true, undefined, false]) {
+            const before = await readJobs();
+            const input: Record<string, unknown> = {
+              ...commandJob,
+              enabled,
+              ...(enabled === false ? { declarationKey: `paused-command-${role}` } : {}),
+            };
+            if (enabled === undefined) {
+              delete input.enabled;
+            }
+            const creation = dispatchGatewayRequestInProcess("cron.add", input, {
+              client,
+              context,
+              hasCurrentClientAuthority: device.isCurrent,
+            });
+            if (role === "write" && enabled !== false) {
+              await expect(creation).rejects.toMatchObject({
+                code: "INVALID_REQUEST",
+                message: expect.stringContaining("your role requires a sandbox"),
+                details: { mutationAccepted: false },
+              });
+              expect(await readJobs()).toEqual(before);
+            } else {
+              await expect(creation).resolves.toMatchObject(
+                enabled === false ? { created: true, job: { enabled: false } } : { enabled: true },
+              );
+              if (enabled === false) {
+                delete input.enabled;
+                await expect(
+                  dispatchGatewayRequestInProcess("cron.add", input, {
+                    client,
+                    context,
+                    hasCurrentClientAuthority: device.isCurrent,
+                  }),
+                ).resolves.toMatchObject({ created: false, job: { enabled: false } });
+              }
+              expect((await readJobs()).jobs).toHaveLength(before.jobs.length + 1);
+            }
+          }
+        }
+        expect(fixture.commandRunner).not.toHaveBeenCalled();
+      } finally {
+        cron.stop();
+        await fixture.scheduler.stop();
+      }
     },
   );
 });
@@ -651,7 +729,6 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
             ),
             "Automation not found",
           );
-          // A real recipient connection authorizes only the exact offered definition.
           const email = "automation-bob@example.test";
           const recipient: GatewayClient = {
             ...bob,

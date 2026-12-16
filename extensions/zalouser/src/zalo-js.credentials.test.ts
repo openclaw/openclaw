@@ -33,7 +33,6 @@ import { LoginQRCallbackEventType } from "./zca-constants.js";
 const createZaloMock = vi.hoisted(() => vi.fn());
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(() => {
-    // Release the worker store before removing its files on Windows.
     resetPluginStateStoreForTests();
     vi.unstubAllEnvs();
     cleanup();
@@ -294,7 +293,6 @@ describe("zalouser credential persistence", () => {
       ),
     ];
     try {
-      // Calibrate every observer and finish runtime capability checks before the cold flow.
       const calibration = openNodeSqliteDatabase(":memory:");
       calibration.exec("CREATE TABLE calibration (value INTEGER)");
       calibration.prepare("INSERT INTO calibration VALUES (?)").run(1);
@@ -394,8 +392,6 @@ describe("zalouser credential persistence", () => {
         }),
       );
       await oldStarted.promise;
-      // Observe the task without returning its promise from the background runner:
-      // doing so would admit another background call that retirement must drain.
       oldCompletion = old.run(() => getZaloSessionState().activeQrLogins.get(profile)!).waitPromise;
       await vi.advanceTimersByTimeAsync(150);
       expect((await starting).qrDataUrl).toBeDefined();
@@ -423,7 +419,6 @@ describe("zalouser credential persistence", () => {
 
       oldResult.resolve(createMockApi({ cookies: cookieJar("retired") }));
       await oldCompletion;
-      // Producer fencing prevents dispatch; this is not a worker rejection claim.
       expect(oldBeforeWrite).not.toHaveBeenCalled();
       expect((await readCredentials(profile)).cookie).toEqual(cookieJar("current"));
     } finally {
@@ -620,7 +615,6 @@ describe("zalouser credential persistence", () => {
         outcome === "logout" ? null : outcome === "failure" ? storedCookie : newestCookie,
       );
       if (outcome === "logout") {
-        // Revocation must also fence a late writer whose API-current check still succeeds.
         await expect(
           refreshStoredZaloCredentials(profile, storedCredentials(cookieJar("late")), () => true),
         ).resolves.toBeNull();

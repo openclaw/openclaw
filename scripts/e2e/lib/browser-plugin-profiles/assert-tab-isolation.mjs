@@ -86,7 +86,6 @@ try {
   const second = await openForm(origin, "/second");
   assert.notEqual(first.tab, second.tab);
 
-  // Snapshotting and focusing the second tab must not retarget the first tab's refs.
   await browser("focus", second.tab);
   await submit(first, "alpha");
   assert.deepEqual(submissions, [{ path: "/first", name: "alpha" }]);

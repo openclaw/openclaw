@@ -1,4 +1,3 @@
-/** Pull a nested response error message without assuming a fixed provider body shape. */
 export function getBatchResponseError(
   response: { body?: string | { error?: { message?: string } }; message?: string } | undefined,
 ): string | undefined {

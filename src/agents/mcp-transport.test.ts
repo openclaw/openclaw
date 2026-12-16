@@ -48,7 +48,7 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 
 // mock-isolation: Keep transport requests on the synthetic fetch and agent fixtures.
 vi.mock("../infra/net/undici-runtime.js", () => ({
-  createHttp1Agent: (options: unknown) => ({ options }),
+  createHttp1Agent: (options: unknown) => ({ options, dispatch: vi.fn() }),
   createHttp1EnvHttpProxyAgent: (options: unknown) => ({ options }),
   createHttp1ProxyAgent: (options: unknown) => ({ options }),
   loadUndiciRuntimeDeps: () => ({ fetch: runtimeFetchMock }),

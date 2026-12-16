@@ -57,6 +57,25 @@ function registerPresenter(): Presenter {
 const dm = { messageChannel: "telegram", currentChannelId: "telegram:111" };
 const SOURCE = "<p id=n></p><script>TelegramWidget.request('x')</script>";
 
+const tapContext = { ...dm, currentMessageId: "query-1" };
+function tappedVote(record: { source?: string; state?: string; sourceHash?: string } = {}) {
+  lookupTelegramWidgetTap.mockResolvedValue({ chatId: "111", messageId: 42 });
+  lookupTelegramSentWidget.mockResolvedValue({
+    name: "vote",
+    title: "Vote",
+    sourceHash: hashTelegramWidgetSource(SOURCE),
+    ...record,
+  });
+}
+function vote(context: Parameters<Presenter["present"]>[0]["context"], source = SOURCE) {
+  return {
+    document: { kind: "html" as const, html: "", source },
+    title: "Vote",
+    name: "vote",
+    context,
+  };
+}
+
 describe("Telegram widget presenter", () => {
   beforeEach(() => {
     config = widgetsConfig(true);
@@ -71,8 +90,7 @@ describe("Telegram widget presenter", () => {
       errors: ["ReferenceError: s is not defined (script 1, line 8)"],
       warnings: [],
     });
-    const presenter = registerPresenter();
-    const result = await presenter.present({
+    const result = await registerPresenter().present({
       document: { kind: "html", html: "", source: SOURCE },
       title: "Timer",
       name: "timer",
@@ -87,27 +105,15 @@ describe("Telegram widget presenter", () => {
   });
 
   it("replays the tapped widget's code and passes approximate findings as notes", async () => {
-    lookupTelegramWidgetTap.mockResolvedValue({ chatId: "111", messageId: 42 });
-    lookupTelegramSentWidget.mockResolvedValue({
-      name: "vote",
-      sourceHash: hashTelegramWidgetSource(SOURCE),
-      title: "Vote",
-      state: '{"v":0}',
-      source: SOURCE,
-    });
+    tappedVote({ source: SOURCE, state: '{"v":0}' });
     checkTelegramWidget.mockResolvedValue({
       errors: [],
       warnings: ['The widget shows "undefined" after the state update'],
     });
-    const presenter = registerPresenter();
-    const result = await presenter.present({
-      document: { kind: "html", html: "", source: "" },
-      title: "Vote",
-      name: "vote",
+    const result = await registerPresenter().present({
+      ...vote(tapContext, ""),
       state: '{"vote":"v"}',
-      context: { ...dm, currentMessageId: "query-1" },
     });
-    // Approximate findings never block: the update goes out and the model gets a note.
     expect(result).toMatchObject({
       ok: true,
       value: { updated: true, notes: [expect.stringContaining('shows "undefined"')] },
@@ -122,22 +128,8 @@ describe("Telegram widget presenter", () => {
   });
 
   it("checks a cleared state as null, like Telegram, but still sends the empty state", async () => {
-    lookupTelegramWidgetTap.mockResolvedValue({ chatId: "111", messageId: 42 });
-    lookupTelegramSentWidget.mockResolvedValue({
-      name: "vote",
-      sourceHash: hashTelegramWidgetSource(SOURCE),
-      title: "Vote",
-      state: '{"v":0}',
-      source: SOURCE,
-    });
-    const presenter = registerPresenter();
-    await presenter.present({
-      document: { kind: "html", html: "", source: "" },
-      title: "Vote",
-      name: "vote",
-      state: "",
-      context: { ...dm, currentMessageId: "query-1" },
-    });
+    tappedVote({ source: SOURCE, state: '{"v":0}' });
+    await registerPresenter().present({ ...vote(tapContext, ""), state: "" });
     expect(checkTelegramWidget).toHaveBeenCalledWith(
       expect.objectContaining({ state: '{"v":0}', nextState: null }),
     );
@@ -172,12 +164,7 @@ describe("Telegram widget presenter", () => {
     { ...dm, currentMessagingTarget: "telegram:111:topic:77" },
     { ...dm, deliveryContext: { threadId: "77" } },
   ])("delivers a private-topic widget to the current thread", async (context) => {
-    const result = await registerPresenter().present({
-      document: { kind: "html", html: "", source: SOURCE },
-      title: "Vote",
-      name: "vote",
-      context,
-    });
+    const result = await registerPresenter().present(vote(context));
     expect(result).toMatchObject({ ok: true });
     expect(sendTelegramWidget).toHaveBeenCalledWith(
       expect.objectContaining({ to: "111:topic:77" }),
@@ -185,8 +172,7 @@ describe("Telegram widget presenter", () => {
   });
 
   it("sends raw widget code as a new message outside a tap turn", async () => {
-    const presenter = registerPresenter();
-    const result = await presenter.present({
+    const result = await registerPresenter().present({
       document: { kind: "html", html: "<wrapped>", source: SOURCE },
       title: "Vote",
       name: "vote",
@@ -201,20 +187,13 @@ describe("Telegram widget presenter", () => {
   });
 
   it("updates the tapped widget in place when its code is unchanged, whatever name the model uses", async () => {
-    lookupTelegramWidgetTap.mockResolvedValue({ chatId: "111", messageId: 42 });
-    lookupTelegramSentWidget.mockResolvedValue({
-      name: "vote",
-      sourceHash: hashTelegramWidgetSource(SOURCE),
-      title: "Vote",
-    });
+    tappedVote();
     const presenter = registerPresenter();
     for (const source of ["", SOURCE]) {
       const result = await presenter.present({
-        document: { kind: "html", html: "", source },
-        title: "Vote",
+        ...vote(tapContext, source),
         name: "renamed-by-model",
         state: '{"n":2}',
-        context: { ...dm, currentMessageId: "query-1" },
       });
       expect(result).toMatchObject({ ok: true, value: { updated: true } });
     }
@@ -226,32 +205,14 @@ describe("Telegram widget presenter", () => {
   });
 
   it("sends changed code as a new message even in a tap turn", async () => {
-    lookupTelegramWidgetTap.mockResolvedValue({ chatId: "111", messageId: 42 });
-    lookupTelegramSentWidget.mockResolvedValue({
-      name: "vote",
-      sourceHash: "other",
-      title: "Vote",
-    });
-    const presenter = registerPresenter();
-    await presenter.present({
-      document: { kind: "html", html: "", source: SOURCE },
-      title: "Vote",
-      name: "vote",
-      context: { ...dm, currentMessageId: "query-1" },
-    });
+    tappedVote({ sourceHash: "other" });
+    await registerPresenter().present(vote(tapContext));
     expect(sendTelegramWidget).toHaveBeenCalledOnce();
     expect(editTelegramWidgetState).not.toHaveBeenCalled();
   });
 
   it("refuses a state-only update outside a tap turn", async () => {
-    const presenter = registerPresenter();
-    const result = await presenter.present({
-      document: { kind: "html", html: "", source: "" },
-      title: "Vote",
-      name: "vote",
-      state: "{}",
-      context: dm,
-    });
+    const result = await registerPresenter().present({ ...vote(dm, ""), state: "{}" });
     expect(result).toMatchObject({ ok: false, error: { code: "presentation_error" } });
     expect(sendTelegramWidget).not.toHaveBeenCalled();
   });
@@ -260,12 +221,7 @@ describe("Telegram widget presenter", () => {
     sendTelegramWidget.mockRejectedValue(
       new Error("Call to 'sendWidget' failed! (400: Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED)"),
     );
-    const result = await registerPresenter().present({
-      document: { kind: "html", html: "", source: SOURCE },
-      title: "Vote",
-      name: "vote",
-      context: dm,
-    });
+    const result = await registerPresenter().present(vote(dm));
     expect(result).toMatchObject({
       ok: false,
       error: {
@@ -278,12 +234,7 @@ describe("Telegram widget presenter", () => {
 
   it("gives no plain-text advice for other delivery failures", async () => {
     sendTelegramWidget.mockRejectedValue(new Error("Call to 'sendWidget' failed! (500: oops)"));
-    const result = await registerPresenter().present({
-      document: { kind: "html", html: "", source: SOURCE },
-      title: "Vote",
-      name: "vote",
-      context: dm,
-    });
+    const result = await registerPresenter().present(vote(dm));
     expect(result.ok ? "" : result.error.message).not.toMatch(/plain text/);
   });
 

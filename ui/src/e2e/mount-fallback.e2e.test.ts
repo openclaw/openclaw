@@ -97,8 +97,6 @@ async function preparePage(page: Page): Promise<void> {
 }
 
 async function exhaustMountRecovery(page: Page): Promise<void> {
-  // Every document gets a fresh grace period; only three recovery navigations
-  // are allowed before a broken bundle must leave the terminal fallback visible.
   for (let recovery = 1; recovery <= 3; recovery += 1) {
     const navigation = page.waitForNavigation({ waitUntil: "domcontentloaded" });
     await page.clock.runFor(12_001);
@@ -212,9 +210,7 @@ registeredElementSuite.define(() => {
           body: ':root[data-theme="absolutely"] { --bg-content: #1b1b1a; --text-strong: #e8e8e2; }',
         }),
       );
-      await page.route("**/src/main.ts", () => {
-        // The entry request stays pending until the browser closes the page.
-      });
+      await page.route("**/src/main.ts", () => {});
       await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "commit" });
       const bootSidebar = page.locator("#openclaw-boot-shell .status-sidebar");
       const fallbackSidebar = page.locator("#openclaw-mount-fallback .status-sidebar");

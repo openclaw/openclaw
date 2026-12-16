@@ -42,6 +42,7 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import { resolveInstalledPackageFrontend } from "../../update/installation-identity.js";
 import { VERSION } from "../../version.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
@@ -57,7 +58,10 @@ import {
   usesCandidateUpdateAdmission,
   type UpdateCommandOptions,
 } from "./shared.js";
-import { reportPreMutationUpdateResult } from "./update-command-admission-report.js";
+import {
+  reportPreMutationUpdateResult,
+  resolveReleasePackageTag,
+} from "./update-command-admission-report.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import type { UpdateCommandExecutor } from "./update-command-executor.js";
@@ -93,7 +97,6 @@ export async function resolveUpdateCommandTarget(
         controlPlaneUpdateSentinelMeta,
         timeoutMs,
       } = prepared;
-      // Initialization and confirmations can outlive the earlier admission snapshot.
       const pkgOwnership = createSystemPackageOwnershipInspection(updateStepTimeoutMs);
       await pkgOwnership.assertUnowned(discoveredRoot);
       let { devTarget, servicePlan: managedServicePlan } = prepared;
@@ -134,7 +137,6 @@ export async function resolveUpdateCommandTarget(
         if (malformedConfig) {
           return updateInstallKind === "git" ? "git" : "unknown";
         }
-        // Policy/config refusals can precede target preparation. Inspect their owner too.
         return updateInstallKind === "git"
           ? "git"
           : packageManager ||
@@ -152,7 +154,6 @@ export async function resolveUpdateCommandTarget(
           root,
           serviceRoot: managedServiceRoot,
           installKind: updateInstallKind,
-          // Config failures refuse before manager probes; retain the known install kind.
           mode:
             reason === "invalid-config" || reason === "config-read-failed"
               ? packageManager
@@ -261,10 +262,6 @@ export async function resolveUpdateCommandTarget(
         await refuseUpdate("unsupported_git_channel");
         return undefined;
       }
-      // An effective dev channel (stored or explicit) selects the git flow — the
-      // documented dev contract is a git checkout. Exception: --tag is a one-run
-      // package-target override, so it keeps a stored-dev package install on the
-      // package path; only an explicitly requested dev channel outranks it.
       const explicitTag = normalizeTag(opts.tag);
       const switchToGit =
         installKind !== "git" &&
@@ -321,7 +318,9 @@ export async function resolveUpdateCommandTarget(
       let downgradeRisk = false;
       let fallbackToLatest = false;
       let packageInstallSpec: string | null = null;
+      const previewPackage = opts.dryRun && !malformedConfig && installKind === "package";
       let previewFrontend: string | undefined;
+      let installedUpdate: Awaited<ReturnType<typeof resolveInstalledPackageFrontend>>;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -339,6 +338,22 @@ export async function resolveUpdateCommandTarget(
           pkgOwnership,
           rebind: prepared.shouldRestart,
         });
+        const serviceRoot = managedServicePlan.rootRedirect?.root ?? managedServicePlan.serviceRoot;
+        if (serviceRoot && previewPackage) {
+          installedUpdate = await resolveInstalledPackageFrontend(discoveredRoot, {
+            serviceRoot,
+            tag: resolveReleasePackageTag(explicitTag),
+            channel: requestedChannel ?? undefined,
+            sha: opts.sha,
+          });
+          if (installedUpdate && managedServicePlan.serviceRoot) {
+            managedServicePlan = {
+              ...managedServicePlan,
+              rootRedirect: { previousRoot: discoveredRoot, root: serviceRoot },
+              serviceRoot: undefined,
+            };
+          }
+        }
         await pkgOwnership.assertUnowned(managedServicePlan.rootRedirect?.root ?? root);
         managedServiceRootRedirect = managedServicePlan.rootRedirect;
         managedServiceRoot = managedServicePlan.serviceRoot;
@@ -356,8 +371,6 @@ export async function resolveUpdateCommandTarget(
             : managedServiceNodeRunner;
       }
 
-      // Read-only native/root admission is complete. Own interruption settlement
-      // before metadata can block, but defer mutable housekeeping until target admission.
       if (updateInstallKind === "package" && !switchToPackage && !opts.dryRun) {
         await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
       }
@@ -367,12 +380,10 @@ export async function resolveUpdateCommandTarget(
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
         installedPackageName = (await readPackageName(root)) ?? DEFAULT_PACKAGE_NAME;
-        if (opts.dryRun && !malformedConfig && installKind === "package") {
-          previewFrontend = await resolveServingNpmFrontend(
-            root,
-            updateStepTimeoutMs,
-            runCommandWithTimeout,
-          );
+        if (previewPackage) {
+          previewFrontend =
+            installedUpdate?.root ??
+            (await resolveServingNpmFrontend(root, updateStepTimeoutMs, runCommandWithTimeout));
         }
         const ownerRoot = previewFrontend ?? root;
         const manager = switchToPackage
@@ -431,7 +442,6 @@ export async function resolveUpdateCommandTarget(
             });
             packageInstallEnv = await createGlobalInstallEnv(undefined, packageInstallTarget);
             if (packageUpdateNodeRunner) {
-              // Candidate staging runs npm lifecycle scripts before the runtime preflight rebinds PATH.
               packageInstallEnv = withNodeRuntimePath(packageInstallEnv, packageUpdateNodeRunner);
             }
             if (packageInstallTarget.manager === "npm" && !previewFrontend) {
@@ -484,7 +494,12 @@ export async function resolveUpdateCommandTarget(
               env: packageInstallEnv,
             });
           let targetMetadata: Awaited<ReturnType<typeof fetchNpmPackageTargetStatus>> | undefined;
-          if (channel === "extended-stable" && !explicitTag) {
+          if (installedUpdate?.installedTarget) {
+            tag = installedUpdate.installedTarget;
+            packageInstallSpec = tag;
+            targetVersion = installedUpdate.version;
+            targetMetadata = installedUpdate;
+          } else if (channel === "extended-stable" && !explicitTag) {
             const extendedStable = await resolveExtendedStablePackage({
               installKind: updateInstallKind,
               timeoutMs,
@@ -549,7 +564,6 @@ export async function resolveUpdateCommandTarget(
               );
               return undefined;
             }
-            // A package-spec override may select a different artifact or a mutable tag.
             if (packageSpec(targetVersion) !== `${DEFAULT_PACKAGE_NAME}@${targetVersion}`) {
               targetMetadata = undefined;
             }
@@ -575,15 +589,10 @@ export async function resolveUpdateCommandTarget(
             }
             packageTargetSchemaVersions = targetMetadata.schemaVersions;
             packageUnpackedSize = targetMetadata.unpackedSize;
-            // Keep the selected version and its metadata together when a dist-tag moves.
             packageRuntimeTarget = {
               version: targetVersion,
               nodeEngine: targetMetadata.nodeEngine,
             };
-            // Always install the exact inspected version: a dist-tag can move between
-            // this lookup and the install, and an uninspected version would bypass
-            // the schema and runtime decisions made here. Missing schema metadata
-            // only means the schema preflight cannot run (legacy target).
             if (canResolveRegistryVersionForPackageTarget(tag)) {
               packageInstallSpec = packageSpec(targetVersion);
             }
@@ -611,7 +620,6 @@ export async function resolveUpdateCommandTarget(
         canResolveRegistryVersionForPackageTarget(packageInstallSpec ?? tag) &&
         packageRuntimeTarget?.nodeEngine
       ) {
-        // Candidate admission can stage before the activation runtime check.
         const runtime = await resolvePackageRuntimePreflight({
           engineOnly: true,
           channel,
@@ -666,7 +674,6 @@ export async function resolveUpdateCommandTarget(
         return undefined;
       }
 
-      // Only package targets read dist.unpackedSize; registries without it skip this check.
       if (!opts.dryRun && !packageAlreadyCurrent && packageUnpackedSize) {
         const diskShortfall = describePackageStagingShortfall(
           packageInstallTarget?.packageRoot ? path.dirname(packageInstallTarget.packageRoot) : root,

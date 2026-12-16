@@ -1,16 +1,3 @@
-/**
- * Markdown parser for workspace files: frontmatter + preamble + H2
- * blocks (with bullet items as the only addressable structural child).
- * Tokenization via markdown-it; frontmatter handled here.
- *
- * Grammar opinions (indented `##`, empty `## `, ordered lists, nested
- * sub-bullets) live in lint rules, not the parser.
- *
- * Byte-fidelity: `parseMd(raw).raw === raw`.
- *
- * @module @openclaw/oc-path/parse
- */
-
 import MarkdownIt, { type MarkdownIt as MarkdownItParser } from "markdown-it";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
@@ -67,7 +54,6 @@ export function parseMd(raw: string): MdAst {
 
 interface FrontmatterRange {
   readonly entries: readonly FrontmatterEntry[];
-  /** 0-based line index of the closing `---`. */
   readonly endLine: number;
 }
 
@@ -87,7 +73,6 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
   }
   const frontmatter = lines.slice(1, closeIndex);
   const lineCounter = new LineCounter();
-  // Keep the final newline so YAML owns multiline folding and chomping.
   const frontmatterSource = frontmatter.join("\n") + "\n";
   const doc = parseDocument(frontmatterSource, {
     prettyErrors: false,
@@ -101,7 +86,6 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
       }
       const { line: keyLine, col } = lineCounter.linePos(key.range[0]);
       const source = expectDefined(frontmatter.at(keyLine - 1), "frontmatter key source line");
-      // YAML decodes quoted keys, so `"title":` and `title:` name the same entry.
       if (col === 1 && key.source !== undefined && /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(key.source)) {
         const capture = source
           .slice(key.range[1] - key.range[0])
@@ -116,8 +100,7 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
                   .slice(key.range[1], value.range[1])
                   .replace(/^\s*:\s*/, "")
                   .trimEnd()
-              : // capture is empty (block value starts below); out-of-scope anchors stay alias text
-                capture === ""
+              : capture === ""
                 ? stringify(value, { verifyAliasOrder: false }).trimEnd()
                 : unquote(capture),
           line: keyLine + 1,
@@ -126,7 +109,6 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
     }
     return { entries, endLine: closeIndex };
   }
-  // Malformed, hand-authored frontmatter retains the tolerant line reader.
   for (const [offset, line] of frontmatter.entries()) {
     const m = /^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/.exec(line);
     if (m !== null) {
@@ -144,8 +126,6 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
 
 const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]?\d*|\d*[+-]?)\s*(?:#.*)?$/;
 
-// Reparse the key line plus its indented continuation: unquote("|") parses to
-// "", dropping block scalars and block collections when the document has errors.
 function readIndentedValue(lines: readonly string[], keyIndex: number): string | undefined {
   const rest = lines.slice(keyIndex + 1);
   const stop = rest.findIndex((next) => next !== "" && !/^\s/.test(next));
@@ -156,7 +136,6 @@ function readIndentedValue(lines: readonly string[], keyIndex: number): string |
   if (isScalar(value)) {
     return scalarText(value);
   }
-  // The reparsed slice cannot see anchors on sibling keys; keep alias text.
   return value === null || value === undefined
     ? undefined
     : stringify(value, { verifyAliasOrder: false }).trimEnd();
@@ -169,7 +148,6 @@ function scalarText(value: Scalar): string {
 function unquote(value: string): string {
   const doc = parseDocument(value, { prettyErrors: false });
   if (doc.errors.length === 0 && isScalar(doc.contents)) {
-    // Standalone document markers parse as synthetic null scalars, not their inline text.
     return doc.contents.value === null && doc.contents.source === ""
       ? value
       : scalarText(doc.contents);
@@ -181,7 +159,6 @@ function unquote(value: string): string {
     const f = value.charCodeAt(0);
     const l = value.charCodeAt(value.length - 1);
     if (f === 34 || f === 39) {
-      // Preserve the tolerant handling of malformed, hand-authored quoted values.
       return f === l ? value.slice(1, -1) : value;
     }
   }
@@ -193,7 +170,6 @@ function walkBlocks(
   bodyLines: readonly string[],
   bodyFileLine: number,
 ): { preamble: string; blocks: AstBlock[] } {
-  // Match atx `##` only; setext h2 has `markup: "-"`.
   const h2: { tokenIdx: number; lineIdx: number; text: string }[] = [];
   for (const [i, t] of tokens.entries()) {
     if (t.type === "heading_open" && t.tag === "h2" && t.markup === "##" && t.map !== null) {
@@ -218,19 +194,14 @@ function walkBlocks(
     const nextHeading = h2.at(h + 1);
     const start = heading.lineIdx;
     const end = nextHeading?.lineIdx ?? bodyLines.length;
-    // Slice by INDEX so unmapped descendants (cells, markers, inline)
-    // ride along with their parent. h2 = open + inline + close = 3.
     const tokenStart = heading.tokenIdx + 3;
     const tokenEnd = nextHeading?.tokenIdx ?? tokens.length;
     const blockTokens = tokens.slice(tokenStart, tokenEnd);
-    // Every list_item_open becomes an item (bullets, numbered, nested
-    // sub-bullets); lint rules flag depth / duplicate-slug collisions.
     const items: AstItem[] = [];
     for (const [i, t] of blockTokens.entries()) {
       if (t.type !== "list_item_open" || t.map === null) {
         continue;
       }
-      // First inline at the item's own depth is the item text.
       let nestedDepth = 0;
       let text = "";
       let textLine: number | null = null;

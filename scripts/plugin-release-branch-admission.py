@@ -22,8 +22,6 @@ def is_reachable(source, tip):
         raise ValueError("Plugin release ancestry requires full commit SHAs.")
     if source == tip:
         return True
-    # Compare immutable operands; a shallow worktree cannot disprove ancestry.
-    # The second page omits the file list, which can dwarf the relation result.
     result = subprocess.run(
         [
             "gh", "api", "-H", "Cache-Control: no-cache", "--jq", ".status",
@@ -35,7 +33,6 @@ def is_reachable(source, tip):
     )
     if result.returncode:
         if "HTTP 404" in result.stderr:
-            # GitHub also returns 404 when the histories have no common base.
             return False
         raise RuntimeError(f"GitHub could not compare plugin release commits: {result.stderr.strip()}")
     status = result.stdout.strip()

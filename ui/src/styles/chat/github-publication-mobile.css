@@ -220,50 +220,50 @@
   align-items: center;
   gap: 8px;
   margin-top: 16px;
-}
 
-.github-publication-mobile__actions > openclaw-tooltip {
-  flex: 1;
-}
+  > openclaw-tooltip {
+    flex: 1;
+  }
 
-.github-publication-mobile__actions .chat-pr__create {
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 44px;
-  padding: 10px 16px;
-  border: 1px solid var(--primary);
-  border-radius: var(--radius-full);
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
-  text-align: center;
-  white-space: normal;
-}
+  .chat-pr__create {
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 16px;
+    border: 1px solid var(--primary);
+    border-radius: var(--radius-full);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    text-align: center;
+    white-space: normal;
+  }
 
-.github-publication-mobile__actions .chat-pr__create:hover:not(:disabled) {
-  background: var(--primary-hover);
-  color: var(--primary-foreground);
-}
+  .chat-pr__create:hover:not(:disabled) {
+    background: var(--primary-hover);
+    color: var(--primary-foreground);
+  }
 
-.github-publication-mobile__actions .chat-pr__create:active:not(:disabled) {
-  background: var(--primary-active);
-  color: var(--primary-foreground);
-}
+  .chat-pr__create:active:not(:disabled) {
+    background: var(--primary-active);
+    color: var(--primary-foreground);
+  }
 
-.github-publication-mobile__actions .chat-pr__create:focus-visible {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  box-shadow: var(--focus-ring);
-}
+  .chat-pr__create:focus-visible {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    box-shadow: var(--focus-ring);
+  }
 
-.github-publication-mobile__actions .chat-pr__create:disabled {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-  color: var(--muted);
-  opacity: 0.6;
+  .chat-pr__create:disabled {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+    color: var(--muted);
+    opacity: 0.6;
+  }
 }
 
 .github-publication-mobile__heading {

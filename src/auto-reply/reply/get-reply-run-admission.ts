@@ -147,15 +147,12 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const activeRunQueueMode = effectiveResetTriggered ? "interrupt" : resolvedQueue.mode;
   const prioritySource =
     activeRunQueueMode === "interrupt" && !isRoomEvent ? sourceInput : undefined;
-  // Priority precedes runtime loading and every abort/settlement await. It is
-  // the same source captured at ingress, never a second interrupt-only input.
   if (sourceInput) {
     updateSessionControllerSourcePolicy(sourceInput, {
       ...resolvedQueue,
       mode: isRoomEvent ? "followup" : activeRunQueueMode,
     });
   }
-  // Keep the physical owner through preparation; IDs can overlap across stores.
   const capturedOwner = resolveControllerOwner();
   const capturedInterruptOperation = capturedOwner?.active;
   const activeRunInterruptTarget =
@@ -171,9 +168,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     directives.thinkLevel ??
     (directives.clearThinkLevel ? ("default" as const) : undefined);
 
-  // Extract first-token think hint from the user body BEFORE prepending system events.
-  // If done after, the System: prefix becomes the first token and silently shadows any
-  // low|medium|high shorthand the user typed.
   if (!resolvedThinkLevel && prefixedBodyBase) {
     const firstToken = prefixedBodyBase.split(/\s+/, 1)[0] ?? "";
     const maybeLevel = normalizeThinkLevel(firstToken);
@@ -211,9 +205,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
       ? `[Thread starter - for context]\n${threadStarterBody}`
       : undefined;
-  // A yielded tool's result continues the session's own work, so it drains passive notices
-  // like an ordinary turn. Other producer-owned turns (automations, hooks, explicit wakes)
-  // consume only their captured occurrence and leave unrelated notices queued.
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
     !(
@@ -243,7 +234,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         sessionKey: systemEventSessionKey,
         isMainSession: isCurrentSession && isMainSession,
         isNewSession: isCurrentSession && isNewSession,
-        // Ordinary drains still skip turn-owned and delivery-held entries.
         events: producerOwnedSelection ? (eventContext?.events ?? []) : eventContext?.events,
       });
       if (eventsBlock) {
@@ -269,7 +259,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         const { ensureSkillSnapshot } = await loadSessionUpdatesRuntime();
         return await ensureSkillSnapshot({
           agentId,
-          // Command continuations prepare the target before adopting its run slot below.
           reader:
             opts?.replyOperation && opts.replyOperation.key === sessionKey
               ? getReplyOperationSessionReader(opts.replyOperation)
@@ -329,10 +318,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     (resolvedThinkLevel !== "off" &&
       !hasResolvedThinkingCatalogEntry({ catalog: thinkingCatalog, provider, model }));
   if (shouldHydrateThinkingCatalog) {
-    // Hydrate the runtime model catalog only when the lightweight catalog cannot
-    // prove support or lacks reasoning metadata for the selected model. The full
-    // catalog load was a 14s+ reply-blocking cost for known Codex models that
-    // already publish authoritative thinking metadata.
     thinkingCatalog = await traceRunPhase("reply.resolve_thinking_catalog", () =>
       modelState.resolveThinkingCatalog({ provider, model }),
     );
@@ -344,8 +329,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       explicitThinkingLevelOverride !== undefined;
     if (explicitThink && !opts?.normalizeThinkingLevelOverride) {
       const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`;
-      // Session events settle before a model run starts here. Give their owner the
-      // same actionable reason the interactive caller receives.
       opts?.internalEventExecution?.onFailed?.(text);
       return finishReplyPreparation(typing, () => ({ text }));
     }
@@ -358,15 +341,12 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const providedReplyOperation = opts?.replyOperation;
   const isProvidedOperationQueued = () =>
     providedReplyOperation?.result === null && providedReplyOperation.phase === "queued";
-  // Command continuations move their unclaimed source before context preparation.
   const rebindProvidedReplyOperation = (nextSessionId: string) => {
     if (
       providedReplyOperation !== undefined &&
       isProvidedOperationQueued() &&
       nextSessionId !== providedReplyOperation.sessionId
     ) {
-      // Dispatch can reserve a queued operation before session init discovers the
-      // authoritative row. Keep steer/abort and durable admission on that session.
       providedReplyOperation.updateSessionId(nextSessionId);
     }
   };
@@ -377,7 +357,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionId: string;
     sessionFile: string;
   } => {
-    // Admission and in-process publications own this turn’s working entry.
     const latestSessionEntry =
       sessionStore && sessionKey ? (sessionStore[sessionKey] ?? sessionEntry) : sessionEntry;
     const latestSessionId = latestSessionEntry?.sessionId ?? sessionIdFinal;
@@ -388,8 +367,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       lifecycleRevision: latestSessionEntry?.lifecycleRevision,
       storePath,
     });
-    // Queued admission uses the scoped key too. A legacy marker for the same
-    // transcript would make unchanged tool authority fail the steering check.
     const sessionFile =
       normalizeOptionalString(sessionKey) ??
       (storePath
@@ -412,8 +389,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const job = opts?.scheduledAutomation?.job;
     const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
-    // The job's own pin (`model@profile`, or an older explicit selection) outranks a configured
-    // default account, as in an isolated run.
     const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
     const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
     const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
@@ -467,8 +442,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         storePath: shouldUseEphemeralSession ? undefined : storePath,
         isNewSession,
         assertCommitAllowed: assertPreparationActive,
-        // Only an authenticated Gateway profile establishes a person-linked pin;
-        // channel senders read as observations and resolve to undefined here.
         requesterProfileId: readSessionInputProfileId(ctx),
         ...transferredCronAuthContext(
           job,
@@ -478,8 +451,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
           selectedProfileId,
         ),
       });
-    // A missing `model@profile` profile refuses once. A missing profile that an older release
-    // recorded is dropped for this run, which then selects its account like a chat turn.
     const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
       if (isMissingCronPinnedProfile(error, legacyProfileId)) {
         logWarn(
@@ -537,7 +508,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       ? false
       : sourceInput
         ? sourceInput.mailbox.entries.some(
-            (entry) => entry !== sourceInput && entry.phase !== "consumed",
+            (entry) =>
+              entry !== sourceInput && entry.phase !== "consumed" && entry.phase !== "replying",
           ) || sourceInput.mailbox.droppedCount > 0
         : hasPendingFollowupQueueWork([queueKey], target);
   const activeRunAcceptsCurrentThread =
@@ -577,16 +549,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
             REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
           );
           if (!outcome.aborted && !outcome.settled) {
-            // Finishing cannot be aborted. Keep the reserved newest successor until
-            // this exact owner settles, rather than letting older backlog leapfrog.
             await racePromiseWithAbortSignal(captured.ownerSettlement, opts?.abortSignal);
             return true;
           }
           return outcome.settled;
         }
-        // A source captured with no operation cannot cancel an owner installed
-        // while preparation awaited. The legacy sessionless adapter alone uses
-        // its physical effect scope.
         if (sourceInput || sessionKey || !storePath) {
           return false;
         }
@@ -618,7 +585,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         preparedSessionState = resolvePreparedSessionState();
         ({ authProfileId, authProfileIdSource } = await resolveRuntimeAuthProfile());
         preparedSessionState = resolvePreparedSessionState();
-        // The interrupted run may have changed goal or suggestion state while admission waited.
         refreshInboundContextAfterAdmissionWait();
       },
       resolveBusyState: resolveQueueBusyState,

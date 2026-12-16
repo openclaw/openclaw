@@ -49,7 +49,6 @@ export async function fetchZaiUsage(
     const suffix = WINDOW_UNITS[parseFiniteNumber(limit.unit) ?? 0];
     const windowLabel = suffix && number !== undefined ? `${number}${suffix}` : "Limit";
 
-    // Credit-metered Coding Plans report CREDIT_LIMIT pools in place of TOKENS_LIMIT.
     if (type === "TOKENS_LIMIT" || type === "CREDIT_LIMIT" || type === "TIME_LIMIT") {
       windows.push({
         label:

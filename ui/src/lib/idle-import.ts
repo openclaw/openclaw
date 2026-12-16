@@ -24,14 +24,12 @@ export function createIdleImport<T>(importModule: () => Promise<T>, onLoaded?: (
           if (active) {
             onLoaded(value);
           } else {
-            // Reactivation must deliver the callback; existing callers keep this result.
             moduleLoad = null;
           }
         }
         return value;
       })
       .catch((error: unknown) => {
-        // A failed chunk fetch must not pin a rejected promise forever.
         moduleLoad = null;
         if (active) {
           stopOnline?.();

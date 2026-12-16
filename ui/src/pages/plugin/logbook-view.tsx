@@ -21,11 +21,9 @@ registerEnglishCatalog(registerLogbookEnglish);
 
 export type LogbookProps = {
   initialClient: GatewayBrowserClient | null;
-  // Return the same promise until the route or connection lifetime retires.
   getRetired: () => Promise<void>;
 };
 
-/** Stable category hue so colors stay consistent across renders and days. */
 function categoryHue(category: string): number {
   let hash = 0;
   for (let i = 0; i < category.length; i += 1) {
@@ -129,7 +127,6 @@ function StatusChips(props: { status: LogbookStatusPayload; capturePending: bool
 }
 
 function LogbookKeyframe(props: { model: LogbookModel; id: number }) {
-  // An expanded image keeps its decoded source when the bounded shared cache evicts it.
   const preview = createMemo(() => props.model.loadFrame(props.id));
   return (
     <Loading
@@ -155,7 +152,6 @@ function LogbookCard(props: {
   formatClock: (ms: number, timeZone: string) => string;
 }) {
   const [expanded, setExpanded] = createSignal(false);
-  // Pruned keyframes remain absent rather than retrying on every render.
   const keyframeId = () =>
     props.card.keyframeId !== undefined &&
     !props.model.state.framePreviewFailed.has(props.card.keyframeId)
@@ -357,13 +353,11 @@ export function Logbook(props: LogbookProps) {
     locale.locale();
     return formatTimeMs(ms, { hour: "2-digit", minute: "2-digit", timeZone }, "");
   };
-  // PluginPage's keyed host keeps this client fixed until the model is disposed.
   const initialClient = props.initialClient;
-  const model = createLogbook(initialClient);
+  const model = createLogbook(initialClient, () => props.getRetired());
   const actions = createLogbookActions(model, () => props.getRetired());
   const state = () => model.state;
   const load = model.load;
-  // PluginPageOwner remounts this view when the connection changes.
   onSettled(() => void load());
   const isToday = () => state().day === (state().status?.today ?? localDayKey());
   return (

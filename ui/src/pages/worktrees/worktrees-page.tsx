@@ -36,6 +36,7 @@ import {
   normalizeDefaultMainSessionAliasForUi,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
+import { shortestSuffixLabels } from "../../lib/shortest-suffix-labels.ts";
 import { showToast } from "../../lib/toast.ts";
 import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
 import { SessionSkeletonRows } from "../sessions/session-skeleton-rows.tsx";
@@ -100,7 +101,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     const captured = pending();
     const retired = model.retired;
     const result = task();
-    // Admission publishes synchronously before the optimistic presentation joins.
     await Promise.resolve();
     return present(captured, operation, result, retired);
   }
@@ -115,24 +115,11 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     { lazy: true },
   );
   const repoLabels = createMemo(() => {
-    const paths = repositories().map(({ value }) => ({
-      value,
-      parts: value.split(/[\\/]+/u).filter(Boolean),
-    }));
-    return new Map(
-      paths.map(({ value, parts }) => {
-        for (let n = 1; n <= parts.length; n++) {
-          const suffix = parts.slice(-n).join("/");
-          if (
-            !paths.some(
-              (other) => other.value !== value && other.parts.slice(-n).join("/") === suffix,
-            )
-          ) {
-            return [value, suffix] as const;
-          }
-        }
-        return [value, value] as const;
-      }),
+    const segmentsByRoot = new Map(
+      repositories().map(({ value }) => [value, value.split(/[\\/]+/u).filter(Boolean)] as const),
+    );
+    return shortestSuffixLabels(segmentsByRoot, (root, segments, depth) =>
+      depth === undefined ? root : segments.slice(-depth).join("/"),
     );
   });
   const canAdmin = createMemo(() => view().operatorAccess.canAdmin);
@@ -215,8 +202,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
       await mutate("row", () =>
         record.removedAt ? model.restore(record) : model.removeWorktree(record),
       );
-      // A confirmation cannot restore its disabled invoker. Restore it
-      // after refresh only if this row remains and focus hasn't moved.
       if (
         trigger &&
         epoch === model.gateway.readEpoch() &&
@@ -484,7 +469,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                       placeholder={t("worktrees.namePlaceholder")}
                       value={view().createName}
                       onInput={(event) => {
-                        // The input already displays this draft; only Create needs to read it.
                         model.createName = event.currentTarget.value;
                       }}
                     />

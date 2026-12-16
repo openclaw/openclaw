@@ -14,7 +14,7 @@ const runtime = vi.hoisted(() => {
   return { mainThread: false };
 });
 // mock-isolation: Exercise the synchronous acquisition boundary without booting a worker;
-// the large-WAL Gateway proof covers actual native workers.
+
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   get isMainThread() {

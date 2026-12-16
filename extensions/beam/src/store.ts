@@ -88,8 +88,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
     overflowPolicy: "evict-oldest",
     defaultTtlMs: BEAM_RETENTION_MS,
   });
-  // Logical ownership is durable. Retention or archive must never turn a retired
-  // source identity writable again; this namespace contains no transcript bytes.
   const handoffs = runtime.state.openKeyedStoreV2<BeamHandoff>({
     namespace: "handoffs",
     retention: "retained",
@@ -125,7 +123,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
       if (lifetime?.aborted) {
         return;
       }
-      // A refresh overtaken by an upload may show old metadata until the next poll.
       inventory = entries.map(({ value, expiresAt }) => ({
         value: {
           beamId: value.beamId,
@@ -157,7 +154,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
             invalidate();
             ctx.logger.warn(`beam catalog inventory refresh failed: ${String(error)}`);
           });
-        // Refresh metadata periodically; local uploads and deletes also invalidate it.
         ctx.scheduler.schedule({ id: "inventory", delayMs: 30_000, everyMs: 30_000, run: update });
         await update();
       },
@@ -170,7 +166,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
       if (!store.createOperation) {
         throw new Error("Beam requires worker-owned plugin state operations");
       }
-      // Capture the original request assertion before module preparation or writer admission awaits.
       const operation = store.createOperation<BeamUploadOperations>(
         [store, handoffs, images],
         { moduleName: "upload-operation-api.js", exportName: "executeBeamUpload" },
@@ -183,7 +178,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
         );
         return result.value;
       } finally {
-        // Also invalidate uncertain writes; never retry a failed operation.
         invalidate();
       }
     },
@@ -243,8 +237,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
     },
     async readPublication(beamId) {
       const snapshot = await store.lookup(beamId);
-      // Release outlives transcript retention. A direct publication link can distinguish
-      // expiry for an authorized caller without making expired history readable.
       return snapshot ? { snapshot } : { ownership: await handoffs.lookup(beamId) };
     },
     async get(beamId) {
@@ -273,8 +265,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
           { moduleName: "upload-operation-api.js", exportName: "executeBeamUpload" },
           {
             assertCurrent: () => {
-              // Successful destination rollback owns cleanup after caller revocation.
-              // The retained binding and worker claim token fence it to this attempt.
               if (action !== "rollback") {
                 assertCurrent();
               }
@@ -316,8 +306,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
       }
       assertCurrent();
       const binding = result.session.continuation!;
-      // Pin only this publication and generation, not the namespace's write epoch.
-      // The source release is immutable; retries cannot restore source ownership.
       const guard = await preparePluginStateGuard(handoffs, session.beamId, (current) => {
         if (
           !current ||
@@ -361,15 +349,11 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
           if (!ownedCreationId) {
             throw new Error("This lease did not create the destination");
           }
-          // Validate before opening the write: a prepared read guard would reject
-          // this operation's own pending publication. The worker rechecks the token.
           guard.assertCurrent();
           await execute(binding.id, "rollback", undefined, ownedCreationId);
         },
         complete: async (assertDestinationCurrent) => {
           if (!binding.ready) {
-            // A new lease may reconcile a committed destination after a lost ack.
-            // Only rollback requires this lease's own successful creation claim.
             await execute(
               binding.id,
               "complete",
@@ -409,8 +393,6 @@ export function createBeamStore(runtime: PluginRuntime): BeamStore & {
           if (!handoffPrefix) {
             return snapshots;
           }
-          // Pretty-link discovery stays bounded and can find a durable destination
-          // after its imported snapshot expires. Ordinary archived rows stay hidden.
           const retained = await handoffs.entriesInKeyRange({
             keyStartInclusive: handoffPrefix,
             keyEndExclusive: `${handoffPrefix}g`,

@@ -301,3 +301,21 @@ it("sends ordered video_url content through the real Chat Completions transport"
     },
   );
 });
+
+describe("moonshot prompt-cache lifetime", () => {
+  it.each([
+    [MOONSHOT_BASE_URL, "openai-completions", 5 * 60_000],
+    [MOONSHOT_CN_BASE_URL, "openai-completions", 5 * 60_000],
+    ["https://proxy.example/v1", "openai-completions", undefined],
+    [MOONSHOT_BASE_URL, "anthropic-messages", undefined],
+  ])("declares the cache lifetime on %s via %s", (baseUrl, modelApi, expected) => {
+    expect(
+      provider.resolvePromptCacheLifetimeMs?.({
+        provider: "moonshot",
+        modelId: MOONSHOT_DEFAULT_MODEL_ID,
+        modelApi,
+        baseUrl,
+      }),
+    ).toBe(expected);
+  });
+});

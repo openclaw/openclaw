@@ -133,7 +133,6 @@ export async function occupyWorkers(
     createDueIsolatedJob({ id: `capacity-${index}`, nowMs: now, nextRunAtMs: now }),
   );
   await saveCronStore(fixture.storePath, { version: 1, jobs: [...blockerJobs, job] });
-  // No spare memory, so exactly the default run slots fill.
   fixture.state.readAvailableMemoryBytes = () => 0;
   const held = createHeldCronRunner(blockerJobs.length);
   vi.mocked(fixture.runIsolatedAgentJob).mockImplementation((input) =>

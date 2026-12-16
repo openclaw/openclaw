@@ -223,6 +223,7 @@ it("waits for sign-in when a prior OAuth refresh has an uncertain outcome", asyn
         access_token: "synthetic-old",
         refresh_token: "synthetic-refresh",
         token_type: "Bearer",
+        issuer: "https://auth.example.test",
       },
     });
     const first = makeRuntime();
@@ -242,6 +243,7 @@ it("waits for sign-in when a prior OAuth refresh has an uncertain outcome", asyn
           access_token: "synthetic-new",
           token_type: "Bearer",
           expires_in: 3600,
+          issuer: "https://auth.example.test",
         });
       },
     );
@@ -447,7 +449,6 @@ it("doubles background retry intervals to ten minutes and resets after recovery"
     expect((await discover(runtime)).waitedMs).toBe(0);
     if (delay === 60_000) {
       expect(initializes).toBe(2);
-      // A new session must not join an in-flight retry after its cooldown expires.
       await vi.advanceTimersByTimeAsync(25_000);
       expect((await discover(makeRuntime())).waitedMs).toBe(0);
       await vi.advanceTimersByTimeAsync(5_000);

@@ -3,7 +3,6 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getWorkerPlacementStartupMocks } from "./server-worker-placement-startup.test-harness.js";
 
-// Install the shared module mocks before any source imports can load the runtime.
 const { runtimeFactoryMocks } = getWorkerPlacementStartupMocks();
 
 import { getRuntimeConfig } from "../config/config.js";
@@ -171,7 +170,6 @@ describe("worker placement startup health lifetime", () => {
 
     try {
       sidecar = await context.run("gateway", () => startRuntime(runtime, { startupTrace }));
-      // Readiness no longer waits for the tracked remote recovery chain.
       await nextTurn();
       const completedPhases = info.mock.calls.flatMap(([line]) => {
         const match = /sidecars\.worker-environments\.([\w-]+) [\d.]+ms/.exec(line);
@@ -180,7 +178,6 @@ describe("worker placement startup health lifetime", () => {
       expect(completedPhases.slice(0, 3)).toEqual(["github-ready", "workspaces", "active"]);
       expect(reconcileActive).not.toHaveBeenCalled();
       expect(diskSpace.sweep).toHaveBeenCalledOnce();
-      // Settle the background startup sweep before advancing its next deadline.
       await nextTurn();
       diskSpace.nextSweepAtMs.mockReturnValueOnce(time.clock.now() + 30_000);
       context.run("turn", () => sessionChanges.emit({ all: true, scope: "worker-environments" }));

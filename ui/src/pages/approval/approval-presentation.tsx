@@ -20,19 +20,19 @@ export type ResolutionOrigin = "here" | "elsewhere" | "observed";
 type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
-    requestError: "connection" | "unavailable" | null;
+    requestError: "access" | "connection" | "unavailable" | null;
+    canDecide?: boolean;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
   };
   setHeading: (element: HTMLHeadingElement) => void;
-  hasApprovalGrantAccess: () => boolean;
+  canDecide: () => boolean;
   hasGatewayConnection: () => boolean;
   resolvingDecision: () => ApprovalDecision | null;
   resolveApproval: (decision: ApprovalDecision) => Promise<void>;
 };
 
-/** Exec requests always read as a warning; a plugin names its own severity. */
 export function approvalSeverity(presentation?: ApprovalPresentation) {
   const raw = presentation?.kind === "plugin" ? presentation.severity?.trim().toLowerCase() : null;
   return presentation?.kind === "exec" || raw === "warning" || raw === "warn"
@@ -258,7 +258,7 @@ export function ApprovalContent(props: {
           ]}
           aria-hidden="true"
         />
-        {/* The dot's hue is the only visible severity signal, so assistive tech gets the word. */}
+        {}
         <Show when={pending() && pluginPresentation()}>
           {(value) => (
             <span class="sr-only">{t(SEVERITY_LABEL_KEYS[approvalSeverity(value())])} </span>
@@ -290,9 +290,11 @@ export function ApprovalContent(props: {
         <p>
           {pending()
             ? t(
-                props.page.hasApprovalGrantAccess()
-                  ? "approvalPage.pendingDescription"
-                  : "execApproval.reviewOnly",
+                props.page.read().canDecide === false
+                  ? "approvalPage.creatorOnlyDecision"
+                  : props.page.canDecide()
+                    ? "approvalPage.pendingDescription"
+                    : "execApproval.reviewOnly",
               )
             : terminalDescription(props.approval, origin())}
         </p>
@@ -371,7 +373,7 @@ export function ApprovalContent(props: {
                 disabled={
                   props.page.resolvingDecision() !== null ||
                   !props.page.hasGatewayConnection() ||
-                  !props.page.hasApprovalGrantAccess() ||
+                  !props.page.canDecide() ||
                   (decision() !== "deny" &&
                     presentation().kind === "system-agent" &&
                     props.page.read().systemAgentEvidence === null) ||

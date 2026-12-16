@@ -86,12 +86,10 @@ function setReport(fixture: CompletionFixture, text: string | undefined) {
   fixture.params.synthesizedText = text;
 }
 
-async function expectReport(destination: Conversation, text: string, label = "test") {
+async function expectReport(destination: Conversation, text: string) {
   const messages = await readConversationMessages(destination);
   expect(messages).toHaveLength(1);
-  expect(readTranscriptEventMessage(messages[0])?.content).toEqual([
-    { type: "text", text: `[${label}]\n${text}` },
-  ]);
+  expect(readTranscriptEventMessage(messages[0])?.content).toEqual([{ type: "text", text }]);
 }
 
 it("keeps the destination session for a reply to a delivered cron question", () =>
@@ -128,7 +126,6 @@ it("keeps the destination session for a reply to a delivered cron question", () 
     const entry = latest(destination);
     expect(entry).toMatchObject(generation);
     expect(entry?.lastInteractionAt).toBeGreaterThanOrEqual(deliveryStartedAt);
-    // The delivered result is visible content, so it marks the destination unread.
     expect(entry?.lastActivityAt).toBe(entry?.lastInteractionAt);
 
     expect(await dispatchCronDelivery(params)).toMatchObject({ delivered: true });
@@ -187,7 +184,6 @@ it("sends a native-only Discord embed without inventing conversation text", () =
     expect(sendPayload).toHaveBeenCalledOnce();
     expect(sendText).not.toHaveBeenCalled();
     expect(await fixture.messages()).toEqual([]);
-    // Outbound skips native-only output before it creates the destination conversation.
     expect(
       loadSessionEntryReadOnly({
         ...fixture.scope,
@@ -392,7 +388,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
           ? "agent:main:telegram:direct:12345:thread:12345:42"
           : "agent:main:telegram:direct:12345";
 
-      // A message-tool send records its own history; cron must not write the result again.
       const commitSpy =
         mode === "tool-delivered"
           ? vi.spyOn(backgroundResults, "commitBackgroundResultToSession")
@@ -434,7 +429,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
         },
       );
       if (mode === "persistent") {
-        // The persistent run executes in the destination conversation's own generation.
         await replaceSessionEntry(destination, {
           sessionId: destination.sessionId,
           lifecycleRevision: params.lifecycleRevision,
@@ -442,7 +436,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
         });
       }
       if (mode === "stable") {
-        // v2026.9.9 stored sessionKey, but did not store sourceConversation.
         delete fixture.job.sourceConversation;
         const storePath = state.path("cron", "jobs.json");
         await saveCronStore(storePath, { version: 1, jobs: [fixture.job] });
@@ -508,7 +501,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
               to: `telegram:${chatId}`,
               recipientSessionExact: true,
             });
-            // Models Telegram's current-session thread recovery (extensions/telegram/src/channel.ts:459-466).
             const threaded = buildThreadAwareOutboundSessionRoute({
               route,
               threadId:
@@ -582,7 +574,6 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
         } else {
           const messages = await readConversationMessages(destination);
           const transcriptMessages = messages.map(readTranscriptEventMessage);
-          // Keep scheduled execution in audit history, with one settled visible result.
           expect(transcriptMessages).toHaveLength(mode === "persistent" ? 2 : 1);
           if (mode === "persistent") {
             expect(transcriptMessages[0]).toMatchObject({
@@ -595,7 +586,7 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
           );
           expect(visibleMessages).toHaveLength(1);
           expect(visibleMessages[0]?.content).toEqual([
-            { type: "text", text: "[test]\nFinal destination report" },
+            { type: "text", text: "Final destination report" },
           ]);
         }
         expect(await fixture.messages()).toEqual([]);
@@ -631,7 +622,7 @@ it.each(["no-route", "silent"] as const)(
         const messages = await fixture.messages();
         expect(messages).toHaveLength(1);
         expect(readTranscriptEventMessage(messages[0])?.content).toEqual([
-          { type: "text", text: "[test]\nFinal creator report" },
+          { type: "text", text: "Final creator report" },
         ]);
       } else {
         expect(await fixture.messages()).toEqual([]);
@@ -738,7 +729,6 @@ it("delivers implicit current delivery to the creator's chat after a reset", () 
     "agent:main:telegram:direct:12345",
   ));
 
-// An edit or branch switch rotates the session id; a daily or manual reset rotates the revision.
 it.each(["edited", "reset"] as const)(
   "delivers into the creating conversation's current transcript after it is %s",
   (change) =>
@@ -786,18 +776,28 @@ it("records a visible delivery failure when the creating conversation is deleted
     expect(fixture.updates()).toBe(0);
   }, "isolated"));
 
-it("heads a result committed to the creating conversation with the job name", () =>
-  withCompletionFixture(async (fixture) => {
-    setReport(fixture, "tick");
-    fixture.params.job.name = "nightly";
+it.each([false, true])(
+  "labels a result committed to the creating conversation only when enabled (%s)",
+  (labelResults) =>
+    withCompletionFixture(async (fixture) => {
+      setReport(fixture, "tick");
+      fixture.params.job.name = "nightly";
+      fixture.params.cfgWithAgentDefaults.cron = {
+        ...fixture.params.cfgWithAgentDefaults.cron,
+        ...(labelResults ? { labelResults } : {}),
+      };
 
-    await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({ delivered: true });
-    await expectReport(fixture.scope, "tick", "nightly");
-  }, "isolated"));
+      await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({
+        delivered: true,
+      });
+      await expectReport(fixture.scope, labelResults ? "[nightly]\ntick" : "tick");
+    }, "isolated"),
+);
 
 it("does not mark a conversation report delivered when only the job label would arrive", () =>
   withCompletionFixture(async (fixture) => {
     fixture.params.job.name = "nightly";
+    fixture.params.cfgWithAgentDefaults.cron = { labelResults: true };
     fixture.params.deliveryPayloads = [
       { channelData: { discord: { embeds: [{ title: "Report ready" }] } } },
     ];

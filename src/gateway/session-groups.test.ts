@@ -205,7 +205,6 @@ describe("session groups catalog", () => {
   });
 
   it("keeps a stale defaults update schema-free on a legacy database", async () => {
-    // Publish fixture DDL before reopening; admitted files do not observe outside writers.
     const { db } = openOpenClawStateDatabase({ env });
     db.exec("ALTER TABLE session_groups DROP COLUMN cwd;");
     db.exec("ALTER TABLE session_groups DROP COLUMN worktree;");
@@ -326,8 +325,6 @@ describe("session groups catalog", () => {
 
   it("rechecks a missing category after another writer registers it", async () => {
     await put(["Work"]);
-    // This native kernel fixture interleaves catalog preparation and BEGIN.
-    // The real worker grants/refusals are covered in session-groups.registration.test.ts.
     const stages: string[] = [];
     vi.spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(
       (request) => {
@@ -337,7 +334,6 @@ describe("session groups catalog", () => {
     const originalTransaction = stateDatabase.runOpenClawStateWriteTransaction;
     vi.spyOn(stateDatabase, "runOpenClawStateWriteTransaction").mockImplementationOnce(
       (operation, options, transactionOptions) => {
-        // Commit a competing registration between the optimistic read and admission.
         originalTransaction(
           ({ db }) => {
             db.prepare(
@@ -371,7 +367,6 @@ describe("session groups catalog", () => {
     await put(["Old", "Other"], {
       sectionOrder: ["ungrouped", "category:Old", "work", "category:Other"],
     });
-    // Store saves run maintenance pruning; stale timestamps would be dropped.
     const updatedAtA = Date.now() - 1_000;
     const updatedAtB = Date.now() - 2_000;
     const sessionA = await seedMember("a", "Old", "main", "a1", { updatedAt: updatedAtA });
@@ -543,7 +538,6 @@ describe("session groups catalog", () => {
     vi.spyOn(sessionGroupCategories, "updateSessionGroupCategoriesInWorker").mockImplementationOnce(
       async (params) => {
         const updated = await updateCategories(params);
-        // Interleave after member custody settles, before the rename retires its source.
         await defaults("Old", "/repos/after");
         return updated;
       },

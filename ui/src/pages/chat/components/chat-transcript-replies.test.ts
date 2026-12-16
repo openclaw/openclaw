@@ -9,7 +9,7 @@ import { syncSelectedSessionMessageSubscription } from "../chat-history-subscrip
 import { requestCalls } from "../chat-host.test-support.ts";
 import { createChatPaneResourceProps } from "../chat-pane-resource-presentation.ts";
 import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
-import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
+import { nativeMessage, openAIModel, person } from "../chat-thread-fixtures.test-support.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import {
   createTestTranscript as createTranscript,
@@ -26,7 +26,10 @@ import {
   toggleTranscriptSearch,
   type ChatThreadProps,
 } from "./chat-thread-interactions.ts";
-import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
+import {
+  emitTranscriptResize,
+  transcriptContainer,
+} from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
   installTranscriptDomMocks,
@@ -42,7 +45,7 @@ function createTestTranscript(...args: Parameters<typeof createTranscript>) {
   return transcript;
 }
 function threadView(props: ChatThreadProps, transcript = createTestTranscript()) {
-  const container = document.body.appendChild(document.createElement("div"));
+  const container = transcriptContainer();
   const rerender = (start = false) => {
     render(renderChatThread(props, transcript), container);
     if (start) {
@@ -366,11 +369,6 @@ it.each([true, false])(
   },
 );
 
-const person = (id: string, name: string) => ({
-  senderId: id,
-  senderName: name,
-  senderIdentity: { type: "profile", id },
-});
 const alice = person("alice", "Alice");
 const bob = person("bob", "Bob");
 const owner: NonNullable<GatewaySessionRow["owner"]> = {
@@ -382,12 +380,7 @@ const turn = (
   content: string,
   openclaw: object = {},
   timestamp = Number(id.replace(/\D/g, "")),
-) => ({
-  role,
-  content,
-  timestamp,
-  __openclaw: { id, ...openclaw },
-});
+) => nativeMessage(role, content, timestamp, { id, ...openclaw });
 const ownPromptReply = [
   turn("p1", "user", "Deploy?", alice),
   turn("a2", "assistant", "Deploying", { replyToId: "p1" }),
@@ -412,6 +405,17 @@ const systemReply = [
   },
   { ...turn("a3", "assistant", "Report", { replyToId: "p1" }), runId: "run-b" },
 ];
+const deliveredSend = (automation?: object) => ({
+  role: "assistant",
+  api: "openclaw-transcript",
+  provider: "openclaw",
+  model: "automation-result",
+  stopReason: "stop",
+  content: "Has the payment been recorded?",
+  timestamp: 4,
+  __openclaw: { id: "a4", idempotencyKey: "outbound-delivery:delivery-1:0" },
+  ...(automation ? { openclawAutomation: automation } : {}),
+});
 type ContextSession = Pick<GatewaySessionRow, "owner" | "participants">;
 type ReplyContext = [string, ChatThreadProps["messages"], string[], ContextSession?];
 const outsideParticipant: ContextSession = {
@@ -432,6 +436,22 @@ it.each<ReplyContext>([
   ["ambiguous owners", [duplicatePrompt, prompt, unrelated, linkedAnswer], []],
   ["channel mirror", [prompt, unrelated, mirroredAnswer], []],
   ["system turn answers older human", systemReply, ["Alice"]],
+  [
+    "send from another conversation",
+    [prompt, unrelated, deliveredSend({ kind: "session", sessionKey: "agent:main:other" })],
+    [],
+  ],
+  ["send with no producing conversation", [prompt, unrelated, deliveredSend()], []],
+  [
+    "a delivery interrupts a foreground run",
+    [
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
+      turn("a5", "assistant", "Foreground answer", { runId: "run-a" }),
+    ],
+    ["Alice"],
+  ],
   ["off-page participant", ownPromptReply, ["Alice"], outsideParticipant],
   ["reordered owner identity", ownPromptReply, [], ownerParticipant],
 ])(
@@ -463,8 +483,8 @@ it.each([
   { target: "loaded automatic in a read-only archive", loaded: true, readOnly: true },
 ])("clears search and navigates to a $target reply target", async ({ loaded, readOnly }) => {
   const transcript = createTestTranscript();
-  const searchContainer = document.body.appendChild(document.createElement("div"));
-  const threadContainer = document.body.appendChild(document.createElement("div"));
+  const searchContainer = transcriptContainer();
+  const threadContainer = transcriptContainer();
   const access = replyAccess();
   const [sourceMessage, followUp] = replyMessages();
   const sourceId = readOnly ? "p2" : "source";

@@ -72,7 +72,6 @@ export class ChatAttachmentReadLifecycle {
   }
 
   get videoPreparationStatus(): { message: string; busy: boolean } | undefined {
-    // A video waiting for consent still blocks Send, but nothing is processing it.
     if (this.entries.some((entry) => entry.preparation === "offer")) {
       return { message: t("chat.attachments.compressionRequired"), busy: false };
     }
@@ -141,8 +140,6 @@ export class ChatAttachmentReadLifecycle {
     return entries;
   }
 
-  // Ready payloads remain owned by the composer. Reconcile their membership
-  // while retaining unread slots in admission order across overlapping batches.
   project(attachments: readonly ChatAttachment[]): readonly ChatAttachmentRead[] {
     const current = new Map(attachments.map((attachment) => [attachment.id, attachment]));
     this.entries = this.entries.filter((entry) => {
@@ -244,7 +241,6 @@ export function readChatAttachmentFile(
   file: File,
   entry: PendingChatAttachmentRead,
   reads: ChatAttachmentReadLifecycle,
-  // Declared here so the controls prop types can depend on this module without a cycle.
   props: {
     readSignal?: AbortSignal;
     attachmentLimits?: ChatAttachmentLimits;
@@ -265,9 +261,7 @@ export function readChatAttachmentFile(
     finish(outcome);
     try {
       reader.abort();
-    } catch {
-      // Ignore reader abort errors on stalled handles.
-    }
+    } catch {}
   };
   const finish = (
     outcome: "ready" | "error" | "aborted",
@@ -299,7 +293,6 @@ export function readChatAttachmentFile(
       });
       const ready = [...entry.destination.getAttachments(), completedAttachment];
       const readyIds = new Set(ready.map(({ id }) => id));
-      // Publish only readable payloads, in admission order, before releasing send.
       entry.destination.onAttachmentsChange(
         reads
           .project(ready)
@@ -323,7 +316,6 @@ export function readChatAttachmentFile(
     timer =
       processing && !settled ? setTimeout(onTimeout, CHAT_ATTACHMENT_READ_TIMEOUT_MS) : undefined;
   };
-  // This read owns the FileReader and abort subscription through settlement, independent of rendering.
   entry.cancel = abort;
   const listenerOptions = { signal: preparation.signal };
   listen(signal, "abort", abort, { ...listenerOptions, once: true });
@@ -349,7 +341,6 @@ export function readChatAttachmentFile(
     if (settled) {
       return;
     }
-    // Intake reserved this file's batch share at its per-file ceiling; preparation can only shrink it.
     if (
       prepared.size > (entry.reservedBytes ?? Infinity) ||
       admitAttachmentFiles([prepared], props.attachmentLimits, 0, { notify: false }).length === 0
@@ -380,7 +371,6 @@ export function readChatAttachmentFile(
   const videoLimit = entry.reservedBytes ?? props.attachmentLimits?.maxBytes;
   const imageLimit = props.attachmentLimits?.maxImageBytes;
   if (videoLimit !== undefined && file.type.startsWith("video/") && file.size > videoLimit) {
-    // Waiting for consent (and time queued for an encoder) is not a stalled file read.
     setProcessing(false);
     entry.preparation = "offer";
     entry.compress = () => {

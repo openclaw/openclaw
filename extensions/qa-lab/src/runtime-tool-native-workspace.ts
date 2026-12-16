@@ -17,7 +17,6 @@ type NativeToolOutput = { hardFailure?: boolean; text: string };
 export function canonicalWorkspacePath(workspaceDir: string, filePath: string): string {
   const resolvedPath = path.resolve(workspaceDir, filePath);
   try {
-    // Native patch paths resolve platform aliases after the target leaf is removed.
     return path.join(realpathSync.native(path.dirname(resolvedPath)), path.basename(resolvedPath));
   } catch {
     return resolvedPath;

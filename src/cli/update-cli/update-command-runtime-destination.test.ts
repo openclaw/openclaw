@@ -292,7 +292,6 @@ it("previews the retry of an interrupted link replacement without moving the lin
   const backup = path.join(path.dirname(newRoot), ".openclaw.package-backup-1-1");
   await fs.mkdir(path.dirname(newRoot), { recursive: true });
   await fs.writeFile(entrypoint(fixture.root), "// original deployment\n");
-  // A killed update left this installation's npm link under its backup name.
   await fs.symlink(fixture.root, backup, process.platform === "win32" ? "junction" : "dir");
   await writeLauncher(selected, newRoot);
   vi.mocked(updateGlobal.resolveGlobalInstallTarget).mockResolvedValue({

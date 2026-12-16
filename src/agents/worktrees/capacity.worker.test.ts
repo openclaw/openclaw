@@ -121,7 +121,6 @@ it.for(["parent", "child"] as const)(
         const capacity = createWorktreeDiskAdmission({
           env: f.env,
           workerAuthority: guard.workerAuthority,
-          // Exercise the worker commit grant; native filesystem admission is covered separately.
           assertCurrent: () => {},
         });
         try {
@@ -219,7 +218,6 @@ it.each([true, false])(
     await withWorktreeMutationLease({ env: f.env, id: "abandoned" }, async (guard) => {
       await reserve(guard, f.root);
       const [held] = f.debts();
-      // Keep the production owner's recorded namespace; only its PID has exited.
       runOpenClawStateWriteTransaction(
         ({ db }) => {
           executeSqliteQuerySync(

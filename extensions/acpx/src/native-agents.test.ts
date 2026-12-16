@@ -19,7 +19,6 @@ function writeExecutable(dir: string, name: string, body: string) {
   return file;
 }
 
-// Detection only resolves the CLI on PATH and never runs it.
 const agyBody = `process.exit(1);`;
 
 function hostPath(files: Record<string, string>) {
@@ -57,7 +56,6 @@ it.skipIf(process.platform === "win32")(
   "falls back to the registry runtime without the CLI",
   () => {
     const par = path.join(hostPath(registryRuntime), "agy_acp_server.par");
-    // The registry launch adds platform arguments (Linux: `--uid=`); only the executable matters.
     const launch = launchOf({});
     expect(launch?.kind === "installed" ? launch.argv[0] : launch).toBe(par);
     const [agent] = listAcpxNativeAgents({}, antigravity);
@@ -79,4 +77,31 @@ it.skipIf(process.platform === "win32")("keeps a configured Antigravity command"
   const [agent] = listAcpxNativeAgents(rawConfig, antigravity);
   expect(agent).toMatchObject({ installation: "installed" });
   expect(agent).not.toHaveProperty("signInCommand");
+});
+
+it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator replaces it", () => {
+  const dir = hostPath({ "vibe-acp": agyBody, custom: agyBody });
+  expect(createAcpxAgentRegistry({}).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "vibe-acp")],
+  });
+  const config = { agents: { vibe: { command: "custom", args: ["--acp"] } } };
+  expect(createAcpxAgentRegistry(config).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "custom"), "--acp"],
+  });
+});
+
+it("keeps Vibe off until enabled while other native agents default on", () => {
+  const agents = [
+    { id: "vibe", name: "Mistral Vibe", runtimeId: "acp-vibe" },
+    { id: "opencode", name: "OpenCode", runtimeId: "acp-opencode" },
+  ] as const;
+  expect(listAcpxNativeAgents(undefined, agents).map(({ enabled }) => enabled)).toEqual([
+    false,
+    true,
+  ]);
+  expect(
+    listAcpxNativeAgents({ nativeAgents: { vibe: true } }, agents).map(({ enabled }) => enabled),
+  ).toEqual([true, true]);
 });

@@ -1,4 +1,3 @@
-// Covers Discord question delivery capture and component final edit.
 import { describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({
