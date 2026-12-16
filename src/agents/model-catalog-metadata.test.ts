@@ -15,6 +15,19 @@ const catalogBase: ModelCatalogEntry = {
 };
 
 describe("catalog-derived effort provenance overlays", () => {
+  it("keeps positive translations out of an owned picker profile", () => {
+    const entry = overlayCatalogMetadata(
+      { ...catalogBase, compat: { defaultThinkingLevel: "high" } },
+      {
+        id: catalogBase.id,
+        name: catalogBase.name,
+        provider: catalogBase.provider,
+        thinkingLevelMap: { high: "low", xhigh: null, max: "max" },
+      },
+    );
+    expect(entry.thinkingLevelMap).toEqual({ off: null, xhigh: null });
+  });
+
   it("omits an entirely excluded inherited map without losing accepted wire values", () => {
     const entry = overlayCatalogMetadata(
       { ...catalogBase, thinkingLevelMap: { xhigh: "high", max: "max" } },

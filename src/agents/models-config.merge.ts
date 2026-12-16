@@ -8,7 +8,7 @@ import type {
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
-import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
+import { mergeConfiguredRequestThinking } from "./model-catalog-metadata.js";
 import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
@@ -166,7 +166,7 @@ export function mergeProviderModels(
       api: explicitModel.api ?? explicit.api ?? catalogRoute.api,
       baseUrl: explicitModel.baseUrl ?? explicit.baseUrl ?? catalogRoute.baseUrl,
     };
-    const compat = resolveCatalogOwnedModelCompat({
+    const resolvedCompat = resolveCatalogOwnedModelCompat({
       catalogRoute,
       catalogCompat: implicitModel.compat,
       configuredRoute,
@@ -196,10 +196,18 @@ export function mergeProviderModels(
       ...implicitMetadata
     } = implicitModel;
     const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
-    const thinkingLevelMap =
+    const { thinkingLevelMap, compat } =
       catalogRouteMatches && explicitModel.metadataSource !== "models-add"
-        ? mergeConfiguredThinkingLevelMap(implicitModel, explicitModel)
-        : (explicitModel.thinkingLevelMap ?? (catalogRouteMatches ? inheritedMap : undefined));
+        ? mergeConfiguredRequestThinking(
+            { api: catalogRoute.api, compat: implicitModel.compat, thinkingLevelMap: inheritedMap },
+            explicitModel,
+            resolvedCompat,
+          )
+        : {
+            thinkingLevelMap:
+              explicitModel.thinkingLevelMap ?? (catalogRouteMatches ? inheritedMap : undefined),
+            compat: resolvedCompat,
+          };
     return Object.assign(
       {},
       implicitMetadata,

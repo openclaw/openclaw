@@ -99,10 +99,35 @@ describe("models-config merge", () => {
     expect(Object.hasOwn(inherited, "thinkingLevelMap")).toBe(matches);
     const authored = { xhigh: null, high: "low" };
     expect(resolve(model({ thinkingLevelMap: authored })).thinkingLevelMap).toEqual(
-      matches ? { xhigh: null, max: "max" } : authored,
+      matches ? { ...authored, max: "max" } : authored,
     );
     const added = resolve(model({ metadataSource: "models-add", thinkingLevelMap: authored }));
     expect(added.thinkingLevelMap).toEqual(authored);
+  });
+
+  it("publishes translations of offered levels and preserves unrelated aliases", () => {
+    const catalog = model({
+      thinkingLevelMap: { off: null, xhigh: "xhigh" },
+      compat: {
+        defaultThinkingLevel: "high",
+        thinkingLevels: ["low", "high", "xhigh"],
+        reasoningEffortMap: { " High ": "high", high: "high", low: "low" },
+      },
+    });
+    const authored = model({
+      thinkingLevelMap: { off: "none", medium: "low", high: "low", xhigh: null, max: "high" },
+    });
+    const result = merge.mergeProviderModels(
+      provider({ models: [catalog] }),
+      provider({ models: [authored] }),
+    ).models[0];
+    expect(result?.thinkingLevelMap).toEqual({ off: null, high: "low", xhigh: null });
+    expect(result?.compat?.reasoningEffortMap).toEqual({ low: "low" });
+    expect(catalog.compat?.reasoningEffortMap).toEqual({
+      " High ": "high",
+      high: "high",
+      low: "low",
+    });
   });
 
   it.each([undefined, { high: "high" }, { xhigh: null }])(

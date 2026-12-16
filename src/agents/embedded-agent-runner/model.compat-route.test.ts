@@ -4,6 +4,7 @@ import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { describe, expect, it } from "vitest";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
+import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { materializeRuntimeConfig } from "../../config/materialize.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -114,6 +115,106 @@ describe("model route compatibility", () => {
     };
     return { ...fixture, catalogModel };
   }
+
+  it.each(["provider", "model"] as const)(
+    "fills only missing same-route registry efforts with an explicit %s API",
+    async (scope) => {
+      const fixture = createThinkingFixture();
+      const { compat: _compat, thinkingLevelMap, ...row } = fixture.catalogModel;
+      for (const [route, registryFields, expected] of [
+        [catalogRoute, {}, thinkingLevelMap],
+        [customRoute, {}, undefined],
+        [catalogRoute, { thinkingLevelMap: { max: null } }, { max: null }],
+        [catalogRoute, { compat: { ...catalogCompat, defaultThinkingLevel: "low" } }, undefined],
+      ] as const) {
+        const config = providerConfig(scope === "provider" ? route : { baseUrl: route.baseUrl }, [
+          { ...configuredModel, reasoning: true, ...(scope === "model" ? { api: route.api } : {}) },
+        ]);
+        const options = createResolutionOptions(config, fixture);
+        options.modelRegistry.registerProvider(provider, {
+          ...route,
+          models: [{ ...row, ...route, ...registryFields }],
+        });
+        const resolved = await resolveModelAsync(provider, row.id, undefined, config, {
+          ...options,
+          skipProviderRuntimeHooks: true,
+        });
+        expect(resolved.error).toBeUndefined();
+        expect(resolved.modelRegistry.find(provider, row.id)).toMatchObject({
+          ...route,
+          ...registryFields,
+        });
+        expect(resolved.model).toMatchObject(route);
+        expect(resolved.model?.thinkingLevelMap).toEqual(expected);
+        if (expected === thinkingLevelMap) {
+          expect(resolved.model?.compat).toMatchObject({ defaultThinkingLevel: "high" });
+          expect(resolved.model?.compat).not.toHaveProperty("codeMode");
+          expect(resolved.model?.compat).not.toHaveProperty("supportsTemperature");
+        }
+        expect(clampThinkingLevel(resolved.model!, "max")).toBe(expected?.max ? "max" : "high");
+      }
+    },
+  );
+
+  it.each([
+    { name: "no alias", inherited: false, alias: undefined, expected: "low" },
+    { name: "inherited alias", inherited: true, alias: undefined, expected: "low" },
+    { name: "configured alias", inherited: true, alias: { high: "medium" }, expected: "medium" },
+  ])(
+    "sends only available configured efforts after a registry miss with $name",
+    async ({ inherited, alias, expected }) => {
+      const fixture = createThinkingFixture();
+      const catalogModel = {
+        ...fixture.catalogModel,
+        compat: {
+          ...fixture.catalogModel.compat,
+          supportedReasoningEfforts: ["none", "low", "medium", "high"],
+          ...(inherited ? { reasoningEffortMap: { high: "high", low: "low" } } : {}),
+        },
+        thinkingLevelMap: { xhigh: "xhigh" },
+      };
+      const config = providerConfig({ baseUrl: catalogRoute.baseUrl }, [
+        {
+          ...configuredModel,
+          reasoning: true,
+          thinkingLevelMap: { off: "none", high: "low", xhigh: null, max: "max" },
+          ...(alias
+            ? {
+                compat: {
+                  reasoningEffortMap: alias,
+                  supportedReasoningEfforts: ["none", "low", "medium", "high"],
+                },
+              }
+            : {}),
+        },
+      ]);
+      const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
+        ...createResolutionOptions(config, { ...fixture, catalogModel }),
+        ...createEmptyAgentDiscoveryStores(),
+        authProfileMode: "api_key",
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.modelRegistry.find(provider, catalogModel.id)).toBeUndefined();
+      expect(resolved.model).toMatchObject(catalogRoute);
+      expect(resolved.model?.thinkingLevelMap).toEqual({ off: "none", high: "low", xhigh: null });
+      expect(clampThinkingLevel(resolved.model!, "max")).toBe("high");
+      expect(clampThinkingLevel(resolved.model!, "xhigh")).toBe("high");
+      for (const [reasoning, effort] of [
+        ["off", "none"],
+        ["high", expected],
+        ["xhigh", expected],
+        ["max", expected],
+      ] as const) {
+        const request = buildOpenAIResponsesParams(
+          resolved.model!,
+          { messages: [] },
+          { reasoning },
+        );
+        expect(request).toMatchObject({ model: catalogModel.id, reasoning: { effort } });
+      }
+    },
+  );
 
   it.each([undefined, { high: "high" }, { xhigh: null }])(
     "keeps inherited levels within a configured ladder with map %j",
@@ -234,11 +335,18 @@ describe("model route compatibility", () => {
     const excluded = refresh === "excluded";
     const limited = refresh === "limited";
     expect(resolved.model?.thinkingLevelMap).toEqual({
+      ...(capped ? { high: "low" } : {}),
       xhigh: capped ? null : "xhigh",
       ...(limited ? {} : { max: excluded ? null : "max" }),
     });
     expect(clampThinkingLevel(resolved.model!, "xhigh")).toBe(capped ? "high" : "xhigh");
     expect(clampThinkingLevel(resolved.model!, "max")).toBe(excluded || limited ? "high" : "max");
+    const request = buildOpenAIResponsesParams(
+      resolved.model!,
+      { messages: [] },
+      { reasoning: "high" },
+    );
+    expect(request.reasoning?.effort).toBe(capped && !limited ? "low" : "high");
   });
 
   it.each([

@@ -1,4 +1,8 @@
-import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  listDeclaredModelThinkingLevels,
+  ownsThinkingProfile,
+} from "@openclaw/model-catalog-core/model-catalog-types";
+import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
   PREPARED_THINKING_POLICY,
@@ -61,14 +65,16 @@ function clearRouteBoundCatalogMetadata(
 
 type ThinkingLevelMap = Partial<Record<string, string | null>>;
 type ThinkingFacts = {
+  api?: string | null;
   thinkingLevelMap?: ThinkingLevelMap;
   compat?: { defaultThinkingLevel?: string; thinkingLevels?: readonly string[] } | null;
 };
 
-export function mergeConfiguredThinkingLevelMap(
+function mergeThinkingFields(
   base: ThinkingFacts,
   configured: ThinkingFacts,
-): ThinkingLevelMap | undefined {
+  purpose: "catalog" | "request",
+) {
   const levels = configured.compat?.thinkingLevels;
   let inherited = base.thinkingLevelMap;
   if (levels?.length && inherited) {
@@ -77,15 +83,59 @@ export function mergeConfiguredThinkingLevelMap(
     );
     inherited = entries.length ? Object.fromEntries(entries) : undefined;
   }
-  const exclusionsOnly =
-    ownsThinkingProfile(base.compat) && !ownsThinkingProfile(configured.compat);
-  const overlay =
-    exclusionsOnly && configured.thinkingLevelMap
-      ? Object.fromEntries(
-          Object.entries(configured.thinkingLevelMap).filter(([, value]) => value === null),
-        )
-      : configured.thinkingLevelMap;
-  return inherited || overlay ? { ...inherited, ...overlay } : undefined;
+  let overlay = configured.thinkingLevelMap;
+  if (overlay && ownsThinkingProfile(base.compat) && !ownsThinkingProfile(configured.compat)) {
+    const offered = base.compat?.thinkingLevels;
+    const declared = purpose === "request" ? listDeclaredModelThinkingLevels(base) : [];
+    overlay = Object.fromEntries(
+      Object.entries(overlay).filter(([level, value]) => {
+        if (value === null) {
+          return true;
+        }
+        if (
+          purpose === "catalog" ||
+          inherited?.[level] === null ||
+          (offered?.length && !offered.includes(level))
+        ) {
+          return false;
+        }
+        return (level !== "xhigh" && level !== "max") || declared.includes(level);
+      }),
+    );
+  }
+  return {
+    thinkingLevelMap: inherited || overlay ? { ...inherited, ...overlay } : undefined,
+    overlay,
+  };
+}
+
+export function mergeConfiguredThinkingLevelMap(
+  base: ThinkingFacts,
+  configured: ThinkingFacts,
+): ThinkingLevelMap | undefined {
+  return mergeThinkingFields(base, configured, "catalog").thinkingLevelMap;
+}
+
+export function mergeConfiguredRequestThinking(
+  base: ThinkingFacts,
+  configured: ThinkingFacts & { compat?: ModelCompatConfig },
+  compat: ModelCompatConfig | undefined,
+) {
+  const { thinkingLevelMap, overlay } = mergeThinkingFields(base, configured, "request");
+  if (
+    !overlay ||
+    !compat?.reasoningEffortMap ||
+    configured.compat?.reasoningEffortMap !== undefined
+  ) {
+    return { thinkingLevelMap, compat };
+  }
+  const remaining = Object.entries(compat.reasoningEffortMap).filter(
+    ([key]) => typeof overlay[key.trim().toLowerCase()] !== "string",
+  );
+  return {
+    thinkingLevelMap,
+    compat: { ...compat, reasoningEffortMap: Object.fromEntries(remaining) },
+  };
 }
 
 export function overlayCatalogMetadata(

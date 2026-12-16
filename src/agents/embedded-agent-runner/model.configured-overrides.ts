@@ -25,7 +25,7 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import { mergeConfiguredThinkingLevelMap } from "../model-catalog-metadata.js";
+import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
@@ -35,6 +35,7 @@ import {
 } from "../model-suppression.js";
 import {
   hasDeclaredModelReasoningEfforts,
+  projectCatalogThinkingFields,
   resolveCatalogOwnedModelCompat,
 } from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
@@ -280,6 +281,7 @@ export function applyConfiguredProviderOverrides(params: {
   runtimeHooks?: ProviderRuntimeHooks;
   preferDiscoveredModelMetadata?: boolean;
   preferDiscoveredTransport?: boolean;
+  inlineRegistryModel?: ProviderRuntimeModel;
   staticCatalogModel?: ProviderRuntimeModel;
   getStaticCatalogModel?: () => ProviderRuntimeModel | undefined;
   workspaceDir?: string;
@@ -405,9 +407,10 @@ export function applyConfiguredProviderOverrides(params: {
   if (!discoveredModel && !configuredModel && !providerConfig.baseUrl?.trim()) {
     return undefined;
   }
+  const selectedCatalogModel = params.inlineRegistryModel ?? params.staticCatalogModel;
   const configuredStaticCatalogModel =
     configuredModel || !discoveredModel || discoveredModel.maxTokensSource === "configured"
-      ? (params.staticCatalogModel ?? params.getStaticCatalogModel?.())
+      ? (selectedCatalogModel ?? params.getStaticCatalogModel?.())
       : undefined;
   const metadataOverrideModel =
     params.preferDiscoveredModelMetadata && configuredModel?.metadataSource === "models-add"
@@ -533,7 +536,7 @@ export function applyConfiguredProviderOverrides(params: {
     contextWindow,
   );
   let catalogModel =
-    params.staticCatalogModel ??
+    selectedCatalogModel ??
     (discoveredModel?.maxTokensSource === "configured"
       ? configuredStaticCatalogModel
       : discoveredModel) ??
@@ -541,7 +544,7 @@ export function applyConfiguredProviderOverrides(params: {
   let hasCatalogOwnedModel = discoveredModel
     ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
-  if (discoveredModel && !params.staticCatalogModel && !matchingDiscovery) {
+  if (discoveredModel && !selectedCatalogModel && !matchingDiscovery) {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
     if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
@@ -552,17 +555,32 @@ export function applyConfiguredProviderOverrides(params: {
     api: catalogModel?.api ?? configuredStaticCatalogModel?.api,
     baseUrl: catalogModel?.baseUrl ?? configuredStaticCatalogModel?.baseUrl,
   };
-  const matchingStaticCatalog =
-    configuredStaticCatalogModel &&
-    modelTransportRoutesMatch(configuredStaticCatalogModel, catalogRoute)
-      ? configuredStaticCatalogModel
+  const matchingCatalog =
+    catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
+      ? catalogModel
       : undefined;
-  const configuredCatalogCompat = matchingStaticCatalog?.compat;
+  const base = !selectedCatalogModel && matchingDiscovery ? matchingDiscovery : matchingCatalog;
+  const inheritEfforts =
+    base &&
+    matchingCatalog &&
+    configuredModel?.metadataSource !== "models-add" &&
+    !hasDeclaredModelReasoningEfforts(base) &&
+    !ownsThinkingProfile(base.compat) &&
+    base.compat?.thinkingFormat === undefined;
+  const fallback = inheritEfforts
+    ? (params.staticCatalogModel ?? configuredStaticCatalogModel)
+    : configuredStaticCatalogModel;
+  const matchingStaticCatalog =
+    fallback && modelTransportRoutesMatch(fallback, catalogRoute) ? fallback : undefined;
+  const configuredCatalogCompat =
+    params.inlineRegistryModel && inheritEfforts
+      ? projectCatalogThinkingFields(matchingStaticCatalog?.compat, "request")
+      : matchingStaticCatalog?.compat;
   const catalogCompat =
     configuredCatalogCompat && catalogModel?.compat
       ? { ...configuredCatalogCompat, ...catalogModel.compat }
       : (catalogModel?.compat ?? configuredCatalogCompat);
-  const resolvedCompat = resolveCatalogOwnedModelCompat({
+  let resolvedCompat = resolveCatalogOwnedModelCompat({
     ...(hasCatalogOwnedModel
       ? {
           catalogRoute,
@@ -572,28 +590,20 @@ export function applyConfiguredProviderOverrides(params: {
     configuredRoute: resolvedTransport,
     configuredCompat: metadataOverrideModel?.compat,
   });
-  const matchingCatalog =
-    catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
-      ? catalogModel
-      : undefined;
   let thinkingLevelMap = (discoveredModel ? matchingDiscovery : configuredModel)?.thinkingLevelMap;
   if (configuredModel?.metadataSource !== "models-add") {
-    const base =
-      !params.staticCatalogModel && matchingDiscovery ? matchingDiscovery : matchingCatalog;
-    const baseMap =
-      base &&
-      matchingCatalog &&
-      !hasDeclaredModelReasoningEfforts(base) &&
-      !ownsThinkingProfile(base.compat) &&
-      base.compat?.thinkingFormat === undefined
-        ? matchingStaticCatalog?.thinkingLevelMap
-        : base?.thinkingLevelMap;
-    thinkingLevelMap = metadataOverrideModel
-      ? mergeConfiguredThinkingLevelMap(
-          { thinkingLevelMap: baseMap, compat: matchingCatalog ? catalogCompat : base?.compat },
-          metadataOverrideModel,
-        )
-      : baseMap;
+    thinkingLevelMap = (inheritEfforts ? matchingStaticCatalog : base)?.thinkingLevelMap;
+    if (metadataOverrideModel) {
+      ({ thinkingLevelMap, compat: resolvedCompat } = mergeConfiguredRequestThinking(
+        {
+          api: resolvedTransport.api,
+          thinkingLevelMap,
+          compat: matchingCatalog ? catalogCompat : base?.compat,
+        },
+        metadataOverrideModel,
+        resolvedCompat,
+      ));
+    }
   }
   const resolvedReasoning = resolveMergedConfiguredModelReasoning({
     provider: params.provider,

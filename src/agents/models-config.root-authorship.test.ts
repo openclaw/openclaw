@@ -273,7 +273,7 @@ it.each([
     for (const [id, expected] of [
       ["capped", same ? merged : cap],
       ["pinned", merged],
-      ["explicit", same ? merged : authored],
+      ["explicit", same ? { ...authored, max: "max" } : authored],
       ["added", cap],
       ["plain", same ? listed : undefined],
     ] as const) {
