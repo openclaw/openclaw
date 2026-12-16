@@ -1,6 +1,7 @@
 import { formatErrorMessage } from "../../infra/errors.js";
 import { withWorktreeMutationLease } from "./allocation.js";
 import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
+import { existingLocalWorktreeSourceBacking, readBranchCopies } from "./local-source.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { readRegistryWorktrees } from "./registry-read.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -99,9 +100,13 @@ async function collectOrphanBranches(
   const owners = [...records, ...pending.map(({ record }) => record)].filter(
     (record) => record.repoRoot === repoRoot,
   );
-  const protectedBranches = new Set(
-    owners.filter((record) => record.id !== retiring?.id).map((record) => record.branch),
-  );
+  // Copies of session branches kept in a Gateway-owned backing repository leave with their
+  // session's retirement, or stay with the user once changed; never as orphans of this repository.
+  const backing = await existingLocalWorktreeSourceBacking(params.env, repoRoot);
+  const protectedBranches = new Set([
+    ...owners.filter((record) => record.id !== retiring?.id).map((record) => record.branch),
+    ...(backing ? (await readBranchCopies(backing)).keys() : []),
+  ]);
   const recoveryRefs = new Set(
     owners.flatMap((record) => [
       record.snapshotRef,

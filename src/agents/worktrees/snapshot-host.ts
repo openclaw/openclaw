@@ -11,6 +11,7 @@ import type { WorktreeGitPolicy } from "./checkout-git-config.js";
 import { removeUnusedEmptyWorktreeSource } from "./empty-source.js";
 import { WorktreePreservationError } from "./errors.js";
 import { requireGit, worktreePathExists, commandError, listGitWorktrees, runGit } from "./git.js";
+import { retireSessionWorktreeBranchCopy } from "./local-source-branch.js";
 import { hydrateCommitObjects, missingCommitObjects } from "./object-hydration.js";
 import { collectOrphanWorktreeBranches } from "./orphan-branches.js";
 import { createProvisionedSnapshotWriter } from "./provisioned-snapshot-store.js";
@@ -442,6 +443,8 @@ async function retireManagedWorktreeSnapshot(params: {
       throw new Error(`Managed branch cleanup failed for ${failure.branch}: ${failure.reason}`);
     }
   };
+  // Once retirement has settled. Runs outside retirement custody; it logs instead of failing.
+  const retireBranchCopy = () => void retireSessionWorktreeBranchCopy(record);
   if (params.expected) {
     const { withLocalWorkspaceStore } =
       await import("../../gateway/worker-environments/local-workspace-store.js");
@@ -474,6 +477,7 @@ async function retireManagedWorktreeSnapshot(params: {
         });
       },
     );
+    retireBranchCopy();
     return;
   }
   const exactRecord = record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-");
@@ -619,6 +623,7 @@ async function retireManagedWorktreeSnapshot(params: {
       removalToken: expirationToken,
       workerAuthority: { ...params.workerAuthority, assertCurrent },
     });
+    retireBranchCopy();
   } finally {
     if (expirationToken && claimed) {
       await abortWorktreeRemoval(env, record.id, expirationToken);
