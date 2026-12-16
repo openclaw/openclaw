@@ -679,6 +679,34 @@ it.each([false, true])(
   },
 );
 
+it("answers an inbound callback without the original requester's limits", async () => {
+  const callback = callRecord({
+    direction: "inbound",
+    sessionKey: "agent:main:voice:15550002222",
+    metadata: {
+      callbackOfCallId: "call-placed",
+      requesterSessionKey: "agent:main:telegram:group:-1",
+    },
+  });
+  const { server } = fixture(
+    {},
+    provider,
+    [callback],
+    {
+      getCall: () => callback,
+      getCallHistory: async () => [],
+      speak: vi.fn(async () => ({ success: true })),
+    },
+    true,
+  );
+  mocks.generate.mockReset().mockResolvedValueOnce({ text: "ok", deliveredEarly: false });
+  await internals(server).handleInboundResponse(callback.callId, "leave a message");
+  expect(mocks.generate.mock.calls[0]?.[0]).toMatchObject({
+    sessionKey: callback.sessionKey,
+    toolPolicyCeilingSessionKey: undefined,
+  });
+});
+
 it.each([false, true])(
   "answers a call placed from a callee turn under the original requester (first call ended: %s)",
   async (ended) => {

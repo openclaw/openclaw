@@ -14,7 +14,8 @@ export async function resolveCallToolPolicyCeilingSessionKey(
   manager: CallLookup,
   call: CallRecord,
 ): Promise<string | undefined> {
-  let requester = readRequester(call);
+  // Callbacks copy the original requester but are inbound calls; they keep today's policy.
+  let requester = call.direction === "inbound" ? undefined : readRequester(call);
   const seen = new Set([call.callId]);
   let placedAt = call.startedAt;
   let history: CallRecord[] | undefined;

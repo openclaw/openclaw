@@ -1,8 +1,10 @@
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   deliveryContextFromSession,
@@ -39,6 +41,8 @@ export async function readToolPolicyCeilingOrigin(
     agentAccountId: delivery?.accountId ?? origin?.accountId,
     chatType,
     groupId: entry?.groupId,
+    // A thread session falls back to its parent room's entry, as ordinary thread turns do.
+    groupParentId: resolveSessionKeyConversationScope(resolveSessionParentSessionKey(key))?.id,
     groupChannel: entry?.groupChannel,
     groupSpace: entry?.space,
   });
