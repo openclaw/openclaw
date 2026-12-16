@@ -114,10 +114,6 @@ function resolveLimit(url: URL): Result<number | undefined, string> {
   return err("limit must be a positive integer");
 }
 
-function sseWrite(res: ServerResponse, event: string, payload: unknown): void {
-  res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-}
-
 function resolveSessionHistoryHttpClient(
   requestAuth: AuthorizedGatewayHttpRequest,
   scopes: string[],
@@ -457,17 +453,36 @@ async function serveAuthorizedSessionHistory(
   });
   let streamStopped = false;
   let streamQueue = Promise.resolve();
+  let streamQueueRunning = false;
+  const pendingStreamWork: (() => Promise<void>)[] = [];
+  let streamWriteBlocked = false;
+  let resumeStreamWrite: (() => void) | undefined;
   let pendingRefresh: (() => Promise<void>) | undefined;
   const streamResources: {
     heartbeat?: ReturnType<typeof setInterval>;
     unsubscribe?: () => void;
   } = {};
 
+  function handleStreamDrain() {
+    streamWriteBlocked = false;
+    const resume = resumeStreamWrite;
+    resumeStreamWrite = undefined;
+    resume?.();
+  }
+
+  function writeStreamChunk(chunk: string) {
+    streamWriteBlocked = !res.write(chunk);
+  }
+
+  function writeStreamEvent(event: string, payload: unknown) {
+    writeStreamChunk(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  }
+
   function writeStreamHistory(
     snapshot: PaginatedSessionHistory,
     presentation: HistoryPresentation,
   ) {
-    sseWrite(res, "history", {
+    writeStreamEvent("history", {
       sessionKey: target.canonicalKey,
       ...projectHistory(snapshot, presentation),
     });
@@ -475,6 +490,14 @@ async function serveAuthorizedSessionHistory(
   }
 
   async function publishStream(publish: (presentation: HistoryPresentation) => void) {
+    if (streamWriteBlocked && !isStreamClosed()) {
+      await new Promise<void>((resolve) => {
+        resumeStreamWrite = resolve;
+      });
+    }
+    if (isStreamClosed()) {
+      return;
+    }
     const authorized = await publishAuthorizedHistory((presentation) => {
       if (!isStreamClosed()) {
         publish(presentation);
@@ -490,6 +513,10 @@ async function serveAuthorizedSessionHistory(
       return;
     }
     streamStopped = true;
+    pendingStreamWork.length = 0;
+    pendingRefresh = undefined;
+    handleStreamDrain();
+    res.off("drain", handleStreamDrain);
     clearInterval(streamResources.heartbeat);
     streamResources.unsubscribe?.();
     sharing?.release();
@@ -537,11 +564,12 @@ async function serveAuthorizedSessionHistory(
   res.on("close", handleResponseStreamClose);
   res.on("finish", handleResponseStreamFinish);
   res.on("error", handleResponseStreamError);
+  res.on("drain", handleStreamDrain);
 
   if (
     !(await publishAuthorizedHistory(() => {
       setSseHeaders(res);
-      res.write("retry: 1000\n\n");
+      writeStreamChunk("retry: 1000\n\n");
     }))
   ) {
     closeStream();
@@ -549,14 +577,36 @@ async function serveAuthorizedSessionHistory(
   if (isStreamClosed()) {
     return true;
   }
-  const queueStreamWork = (work: () => Promise<void>) => {
-    streamQueue = streamQueue
-      .then(() => (isStreamClosed() ? undefined : work()))
-      .catch((error: unknown) => {
-        log.warn("session history SSE stream work failed; closing stream", { error });
-        closeStream();
-      });
-  };
+  async function runStreamQueue() {
+    try {
+      while (!isStreamClosed()) {
+        const work = pendingStreamWork.shift();
+        if (!work) {
+          break;
+        }
+        await work();
+        if (streamWriteBlocked && pendingStreamWork.length > 0) {
+          pendingStreamWork.length = 0;
+          pendingRefresh = undefined;
+          queueStreamRefresh();
+        }
+      }
+    } catch (error) {
+      log.warn("session history SSE stream work failed; closing stream", { error });
+      closeStream();
+    } finally {
+      pendingStreamWork.length = 0;
+      streamQueueRunning = false;
+    }
+  }
+
+  function queueStreamWork(work: () => Promise<void>) {
+    pendingStreamWork.push(work);
+    if (!streamQueueRunning) {
+      streamQueueRunning = true;
+      streamQueue = runStreamQueue();
+    }
+  }
 
   const queueStreamRefresh = () => {
     if (pendingRefresh) {
@@ -585,7 +635,9 @@ async function serveAuthorizedSessionHistory(
   });
 
   streamResources.heartbeat = setInterval(() => {
-    queueStreamWork(() => publishStream(() => res.write(": keepalive\n\n")));
+    if (!streamQueueRunning && !streamWriteBlocked) {
+      queueStreamWork(() => publishStream(() => writeStreamChunk(": keepalive\n\n")));
+    }
   }, 15_000);
 
   streamResources.unsubscribe = onInternalSessionTranscriptUpdate((update) => {
@@ -627,6 +679,10 @@ async function serveAuthorizedSessionHistory(
       queueStreamRefresh();
       return;
     }
+    if (streamWriteBlocked) {
+      queueStreamRefresh();
+      return;
+    }
     pendingRefresh = undefined;
     queueStreamWork(async () => {
       let refresh = false;
@@ -648,7 +704,7 @@ async function serveAuthorizedSessionHistory(
           return;
         }
         sseState.retainRecentMessages(MAX_SESSION_HISTORY_LIMIT);
-        sseWrite(res, "message", {
+        writeStreamEvent("message", {
           sessionKey: target.canonicalKey,
           message: presentation ? presentation.message(nextEvent.message) : nextEvent.message,
           ...(typeof update.messageId === "string" ? { messageId: update.messageId } : {}),
