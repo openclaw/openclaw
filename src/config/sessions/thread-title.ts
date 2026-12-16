@@ -11,6 +11,7 @@ import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
+import { telegramDirectTopicPeerId } from "./telegram-general-topic-identity.js";
 import type { SessionEntry } from "./types.js";
 
 export type DirectThreadTitleOwner = {
@@ -28,15 +29,35 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
   if (!channel || !accountId || !peer || !threadId) {
     return undefined;
   }
-  const peerId = normalizeConversationPeerId(channel, peer);
+  const peerId =
+    channel === "telegram"
+      ? telegramDirectTopicPeerId(peer, threadId)
+      : normalizeConversationPeerId(channel, peer);
   return peerId
     ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" })
     : undefined;
 }
 
+export function deliveryWithoutMirroredTitle(
+  entry?: Pick<SessionEntry, "topicName" | "topicNameRoute" | "delivery">,
+) {
+  const delivery = entry?.delivery;
+  if (
+    delivery?.kind !== "external" ||
+    entry?.topicNameRoute !== undefined ||
+    !entry?.topicName ||
+    delivery.origin.label !== entry.topicName
+  ) {
+    return delivery;
+  }
+  const origin = { ...delivery.origin };
+  delete origin.label;
+  return { ...delivery, origin };
+}
+
 export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRoute" | "delivery">) {
-  if (entry?.topicNameRoute) {
-    return entry.topicNameRoute;
+  if (entry?.topicNameRoute !== undefined) {
+    return entry.topicNameRoute ?? undefined;
   }
   const origin = sessionDeliveryOrigin(entry);
   if (origin?.threadId != null) {
