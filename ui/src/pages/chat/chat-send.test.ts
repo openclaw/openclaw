@@ -3614,6 +3614,7 @@ describe("handleSendChat", () => {
 
     ack.resolve({ runId: original.sendRunId, status: "started" });
     await sending;
+    expect(host.chatRunId).toBe("active-run");
   });
 
   it("releases queued attachment payloads once across duplicate removal", () => {

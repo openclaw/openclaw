@@ -251,6 +251,16 @@ function promoteQueuedSteer(
   return { status: "accepted" };
 }
 
+export function captureInterruptibleSteerTarget(input: SessionControllerInput) {
+  const active = input.mailbox.owner.active;
+  const control = active && getAttachedBackend(active)?.messageInjectionV2?.steerNow;
+  if (control?.read(input.instance.id, true)?.status !== "available") {
+    return undefined;
+  }
+  const target = captureReplyMessageInjectionTarget(active);
+  return target ? { control, target } : undefined;
+}
+
 export async function sendSessionControllerSteer(
   input: SessionControllerInput,
   assertCurrent: () => void,
@@ -275,16 +285,11 @@ export async function sendSessionControllerSteer(
   }
   const active = input.mailbox.owner.active;
   const promote = () => promoteQueuedSteer(input, active, assertCurrent);
-  const control = active && getAttachedBackend(active)?.messageInjectionV2?.steerNow;
-  const target = captureReplyMessageInjectionTarget(active);
-  if (
-    !steer ||
-    !target ||
-    !control ||
-    control.read(input.instance.id, true)?.status !== "available"
-  ) {
+  const selected = steer && captureInterruptibleSteerTarget(input);
+  if (!steer || !selected) {
     return promote();
   }
+  const { control, target } = selected;
   input.steerOutcome = undefined;
   let settlement: ReplyMessageInjectionAttempt["outcome"] | undefined;
   let admitted = false;

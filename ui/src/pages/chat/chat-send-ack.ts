@@ -14,6 +14,7 @@ export type ChatSendAck = {
   status: ChatSendAckStatus;
   stopReason?: "restart";
   messageSeq?: number;
+  interruptedActiveRun?: true;
 };
 
 const ACTIVE_LEAF_CHANGED_ERROR_REASON = "active-leaf-changed";
@@ -41,6 +42,7 @@ export function normalizeChatSendAck(payload: unknown, fallbackRunId: string): C
   return {
     runId,
     status: normalizeChatSendAckStatus(record.status),
+    ...(record.interruptedActiveRun === true ? { interruptedActiveRun: true as const } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
     ...(record.stopReason === "restart" ? { stopReason: "restart" as const } : {}),
   };

@@ -9,7 +9,10 @@ import type {
 import { captureMethodCall } from "../../../test/helpers/capture-method-call.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
+import {
+  createPendingSteerToolControl,
+  steerActiveSessionWithOptionalDeliveryWait,
+} from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -125,7 +128,14 @@ function resetFixture(clients: Set<GatewayClient & { connId: string }>) {
   runtime.execute.mockReset();
 }
 
-test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as const)(
+test.for([
+  "accepted",
+  "unavailable",
+  "rejected",
+  "withdrawn",
+  "long-tool",
+  "interrupt-tool",
+] as const)(
   "preserves steering through preparation and active tools when injection is %s",
   async (injection, { signal }) => {
     using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
@@ -162,7 +172,9 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
     let steerSource: RpcSourceRef | undefined;
     let deadline: (() => void) | undefined;
     let backingRun: Promise<void> | undefined;
-    const longTool = injection === "long-tool";
+    const interrupt = injection === "interrupt-tool";
+    const longTool = injection === "long-tool" || interrupt;
+    let toolSignal: AbortSignal | undefined;
     const toolStarted = createDeferred();
     const provider = holdAssistantResponse("Original work completed.");
     const nativeSession =
@@ -173,7 +185,9 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
                 ? [
                     {
                       ...createStubTool("hold"),
-                      execute: async () => {
+                      interruptible: true,
+                      execute: async (_id, _args, callSignal) => {
+                        toolSignal = callSignal;
                         toolStarted.resolve();
                         await releaseSteerCommit.promise;
                         return { content: [{ type: "text", text: "Tool complete" }], details: {} };
@@ -315,6 +329,9 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
           cancel: () => {},
           messageInjectionV2: {
             version: 2,
+            steerNow: nativeSession
+              ? createPendingSteerToolControl(nativeSession, () => true)
+              : undefined,
             isAvailable: () => {
               if (injection === "unavailable") {
                 steerDeclined.resolve();
@@ -427,12 +444,16 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
           agentId: "main",
           sessionKey,
           message: steerText,
-          queueMode: "steer",
+          queueMode: interrupt ? "interrupt" : "steer",
+          deliver: false,
           idempotencyKey: steerRunId,
         },
         request,
       );
       expect(sent).toMatchObject({ ok: true, payload: { runId: steerRunId, status: "started" } });
+      if (longTool) {
+        expect(operation?.abortSignal.aborted).toBe(false);
+      }
       const ackMs = Number(process.hrtime.bigint() - sentAt) / 1e6;
       const steerEntry = expectDefined(
         rpcSourceTesting.get(steerRunId),
@@ -472,6 +493,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       if (injection === "accepted" || longTool) {
         if (longTool) {
           expect(nativeSession?.getSteeringMessages()).toHaveLength(1);
+          expect(toolSignal?.aborted).toBe(interrupt);
         }
         const pending = await pendingCustody(false, true);
         expect.soft(steeringTiming).toBe("after-tool");

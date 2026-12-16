@@ -54,6 +54,7 @@ import {
 import {
   beginSessionControllerQueuedSteer,
   beginSessionControllerSteer,
+  sendSessionControllerSteerNow,
 } from "../../sessions/session-controller.steer.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
@@ -443,6 +444,9 @@ export function createChatSendMessageInjectionStarter(params: {
       }
       void attempt.outcome.then(release, release);
       handedOff = true;
+      if (p.queueMode === "interrupt" && !assertRetryCurrent && (await attempt.acceptance)) {
+        await sendSessionControllerSteerNow(steering.input, assertCurrent);
+      }
       if (admissionRefused && followup) {
         await attempt.outcome;
       }

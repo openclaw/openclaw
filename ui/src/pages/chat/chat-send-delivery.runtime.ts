@@ -263,8 +263,10 @@ export async function sendPreparedChatQueueItem(
           : expectedLeafEntryId === undefined && sendingItem.sessionId
             ? null
             : expectedLeafEntryId;
-        const steering = prepared.queueMode === "steer" && hasDirectSessionRun(host);
-        const steersSessionRun = steering && !host.chatRunId;
+        const targetsActiveRun =
+          (prepared.queueMode === "steer" || prepared.queueMode === "interrupt") &&
+          hasDirectSessionRun(host);
+        const steering = targetsActiveRun && prepared.queueMode === "steer";
         if (steering && isVisible()) {
           const steerTargetRunId = host.chatRunId ?? undefined;
           const projectedMessage = buildSubmittedUserMessage(steerTargetRunId);
@@ -360,7 +362,9 @@ export async function sendPreparedChatQueueItem(
         if (
           isNonTerminalAgentRunStatus(ack.status) &&
           isVisible() &&
-          ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt")
+          ((!host.chatRunId && !targetsActiveRun) ||
+            (prepared.queueMode === "interrupt" &&
+              (ack.interruptedActiveRun || host.knownAgentRunIds?.has(ack.runId))))
         ) {
           adoptStartedChatRun(host, ack.runId, startedAt);
         }
