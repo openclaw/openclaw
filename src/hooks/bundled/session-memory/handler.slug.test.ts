@@ -19,6 +19,8 @@ vi.mock("../../../agents/embedded-agent.js", async (importOriginal) => ({
 vi.mock("../../../memory/memory-artifact-provenance.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../memory/memory-artifact-provenance.js")>()),
   reserveMemoryArtifactWriteProvenance: vi.fn().mockResolvedValue(undefined),
+  prepareMemoryArtifactProvenanceAbsence: vi.fn().mockResolvedValue(undefined),
+  prepareMemoryArtifactMutation: async () => (task: () => Promise<unknown>) => task(),
 }));
 
 vi.mock("../../../agents/workspace-access.js", async (importOriginal) => ({

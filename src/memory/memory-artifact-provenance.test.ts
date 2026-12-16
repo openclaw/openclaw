@@ -329,6 +329,10 @@ test("serializes canonical and local publications for one physical file", async 
     const canonical = await prepareMemoryArtifactMutation([
       { workspaceDir: logical, resourceId: id, relativePath: "MEMORY.md" },
     ]);
+    const combined = await prepareMemoryArtifactMutation([
+      { workspaceDir: tempRoot, resourceId: null, relativePath: "MEMORY.md" },
+      { workspaceDir: logical, resourceId: id, relativePath: "MEMORY.md" },
+    ]);
     const other = await prepareMemoryArtifactMutation([
       { workspaceDir: tempRoot, resourceId: null, relativePath: "memory/other.md" },
     ]);
@@ -357,7 +361,8 @@ test("serializes canonical and local publications for one physical file", async 
       "first settled",
       "second published",
     ]);
-    await local(async () => {
+    await combined(async () => {
+      await local(async () => {});
       await canonical(async () => {});
       expect(() => other(async () => {})).toThrow("exceeds its admitted targets");
     });
@@ -475,80 +480,82 @@ test("preserves tracked deletion recovery when a new shared resource imports leg
   }
 });
 
-test("reconciles an initialized resource against physical recovery without losing new writes", async ({
-  tempRoot,
-}) => {
-  const physical = path.join(tempRoot, "physical");
-  const logical = path.join(tempRoot, "logical");
-  const separate = path.join(tempRoot, "separate");
-  await Promise.all(
-    [physical, logical, separate].map((root) =>
-      mkdir(path.join(root, "memory"), { recursive: true }),
-    ),
-  );
-  const relativePath = "memory/daily.md";
-  const target = path.join(physical, relativePath);
-  const id = `test-node:offline-recovery:${tempRoot}`;
-  const separateId = `test-node:independent-recovery:${tempRoot}`;
-  const old = "old external note";
-  const replacement = "owner recreation";
-  const bind = (workspaceDir: string, resourceId: string, hostRoot?: string) =>
-    registerAgentWorkspaceAccess(workspaceDir, {
-      memoryResource: { version: 1, id: resourceId, ...(hostRoot ? { hostRoot } : {}) },
-      bridge: {
-        readFile: ({ filePath }) => readFile(path.join(hostRoot ?? workspaceDir, filePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
-    });
-  await Promise.all(
-    [target, path.join(logical, relativePath), path.join(separate, relativePath)].map((file) =>
-      writeFile(file, old),
-    ),
-  );
-  let release = bind(logical, id);
-  const releaseSeparate = bind(separate, separateId);
-  const remoteAddress = { workspaceDir: logical, relativePath };
-  const localAddress = { workspaceDir: physical, relativePath, resourceId: null };
-  try {
-    await write(remoteAddress, "", old, 1000, "untrusted");
-    await write({ workspaceDir: separate, relativePath }, "", old, 1000, "untrusted");
-    await writeLegacy(localAddress, "", old, 1000, "untrusted");
-    release();
-    const observer = createMemoryWriteProvenanceObserver({
-      mutationRoot: physical,
-      workspaceDir: physical,
-      resolveHostPath: (filePath) => filePath,
-      resolveOriginClass: () => "agent",
-    });
-    await observer.remove({
-      absolutePath: target,
-      contentBefore: old,
-      commit: () => unlink(target),
-    });
-    await observer.write({
-      absolutePath: target,
-      contentBefore: "",
-      contentAfter: replacement,
-      commit: () => writeFile(target, replacement),
-    });
-    await closeOpenClawStateDatabaseAsync();
-    resetPluginStateStoreForTests();
-    release = bind(logical, id, physical);
-    expect((await read(localAddress))?.originClass).toBe("agent");
-    expect((await read(remoteAddress))?.originClass).not.toBe("untrusted");
-    expect((await read({ workspaceDir: separate, relativePath }))?.originClass).toBe("untrusted");
-    await write(remoteAddress, replacement, "new external note", 1, "untrusted");
-    await writeFile(target, "new external note");
-    expect((await read(remoteAddress))?.originClass).toBe("untrusted");
-    release();
-    release = bind(logical, id, physical);
-    expect((await read(localAddress))?.originClass).toBe("untrusted");
-  } finally {
-    release();
-    releaseSeparate();
-  }
-});
+test.for(["shared", "separate"] as const)(
+  "keeps physical recovery and independent copy history distinct (%s)",
+  async (initialMapping, { tempRoot }) => {
+    const physical = path.join(tempRoot, "physical");
+    const logical = path.join(tempRoot, "logical");
+    const separate = path.join(tempRoot, "separate");
+    await Promise.all(
+      [physical, logical, separate].map((root) =>
+        mkdir(path.join(root, "memory"), { recursive: true }),
+      ),
+    );
+    const relativePath = "memory/daily.md";
+    const target = path.join(physical, relativePath);
+    const id = `test-node:offline-recovery:${tempRoot}`;
+    const separateId = `test-node:independent-recovery:${tempRoot}`;
+    const old = "old external note";
+    const replacement = "owner recreation";
+    const bind = (workspaceDir: string, resourceId: string, hostRoot?: string) =>
+      registerAgentWorkspaceAccess(workspaceDir, {
+        memoryResource: { version: 1, id: resourceId, ...(hostRoot ? { hostRoot } : {}) },
+        bridge: {
+          readFile: ({ filePath }) => readFile(path.join(hostRoot ?? workspaceDir, filePath)),
+          writeFile: async () => {},
+          stat: async () => null,
+        },
+      });
+    await Promise.all(
+      [target, path.join(logical, relativePath), path.join(separate, relativePath)].map((file) =>
+        writeFile(file, old),
+      ),
+    );
+    let release = bind(logical, id, initialMapping === "shared" ? physical : undefined);
+    const releaseSeparate = bind(separate, separateId);
+    const remoteAddress = { workspaceDir: logical, relativePath };
+    const localAddress = { workspaceDir: physical, relativePath, resourceId: null };
+    try {
+      await write(remoteAddress, "", old, 1000, "untrusted");
+      await write({ workspaceDir: separate, relativePath }, "", old, 1000, "untrusted");
+      await writeLegacy(localAddress, "", old, 1000, "untrusted");
+      release();
+      const observer = createMemoryWriteProvenanceObserver({
+        mutationRoot: physical,
+        workspaceDir: physical,
+        resolveHostPath: (filePath) => filePath,
+        resolveOriginClass: () => "agent",
+      });
+      await observer.remove({
+        absolutePath: target,
+        contentBefore: old,
+        commit: () => unlink(target),
+      });
+      await observer.write({
+        absolutePath: target,
+        contentBefore: "",
+        contentAfter: replacement,
+        commit: () => writeFile(target, replacement),
+      });
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+      release = bind(logical, id, physical);
+      const expectedOrigin = initialMapping === "shared" ? "agent" : "untrusted";
+      expect((await read(localAddress))?.originClass).toBe(expectedOrigin);
+      expect((await read(remoteAddress))?.originClass).toBe(expectedOrigin);
+      expect((await read({ workspaceDir: separate, relativePath }))?.originClass).toBe("untrusted");
+      await write(remoteAddress, replacement, "new external note", 1, "untrusted");
+      await writeFile(target, "new external note");
+      expect((await read(remoteAddress))?.originClass).toBe("untrusted");
+      release();
+      release = bind(logical, id, physical);
+      expect((await read(localAddress))?.originClass).toBe("untrusted");
+    } finally {
+      release();
+      releaseSeparate();
+    }
+  },
+);
 
 test("settles tracked recovery beyond the former host retirement capacity", async ({
   tempRoot,

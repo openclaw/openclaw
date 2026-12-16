@@ -217,7 +217,7 @@ export function createMemoryWriteProvenanceObserver(params: {
         }
       }
     };
-    if (host) {
+    if (host?.hostPath.endsWith(".md")) {
       await addHostTargets(host.hostPath);
     }
     if (!params.resolveMemoryResource) {
