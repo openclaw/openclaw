@@ -409,10 +409,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 now: Date.now(),
               });
             } else {
-              abortSessionTransitionJournal(compactTransitionDb, {
-                intentId: operationId,
-                now: Date.now(),
-              });
+              abortSessionTransitionJournal(compactTransitionDb, operationId, Date.now());
             }
           };
           const emitCompacted = (compacted: boolean) =>

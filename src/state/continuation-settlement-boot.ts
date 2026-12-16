@@ -557,6 +557,82 @@ export function reconcilePendingReelectedReplacements(
   return enqueued;
 }
 
+export function enqueueTransferredNotSentEntries(
+  agentDb: DatabaseSync,
+  stateDb: DatabaseSync,
+  transferredEntries: ReadonlyArray<{
+    entryId: string;
+    fromTurnRunId: string;
+    toTurnRunId: string;
+    generation: number;
+  }>,
+  now = Date.now(),
+): number {
+  let enqueued = 0;
+  for (const item of transferredEntries) {
+    const adoption = agentDb
+      .prepare(
+        `SELECT entry_id, root_entry_id, agent_id, session_key, owner_lineage_id, recovery_principal_id
+         FROM agent_delivery_adoptions
+         WHERE entry_id = ? AND dispatch_state = 'not_sent'`,
+      )
+      .get(item.entryId) as
+      | {
+          entry_id: string;
+          root_entry_id: string;
+          agent_id: string;
+          session_key: string;
+          owner_lineage_id: string;
+          recovery_principal_id: string | null;
+        }
+      | undefined;
+    if (!adoption) {
+      continue;
+    }
+    const staged = agentDb
+      .prepare(`SELECT payload_json FROM agent_staged_delivery_inputs WHERE entry_id = ?`)
+      .get(item.entryId) as { payload_json: string } | undefined;
+    const carryId = `carry:${item.entryId}:${item.toTurnRunId}`;
+    const entryJson = JSON.stringify({
+      id: carryId,
+      idempotencyKey: carryId,
+      entryId: item.entryId,
+      rootEntryId: adoption.root_entry_id,
+      turnRunId: item.toTurnRunId,
+      sessionKey: adoption.session_key,
+      agentId: adoption.agent_id,
+      ownerLineageId: adoption.owner_lineage_id,
+      recoveryPrincipalId: adoption.recovery_principal_id,
+      payloadJson: staged?.payload_json ?? "{}",
+      enqueuedAt: now,
+      retryCount: 0,
+    });
+    const inserted = runSqliteImmediateTransactionSync(stateDb, () => {
+      const res = stateDb
+        .prepare(
+          `INSERT INTO delivery_queue_entries(
+            queue_name, id, status, entry_kind, session_key, retry_count,
+            entry_json, enqueued_at, updated_at, owner_lineage_id
+          ) VALUES ('session_delivery', ?, 'pending', 'continuation_carry', ?, 0, ?, ?, ?, ?)
+          ON CONFLICT(queue_name, id) DO NOTHING`,
+        )
+        .run(
+          carryId,
+          adoption.session_key,
+          entryJson,
+          now,
+          now,
+          adoption.owner_lineage_id,
+        );
+      return Number(res.changes) > 0;
+    });
+    if (inserted) {
+      enqueued += 1;
+    }
+  }
+  return enqueued;
+}
+
 export function runAgentContinuationCustodyBoot(
   db: DatabaseSync,
   params: {

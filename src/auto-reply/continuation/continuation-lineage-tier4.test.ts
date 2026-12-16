@@ -875,4 +875,167 @@ describe("Class A Tier 4: settlement and boot", () => {
     expect(prRow.dispatch_state).toBe("interrupted_open");
     expect(prRow.execution_turn_run_id).toBe("T_PR_0");
   });
+
+  it("C13_item6_part3_custody_boot_enqueues_transferred_not_sent_entries_never_uncertain", () => {
+    const stateDir = makeTempDir("oc-c13-item6-part3-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+    const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    seedAdoption(agentDb, "e_carry_1", "r_c1", "T_C1_0", now, "not_sent", 0);
+    agentDb
+      .prepare(
+        `INSERT INTO agent_staged_delivery_inputs(
+          entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at
+        ) VALUES ('e_carry_1', 'T_C1_0', 'main', 'agent:main:main', 'lin-1', '{"text":"forward carry"}', ?)`,
+      )
+      .run(now);
+    seedAdoption(agentDb, "e_unc_1", "r_u1", "T_U1_0", now, "uncertain", 0);
+
+    runGatewayAgentContinuationCustodyBoot(env);
+
+    const carriedRows = stateDb
+      .prepare(
+        `SELECT id, entry_kind FROM delivery_queue_entries WHERE queue_name = 'session_delivery' AND entry_kind = 'continuation_carry'`,
+      )
+      .all() as Array<{ id: string; entry_kind: string }>;
+    expect(carriedRows).toHaveLength(1);
+    expect(carriedRows[0]?.id).toContain("e_carry_1");
+    expect(carriedRows.some((r) => r.id.includes("e_unc_1"))).toBe(false);
+  });
+
+  it("C13_item6_part1_reset_scrubs_staged_inputs_and_pending_compaction_fences_interposed_adoption", async () => {
+    const {
+      abortSessionTransitionJournal,
+      acquireAgentDeliveryLease,
+      beginSessionTransitionJournal,
+      commitDeliveryAdoptionInAgentDatabase,
+      commitSessionTransitionJournal,
+    } = await import("../../state/continuation-lineage-adoption.js");
+    const { deleteSessionEntryRows } =
+      await import("../../config/sessions/session-accessor.sqlite-entry-store.js");
+    const stateDir = makeTempDir("oc-c13-item6-part1-reset-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const agentHandle = openOpenClawAgentDatabase({ env, agentId: "main" });
+    const db = agentHandle.db as DatabaseSync;
+    const now = Date.now();
+
+    db.prepare(
+      `INSERT OR IGNORE INTO session_nodes(session_key, current_session_id, entry_json, entry_valid, updated_at, owner_lineage_id)
+       VALUES ('agent:main:reset-test', 's-reset-1', '{"sessionId":"s-reset-1","updatedAt":1000,"lifecycleRevision":"rev-1"}', 1, ?, 'lin-r1')`,
+    ).run(now);
+    db.prepare(
+      `INSERT OR IGNORE INTO session_recipient_authority(session_key, epoch, created_at, updated_at)
+       VALUES ('agent:main:reset-test', 'ep-r1', ?, ?)`,
+    ).run(now, now);
+
+    // 1. Interposed adoption during pending compaction transition MUST be fenced ('pending_transition')
+    beginSessionTransitionJournal(db, {
+      intentId: "compact-1",
+      agentId: "main",
+      sessionKey: "agent:main:reset-test",
+      kind: "compaction",
+      predecessorSessionId: "s-reset-1",
+      predecessorLifecycleRevision: "rev-1",
+      predecessorRecipientEpoch: "ep-r1",
+      now,
+    });
+    const lease1 = acquireAgentDeliveryLease(db, {
+      entryId: "e_interposed",
+      turnRunId: "T_INT",
+      leaseTtlMs: 30_000,
+      now,
+    });
+    const blocked = commitDeliveryAdoptionInAgentDatabase(db, {
+      entryId: "e_interposed",
+      rootEntryId: "e_interposed",
+      sourceRecordId: null,
+      originSummaryJson: "{}",
+      turnRunId: "T_INT",
+      fencingGeneration: lease1.fencingGeneration,
+      bootEpoch: 1,
+      agentId: "main",
+      sessionKey: "agent:main:reset-test",
+      ownerLineageId: "lin-r1",
+      recoveryPrincipalId: "owner-A",
+      authorityEpoch: 1,
+      expectedSessionId: "s-reset-1",
+      expectedLifecycleRevision: "rev-1",
+      expectedRecipientEpoch: "ep-r1",
+      payloadJson: '{"text":"interposed"}',
+      now,
+    });
+    expect(blocked).toEqual({ adopted: false, reason: "pending_transition" });
+
+    // 2. Abort leaves no rotation; after abort, adoption succeeds cleanly on s-reset-1
+    expect(abortSessionTransitionJournal(db, "compact-1", now + 5)).toBe(true);
+    expect(
+      commitSessionTransitionJournal(db, {
+        intentId: "compact-1",
+        committedSessionId: "s-reset-2",
+        committedLifecycleRevision: "rev-2",
+        committedRecipientEpoch: "ep-r1",
+        now: now + 6,
+      }),
+    ).toBe(false);
+
+    const lease2 = acquireAgentDeliveryLease(db, {
+      entryId: "e_after_abort",
+      turnRunId: "T_AFTER_ABORT",
+      leaseTtlMs: 30_000,
+      now: now + 10,
+    });
+    const ok = commitDeliveryAdoptionInAgentDatabase(db, {
+      entryId: "e_after_abort",
+      rootEntryId: "e_after_abort",
+      sourceRecordId: null,
+      originSummaryJson: "{}",
+      turnRunId: "T_AFTER_ABORT",
+      fencingGeneration: lease2.fencingGeneration,
+      bootEpoch: 1,
+      agentId: "main",
+      sessionKey: "agent:main:reset-test",
+      ownerLineageId: "lin-r1",
+      recoveryPrincipalId: "owner-A",
+      authorityEpoch: 1,
+      expectedSessionId: "s-reset-1",
+      expectedLifecycleRevision: "rev-1",
+      expectedRecipientEpoch: "ep-r1",
+      payloadJson: '{"text":"staged before reset"}',
+      now: now + 10,
+    });
+    expect(ok).toEqual({ adopted: true });
+
+    // 3. Real deleteSessionEntryRows (reset Rule A) scrubs agent_staged_delivery_inputs,
+    //    marks not_sent adoption fenced_reset_rule_a, and commits a reset_rule_a journal row!
+    deleteSessionEntryRows(agentHandle, "agent:main:reset-test", {
+      deleteOwnedWindows: true,
+      validatedEntry: {
+        sessionId: "s-reset-1",
+        updatedAt: now,
+        lifecycleRevision: "rev-1",
+      },
+    });
+    const stagedCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM agent_staged_delivery_inputs WHERE session_key = 'agent:main:reset-test'`,
+        )
+        .get() as { c: number }
+    ).c;
+    expect(stagedCount).toBe(0);
+    const adoptionState = (
+      db
+        .prepare(`SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_after_abort'`)
+        .get() as { dispatch_state: string }
+    ).dispatch_state;
+    expect(adoptionState).toBe("fenced_reset_rule_a");
+    const resetJournal = db
+      .prepare(
+        `SELECT status FROM session_transition_journal WHERE session_key = 'agent:main:reset-test' AND kind = 'reset'`,
+      )
+      .get() as { status: string } | undefined;
+    expect(resetJournal?.status).toBe("committed");
+  });
 });

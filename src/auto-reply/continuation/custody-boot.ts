@@ -18,6 +18,7 @@ import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   allocateGatewayContinuationBootEpoch,
   completeContinuationBootFenceGate,
+  enqueueTransferredNotSentEntries,
   failContinuationBootFenceGate,
   reconcilePendingReelectedReplacements,
   runAgentContinuationCustodyBoot,
@@ -237,7 +238,8 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
         path: store.dbPath,
         env,
       }).db as DatabaseSync;
-      runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
+      const bootResult = runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
+      enqueueTransferredNotSentEntries(agentDb, stateDb, bootResult.transferredEntries);
       reconcilePendingReelectedReplacements(agentDb, stateDb);
     }
     completeContinuationBootFenceGate();

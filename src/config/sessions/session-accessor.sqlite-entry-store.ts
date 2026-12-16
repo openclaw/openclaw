@@ -23,6 +23,12 @@ import {
   deleteSessionDeliveryArtifacts,
   deleteSessionNodeArtifacts,
 } from "./session-accessor.sqlite-node-artifacts.js";
+import crypto from "node:crypto";
+import {
+  beginSessionTransitionJournal,
+  commitSessionTransitionJournal,
+} from "../../state/continuation-lineage-adoption.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { advanceSessionRecipientAuthorityInTransaction } from "./session-accessor.sqlite-recipient-authority.js";
 import { readSessionReferenceOwners } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
@@ -88,7 +94,42 @@ export function deleteSessionEntryRows(
   // advances it here, in its own transaction, so a binding captured before the deletion stays
   // stale when the key is recreated (the authority row deliberately outlives the session).
   // Any write retires the prepared owners above, so the advance waits until they are read.
-  advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
+  const nextResetEpoch = advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
+  if (tableExists(database.db, "session_transition_journal")) {
+    const resetNow = Date.now();
+    const resetIntentId = `reset:${crypto.randomUUID()}`;
+    beginSessionTransitionJournal(database.db, {
+      intentId: resetIntentId,
+      agentId: database.agentId,
+      sessionKey,
+      kind: "reset",
+      predecessorSessionId: options.validatedEntry?.sessionId ?? "",
+      predecessorLifecycleRevision: options.validatedEntry?.lifecycleRevision ?? "v0",
+      predecessorRecipientEpoch: null,
+      now: resetNow,
+    });
+    if (tableExists(database.db, "agent_staged_delivery_inputs")) {
+      database.db
+        .prepare(`DELETE FROM agent_staged_delivery_inputs WHERE session_key = ?`)
+        .run(sessionKey);
+    }
+    if (tableExists(database.db, "agent_delivery_adoptions")) {
+      database.db
+        .prepare(
+          `UPDATE agent_delivery_adoptions
+           SET dispatch_state = 'fenced_reset_rule_a', updated_at = ?
+           WHERE session_key = ? AND dispatch_state = 'not_sent'`,
+        )
+        .run(resetNow, sessionKey);
+    }
+    commitSessionTransitionJournal(database.db, {
+      intentId: resetIntentId,
+      committedSessionId: options.validatedEntry?.sessionId ?? "",
+      committedLifecycleRevision: options.validatedEntry?.lifecycleRevision ?? "v0",
+      committedRecipientEpoch: nextResetEpoch,
+      now: resetNow,
+    });
+  }
   const survivingNodes = new Map(
     [...new Set(survivingOwners.values())].map((key) => [
       key,
