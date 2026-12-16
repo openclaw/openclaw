@@ -140,7 +140,11 @@ export function createComposerKeyDownHandler({
       }
     }
 
-    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && props.onHistoryKeydown) {
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      props.onHistoryKeydown &&
+      !target.readOnly
+    ) {
       const key = event.key;
       const selection = {
         key,
