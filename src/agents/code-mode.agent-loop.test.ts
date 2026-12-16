@@ -648,12 +648,25 @@ describe("Code Mode agent-loop error recovery", () => {
             const outer = readToolResultDetails(context.messages.at(-1));
             expect(outer).toMatchObject({ status: "completed", value: { status: "running" } });
             const nested = resultDetails({ details: outer?.value });
-            if (withWarning) {
+            const session =
+              typeof nested.sessionId === "string" ? getSession(nested.sessionId) : undefined;
+            if (!session) {
+              throw new Error("Expected the running shell session");
+            }
+            const warning = [
+              withWarning ? storeEnvWarning : undefined,
+              session.durable
+                ? undefined
+                : "This background command will not survive a Gateway restart. Check saved output and side effects before retrying interrupted work.",
+            ]
+              .filter(Boolean)
+              .join("\n");
+            if (warning) {
               const native = await nativeExec.mock.results[0]!.value;
               expect(native.content).toEqual([
-                { type: "text", text: expect.stringContaining(storeEnvWarning) },
+                { type: "text", text: expect.stringContaining(warning) },
               ]);
-              expect(nested.warningText).toBe(storeEnvWarning);
+              expect(nested.warningText).toBe(warning);
             } else {
               expect(nested).not.toHaveProperty("warningText");
             }
