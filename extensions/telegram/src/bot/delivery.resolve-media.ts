@@ -306,10 +306,17 @@ export async function resolveMedia(params: {
     const apiBase = resolveTelegramApiBase(downloadOptions.apiRoot);
     const url = `${apiBase}/file/bot${downloadOptions.token}/${filePath}`;
     let resetOnly = true;
+    // The alternative-IP route pins api.telegram.org; the media guard rejects it for any
+    // other apiRoot host, so a custom Bot API server downloads over the other routes only.
+    const downloadHost = new URL(url).hostname;
     return await saveRemoteMedia({
       url,
       fetchImpl,
-      dispatcherAttempts: transport?.dispatcherAttempts,
+      dispatcherAttempts: transport?.dispatcherAttempts?.filter(
+        ({ dispatcherPolicy }) =>
+          !dispatcherPolicy?.pinnedHostname ||
+          dispatcherPolicy.pinnedHostname.hostname === downloadHost,
+      ),
       trustExplicitProxyDns:
         transport?.dispatcherAttempts?.some(
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",

@@ -213,6 +213,47 @@ describe("Telegram media acquisition through grammY and the media store", () => 
       expect(await readFile(media!.path)).toEqual(bytes);
     });
 
+    it("skipping the api.telegram.org pinned route for a custom apiRoot", async () => {
+      const bytes = await readFile(fixture.photoPath);
+      const usedRoutes: string[] = [];
+      let downloads = 0;
+      const sourceFetch: typeof fetch = async () => {
+        if (++downloads === 1) {
+          throw new TypeError("fetch failed", { cause: reset() });
+        }
+        return new Response(bytes, { headers: { "content-type": "image/png" } });
+      };
+      const pinned = {
+        dispatcherPolicy: {
+          mode: "direct" as const,
+          pinnedHostname: { hostname: "api.telegram.org", addresses: ["149.154.167.220"] },
+          get connect() {
+            usedRoutes.push("pinned");
+            return {};
+          },
+        },
+      };
+      const media = await resolveMedia({
+        budget: new AbortController().signal,
+        ctx: context(),
+        token: "fixture",
+        apiRoot: fixture.cfg.channels.telegram.apiRoot,
+        maxBytes: 1024,
+        transport: {
+          fetch: sourceFetch,
+          sourceFetch,
+          dispatcherAttempts: [
+            ...routes(usedRoutes, ["ipv6"]),
+            pinned,
+            ...routes(usedRoutes, ["ipv4"]),
+          ],
+          close: async () => {},
+        },
+      });
+      expect(usedRoutes).toEqual(["ipv6", "ipv4"]);
+      expect(await readFile(media!.path)).toEqual(bytes);
+    });
+
     it("mid-body, retrying past the route that dropped it", async () => {
       const bytes = await readFile(fixture.photoPath);
       const usedRoutes: string[] = [];

@@ -171,15 +171,18 @@ works, as on some NAT or carrier paths), run with `--dual-stack-api` and add
 `"family": "ipv6"`. The adapter then serves `localhost` on `::1` and
 `127.0.0.1`; the Gateway's default route connects over IPv6 and its IPv4-only
 fallback over IPv4. Only requests from the named family match and consume
-`times`, so a large `times` keeps that route broken for the whole run.
+`times`, so a large `times` keeps that route broken for the whole run. This
+applies to Bot API calls such as `getFile`: file downloads go through the SSRF
+guard, which prefers IPv4 on every route, so fault downloads by count instead
+(for example `"method": "file", "reset": "mid-body", "times": 3`).
 
 ```json
 {
   "type": "telegramApiReject",
-  "method": "file",
+  "method": "getFile",
   "family": "ipv6",
-  "reset": "mid-body",
-  "times": 20
+  "reset": "before-forward",
+  "times": 50
 }
 ```
 
