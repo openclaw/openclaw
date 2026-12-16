@@ -285,7 +285,7 @@ suite.define(() => {
     notices.push(
       serverNotice(
         "cloud-workspace-history-note",
-        'These files exceed the 64 MiB limit and stayed in the sandbox.\n\n- "video.mp4"\n- "recording.wav"',
+        'These files exceed the 64 MiB limit and stayed in the sandbox.\n\n- "clips/video.mp4"\n- "mix \\"B\\".wav"\n- "draft/video.mp4"\n- "music/intro.wav"',
         "skipped-files",
       ),
     );
@@ -297,7 +297,9 @@ suite.define(() => {
       expect(await files.isVisible()).toBe(false);
       await failures.locator("summary", { hasText: "Show details" }).press("Enter");
       await expect.poll(() => files.isVisible()).toBe(true);
-      expect(await files.textContent()).toMatch(/video\.mp4.*recording\.wav/su);
+      expect(await files.textContent()).toBe(
+        'clips/video.mp4\nmix "B".wav\ndraft/video.mp4\nintro.wav',
+      );
       const text = await thread.textContent();
       expect(text).toContain("needs your input");
       expect(text).toContain("Send the missing images again.");

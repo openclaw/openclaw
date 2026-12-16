@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
@@ -96,6 +97,21 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
   return failure(title, [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"));
 }
 
+function skippedFileNames(text: string) {
+  const paths = text.split("\n\n")[1]?.split("\n");
+  if (!paths) {
+    return undefined;
+  }
+  const files = paths.map((line) => {
+    const entry = line.replace(/^- /u, "");
+    const decoded = safeParseJson(entry);
+    const path = (typeof decoded === "string" ? decoded : entry).replace(/[\r\n]/gu, " ");
+    return { path, name: path.split("/").at(-1) || path };
+  });
+  const byName = Map.groupBy(files, (file) => file.name);
+  return files.map(({ path, name }) => (byName.get(name)?.length === 1 ? name : path)).join("\n");
+}
+
 export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {
   const details = asRecord(raw.details);
   switch (raw.customType) {
@@ -109,7 +125,7 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       if (text.startsWith("These files exceed ")) {
         return {
           ...failure(t("chat.systemNotice.files"), t("chat.systemNotice.download")),
-          files: text.split("\n\n")[1],
+          files: skippedFileNames(text),
         };
       }
       if (text.startsWith("Cloud worker commits were not adopted")) {
