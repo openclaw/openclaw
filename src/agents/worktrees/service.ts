@@ -730,12 +730,16 @@ export class ManagedWorktreeService {
                   env: this.env,
                   getConfig: this.getConfig ?? getRuntimeConfig,
                   snapshotRetentionMs: SNAPSHOT_RETENTION_MS,
+                  callerSignal: params.signal,
                 },
                 timing,
                 (value) => {
                   deferral = value;
                 },
               );
+            } catch (error) {
+              timing?.markRemovalFailure(error, params.signal, guard.signal);
+              throw error;
             } finally {
               timing?.markRemovalStage();
               timing?.markPhase();

@@ -41,11 +41,11 @@ openclaw-chat-session-rail {
   color: var(--text);
   font-size: 10.5px;
   line-height: 1;
-}
 
-.chat-session-rail__pr:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
+  &:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
 }
 
 .chat-session-rail__pr-checks,

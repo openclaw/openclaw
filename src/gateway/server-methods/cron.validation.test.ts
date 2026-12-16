@@ -716,6 +716,47 @@ describe("cron method validation", () => {
     },
   );
 
+  it.each(["management", "caller"] as const)(
+    "rejects an unrepresentable cron.list agentId before listing main jobs (%s)",
+    async (scope) => {
+      const context = createCronContext(createCronJob({ agentId: "main" }));
+      const { respond } = await invokeCron(
+        "cron.list",
+        { agentId: "客服", compact: true },
+        { context, ...(scope === "caller" ? { client: callerClient("main") } : {}) },
+      );
+      expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "agentId" });
+      expect(context.cron.listPage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects an unrepresentable sessionAgentId for a global session", async () => {
+    const context = createCronContext(
+      createCronJob({ agentId: "main", sessionTarget: "session:global" }),
+    );
+    const { respond } = await invokeCron(
+      "cron.list",
+      { sessionKey: "global", sessionAgentId: "客服", compact: true },
+      { context },
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "sessionAgentId" });
+    expect(context.cron.listPage).not.toHaveBeenCalled();
+  });
+
+  it("keeps an agent-qualified session authoritative over a redundant sessionAgentId", async () => {
+    const sessionKey = "agent:ops:daily";
+    const context = createCronContext(createCronJob({ agentId: "ops", sessionKey }));
+    const { respond } = await invokeCron(
+      "cron.list",
+      { sessionKey, sessionAgentId: "客服", compact: true },
+      { context },
+    );
+    expectCronReply(
+      respond,
+      expect.objectContaining({ jobs: [expect.objectContaining({ id: "cron-1" })] }),
+    );
+  });
+
   it("rejects caller-scoped cron.list for a foreign explicit agentId", async () => {
     const context = createCronContext(createCronJob({ agentId: "ops" }));
 
@@ -1818,6 +1859,31 @@ describe("cron method validation", () => {
     } finally {
       cron.stop();
     }
+  });
+
+  it.each(["cron.add", "cron.update"] as const)(
+    "rejects an unrepresentable agentId before %s changes a job",
+    async (method) => {
+      const agentId = "客服";
+      const { context, respond } =
+        method === "cron.add"
+          ? await invokeCronAdd(agentTurnCronParams({ agentId }))
+          : await invokeCronUpdate(
+              { id: "cron-1", patch: { agentId } },
+              createCronJob({ agentId: "ops" }),
+            );
+      expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "agentId" });
+      expect(context.cron.add).not.toHaveBeenCalled();
+      expect(context.cron.updateWithPrecondition).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects an unrepresentable owner.agentId before cron.add saves the owner", async () => {
+    const { context, respond } = await invokeCronAdd(
+      agentTurnCronParams({ agentId: "ops", owner: { agentId: "客服" } }),
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "owner.agentId" });
+    expect(context.cron.add).not.toHaveBeenCalled();
   });
 
   it("rejects a blank cron.update display name", async () => {

@@ -70,7 +70,7 @@ Use `openclaw plugins inspect <id>` to see a plugin's shape.
 
 Managed agent-database schema extension belongs to private worker backends, not
 the typed public Plugin SDK. Bundled backend authors should follow the
-[private worker schema-extension contract](/reference/database-schemas/worker-access#private-worker-schema-extensions).
+[private worker schema-extension contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md#private-worker-schema-extensions).
 
 ## Related
 

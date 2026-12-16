@@ -23,6 +23,7 @@ export class PluginSetupPreparationRequiredError extends Error {
     readonly source: string,
     readonly rootDir: string,
     readonly stateOperations?: false,
+    readonly configRepairOnly?: boolean,
   ) {
     super(`Plugin ${record.id} Doctor source must be prepared before loading`);
   }
@@ -40,6 +41,7 @@ export async function withPreparedPluginSetupRead<T>(read: () => T): Promise<T> 
           }
           await preparePluginSetupModuleLoader(error.record, error.source, error.rootDir, {
             stateOperations: error.stateOperations,
+            configRepairOnly: error.configRepairOnly,
             assertCurrent,
           });
           assertCurrent();
@@ -49,21 +51,26 @@ export async function withPreparedPluginSetupRead<T>(read: () => T): Promise<T> 
   );
 }
 
-function setupKey(record: PluginManifestRecord, source: string, stateOperations?: false) {
-  return `setup:${record.id}:${source}${stateOperations === false ? ":no-state-operations" : ""}`;
+function setupKey(
+  record: PluginManifestRecord,
+  source: string,
+  { stateOperations, configRepairOnly }: SetupOptions,
+) {
+  return `setup:${record.id}:${source}${configRepairOnly ? ":config-repair" : stateOperations === false ? ":no-state-operations" : ""}`;
 }
+
+type SetupOptions = { stateOperations?: false; configRepairOnly?: boolean };
 
 export function getPluginSetupModuleLoader(
   record: PluginManifestRecord,
   source: string,
   rootDir: string,
-  options: {
-    stateOperations?: false;
+  options: SetupOptions & {
     preparedArtifact?: PreparedPluginGenerationArtifact;
   } = {},
 ) {
   const cache = getPluginCache();
-  const key = setupKey(record, source, options.stateOperations);
+  const key = setupKey(record, source, options);
   const cached = cache.setupModules.get(key);
   if (cached?.setupPreparationFailure) {
     throw cached.setupPreparationFailure;
@@ -80,7 +87,13 @@ export function getPluginSetupModuleLoader(
       (options.stateOperations !== false &&
         resolveBundledPluginStateOperationCapture({ rootDir, source })))
   ) {
-    throw new PluginSetupPreparationRequiredError(record, source, rootDir, options.stateOperations);
+    throw new PluginSetupPreparationRequiredError(
+      record,
+      source,
+      rootDir,
+      options.stateOperations,
+      options.configRepairOnly,
+    );
   }
   const instance = cached ?? new PluginInstance(record.id, { cache });
   const discard = () => {
@@ -159,10 +172,10 @@ export async function preparePluginSetupModuleLoader(
   record: PluginManifestRecord,
   source: string,
   rootDir: string,
-  options: { stateOperations?: false; assertCurrent?: () => void; signal?: AbortSignal } = {},
+  options: SetupOptions & { assertCurrent?: () => void; signal?: AbortSignal } = {},
 ): Promise<void> {
   return await withPluginSetupPreparation(options, async ({ cache, assertCurrent }) => {
-    const key = setupKey(record, source, options.stateOperations);
+    const key = setupKey(record, source, options);
     if (cache.setupModules.has(key)) {
       return;
     }
@@ -179,7 +192,23 @@ export async function preparePluginSetupModuleLoader(
       }
       const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
       assertCurrent();
-      prepared = await preparePluginGenerationArtifact(
+      if (options.configRepairOnly) {
+        const { isPackageLocalConfigRepair } = await import("./doctor-config-repair-source.js");
+        assertCurrent();
+        prepared = await preparePluginGenerationArtifact({
+          rootDir,
+          source: rootDir,
+          standalone: true,
+        });
+        assertCurrent();
+        if (!isPackageLocalConfigRepair(prepared.artifact, source)) {
+          const discard = prepared;
+          prepared = undefined;
+          await discard.artifact.disposeAsync();
+          assertCurrent();
+        }
+      }
+      prepared ??= await preparePluginGenerationArtifact(
         capture ??
           (options.stateOperations === false
             ? { rootDir, source: [source, rootDir], standalone: true }

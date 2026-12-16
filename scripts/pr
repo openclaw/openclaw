@@ -1704,6 +1704,9 @@ Usage:
   scripts/pr workspace <PR>
     Report physical checkout/artifact paths before review-init; no PR state changes.
   scripts/pr gc [--pr <number>] [--dry-run]
+  scripts/pr gc --pr <number> --orphan-refs --expected-outcome <oid>
+    --expected-ref refs/heads/pr-<number>=<sha> --expected-ref refs/heads/pr-<number>-prep=<sha>
+    --expected-ref refs/heads/temp/pr-<number>=<sha> [--dry-run]
   scripts/pr gc --pr <number> --finalized-task <codex-thread-id> --expected-head <sha>
     [--worktree <path>] [--artifact <directory> ...] [--known-thread <id> ...]
     [--codex-socket <path>] [--dry-run]
@@ -1896,6 +1899,7 @@ main() {
       ;;
     gc)
       local gc_dry_run=false gc_pr="" gc_worktree="" gc_head="" gc_task="" gc_socket=""
+      local gc_orphan_refs=false gc_outcome="" gc_refs=()
       local gc_artifacts=() gc_threads=()
       while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -1907,6 +1911,21 @@ main() {
           --pr)
             [ -z "$gc_pr" ] && [ "$#" -ge 2 ] && is_canonical_pr_number "$2" || { usage; exit 2; }
             gc_pr="$2"
+            shift 2
+            ;;
+          --orphan-refs)
+            [ "$gc_orphan_refs" = false ] || { usage; exit 2; }
+            gc_orphan_refs=true
+            shift
+            ;;
+          --expected-outcome)
+            [ -z "$gc_outcome" ] && [ "$#" -ge 2 ] && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || { usage; exit 2; }
+            gc_outcome="$2"
+            shift 2
+            ;;
+          --expected-ref)
+            [ "$#" -ge 2 ] && [[ "$2" =~ ^refs/heads/(temp/)?pr-[1-9][0-9]*(-prep)?=[0-9a-f]{40}$ ]] || { usage; exit 2; }
+            gc_refs+=("$2")
             shift 2
             ;;
           --worktree | --expected-head | --finalized-task | --codex-socket)
@@ -1927,6 +1946,19 @@ main() {
           *) usage; exit 2 ;;
         esac
       done
+      if [ "$gc_orphan_refs" = true ] || [ -n "$gc_outcome" ] || [ "${#gc_refs[@]}" -gt 0 ]; then
+        [ "$gc_orphan_refs" = true ] && [ -n "$gc_pr" ] && [ -n "$gc_outcome" ] &&
+          [ "${#gc_refs[@]}" -eq 3 ] && [ -z "$gc_task$gc_worktree$gc_head$gc_socket" ] &&
+          [ "${#gc_artifacts[@]}" -eq 0 ] && [ "${#gc_threads[@]}" -eq 0 ] || { usage; exit 2; }
+        local gc_ref gc_selection gc_count
+        for gc_ref in "refs/heads/pr-$gc_pr" "refs/heads/pr-$gc_pr-prep" "refs/heads/temp/pr-$gc_pr"; do
+          gc_count=0
+          for gc_selection in "${gc_refs[@]}"; do
+            [ "${gc_selection%=*}" != "$gc_ref" ] || gc_count=$((gc_count + 1))
+          done
+          [ "$gc_count" -eq 1 ] || { usage; exit 2; }
+        done
+      fi
       if [ -n "$gc_task$gc_worktree$gc_head$gc_socket" ] || [ "${#gc_artifacts[@]}" -gt 0 ] || [ "${#gc_threads[@]}" -gt 0 ]; then
         [ -n "$gc_task" ] && [ -n "$gc_pr" ] && [ -n "$gc_head" ] &&
           { [ -n "$gc_worktree" ] || [ "${#gc_artifacts[@]}" -gt 0 ]; } || { usage; exit 2; }
@@ -2135,7 +2167,9 @@ main() {
       list_pr_worktrees
       ;;
     gc)
-      if [ -n "$gc_task" ]; then
+      if [ "$gc_orphan_refs" = true ]; then
+        gc_orphan_pr_refs "$gc_dry_run" "$gc_pr" "$gc_outcome" "${gc_refs[@]}"
+      elif [ -n "$gc_task" ]; then
         gc_finalized_task "$gc_dry_run" "$gc_pr" "$gc_worktree" "$gc_head" "$gc_task" "$gc_socket" \
           "${#gc_threads[@]}" ${gc_threads[@]+"${gc_threads[@]}"} ${gc_artifacts[@]+"${gc_artifacts[@]}"}
       else
