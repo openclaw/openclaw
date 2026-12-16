@@ -22,6 +22,7 @@ import { buildScheduledTaskXml } from "./schtasks-xml.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import type { ServiceDefinitionDrift } from "./service-audit-types.js";
 import { auditGatewayServiceConfig as inspectGatewayServiceConfig } from "./service-audit.js";
+import { ServiceInspectionError } from "./service-inspection-error.js";
 import * as systemdQuery from "./systemd-command-query.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { buildSystemdUnit } from "./systemd-unit.js";
@@ -192,7 +193,7 @@ it.each(["drop-in-dependency", "description"])(
   },
 );
 
-it.each(["other-source", "package-owned", "unreadable-drop-in"])(
+it.each(["other-source", "package-owned", "user-manager-unavailable", "unreadable-drop-in"])(
   "does not report a complete definition inspection when %s",
   async (state) => {
     const fixture = await systemdFixture();
@@ -207,20 +208,27 @@ it.each(["other-source", "package-owned", "unreadable-drop-in"])(
       fixture.env.HOME,
       ".local/share/systemd/user/openclaw-gateway.service",
     );
-    if (state === "package-owned") {
+    if (state === "package-owned" || state === "user-manager-unavailable") {
       await fs.mkdir(path.dirname(packagePath), { recursive: true });
       await fs.rename(fixture.sourcePath, packagePath);
       fixture.command.sourcePath = packagePath;
       fixture.command.definitionPaths = [packagePath];
-      execSystemctlUserMock.mockResolvedValue(nativeExit());
+      if (state === "package-owned") {
+        execSystemctlUserMock.mockResolvedValue(nativeExit());
+      }
     }
     const query =
-      state === "package-owned"
-        ? vi.spyOn(systemdQuery, "createSystemdCommandQuery").mockResolvedValue({
-            query: async () => [[path.dirname(packagePath)]],
-            close: async () => {},
-            destination: "org.freedesktop.systemd1",
-            binding: undefined,
+      state === "package-owned" || state === "user-manager-unavailable"
+        ? vi.spyOn(systemdQuery, "createSystemdCommandQuery").mockImplementation(async () => {
+            if (state === "user-manager-unavailable") {
+              throw new ServiceInspectionError("systemd-user-bus-unavailable");
+            }
+            return {
+              query: async () => [[path.dirname(packagePath)]],
+              close: async () => {},
+              destination: "org.freedesktop.systemd1",
+              binding: undefined,
+            };
           })
         : undefined;
     try {
@@ -234,7 +242,7 @@ it.each(["other-source", "package-owned", "unreadable-drop-in"])(
       if (state === "unreadable-drop-in") {
         expect(result.issues).toEqual([]);
         expect(result.definitionDriftError).toContain("inspection could not be completed");
-      } else if (state === "package-owned") {
+      } else if (state === "package-owned" || state === "user-manager-unavailable") {
         expect(await fs.readFile(packagePath, "utf8")).toBe(fixture.content);
       }
     } finally {
