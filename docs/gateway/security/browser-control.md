@@ -87,7 +87,8 @@ When `browser.ssrfPolicy` is absent, agents with unrestricted execution on the
 Gateway host can navigate to `localhost`, `127.0.0.1`, and `::1` on any port in
 OpenClaw's own live, managed local Chrome. This includes unrelated services bound
 to loopback, consistent with that agent's existing host execution access.
-For Gateway-managed execution, `tools.gatewayPolicy` must also permit `exec`.
+For Gateway-managed execution, `tools.gatewayPolicy` must also permit `exec`;
+independently authorized native harness execution keeps its own authority.
 
 Any explicit `browser.ssrfPolicy`, including `{}`, disables this automatic
 exception. Restricted or sandboxed agents, remote browser targets, externally
@@ -95,8 +96,10 @@ managed profiles, and browsers reached through a tunnel do not qualify. A live
 OpenClaw-owned process is required; a loopback CDP address alone is insufficient.
 Playwright is also required.
 
-The exception lasts for one tool invocation and does not grant private network
-access to other tools. After the invocation ends, a loopback page it opened stays
+The exception lasts for one tool invocation. OpenClaw checks its authority again
+before navigation and before each intercepted redirect hop, including
+out-of-process iframe documents. It does not widen stored policy or grant private
+network access to other tools. After the invocation ends, a loopback page it opened stays
 open and can reload itself or follow links within its own origin, but a document
 it requests from another loopback origin (a different port, for example) is
 stopped. A runtime config reload ends the current grant; the next assistant turn

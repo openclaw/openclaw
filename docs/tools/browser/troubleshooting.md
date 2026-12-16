@@ -115,7 +115,7 @@ are open to attach to. Either use the managed browser
 least one open tab and retry with `--browser-profile user`.
 
 `user` is host-only. On Linux servers, containers, or remote hosts, use a CDP
-profile instead. See [existing-session limits](/tools/browser/existing-session#existing-session-via-chrome-devtools-mcp).
+profile instead. See [existing-session limits](/tools/browser/existing-session#existing-session-feature-limitations).
 
 ## Linux
 
@@ -214,14 +214,15 @@ managed-browser deadline permits.
   options. Check the preceding Chrome stderr for the first GPU-process failure.
   An inherited jemalloc `LD_PRELOAD` with `MALLOC_CONF=background_thread:true`
   can break GPU subprocess launch (`error_code=1002`). Managed launches strip
-  both; wrappers that re-add them must remove them before executing Chrome. Managed
+  `MALLOC_CONF` and jemalloc entries from `LD_PRELOAD`, preserving other preload
+  libraries; wrappers that re-add them must remove them before executing Chrome. Managed
   headless launches already use `--headless=new --disable-gpu`; remove custom
   GPU flags from `browser.extraArgs` and verify the browser executable works on
   the host. `--enable-unsafe-swiftshader` lowers WebGL security and is not a
   general fix.
 - `The profile appears to be in use by another Chromium process`: stale
   `Singleton*` lock files in the managed profile directory. OpenClaw removes
-  locks that point at a dead process on the current host. Locks naming another
+  locks that point at a dead process on the current host and retries once. Locks naming another
   hostname are kept until you verify the profile is no longer in use, including
   after a machine rename.
 - `Missing X server or $DISPLAY`: a visible browser was requested on a host
