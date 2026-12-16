@@ -97,7 +97,7 @@ it.each(["before first sample", "after first sample", "pending at deadline"] as 
       await tick(400);
     }
     const active = { ...row, status: "running", hasActiveRun: true, activeRunIds: [runId] };
-    const history = createDeferred<void>();
+    const history = createDeferred();
     request.mockImplementationOnce(async () => {
       await history.promise;
       return {
@@ -146,6 +146,34 @@ it.each(["before first sample", "after first sample", "pending at deadline"] as 
     expect(renderedTranscript(state)).toEqual(expected);
   },
 );
+
+it("recovers at the original quiet deadline when the early check still sees an active run", async () => {
+  const { state, row, runId, request, messages, tick } = await sendAndObserve();
+  await tick(1_100);
+  request.mockResolvedValueOnce({
+    session: { ...row, status: "running", hasActiveRun: true, activeRunIds: [runId] },
+  });
+  await tick();
+  expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+  messages.push(
+    {
+      role: "user",
+      content: "Say hello",
+      __openclaw: { id: "prompt", seq: 1, idempotencyKey: runId + ":user" },
+    },
+    { role: "assistant", content: "Hello!", __openclaw: { id: "reply", seq: 2, runId } },
+  );
+  await tick(20_000);
+  expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+  await tick();
+  expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 2, "chat.history": 2 });
+  await vi.waitFor(() =>
+    expect(renderedTranscript(state)).toEqual([
+      { role: "user", text: "Say hello" },
+      { role: "assistant", text: "Hello!" },
+    ]),
+  );
+});
 
 it.each(["fast ACK", "live output", "active run"] as const)(
   "keeps normal quiet pacing after %s",

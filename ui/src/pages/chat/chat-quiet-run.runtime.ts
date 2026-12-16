@@ -60,7 +60,9 @@ export async function checkQuietRunHistory(
     previous = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
     probe.observation = previous;
   }
-  if (now < (early ? delayedAck.readAfter : previous.readAfter) || !state.client) {
+  const normalDeadline = previous.readAfter;
+  const earlyDue = early && now >= delayedAck.readAfter;
+  if (!state.client || normalDeadline === Infinity || (now < normalDeadline && !earlyDue)) {
     return;
   }
   delete requests.delayedAck;
@@ -77,7 +79,7 @@ export async function checkQuietRunHistory(
   if (probe.observation !== previous) {
     return;
   }
-  previous.readAfter = performance.now() + 30_000;
+  previous.readAfter = now < normalDeadline ? normalDeadline : performance.now() + 30_000;
   if (
     result?.session?.activeRunIds?.includes(runId) ||
     !isCurrent() ||
