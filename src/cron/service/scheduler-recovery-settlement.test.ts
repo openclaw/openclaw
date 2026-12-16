@@ -31,6 +31,12 @@ it.for(schedulerRecoveryOutcomes)(
   "keeps accepted replacement work under custody: %s",
   async (outcome, { signal }) => {
     vi.useRealTimers();
+    const trace = (step: string, data?: unknown) => {
+      if (outcome === "stop-before-adoption") {
+        console.error("[cron-committed-reply]", step, JSON.stringify(data ?? {}));
+      }
+    };
+    signal.addEventListener("abort", () => trace("test.aborted"), { once: true });
     const { storePath } = fixtures.makeStorePath();
     const scheduler = createTestGatewayScheduler("fake-timers");
     const executing = createDeferred();
@@ -59,6 +65,7 @@ it.for(schedulerRecoveryOutcomes)(
           stoppedDrainSettled = true;
         });
       }
+      trace("runSessionEvent");
       executing.resolve();
       finishStartup.resolve();
       await finishRun.promise;
@@ -119,6 +126,20 @@ it.for(schedulerRecoveryOutcomes)(
       request: SqliteWorkerRequest,
       transferList,
     ) {
+      if (outcome === "stop-before-adoption" && request.type === "execute") {
+        const type = String(deserialize(request.input).type);
+        if (["cron.schedulerStart", "cron.schedulerRefresh", "cron.schedulerTick", "cron.schedulerStop", "cron.cancelRequests", "cron.recoverRuns"].includes(type)) {
+          trace("native.send", {type, id:request.id, thread:this.threadId});
+          const onReply = (reply: SqliteWorkerReply) => {
+            if (reply.id !== request.id) return;
+            this.off("message", onReply);
+            const r = reply.ok && !reply.transfer ? deserialize(reply.value) : undefined;
+            trace("native.reply", {type, id:request.id, thread:this.threadId, ok:reply.ok,
+              accepted:r?.accepted?.length, launches:r?.launches?.length, preparing:r?.preparing?.length, skipped:r?.skipped?.length, rejected:r?.rejected?.map((entry: {reason:string})=>entry.reason), nextWake:r?.nextWakeAtMs, job:r?.jobs?.map((j: {enabled:boolean, state: unknown})=>({enabled:j.enabled, state:j.state})) });
+          };
+          this.on("message", onReply);
+        }
+      }
       const starts =
         request.type === "execute" && deserialize(request.input).type === "cron.schedulerStart";
       if (starts && !workers.includes(this)) {
@@ -139,6 +160,7 @@ it.for(schedulerRecoveryOutcomes)(
               committed.reject(new Error("replacement did not commit a due receipt"));
               return;
             }
+            trace("real.reply.at.stop");
             cron.stop();
             stoppedDrain = state.schedulerDrain;
             committed.resolve(receiptId);
@@ -157,6 +179,7 @@ it.for(schedulerRecoveryOutcomes)(
           forwardCancellation = undefined;
           postMessage.call(this, request, transferList);
         };
+        trace("cancellation.held");
         cancellation.resolve();
         return;
       }
@@ -180,6 +203,7 @@ it.for(schedulerRecoveryOutcomes)(
       cron.resumeScheduling();
       if (outcome === "stop-before-adoption") {
         const receiptId = await withinTest(committed.promise, signal);
+        trace("native.commit.confirmed");
         const active = () =>
           readActiveCronRunReceiptsInDatabase(openOpenClawStateDatabase().db, state.deps.storeKey, [
             job.id,
@@ -198,21 +222,29 @@ it.for(schedulerRecoveryOutcomes)(
           stoppedDrainSettled = true;
         });
         await nextTurn();
+        trace("waiting.write",{stoppedDrainSettled});
         expect(stoppedDrainSettled).toBe(false);
         expect(runSessionEvent).not.toHaveBeenCalled();
+        trace("forward.cancel");
         forwardCancellation!();
         await withinTest(stoppedDrain!, signal);
+        trace("stop.drained");
         expect(state.schedulerStarted).toBe(false);
         expect(active()).toEqual([]);
         const [pending] = (await loadCronStore(storePath)).jobs;
+        trace("pending.row",{enabled:pending?.enabled,state:pending?.state,dueAtMs});
         expect(pending).toMatchObject({ id: job.id, enabled: true });
         expect(pending!.state.nextRunAtMs).toBe(dueAtMs);
         expect(pending!.state.runningReceiptId).toBeUndefined();
         expect(runSessionEvent).not.toHaveBeenCalled();
         finishRun.resolve();
+        trace("restart.before");
         await cron.start();
+        trace("restart.after",{started:state.schedulerStarted,stopped:state.stopped, state:state.store?.jobs[0]?.state});
         await withinTest(executing.promise, signal);
+        trace("executing.observed");
         await runQueue.waitForCronRunQueue(state);
+        trace("launch.settled");
         expect(runSessionEvent).toHaveBeenCalledOnce();
         expect((await loadCronStore(storePath)).jobs).toEqual([]);
         return;
