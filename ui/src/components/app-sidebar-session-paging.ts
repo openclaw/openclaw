@@ -110,7 +110,10 @@ export function pageSidebarSessions(
   intent: "append" | "scan" | "restore" = "append",
 ) {
   const { gateway } = owner.context;
-  if (!supportsWorkerKeyFilter(gateway.snapshot)) {
+  if (
+    owner.inputs.sidebarSessionOwnerFilter().involvingMe ||
+    !supportsWorkerKeyFilter(gateway.snapshot)
+  ) {
     return intent === "restore" ? undefined : appendDisplayedRoster(owner);
   }
   const previous = owner.sidebarContinuation;
@@ -386,7 +389,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     return lookup.row;
   }
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
-    if (query.involvingMe || query.archivedFilter === "archived") {
+    if (query.archivedFilter === "archived") {
       return held;
     }
     const { isSessionHidden } = sidebarSessionFilter(inputs, query.agentId, query.archivedFilter);
