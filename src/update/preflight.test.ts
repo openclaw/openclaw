@@ -69,6 +69,19 @@ it("accepts a package without a known Node requirement, with no npm lookup", asy
   });
 });
 
+it("names the Node check, not the install folder, when the service's Node cannot start", async () => {
+  await withOpenClawTestState({ label: "update-preflight-node" }, async (state) => {
+    const result = await preflight({
+      runningRoot: state.root,
+      target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
+      prefix: state.root,
+      node: path.join(state.root, "removed-node"),
+      statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
+    });
+    expect(result).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
+  });
+});
+
 it.each<{
   label: string;
   owner: number;

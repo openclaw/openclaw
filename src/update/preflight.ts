@@ -156,8 +156,8 @@ export async function preflight(params: {
       }
     }
     const engine = params.target.engines?.node;
+    reason = bun ? "bun-runtime-unsupported" : "node-engine-mismatch";
     if (bun) {
-      reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
       if (runtime.status === "probe-failed") {
         throw runtime.error;
@@ -179,7 +179,7 @@ export async function preflight(params: {
         (engine && !satisfies(runtime.stdout.trim(), engine, { includePrerelease: true }))
       ) {
         return refuse(
-          "node-engine-mismatch",
+          reason,
           `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${runtime.stdout.trim() || node}. Upgrade the service's Node and retry.`,
         );
       }
