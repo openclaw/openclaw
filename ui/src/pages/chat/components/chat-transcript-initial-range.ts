@@ -206,18 +206,38 @@ export class TranscriptInitialRange {
     if (this.viewportOnly) {
       return this.normalRange({ ...range, overscan: 0 }, this.rowIndexes);
     }
-    if (
-      this.isReaderMoving() &&
-      this.scrollSample.distance >= (this.virtualizer().scrollRect?.height ?? 600)
-    ) {
-      return this.normalRange(
-        {
-          ...range,
-          endIndex: Math.min(range.count - 1, range.endIndex + range.overscan),
-          overscan: 0,
-        },
-        this.rowIndexes,
-      );
+    if (this.isReaderMoving()) {
+      const virtualizer = this.virtualizer();
+      const height = virtualizer.scrollRect?.height ?? 600;
+      const { distance, direction } = this.scrollSample;
+      if (distance >= height) {
+        return this.normalRange(
+          {
+            ...range,
+            endIndex: Math.min(range.count - 1, range.endIndex + range.overscan),
+            overscan: 0,
+          },
+          this.rowIndexes,
+        );
+      }
+      if (!this.hasRetainedRows) {
+        return this.normalRange(range, this.rowIndexes);
+      }
+      const offset = virtualizer.scrollOffset ?? 0;
+      const edge = offset + (direction < 0 ? 0 : height - 1);
+      const ahead = virtualizer.getVirtualItemForOffset(
+        Math.max(0, edge + direction * distance),
+      )?.index;
+      if (ahead !== undefined) {
+        return this.normalRange(
+          {
+            ...range,
+            startIndex: Math.min(range.startIndex, ahead),
+            endIndex: Math.max(range.endIndex, ahead),
+          },
+          this.rowIndexes,
+        );
+      }
     }
     return this.normalRange(range, this.rowIndexes);
   }

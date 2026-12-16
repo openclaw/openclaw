@@ -330,11 +330,11 @@ export function projectTranscriptChain(
   return value;
 }
 
-function estimateMessageGroupSize(group: MessageGroup): number | undefined {
+function estimateMessageGroupSize(group: MessageGroup, compact = false): number | undefined {
   if (group.role !== "user" && group.role !== "assistant") {
     return undefined;
   }
-  let size = 72;
+  let size = compact ? 0 : 72;
   for (const source of group.messages) {
     for (const part of normalizeMessage(source.message).content) {
       if (part.type === "image") {
@@ -364,7 +364,7 @@ function estimateMessageGroupSize(group: MessageGroup): number | undefined {
       }
     }
   }
-  return Math.max(CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
+  return Math.max(compact ? 32 : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
 }
 
 function messageRevision(message: object): string {
@@ -469,14 +469,13 @@ export function projectTranscriptIndex(
         const retainDom = fragment;
         const estimatedSize =
           rowItem.kind === "agent-run-frame" && rowItem.fragment
-            ? rowItem.parts.reduce(
-                (size, part) =>
-                  size +
-                  (part.kind === "group" && part.role === "assistant" ? part.messages.length : 1),
-                0,
-              ) *
-              CHAT_TRANSCRIPT_ESTIMATED_ROW_PX *
-              2
+            ? rowItem.parts.reduce((size, part) => {
+                const estimate =
+                  part.kind === "group"
+                    ? estimateMessageGroupSize(part, !rowItem.fragment?.last)
+                    : undefined;
+                return size + (estimate ?? 32);
+              }, 0)
             : rowItem.kind === "group"
               ? estimateMessageGroupSize(rowItem)
               : undefined;
