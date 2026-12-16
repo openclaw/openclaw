@@ -158,6 +158,16 @@ const profileSources = /** @type {const} */ ([
     { provider: "openai", task: "speech-synthesis", outputFormats: ["mp3", "opus", "wav"] },
   ],
   [
+    "ANTHROPIC_API_KEY",
+    "extensions/anthropic/model-profiles/api-key-cache.yml",
+    {
+      provider: "anthropic",
+      classId: "openclaw:anthropic-api-key-config",
+      fallback: "cacheRetention",
+      configOnly: true,
+    },
+  ],
+  [
     "ANTHROPIC_OPUS_55",
     "extensions/anthropic/model-profiles/opus-5-5.yml",
     { selector: { classId: "openclaw:anthropic-opus-5-5" } },
@@ -1066,8 +1076,9 @@ export async function generateModelProfileModules(sources = profileSources) {
             ].join("\n"),
           ),
         );
-        // Audio consumers use only the scalar table. Chat fallbacks also need the host profile.
-        if (audio) {
+        // Config materialization and audio consumers run outside model selection.
+        // Publishing their scalar as a selectable chat profile would change routing.
+        if (audio || manifestDefault.configOnly) {
           continue;
         }
       }
@@ -1088,7 +1099,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       ].join("\n"),
     );
     // The shared GPT-5 prompt class is bound by the host. Only the full inventory
-    // can replace the plugin table, and audio-only entries have already returned.
+    // can replace the plugin table. Plugin-only defaults have already returned.
     if (sources === profileSources && exportStem !== "GPT5") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginImports.push(`import { ${symbol} } from "./${name}.generated.js";`);
