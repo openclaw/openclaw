@@ -582,6 +582,9 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             role: string;
             content: string;
           }>;
+          const instructions = messages.find((message) => message.role === "system")?.content;
+          expect(instructions, name).toContain("subject and intended outcome");
+          expect(instructions, name).toContain("2–4 words");
           const sourceMessage = messages.findLast((message) => message.role === "user");
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,

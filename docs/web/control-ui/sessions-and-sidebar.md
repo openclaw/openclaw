@@ -747,6 +747,8 @@ It does not switch the current conversation away from the replacement.
 Likewise, a delayed rename, archive, or restore confirmation clears only the
 original session's checkbox, preserving a replacement you selected meanwhile.
 
+OpenClaw asks the title model for a short name in your language that describes the topic and what you want to accomplish. For example, “Can you check why login fails on Android but works on iOS?” might become **Android login failure**. The title generator does not open links.
+
 **Rename** in the sidebar, chat header, and Sessions page starts with your custom name, the generated dashboard title, or the first-message excerpt after a failed attempt. While the initial name is pending, the field starts blank. You can still click the title area in the header or use **Rename** in the sidebar or on the Sessions page. Edit the text, then save or press Enter. Saving without changes leaves automatic naming intact. Clearing a custom name restores the generated title or fallback. Channel and account decorations stay outside the editable name. Rename targets the session you started editing. If that session is deleted and recreated at the same key before you save, the edit is rejected instead of renaming the replacement. Reopen Rename on the current session to try again. Resetting the conversation keeps the same session identity and does not invalidate the edit.
 
 While you edit a title inline, existing rows in that sidebar section keep their order. Status changes still appear, removed sessions leave the list, and new sessions appear after the existing rows. The selected sort resumes when you save or cancel.

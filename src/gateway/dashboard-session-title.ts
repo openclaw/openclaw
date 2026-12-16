@@ -53,7 +53,15 @@ type DashboardSessionTitleModelEntry = Pick<
 
 const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
-const DASHBOARD_SESSION_TITLE_PROMPT =
+const DASHBOARD_SESSION_TITLE_PROMPT = [
+  "Generate a concise session title that identifies the subject and intended outcome so the user can recognize this chat weeks later.",
+  "Aim for 2–4 words (about 24 characters), preferably under 40. Use up to 60 characters when needed to preserve meaning. Never cut a word short.",
+  "Keep distinguishing details such as the affected platform, exact feature name, or both sides of a comparison. For reviews, identify what is being reviewed and why.",
+  "Drop greetings, generic verbs, tool choices, formatting requests and workflow steps unless they are the topic. Do not imply the work is done.",
+  "Use only supplied details. Do not open links or guess their contents. If the subject is unclear, use the known action and any relevant identifier.",
+  "Use sentence case in the user's language, not the language of quoted material. Preserve proper names. No emoji, trailing punctuation or labels. Return only the title.",
+].join(" ");
+const AUTOMATION_NAME_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
 
 function decodeTextAttachmentPrefix(attachment: ChatAttachment, maxChars: number): string | null {
@@ -276,6 +284,7 @@ async function generateDashboardSessionTitle(params: {
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
+  prompt?: string;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
   abortSignal?: AbortSignal;
@@ -321,7 +330,7 @@ async function generateDashboardSessionTitle(params: {
       params.abortSignal?.throwIfAborted();
       return await generateConversationLabelWithFallback({
         userMessage: sourceText,
-        prompt: DASHBOARD_SESSION_TITLE_PROMPT,
+        prompt: params.prompt ?? DASHBOARD_SESSION_TITLE_PROMPT,
         cfg: params.cfg,
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
@@ -399,7 +408,9 @@ export async function generateAutomationName(params: {
   operatorAuthority: AdmittedRunOperatorAuthority;
 }): Promise<string | null> {
   const sourceText = resolveSessionTitleSource(params.message);
-  return sourceText ? await generateDashboardSessionTitle({ ...params, sourceText }) : null;
+  return sourceText
+    ? await generateDashboardSessionTitle({ ...params, sourceText, prompt: AUTOMATION_NAME_PROMPT })
+    : null;
 }
 
 export async function generateWorktreeSessionTitle(
