@@ -48,6 +48,9 @@ describe("telegram actions contract", () => {
     ["thread-hide", {threadId:1}, {}, "-1001:topic:1"],
     ["send", {chatId:"405",receipt:{threadId:"7"}}, {to:"telegram:405",threadId:"7"}, "405:topic:7"],
     ["send", {receipt:{threadId:"7"}}, {to:"-1001:direct-topic:7"}, "-1001:direct-topic:7"],
+    ["send", {receipt:{threadId:"9"}}, {to:"-1001:topic:7",threadId:9}, "-1001:topic:9"],
+    ["send", {receipt:{threadId:"9"}}, {to:"-1001:topic:7",threadId:8,message_thread_id:9}, "-1001:topic:9"],
+    ["send", {receipt:{threadId:"7"}}, {to:"-1001:direct-topic:7",threadId:9}, "-1001:direct-topic:7"],
   ] as const)("projects the confirmed %s destination", (action, extra, params, id) => {
     const entry=telegramPlugin.threading?.resolveConfirmedThread?.({action,params,result:{ok:true,chatId:"-1001",...extra}});
     expect(entry).toMatchObject({id,threadId:id.split(":").at(-1),kind:id.startsWith("-")?"group":"user"});

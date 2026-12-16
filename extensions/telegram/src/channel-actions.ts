@@ -31,13 +31,14 @@ import {
 import {
   readTelegramMessageEffectId,
   readTelegramThreadControlTarget,
+  readTelegramThreadId,
   assertTelegramTopicDeleteConfirmation,
   TELEGRAM_FORUM_TOPIC_ICON_COLORS,
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import { normalizeTelegramChatId, parseTelegramTarget, telegramThreadParent } from "./targets.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import { buildTelegramConversationId, resolveTelegramDeliveryThread } from "./topic-conversation.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
 
@@ -150,14 +151,12 @@ export const resolveConfirmedTelegramThread: NonNullable<NonNullable<ChannelPlug
         return undefined;
       }
       const parsed = parseTelegramTarget(target);
-      const embedded = parsed.messageThreadId ?? parsed.directMessagesTopicId;
-      const separate = parseStrictPositiveInteger(params.messageThreadId ?? params.threadId);
-      id = embedded ?? separate;
-      if (parsed.chatId !== chatId || (separate && separate !== id) ||
-        parseStrictPositiveInteger(asNonArrayRecord(value.receipt)?.threadId) !== id) {
+      const thread = resolveTelegramDeliveryThread(parsed, readTelegramThreadId(params));
+      id = parseStrictPositiveInteger(asNonArrayRecord(value.receipt)?.threadId);
+      if (parsed.chatId !== chatId || thread.id !== id) {
         return undefined;
       }
-      inbox = parsed.directMessagesTopicId !== undefined;
+      inbox = thread.scope === "direct-messages";
     } else if (action === "topic-create") {
       id = parseStrictPositiveInteger(value.topicId);
     } else if (action === "topic-edit") {
