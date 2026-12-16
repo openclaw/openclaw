@@ -53,6 +53,7 @@ import {
   createDoctorHealthFlowContext,
   createDoctorPrompterFixture as makePrompter,
 } from "../flows/doctor-health-context.test-support.js";
+import { runSecurityAuditCore } from "../security/audit.js";
 import { collectSecurityWarnings, noteSecurityWarnings } from "./doctor-security.js";
 
 describe("noteSecurityWarnings gateway exposure", () => {
@@ -87,9 +88,85 @@ describe("noteSecurityWarnings gateway exposure", () => {
     });
     const finding = findings.find(({ checkId }) => checkId === "gateway.bind_network_accessible");
     if (exposed) {
-      expect(finding).toMatchObject({ detail: expect.stringContaining('assuming "auto"') });
+      expect(finding).toMatchObject({
+        severity: "warn",
+        detail: expect.stringContaining('the default would be "auto"'),
+      });
     } else {
       expect(finding).toBeUndefined();
+    }
+  });
+
+  it.each([
+    {
+      name: "unset in a container",
+      container: true,
+      gateway: {},
+      defaultMode: "auto",
+      exposed: true,
+    },
+    {
+      name: "unset on a host",
+      container: false,
+      gateway: {},
+      defaultMode: "loopback",
+      exposed: false,
+    },
+    { name: "explicit LAN", container: true, gateway: { bind: "lan" }, exposed: true },
+    { name: "explicit loopback", container: true, gateway: { bind: "loopback" }, exposed: false },
+    {
+      name: "explicit custom loopback",
+      container: true,
+      gateway: { bind: "custom", customBindHost: "127.0.0.1" },
+      exposed: false,
+    },
+    {
+      name: "unset in a remote config",
+      container: true,
+      gateway: { mode: "remote" },
+      exposed: false,
+    },
+  ] as const)("agrees with security audit on Gateway bind exposure for $name", async (testCase) => {
+    vi.mocked(isContainerEnvironment).mockReturnValue(testCase.container);
+    const config: OpenClawConfig = { gateway: { ...testCase.gateway, auth: { mode: "none" } } };
+    const doctor = await collectSecurityWarnings(config, {});
+    const audit = (
+      await runSecurityAuditCore({ config, env: {}, includeFilesystem: false, plugins: [] })
+    ).findings;
+    const exposure = (findings: typeof doctor) =>
+      findings.find(({ checkId }) => checkId === "gateway.bind_no_auth");
+    expect(Boolean(exposure(doctor))).toBe(testCase.exposed);
+    expect(Boolean(exposure(audit))).toBe(testCase.exposed);
+
+    if ("defaultMode" in testCase) {
+      for (const findings of [doctor, audit]) {
+        expect(findings.some(({ severity }) => severity === "critical")).toBe(false);
+        const bindFinding = findings.find(
+          ({ checkId }) =>
+            checkId === (testCase.exposed ? "gateway.bind_no_auth" : "gateway.loopback_no_auth"),
+        );
+        expect(bindFinding?.severity).toBe("warn");
+        expect(bindFinding?.detail ?? "").toContain(
+          `gateway.bind is unset. In this environment, the default would be "${testCase.defaultMode}"`,
+        );
+        expect(bindFinding?.detail ?? "").toContain(
+          "a --bind flag or a different runtime environment",
+        );
+        expect(bindFinding?.detail ?? "").toContain(
+          "If this Gateway listens on a non-loopback address without auth",
+        );
+        expect(bindFinding?.detail ?? "").not.toMatch(/Gateway (bound|binds) to/);
+      }
+    } else if (testCase.exposed) {
+      expect(exposure(doctor)).toMatchObject({
+        severity: "critical",
+        detail:
+          'Gateway bound to "lan" (0.0.0.0) without authentication.\nAnyone on your network (or internet if port-forwarded) can fully control your agent.',
+      });
+      expect(exposure(audit)).toMatchObject({
+        severity: "critical",
+        detail: 'gateway.bind="lan" but no gateway.auth token/password is configured.',
+      });
     }
   });
 

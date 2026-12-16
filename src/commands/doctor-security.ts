@@ -3,7 +3,7 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import type { OpenClawConfig, GatewayBindMode } from "../config/config.js";
+import type { OpenClawConfig } from "../config/config.js";
 import { hasConfiguredSecretInput, resolveSecretInputRef } from "../config/types.secrets.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import { resolveGatewayAuth } from "../gateway/auth.js";
@@ -20,9 +20,9 @@ import { findSecretStoreRedactedValueFindings } from "../secrets/audit-store.js"
 import { classifyConfigSecretTarget } from "../secrets/config-secret-target.js";
 import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import { collectChannelSecurityFindingsCore } from "../security/audit-channel.js";
+import { classifyAuditGatewayBind } from "../security/audit-gateway-bind.js";
 import type { SecurityAuditFinding } from "../security/audit.types.js";
 import { collectExecFilesystemPolicyDriftHits } from "../security/exec-filesystem-policy.js";
-import { resolveGatewayDiagnosticBind } from "../security/gateway-diagnostic-bind.js";
 
 function collectImplicitHeartbeatDirectPolicyWarnings(cfg: OpenClawConfig): SecurityAuditFinding[] {
   return [
@@ -260,14 +260,13 @@ export async function collectSecurityWarnings(
   }
 
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
-  const { mode: gatewayBind, assumption } = resolveGatewayDiagnosticBind(cfg.gateway);
-  const customBindHost = cfg.gateway?.customBindHost?.trim();
-  const bindModes: GatewayBindMode[] = ["auto", "lan", "loopback", "custom", "tailnet"];
-  const bindMode = bindModes.includes(gatewayBind) ? gatewayBind : undefined;
-  const resolvedBindHost = bindMode
-    ? await resolveGatewayBindHost(bindMode, customBindHost)
-    : "0.0.0.0";
-  const isExposed = !isLoopbackHost(resolvedBindHost);
+  const bind = classifyAuditGatewayBind(cfg.gateway);
+  const { inference } = bind;
+  const explicitDynamicBind = !inference && (bind.mode === "auto" || bind.mode === "tailnet");
+  const bindHost = explicitDynamicBind
+    ? await resolveGatewayBindHost(bind.mode)
+    : (bind.customHost ?? (bind.isLoopback ? "127.0.0.1" : "0.0.0.0"));
+  const isExposed = explicitDynamicBind ? !isLoopbackHost(bindHost) : !bind.isLoopback;
 
   const resolvedAuth = resolveGatewayAuth({
     authConfig: cfg.gateway?.auth,
@@ -283,7 +282,7 @@ export async function collectSecurityWarnings(
   const hasSharedSecret =
     (resolvedAuth.mode === "token" && hasToken) ||
     (resolvedAuth.mode === "password" && hasPassword);
-  const bindDescriptor = `"${gatewayBind}" (${resolvedBindHost})`;
+  const bindDescriptor = `"${bind.mode}" (${bindHost})`;
   const saferRemoteAccessLines = [
     "Safer remote access: keep bind loopback and use Tailscale Serve or an SSH tunnel.",
     "Example tunnel: ssh -N -L 18789:127.0.0.1:18789 user@gateway-host",
@@ -323,12 +322,14 @@ export async function collectSecurityWarnings(
               ];
       findings.push({
         checkId: "gateway.bind_no_auth",
-        severity: "critical",
-        title: "CRITICAL",
-        detail: [
-          `Gateway bound to ${bindDescriptor} without authentication.${assumption}`,
-          "Anyone on your network (or internet if port-forwarded) can fully control your agent.",
-        ].join("\n"),
+        severity: inference ? "warn" : "critical",
+        title: inference ? "WARNING" : "CRITICAL",
+        detail: inference
+          ? `${inference} If this Gateway listens on a non-loopback address without auth, network clients could reach it without authentication.`
+          : [
+              `Gateway bound to ${bindDescriptor} without authentication.`,
+              "Anyone on your network (or internet if port-forwarded) can fully control your agent.",
+            ].join("\n"),
         remediation: [
           `Fix: ${formatCliCommand("openclaw config set gateway.bind loopback")}`,
           ...saferRemoteAccessLines,
@@ -341,12 +342,23 @@ export async function collectSecurityWarnings(
         severity: "warn",
         title: "WARNING",
         detail: [
-          `Gateway bound to ${bindDescriptor} (network-accessible).${assumption}`,
+          inference
+            ? `${inference} If this Gateway listens on a non-loopback address, it may be reachable from the network.`
+            : `Gateway bound to ${bindDescriptor} (network-accessible).`,
           "Use strong authentication credentials and keep them private.",
         ].join("\n"),
         remediation: saferRemoteAccessLines.join("\n"),
       });
     }
+  }
+
+  if (inference && !isExposed && !hasSharedSecret && resolvedAuth.mode !== "trusted-proxy") {
+    findings.push({
+      checkId: "gateway.loopback_no_auth",
+      severity: "warn",
+      title: "WARNING",
+      detail: `${inference} If this Gateway listens on a non-loopback address without auth, network clients could reach it without authentication.`,
+    });
   }
 
   const tokenConflict = resolveGatewayAuthTokenSourceConflict({ cfg, env });

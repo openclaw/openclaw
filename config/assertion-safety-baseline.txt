@@ -508,7 +508,6 @@ extensions/nextcloud-talk/src/policy.ts	2
 extensions/nextcloud-talk/src/send.ts	1
 extensions/nextcloud-talk/src/setup-core.ts	8
 extensions/nextcloud-talk/src/setup-surface.ts	11
-extensions/nostr/browser/controller.ts	1
 extensions/nostr/index.ts	2
 extensions/nostr/src/gateway.ts	1
 extensions/nostr/src/nostr-bus.ts	7
@@ -1042,7 +1041,6 @@ src/agents/cli-runner/session-history.ts	1
 src/agents/code-mode-runtime.ts	1
 src/agents/code-mode-script-syntax.ts	1
 src/agents/code-mode.ts	2
-src/agents/codex-mcp-config.ts	1
 src/agents/command/attempt-execution.helpers.ts	1
 src/agents/compaction-real-conversation.ts	4
 src/agents/compaction-usage.ts	1
@@ -2247,7 +2245,6 @@ ui/src/app/native-gateways.runtime.ts	4
 ui/src/app/native-notifications.ts	2
 ui/src/app/native-route-memory.ts	1
 ui/src/app/native-web-chrome.ts	2
-ui/src/app/notifications-auto-prompt.ts	1
 ui/src/app/overlays.ts	1
 ui/src/app/server-prefs-state.ts	1
 ui/src/app/settings.ts	2
@@ -2281,8 +2278,6 @@ ui/src/lib/chat/outbox-store-codec.ts	1
 ui/src/lib/chat/outbox-store.ts	1
 ui/src/lib/chat/tool-cards.ts	1
 ui/src/lib/config/config-draft-model.ts	2
-ui/src/lib/config/config-secret-field-patch.ts	1
-ui/src/lib/config/config-secret-fields.ts	1
 ui/src/lib/keyboard-shortcuts.ts	1
 ui/src/lib/nodes/index.ts	2
 ui/src/lib/session-pull-requests.ts	2
@@ -2290,8 +2285,6 @@ ui/src/lib/sessions/grouping.ts	2
 ui/src/lib/sessions/index.ts	1
 ui/src/lib/sessions/session-key.ts	3
 ui/src/local-storage.ts	2
-ui/src/pages/channels/channel-config-draft.ts	6
-ui/src/pages/channels/view.config.tsx	1
 ui/src/pages/chat/chat-gateway.ts	1
 ui/src/pages/chat/chat-page-retained-sessions.ts	1
 ui/src/pages/chat/chat-pane-browser-annotation.ts	2
@@ -2299,7 +2292,7 @@ ui/src/pages/chat/chat-pane-lifecycle.ts	2
 ui/src/pages/chat/chat-queue.ts	1
 ui/src/pages/chat/chat-send-ack.ts	1
 ui/src/pages/chat/chat-send-composer.ts	1
-ui/src/pages/chat/chat-state-page.ts	3
+ui/src/pages/chat/chat-state-page.ts	2
 ui/src/pages/chat/chat-thread-items.ts	1
 ui/src/pages/chat/components/chat-message-attachment-availability.ts	1
 ui/src/pages/chat/components/chat-thread-interactions.ts	1
@@ -2314,8 +2307,6 @@ ui/src/pages/chat/talk/google-live.ts	1
 ui/src/pages/chat/talk/shared.ts	1
 ui/src/pages/chat/talk/webrtc.ts	1
 ui/src/pages/chat/workspace-conflict.ts	2
-ui/src/pages/config/config-page-state.ts	1
-ui/src/pages/config/security-model.ts	6
 ui/src/pages/config/settings-search.ts	1
 ui/src/pages/config/view-diff.ts	2
 ui/src/pages/custodian/session-lifecycle.ts	1

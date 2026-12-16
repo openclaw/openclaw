@@ -40,6 +40,7 @@ import { collectAgentRosterFindings } from "./audit-agent-roster.js";
 import { collectDeepCodeSafetyFindings } from "./audit-deep-code-safety.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";
 import { createPermissionAuditor } from "./audit-fs.js";
+import { classifyAuditGatewayBind } from "./audit-gateway-bind.js";
 import { collectGatewayConfigFindings } from "./audit-gateway-config.js";
 import {
   readBoundedMcporterRegistry,
@@ -1016,6 +1017,11 @@ export async function runSecurityAuditCore(
   const findings: SecurityAuditFinding[] = [];
   const context = await createAuditExecutionContext(opts);
   const { cfg, env, platform, stateDir, configPath } = context;
+  const gatewayBind = classifyAuditGatewayBind(cfg.gateway);
+  const gatewayExposureOptions = {
+    gatewayAuthOverride: context.auditGatewayAuthOverride,
+    gatewayBind,
+  };
   copyConfigResolutionFacts(context.sourceConfig, cfg);
   const auditNonDeep = await import("./audit.nondeep.runtime.js");
   const channelMetadata = cfg.channels
@@ -1041,7 +1047,7 @@ export async function runSecurityAuditCore(
   findings.push(
     ...collectGatewayConfigFindings(cfg, context.sourceConfig, env, {
       collectDangerousConfigFlags: collectEnabledInsecureOrDangerousFlags,
-      gatewayAuthOverride: context.auditGatewayAuthOverride,
+      ...gatewayExposureOptions,
     }),
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
@@ -1056,20 +1062,14 @@ export async function runSecurityAuditCore(
       })
     : cfg;
   findings.push(
-    ...auditNonDeep.collectHooksHardeningFindings(hooksGatewayAuthCfg, env, {
-      gatewayAuthOverride: context.auditGatewayAuthOverride,
-    }),
+    ...auditNonDeep.collectHooksHardeningFindings(hooksGatewayAuthCfg, env, gatewayExposureOptions),
   );
-  findings.push(
-    ...auditNonDeep.collectGatewayHttpNoAuthFindings(cfg, env, {
-      gatewayAuthOverride: context.auditGatewayAuthOverride,
-    }),
-  );
+  findings.push(...auditNonDeep.collectGatewayHttpNoAuthFindings(cfg, env, gatewayExposureOptions));
   findings.push(...auditNonDeep.collectGatewayHttpSessionKeyOverrideFindings(cfg));
   findings.push(...auditNonDeep.collectSandboxDockerNoopFindings(cfg));
   findings.push(...auditNonDeep.collectSandboxDangerousConfigFindings(cfg));
   findings.push(...auditNonDeep.collectNodeDenyCommandPatternFindings(cfg));
-  findings.push(...auditNonDeep.collectNodeDangerousAllowCommandFindings(cfg));
+  findings.push(...auditNonDeep.collectNodeDangerousAllowCommandFindings(cfg, gatewayBind));
   findings.push(...auditNonDeep.collectMinimalProfileOverrideFindings(cfg));
   findings.push(...auditNonDeep.collectSecretsInConfigFindings(context.sourceConfig));
   findings.push(...auditNonDeep.collectSmallModelRiskFindings({ cfg, env }));
