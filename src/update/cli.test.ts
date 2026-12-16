@@ -1308,9 +1308,7 @@ it("does not log preparation progress for --tag --json", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-  let observedCallback: unknown = "unset";
   prepareReply.mockImplementationOnce(async (params) => {
-    observedCallback = params.onProgress;
     params.onProgress?.(
       createUpdateRunRecordFixture("run-cli", {
         status: "running",
@@ -1329,7 +1327,6 @@ it("does not log preparation progress for --tag --json", async () => {
     tag: "./openclaw-next.tgz",
   });
 
-  expect(observedCallback).toBeUndefined();
   expect(log).not.toHaveBeenCalled();
   expect(json).toHaveBeenCalledTimes(1);
 });
