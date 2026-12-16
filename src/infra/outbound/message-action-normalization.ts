@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelMessageActionName,
   ChannelThreadingAdapter,
@@ -50,12 +51,13 @@ export function normalizeMessageActionInput(params: {
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
-  readDeliveryThreadId?: ChannelThreadingAdapter["readDeliveryThreadId"];
+  threading?: ChannelThreadingAdapter;
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
   const facts = resolveChannelMessageActionFacts(params.action);
-  const explicitThread = facts?.threadTarget === "explicit";
+  const threadTarget = resolveActionThreadTarget(params.action, params.threading);
+  const explicitThread = threadTarget === "explicit";
   if (explicitThread) {
     for (const keys of [
       ["target", "to", "channelId", "channel_id"],
@@ -88,14 +90,14 @@ export function normalizeMessageActionInput(params: {
     }
     delete normalizedArgs[alias];
   }
-  if (facts?.threadTarget === "delivery") {
-    const id = params.readDeliveryThreadId?.(normalizedArgs);
+  if (threadTarget === "delivery") {
+    const id = params.threading?.deliveryThreadIds?.[params.action]?.(normalizedArgs);
     if (id !== undefined) {
       normalizedArgs.threadId = id;
     }
   }
   const threadId = normalizedArgs.threadId;
-  if ((explicitThread || facts?.threadTarget === "delivery") && typeof threadId === "number") {
+  if ((explicitThread || threadTarget === "delivery") && typeof threadId === "number") {
     if (!Number.isSafeInteger(threadId)) {
       throw new Error("Pass threadId as a string or safe integer.");
     }

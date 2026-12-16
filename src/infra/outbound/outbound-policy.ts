@@ -3,9 +3,11 @@ import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/strin
 import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelId,
   ChannelMessageActionName,
+  ChannelPlugin,
   ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
@@ -30,10 +32,10 @@ function isCrossContextTarget(params: {
   channel: ChannelId;
   target: string;
   toolContext?: ChannelThreadingToolContext;
-}): boolean {
+}, threading: ChannelThreadingAdapter | undefined): boolean {
   if (
     params.toolContext &&
-    getChannelPlugin(params.channel)?.threading?.matchesToolContextTarget?.({
+    threading?.matchesToolContextTarget?.({
       target: params.target,
       toolContext: params.toolContext,
     })
@@ -134,6 +136,7 @@ export function resolveThreadContextTarget(
 
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
+  plugin?: ChannelPlugin;
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
@@ -180,16 +183,14 @@ export function enforceCrossContextPolicy(params: {
       break;
     }
   }
-  if (facts.threadTarget === "delivery" || facts.threadTarget === "explicit") {
-    target = resolveThreadContextTarget(
-      target ?? currentTarget,
-      params.args.threadId,
-      getChannelPlugin(params.channel)?.threading,
-    );
+  const threading = (params.plugin ?? getChannelPlugin(params.channel))?.threading;
+  const threadTarget = resolveActionThreadTarget(params.action, threading);
+  if (threadTarget === "delivery" || threadTarget === "explicit") {
+    target = resolveThreadContextTarget(target ?? currentTarget, params.args.threadId, threading);
   }
   if (
     !target ||
-    !isCrossContextTarget({ channel: params.channel, target, toolContext: params.toolContext })
+    !isCrossContextTarget({ channel: params.channel, target, toolContext: params.toolContext }, threading)
   ) {
     return;
   }
@@ -214,7 +215,7 @@ export async function buildCrossContextDecoration(params: {
   if (
     !currentTarget ||
     params.toolContext?.skipCrossContextDecoration ||
-    !isCrossContextTarget(params)
+    !isCrossContextTarget(params, getChannelPlugin(params.channel)?.threading)
   ) {
     return null;
   }

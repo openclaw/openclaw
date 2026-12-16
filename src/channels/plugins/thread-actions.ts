@@ -1,4 +1,5 @@
-import type { ChannelMessageActionName } from "./message-action-names.js";
+import { type ChannelMessageActionName, resolveChannelMessageActionFacts } from "./message-action-names.js";
+import type { ChannelThreadingAdapter } from "./types.core.js";
 
 const threadCommands = {
   create: "thread-create",
@@ -21,6 +22,16 @@ export type ChannelThreadActions = {
 
 const operations = Object.keys(threadCommands) as ThreadOperation[];
 const commandNames = new Set<string>(Object.values(threadCommands));
+
+export function resolveActionThreadTarget(
+  action: ChannelMessageActionName,
+  threading?: ChannelThreadingAdapter,
+) {
+  return (
+    resolveChannelMessageActionFacts(action)?.threadTarget ??
+    (threading?.deliveryThreadIds?.[action] ? "delivery" : undefined)
+  );
+}
 
 export function isCliThreadAction(action: string): action is CliThreadAction {
   return commandNames.has(action);

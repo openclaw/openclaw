@@ -854,7 +854,11 @@ export const telegramPlugin = createChatChannelPlugin({
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
-    readDeliveryThreadId: readTelegramThreadId,
+    deliveryThreadIds: {
+      send: readTelegramThreadId,
+      poll: readTelegramThreadId,
+      sticker: readTelegramThreadId,
+    },
     resolveAutoThreadId: resolveTelegramAutoThreadId,
     resolveCurrentChannelId: ({ to, threadId }) =>
       threadId == null ? to : formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),

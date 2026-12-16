@@ -149,6 +149,39 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
+  it("checks Discord stickers against the destination channel even with a thread ID", async () => {
+    const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+      pluginId: "discord",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
+    );
+    const invoke = (target: string, threadId: string) =>
+      runMessageAction({
+        cfg: {
+          channels: { discord: { token: "test", actions: { stickers: true } } },
+          tools: { message: { crossContext: { allowWithinProvider: false } } },
+        },
+        action: "sticker",
+        params: { channel: "discord", target, threadId, stickerId: ["123456789012345678"] },
+        toolContext: {
+          currentChannelProvider: "discord",
+          currentChannelId: "channel:100000000000000001",
+        },
+        dryRun: true,
+      });
+    await expect(invoke("channel:100000000000000001", "100000000000000002")).resolves.toMatchObject({
+      action: "sticker",
+      dryRun: true,
+      to: "channel:100000000000000001",
+    });
+    await expect(invoke("channel:100000000000000002", "100000000000000001")).rejects.toMatchObject({
+      reasonCode: "message_cross_context_denied",
+      policyRef: "message-cross-context:target",
+    });
+  });
+
   it("accepts Telegram numeric forum topic targets through plugin-owned grammar", async () => {
     setActivePluginRegistry(
       createTestRegistry([

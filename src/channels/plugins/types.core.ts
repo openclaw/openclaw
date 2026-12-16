@@ -285,7 +285,9 @@ export type ChannelThreadingAdapter = {
     context: ChannelThreadingContext;
     hasRepliedRef?: { value: boolean };
   }) => ChannelThreadingToolContext | undefined;
-  readDeliveryThreadId?: (args: Readonly<Record<string, unknown>>) => string | number | undefined;
+  deliveryThreadIds?: Partial<
+    Record<ChannelMessageActionName, (args: Readonly<Record<string, unknown>>) => string | number | undefined>
+  >;
   resolveAutoThreadId?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
