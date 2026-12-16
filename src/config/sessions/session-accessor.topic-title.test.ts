@@ -111,6 +111,7 @@ it("publishes private Telegram topic renames when conversation label is the send
 
   expectedTitle = "Test 5";
   await rename("Test 5", "explicit");
+  await rename("New Thread", "automatic");
 
   expect(loadSessionEntry(scope)).toMatchObject({
     sessionId: "private-topic-rename",
@@ -119,4 +120,7 @@ it("publishes private Telegram topic renames when conversation label is the send
     topicNameSource: "explicit",
     updatedAt: 123,
   });
+  expectedTitle = "Test 6";
+  await rename("Test 6", "explicit");
+  expect(loadSessionEntry(scope)?.topicName).toBe("Test 6");
 });
