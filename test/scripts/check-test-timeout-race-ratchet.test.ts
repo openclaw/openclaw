@@ -100,7 +100,7 @@ it("bounds native snapshot preparation across a full batch and overflow", () => 
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(main(root, ["--base", "HEAD"])).toBe(0);
-    expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain("--threads=1");
+    expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain("--threads=2");
     const positive = Math.max(0, size - 1);
     expect(output.mock.calls).toEqual([
       [`test timeout race ratchet OK: ${positive} files, ${positive} grandfathered sites.`],
@@ -133,6 +133,27 @@ it("bounds native snapshot preparation across a full batch and overflow", () => 
     for (const { name, descriptor } of descriptors) {
       Object.defineProperty(API.prototype, name, descriptor);
     }
+  }
+});
+
+it("caps Git workers while preserving an explicit single-worker setting", () => {
+  const root = tempDirs.make("openclaw-timeout-workers-");
+  const { write } = fixtureFiles(root);
+  write("test/example.ts", "withTestTimeout(work);\n");
+  write("config/test-timeout-race-baseline.txt", "test/example.ts\t1\n");
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "base"]]) {
+    git(root, args);
+  }
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  for (const [configured, expected] of [
+    [0, 2],
+    [1, 1],
+    [8, 2],
+  ]) {
+    git(root, ["config", "grep.threads", String(configured)]);
+    vi.mocked(spawnSync).mockClear();
+    expect(main(root, ["--staged"])).toBe(0);
+    expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain(`--threads=${expected}`);
   }
 });
 

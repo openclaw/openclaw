@@ -63,13 +63,20 @@ export function countTestTimeoutRaceReferences(
 }
 
 export function main(root = process.cwd(), argv: string[] = process.argv.slice(2)) {
+  const configuredThreads = Number(
+    execFileSync("git", ["config", "--int", "--default=0", "--get", "grep.threads"], {
+      cwd: root,
+      encoding: "utf8",
+    }),
+  );
+  const grepThreads = configuredThreads === 0 ? 2 : Math.min(configuredThreads, 2);
   using parser = createNativeTypeScriptParser({ cwd: root });
   function collectTestTimeoutRaceCounts(options: { staged: boolean }) {
     const result = spawnSync(
       "git",
       [
         "grep",
-        "--threads=1",
+        `--threads=${grepThreads}`,
         "-l",
         "-z",
         "-F",
