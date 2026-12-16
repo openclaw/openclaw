@@ -208,6 +208,12 @@ describe("telegram actions contract", () => {
     },
   );
 
+  it.each(["thread-reply", "topic-edit"] as const)("rejects a legacy group parent for %s", (action) => {
+    expect(() => pluginActions?.resolveCliActionRequest?.({
+      action, args: { target: "group:123", threadName: "New title" },
+    })).toThrow("topic target");
+  });
+
   it.each(["-1001", "-1001:topic:0", "-1001:topic:invalid"])(
     "rejects thread reply target %s before a parent send",
     (target) => {
