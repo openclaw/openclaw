@@ -832,10 +832,8 @@ rendered lines at a time and never hold the complete export.
 
 ## Prepare session entry changes
 
-`SessionEntry.pendingDeliveryNotice` remains in the type so existing plugins
-compile. OpenClaw ignores old notices and drops the field when it writes the
-session entry. Setting it no longer schedules a warning. This does not affect
-`pendingFinalDelivery`, which tracks the pending reply itself.
+Writes discard the type-only `SessionEntry.pendingDeliveryNotice`.
+`pendingFinalDelivery` still tracks pending replies.
 
 Use `prepareSessionEntryPatch` or `applySessionEntryPatch` from
 `openclaw/plugin-sdk/session-store-runtime`. The agent runtime exposes
