@@ -43,6 +43,70 @@ async function expectFiles(root: string, files: Record<string, string>) {
 }
 
 describe("applyPatch preflight", () => {
+  it.each([false, true])(
+    "keeps earlier files when a later delete is missing (workspaceOnly=%s)",
+    async (workspaceOnly) => {
+      await fs.writeFile(path.join(dir, "work.md"), "original\n");
+      const input = patch("*** Delete File: work.md", "*** Delete File: obsolete.md");
+      await expect(execute(dir, input, workspaceOnly)).rejects.toThrow(/ENOENT|not found/i);
+      await expectFiles(dir, { "work.md": "original\n" });
+      await fs.writeFile(path.join(dir, "obsolete.md"), "previous\n");
+      await execute(dir, input, workspaceOnly);
+      await expectFiles(dir, {});
+    },
+  );
+
+  it.each([
+    ["*** Add File: final.md\n+conflict", /already exists/],
+    ["*** Delete File: draft.md", /ENOENT|not found/i],
+  ] as const)("keeps the move source when a later hunk conflicts: %s", async (last, error) => {
+    await fs.writeFile(path.join(dir, "draft.md"), "draft\n");
+    const move = "*** Update File: draft.md\n*** Move to: final.md\n@@\n-draft\n+final";
+    await expect(execute(dir, patch(move, last))).rejects.toThrow(error);
+    await expectFiles(dir, { "draft.md": "draft\n" });
+    await execute(dir, patch(move, "*** Add File: draft.md\n+new"));
+    await expectFiles(dir, { "draft.md": "new\n", "final.md": "final\n" });
+  });
+
+  it("can delete a file created earlier in the same patch", async () => {
+    await execute(dir, patch("*** Add File: draft.md\n+draft", "*** Delete File: draft.md"));
+    await expectFiles(dir, {});
+  });
+
+  it.each([
+    ["add", false],
+    ["move", false],
+    ["add", true],
+    ["move", true],
+  ] as const)(
+    "keeps earlier files when the %s destination is occupied (workspaceOnly=%s)",
+    async (operation, workspaceOnly) => {
+      const move = operation === "move";
+      const root = tempDirs.make("openclaw-patch-conflict-");
+      const initial: Record<string, string> = {
+        "old.md": "original\n",
+        "guide.md": "keep\n",
+        ...(move ? { "draft.md": "draft\n" } : {}),
+      };
+      for (const [name, contents] of Object.entries(initial)) {
+        await fs.writeFile(path.join(root, name), contents);
+      }
+      const input = patch(
+        "*** Delete File: old.md",
+        move
+          ? "*** Update File: draft.md\n*** Move to: guide.md\n@@\n-draft\n+final"
+          : "*** Add File: guide.md\n+final",
+      );
+      await expect(execute(root, input, workspaceOnly)).rejects.toThrow(
+        "Cannot create guide.md: the file already exists",
+      );
+      await expectFiles(root, initial);
+      await fs.rename(path.join(root, "guide.md"), path.join(root, "saved.md"));
+      await execute(root, input, workspaceOnly);
+      await expectFiles(root, { "saved.md": "keep\n", "guide.md": "final\n" });
+    },
+  );
+
   it.each([
     [
       "missing file",

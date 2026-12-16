@@ -4,6 +4,7 @@ import path from "node:path";
 import { PATH_ALIAS_POLICIES, type PathAliasPolicy } from "@openclaw/fs-safe/advanced";
 import { Type } from "typebox";
 import { createAbortError } from "../infra/abort-signal.js";
+import { pathEntryExists } from "../infra/path-existence.js";
 import {
   type ApplyPatchContainmentSource,
   withApplyPatchContainmentHint,
@@ -11,6 +12,7 @@ import {
 import {
   type ApplyPatchFileOptions,
   createPatchTarget,
+  patchTargetExistsError,
   type PatchFileOps,
   resolvePatchFileOps,
   type SandboxApplyPatchConfig,
@@ -161,7 +163,7 @@ async function applyPatch(input: string, options: ApplyPatchOptions): Promise<Ap
     async () => {
       const hunks = await resolution;
       const fileOps = await resolvePatchFileOps(patchOptions);
-      await preflightUpdateHunks(hunks, fileOps, patchOptions.signal);
+      await preflightPatchHunks(hunks, fileOps, patchOptions);
       return await commitPatchHunks(hunks, fileOps, patchOptions);
     },
     options.signal,
@@ -453,16 +455,44 @@ function findUnlinkedPath(
 
 const REMOVED = Symbol("removed");
 
-async function preflightUpdateHunks(
+async function preflightPatchHunks(
   hunks: ResolvedHunk[],
   fileOps: PatchFileOps,
-  signal: AbortSignal | undefined,
+  options: ApplyPatchOptions,
 ): Promise<void> {
   const staged = new Map<string, string | null | typeof REMOVED>();
+  async function checkEntry(
+    target: PatchTarget,
+    stage: string,
+    operation: "add" | "move" | "delete",
+  ) {
+    if (options.sandbox || staged.size === 0 || stage.startsWith(PATH_STAGE)) {
+      return;
+    }
+    const planned = staged.get(stage);
+    if (planned === null) {
+      return;
+    }
+    const exists =
+      planned === undefined ? await pathEntryExists(target.resolved) : planned !== REMOVED;
+    if (
+      exists === (operation === "delete") ||
+      (planned === undefined && hasCaseVariant(staged, stage))
+    ) {
+      return;
+    }
+    if (operation === "delete") {
+      throw new Error(`Cannot delete ${target.display}: file not found.`);
+    }
+    throw patchTargetExistsError(target.display, operation);
+  }
   for (const entry of hunks) {
-    throwIfPatchAborted(signal);
+    throwIfPatchAborted(options.signal);
     const { hunk, target, moveStage, removesContents, unread } = entry;
     if (hunk.kind !== "update") {
+      if (!entry.readmit) {
+        await checkEntry(target, entry.stage, hunk.kind);
+      }
       staged.set(entry.stage, hunk.kind === "add" ? hunk.contents : REMOVED);
       continue;
     }
@@ -498,6 +528,9 @@ async function preflightUpdateHunks(
             throw error;
           });
     if (moveStage !== undefined && moveStage !== entry.stage) {
+      if (entry.moveTarget && !entry.readmit) {
+        await checkEntry(entry.moveTarget, moveStage, "move");
+      }
       if (removesContents) {
         staged.set(entry.stage, REMOVED);
       }
@@ -554,7 +587,7 @@ async function commitPatchHunks(
         target,
         contents: hunk.contents,
         ops: fileOps,
-        hint: `Use "*** Update File: ${target.display}" to change it, or delete it earlier in the same patch.`,
+        operation: "add",
       });
       changedPaths.added.add(target.display);
       continue;
@@ -576,7 +609,7 @@ async function commitPatchHunks(
         target: moveTarget,
         contents: applied,
         ops: fileOps,
-        hint: "Delete it earlier in the same patch to replace it.",
+        operation: "move",
       });
       await fileOps.remove(target.resolved);
       changedPaths.modified.add(moveTarget.display);
