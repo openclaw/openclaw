@@ -23,7 +23,7 @@ export function parseTelegramTopicImport(value: string, chatId: string, username
   if (
     channel
       ? channel !== telegramForumLinkId(chatId)
-      : handle.toLowerCase() !== username?.toLowerCase()
+      : !handle || handle.toLowerCase() !== username?.toLowerCase()
   ) {
     return undefined;
   }

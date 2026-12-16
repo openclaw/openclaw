@@ -33,6 +33,10 @@ describe("Telegram topic links", () => {
     expect(parseTelegramTopicImport(input, chat, "PublicForum")).toBeUndefined();
   });
 
+  it("requires a verified username for public links", () => {
+    expect(parseTelegramTopicImport("https://t.me/publicforum/42", chat)).toBeUndefined();
+  });
+
   it("accepts only IDs for private bot chats", () => {
     expect(parseTelegramTopicImport("42", "123")).toBe(42);
     expect(
