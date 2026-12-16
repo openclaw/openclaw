@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
@@ -5,6 +6,8 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { startChatSendDiagnostics } from "../../gateway/server-methods/chat-send-diagnostics.js";
+import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
@@ -116,6 +119,90 @@ it("consumes human steering once after the same logical owner recovers its detac
       clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
       await steering;
+    }
+  });
+});
+
+it("attributes a held reply owner ending without reordering queued steers", async ({ signal }) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:held-steer-owner";
+    const makeRun = (messageId: string) => {
+      const run = createQueueTestRun({
+        messageId,
+        prompt: "private " + messageId,
+        originatingChannel: "webchat",
+      });
+      Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+      return run;
+    };
+    const first = makeRun("held-first");
+    const second = makeRun("held-second");
+    const { operation, fingerprint } = await prepareOperation(first);
+    const delivered: string[] = [];
+    attachSteerBackend(operation, fingerprint, preparedDelivery(delivered));
+    const entry = getSessionControllerEntryForOperation(operation);
+    operation.detachBackend(expectDefined(entry.attachment?.backend?.handle, "held backend"));
+    const readiness = vi.spyOn(controllerState, "waitForReplyOperationBackend");
+    const info = vi.fn();
+    const followed: string[] = [];
+    const runFollowup = async (run: FollowupRun) => {
+      followed.push(run.messageId!);
+    };
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const steer = async (run: FollowupRun) => {
+      const state: ReplyOperationRunState = {};
+      const timing = startChatSendDiagnostics({ info });
+      timing.setRunIdentity("held-session", run.messageId!);
+      timing.acknowledge();
+      const outcome = await withDiagnosticsTimelineObserver(timing.observeSpan, () =>
+        runActiveReplySteer(
+          createSteerParams(key, run, operation, {
+            opts: { runId: run.messageId },
+            replyOperationRunState: state,
+            runFollowup,
+          }),
+        ),
+      );
+      expect(outcome).toBe("handled");
+      expect(state.admission).toMatchObject({ status: "accepted", mode: "followup" });
+      timing.finish(
+        {
+          isSteered: () => false,
+          isEnqueued: () =>
+            state.admission?.status === "accepted" && state.admission.mode === "followup",
+          isTerminal: () => false,
+        },
+        "settled",
+      );
+    };
+    const pending = [steer(first)];
+    try {
+      await vi.waitFor(() => expect(readiness).toHaveBeenCalledOnce());
+      now = 32_500;
+      pending.push(steer(second));
+      expect(followed).toEqual([]);
+      now = 33_000;
+      operation.complete();
+      await withinTest(Promise.all(pending), signal);
+      await withinTest(
+        Promise.all([first, second].map((run) => run.controllerInput!.settlement.promise)),
+        signal,
+      );
+      expect(delivered).toEqual([]);
+      expect(followed).toEqual([first.messageId, second.messageId]);
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(
+          "stage=queued sessionId=held-session runId=held-first handoff=queued",
+        ),
+      );
+      const line: string = info.mock.calls[0]![0];
+      expect(line).not.toContain("private");
+      expect(line).toContain("detail.reply.steer.reply-owner-ended=33000ms");
+    } finally {
+      operation.complete();
+      clearSessionQueues([key], "reset", entry.target);
+      await Promise.allSettled(pending);
     }
   });
 });

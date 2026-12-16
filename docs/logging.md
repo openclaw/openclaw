@@ -573,6 +573,17 @@ must not be summed. Unfinished spans stop when that send's diagnostics finish;
 ordinary startup therefore excludes later model and tool latency. Structured
 `chat.send.detail.*` phase events use the same durations when diagnostics are enabled.
 
+For a slow dispatch, `handoff=` distinguishes started, queued, steered (`steer`),
+aborted, and otherwise settled sends. Under `detail.reply.`, `runtime_ready`,
+`runtime_replacement`, `runtime_owner` and `runtime_publication` time prepared-runtime
+waits. `app_context_lease` and `model_context` separate the app lease from transcript
+context reads. `adapter` includes native harness work. `acp_prompt_ready` measures
+prompt readiness, not necessarily a resume; `acp_start_settlement` measures cleanup
+after readiness fails. `acp_resume_required` is the overlapping start-to-failure
+interval only for a confirmed pre-prompt resume error, not wire latency.
+For a queued steer, `steer.reply-owner-ended` measures admission and steering work
+until the active owner ends, excluding later follow-up execution.
+
 Before acknowledgement, `detail.persist.stage.*` separates pending-input resolution,
 storage preparation, reads, authority preparation, message preparation, and durable
 commit. `detail.persist.transcript.*` covers target selection, owner authority,

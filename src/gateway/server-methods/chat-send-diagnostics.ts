@@ -22,6 +22,7 @@ const PHASES = [
   "run",
 ] as const;
 type ChatSendPhase = (typeof PHASES)[number] | `detail.${string}`;
+type ChatSendHandoff = "started" | "aborted" | "settled";
 type PostAckStage = "startup" | "steer" | "queued";
 const DEPENDENCY_RETIRE_VERIFY =
   "attempt.setup.sandbox.workspace_selection.prepare.reconcile.dependency.retire.verify";
@@ -59,7 +60,7 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
   let finished = false;
   let identity: { sessionId: string; runId: string } | undefined;
 
-  const report = () => {
+  const report = (handoff?: ChatSendHandoff) => {
     const now = performance.now();
     timing.flush(now);
     const elapsedMs = now - startedAt;
@@ -77,6 +78,9 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
       let message = slow ? `slow chat send ${Math.round(elapsedMs)}ms stage=${stage}` : "";
       if (slow && identity) {
         message += ` sessionId=${identity.sessionId} runId=${identity.runId}`;
+      }
+      if (slow && handoff) {
+        message += ` handoff=${handoff === "settled" && stage !== "startup" ? stage : handoff}`;
       }
       if (slow && acknowledgedMs !== undefined) {
         message += ` ack=${Math.round(acknowledgedMs)}ms`;
@@ -118,18 +122,21 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
     return elapsedMs;
   };
 
-  const finish = (disposition?: {
-    isSteered(): boolean;
-    isEnqueued(): boolean;
-    isTerminal(): boolean;
-  }) => {
+  const finish = (
+    disposition?: {
+      isSteered(): boolean;
+      isEnqueued(): boolean;
+      isTerminal(): boolean;
+    },
+    handoff?: ChatSendHandoff,
+  ) => {
     if (!finished) {
       if (disposition?.isSteered()) {
         stage = "steer";
       } else if (disposition?.isEnqueued() || disposition?.isTerminal()) {
         stage = "queued";
       }
-      report();
+      report(handoff);
       finished = true;
       timing.close();
     }

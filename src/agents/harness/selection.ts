@@ -10,6 +10,7 @@ import {
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   bindTurnObjectScope,
@@ -325,6 +326,7 @@ export async function runAgentHarnessAttempt(
           );
     try {
       modelExecution?.assertCurrent();
+      using _ = selection.builtIn ? undefined : observeDiagnosticsTimelinePhases("reply.adapter");
       const result = await runAgentHarnessLifecycleAttempt(
         harness,
         modelExecution

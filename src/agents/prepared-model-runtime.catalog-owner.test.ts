@@ -8,6 +8,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withDiagnosticsTimelineObserver } from "../infra/diagnostics-timeline.js";
 import { resolveRemoteCatalogUrl } from "../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.types.js";
@@ -150,7 +151,12 @@ describe("prepared catalog owner lifecycle", () => {
     const dispatched = vi.fn();
     try {
       await source.started;
-      const dispatch = source.track(loadPublishedGatewayReplyDispatchRuntime({ agentId: "alpha" }));
+      const observe = vi.fn(() => undefined);
+      const dispatch = source.track(
+        withDiagnosticsTimelineObserver(observe, () =>
+          loadPublishedGatewayReplyDispatchRuntime({ agentId: "alpha" }),
+        ),
+      );
       void dispatch.then(dispatched, () => undefined);
       mocks.configuredAgentDirs.set("alpha", "/tmp/later-agent");
       mocks.configuredWorkspaces.set("alpha", "/tmp/later-workspace");
@@ -159,6 +165,7 @@ describe("prepared catalog owner lifecycle", () => {
       await auth.started;
       expect(published).not.toHaveBeenCalled();
       expect(dispatched).not.toHaveBeenCalled();
+      expect(observe).toHaveBeenCalledWith("reply.runtime_ready", undefined);
       expect(phases).not.toContain("published");
       auth.release();
       await publication;

@@ -30,6 +30,7 @@ import {
   getOwnedSessionTranscriptActor,
   getOwnedSessionTranscriptWriterFence,
 } from "../../config/sessions/transcript-write-context.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { captureSessionManagerIncognitoBinding } from "./session-manager-incognito-scope.js";
 import {
@@ -115,6 +116,7 @@ export async function readSessionManagerModelContextAsync<T>(
   consume: (context: ReturnType<typeof readSessionTranscriptModelContext>) => T,
   manager?: object,
 ): Promise<T> {
+  using _ = observeDiagnosticsTimelinePhases("reply.model_context");
   const readTarget = captureSessionTranscriptTargetBinding(target);
   const receipt = options.admission ?? resolveSessionTranscriptReadFence(readTarget);
   const admission = receipt ? { ...receipt } : undefined;

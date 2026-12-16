@@ -66,6 +66,7 @@ export async function registerNative(
   peerOptions: {
     holdModeControl?: boolean;
     holdNewSession?: boolean;
+    rejectHeldLoad?: boolean;
     holdPromptReply?: boolean;
     allowAlwaysOnly?: boolean;
     receiptEndpoint?: string;
@@ -93,6 +94,7 @@ export async function registerNative(
     ...(peerName === "owner-agent.mjs" ? ["--model-controls"] : []),
     ...(peerOptions.holdModeControl ? ["--hold-mode-control"] : []),
     ...(peerOptions.holdNewSession ? ["--hold-new-session"] : []),
+    ...(peerOptions.rejectHeldLoad ? ["--reject-held-load"] : []),
     ...(peerOptions.holdPromptReply ? ["--hold-prompt-reply"] : []),
     ...(peerOptions.allowAlwaysOnly ? ["--allow-always-only"] : []),
     ...(peerOptions.receiptEndpoint ? [`--receipt-module=${receiptModule}`] : []),
