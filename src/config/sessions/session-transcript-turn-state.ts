@@ -10,6 +10,7 @@ import {
   isAcpDeliveryDuplicateAssistantMessage,
   isAcpDeliveryRepostCandidate,
 } from "../../shared/transcript-only-openclaw-assistant.js";
+import { isHiddenChatMessage } from "./session-history-hidden-message.js";
 import {
   asRoleContentMessage,
   isDroppedAssistantHistoryMessage,
@@ -136,7 +137,9 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
         continue;
       }
     }
-    if (!message || message.display !== false) {
+    if (message?.role === "user") {
+      hasVisibleAppendedMessage ||= !isHiddenChatMessage(prepareTranscriptHistoryDisplay(message));
+    } else if (!message || message.display !== false) {
       const { [ASSISTANT_DISPLAY_CONTENT_FIELD]: _, ...modelMessage } = message ?? {};
       hasVisibleAppendedMessage ||=
         !message ||

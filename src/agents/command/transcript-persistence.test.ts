@@ -76,33 +76,17 @@ it.each([
 });
 
 it.each([
-  {
-    runtime: "CLI",
-    label: "CLI private completions",
-    finalText: "Report received",
-    privateTurn: true,
-  },
-  {
-    runtime: "ACP",
-    label: "ACP private completions",
-    finalText: "Report received",
-    privateTurn: true,
-  },
-  { runtime: "ACP", label: "silent ACP completions", finalText: "NO_REPLY", privateTurn: false },
-  {
-    runtime: "CLI",
-    label: "heartbeat acknowledgements",
-    finalText: "HEARTBEAT_OK",
-    privateTurn: false,
-  },
-  {
-    runtime: "ACP",
-    label: "heartbeat acknowledgements",
-    finalText: "HEARTBEAT_OK",
-    privateTurn: false,
-  },
-])("keeps $label out of unread activity", async ({ runtime, finalText, privateTurn }) => {
-  const common = await createSession(privateTurn ? "Review the worker result" : "");
+  ["CLI", "private completions", "Review the worker result", "Report received", "subagent_settle"],
+  ["ACP", "private completions", "Review the worker result", "Report received", "subagent_settle"],
+  ["ACP", "silent completions", "", "NO_REPLY", ""],
+  ["CLI", "heartbeat acknowledgements", "", "HEARTBEAT_OK", ""],
+  ["ACP", "heartbeat acknowledgements", "[OpenClaw heartbeat poll]", "HEARTBEAT_OK", ""],
+  ["ACP", "truncated acknowledgements", "[OpenClaw heartbeat poll]", "no_r", ""],
+  ["ACP", "internal exec prompts", "Background command completed", "NO_REPLY", "exec"],
+  ["ACP", "internal restart prompts", "Gateway restarted", "NO_REPLY", "restart"],
+])("keeps %s %s out of unread activity", async (runtime, _label, body, finalText, sourceTool) => {
+  const privateTurn = sourceTool === "subagent_settle";
+  const common = await createSession(body);
   const settled = Date.now() - 60_000;
   const baseline = { ...common.sessionEntry, updatedAt: settled, lastActivityAt: settled };
   await upsertSessionEntryCore({ ...common, sessionEntry: baseline }, baseline);
@@ -122,13 +106,11 @@ it.each([
       ...(privateTurn
         ? {
             privateCompletion: true as const,
-            inputProvenance: {
-              kind: "inter_session" as const,
-              sourceTool: "subagent_settle",
-              sourceRole: "subagent" as const,
-            },
+            inputProvenance: { kind: "inter_session", sourceTool, sourceRole: "subagent" },
           }
-        : {}),
+        : sourceTool
+          ? { inputProvenance: { kind: "internal_system", sourceTool } }
+          : {}),
     },
     finalText,
     privateTurn,
