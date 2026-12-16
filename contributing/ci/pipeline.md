@@ -31,8 +31,8 @@ generated-locale scope instead of forcing unrelated Apple lanes or locale
 parity. Native source verification still runs. Android lanes stay opt-in through
 `include_android` (or the `release_gate` input). Release-only
 plugin coverage lives in the separate
-[`Plugin Prerelease`](/ci/release-validation#plugin-prerelease) workflow and only runs from
-[`Full Release Validation`](/ci/release-validation#full-release-validation) or an explicit manual
+[`Plugin Prerelease`](release-validation.md#plugin-prerelease) workflow and only runs from
+[`Full Release Validation`](release-validation.md#full-release-validation) or an explicit manual
 dispatch.
 
 The full named Node plan retains the complete maintainer-tooling family through
@@ -250,7 +250,7 @@ fork tag. Neither app nor CI advances if either gate fails; Linux-only runtime
 regressions stop the shared repin too. Preserve the last jointly admitted tag
 and attach exact-tag evidence to the repin PR. Publication alone is not admission.
 Shared pin/stager changes select macOS, Linux companion, and Bun test lanes.
-See [the shared pin schema and regeneration](/platforms/mac/dev-setup#shared-bun-pin-and-repin-gate).
+See [the shared pin schema and regeneration](https://docs.openclaw.ai/platforms/mac/dev-setup#shared-bun-pin-and-repin-gate).
 
 Linux test shards select Bun through `scripts/lib/ci-test-runtime.mts`. The
 ordinary unit-fast lane partitions its existing file inventory: Node diagnostic
@@ -494,7 +494,7 @@ Node 24.22.1 and Node 26.12.1, with Windows Node 24 fresh-install proof on 24.22
 Both runtime variants use the same candidate package. These support cells stay
 independent of changes to the ordinary execution pin; source/build smoke alone
 does not prove an installed upgrade. See the
-[package validation matrix](/ci/release-validation/package-acceptance).
+[package validation matrix](release-validation/package-acceptance.md).
 
 Select a supported Node runtime before project commands, including lightweight
 workflow checks and release orchestration. Hosted images can default to Node 22;
@@ -1072,7 +1072,7 @@ automation account, and SecOps-owned-path cases before declaring enforcement act
 ## Job ordering and failure reporting
 
 1. `preflight` decides which lanes exist at all. Mobile protocol event coverage runs in the existing required `security-fast` job, so a correctness failure cannot suppress the manifest fanout. The `docs-scope` and `changed-scope` logic are steps inside this job, not standalone jobs. Upstream `main` starts immediately in one of two parity slots; each slot admits one complete run and coalesces later pushes into its newest pending tip. Downstream jobs wait for the manifest, then eligible Blacksmith jobs restore exact dependencies from the trusted warmer or fall back to the ordinary pnpm-store cache on a miss. Pushes, pull requests, and manual runs targeting the workflow revision run preflight with native Node and skip dependency setup. Manual runs targeting a different revision install dependencies and retain that target's `tsx` tooling.
-2. `security-fast`, `check-*`, `check-additional-*`, `check-docs`, and `skills-python` fail quickly without waiting on the heavier artifact and platform matrix jobs. Additional checks start directly after preflight. Narrow PRs with additional checks also place the existing `check-guards` and `check-dependencies` rows there: their complete guard, dependency, unused-file, and export scans do not consume the installed compiler/lint plan. Guards use the same commands and fetch the exact comparison base during checkout. Full selections and runs without that family retain the central rows, and the aggregate requires each selected owner. Extension-only compiler inputs can be planned from the four noncore graphs when an already selected additional boundary row owns the full core graph check. This requires existing regular source files without symlink aliases; mixed source changes retain complete discovery, and missing or uncertain inputs retain full checking. Known full selections skip discovery and retain boundary proof in an already selected additional boundary row or the required planner. No extra boundary row is admitted for that optimization. Ordinary pull-request, push, and scheduled CI skip the production dependency audit. Only `workflow_dispatch` IDs beginning with `full-release-validation-` or `release-native-android-` run it. The audit sends one complete graph with up to four attempts and a four-minute total request budget, including retries and response reading. Every non-zero audit exit produces a warning and exits 0, including findings, unavailable advisories, and invalid data. An unavailable audit is incomplete coverage, not a clean result. The optional pre-commit audit hook uses the same warn-only wrapper. The separate daily [Dependency Audit](/ci/scheduled-workflows#dependency-audit) remains strict for triage, is not a required PR check, and points to a dependency-bump follow-up. Release dependency evidence retains its separate known-malware gate; vulnerability advisories remain warnings.
+2. `security-fast`, `check-*`, `check-additional-*`, `check-docs`, and `skills-python` fail quickly without waiting on the heavier artifact and platform matrix jobs. Additional checks start directly after preflight. Narrow PRs with additional checks also place the existing `check-guards` and `check-dependencies` rows there: their complete guard, dependency, unused-file, and export scans do not consume the installed compiler/lint plan. Guards use the same commands and fetch the exact comparison base during checkout. Full selections and runs without that family retain the central rows, and the aggregate requires each selected owner. Extension-only compiler inputs can be planned from the four noncore graphs when an already selected additional boundary row owns the full core graph check. This requires existing regular source files without symlink aliases; mixed source changes retain complete discovery, and missing or uncertain inputs retain full checking. Known full selections skip discovery and retain boundary proof in an already selected additional boundary row or the required planner. No extra boundary row is admitted for that optimization. Ordinary pull-request, push, and scheduled CI skip the production dependency audit. Only `workflow_dispatch` IDs beginning with `full-release-validation-` or `release-native-android-` run it. The audit sends one complete graph with up to four attempts and a four-minute total request budget, including retries and response reading. Every non-zero audit exit produces a warning and exits 0, including findings, unavailable advisories, and invalid data. An unavailable audit is incomplete coverage, not a clean result. The optional pre-commit audit hook uses the same warn-only wrapper. The separate daily [Dependency Audit](scheduled-workflows.md#dependency-audit) remains strict for triage, is not a required PR check, and points to a dependency-bump follow-up. Release dependency evidence retains its separate known-malware gate; vulnerability advisories remain warnings.
 3. `build-artifacts` and the locale checks overlap with the fast Linux lanes. Control UI and native app source PRs exclude generated locale snapshots/resources; their serialized refresh workflows repair and auto-merge isolated generated PRs in the background. Control UI refreshes run daily at 04:23 UTC, after a release is published, or on manual dispatch. Relevant pushes to `main` check whether to disarm auto-merge on an outdated translation PR. Translations on `main` can lag behind English until a generated PR merges. The exact release candidate must pass the generated-artifact checks in npm preflight before publication. Source CI still blocks stale source inventories and unsafe localization calls. Generated PRs, manual CI, and release prep enforce full translated/platform-generated parity. Upstream `release/YYYY.M.PATCH` branches may include release-prep locale repairs with the other generated release output.
 4. Baseline ratchets and selected Node test shards start independently after preflight. Node rows consume the manifest, not ratchet outputs. `ci-gate` still requires every selected ratchet to pass; a failed ratchet leaves sibling jobs running. Frozen targets retain their existing ratchet selection.
 5. Current plans with guards run `check:coercion-helpers` there once; fast-only plans retain its standalone row. Other platform and runtime lanes fan out independently: `checks-fast-core` (including startup corpus), `checks-fast-contracts-plugins`, `checks-fast-contracts-channels`, `checks-windows`, `macos-node`, `macos-swift`, `ios-build`, `ios-screenshot-capture`, and `android`.
@@ -1160,7 +1160,7 @@ replace a pending one before the draft job or scan is skipped. Disabling
 `converted_to_draft` stays in the ordinary PR group to intentionally cancel work;
 non-draft head supersession and each workflow's existing manual/push grouping
 remain unchanged. Periphery report publication separately checks source intent
-and live PR state; see [Scope and routing](/ci/scope-and-routing).
+and live PR state; see [Scope and routing](scope-and-routing.md).
 
 The singleton smoke then rebuilds the runtime plugin overlay before any other verifier reads it. On Blacksmith, Gateway watch finishes its build-receipt writes and whole-tree measurement next; Doctor, SQLite lifecycle, channel, core-support-boundary, and Discord attachment checks can then overlap. Hosted 4-core runners keep their existing serial sequence and channel/core pair. TUI canaries run after all other verifiers finish. Every verifier owns a separate Vitest module cache, and each selected result remains part of the same failure aggregation. The wave step is unconditional because its startup and singleton checks always run; individual checks retain their selection gates. The artifact job consumes only its selected checkout, so base-commit fetching stays with jobs that actually compare revisions.
 
@@ -1335,5 +1335,5 @@ artifacts remain errors in report-only mode.
 
 ## Related
 
-- [Install overview](/install)
-- [Release channels](/install/development-channels)
+- [Install overview](https://docs.openclaw.ai/install)
+- [Release channels](https://docs.openclaw.ai/install/development-channels)

@@ -867,7 +867,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.deepEqual(
       evaluateInstalledPackageBudget(installedTree),
       [],
-      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see contributing/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
     );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);

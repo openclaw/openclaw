@@ -8,7 +8,7 @@ sidebarTitle: "Manual dispatches"
 doc-schema-version: 1
 ---
 
-Manual CI and Windows proof reference. Part of [CI scope and routing](/ci/scope-and-routing).
+Manual CI and Windows proof reference. Part of [CI scope and routing](../scope-and-routing.md).
 
 ## Manual dispatches
 
@@ -20,7 +20,7 @@ Ordinary manual CI uses the normal graph, forcing all non-Android scoped lanes: 
 | Exact-head `release_gate`          | Keeps PR macOS, iOS smoke, and generated-native-locale scope; excludes iOS screenshots/native tests, Docker seed, and QA Smoke.                                                                                                                                                                                                                          |
 | Automatic source PRs/release gates | Check native extraction inventory and Android/Apple localization safety without requiring translated/platform-generated output in the same PR.                                                                                                                                                                                                           |
 | Native App Locale Refresh          | Serialized workflow rebuilds artifacts in one isolated PR; exact-head auto-merge after required checks.                                                                                                                                                                                                                                                  |
-| Native parity                      | Blocking for generated-artifact PRs, generated-scope release gates, ordinary manual CI, full-scope validation, and release prep. Proven obsolete translation IDs, Android generated rows, and Apple catalog rows warn while refresh catches up; active-key coverage, correctness, and other parity remain blocking. See [local checks](/ci/local-proof). |
+| Native parity                      | Blocking for generated-artifact PRs, generated-scope release gates, ordinary manual CI, full-scope validation, and release prep. Proven obsolete translation IDs, Android generated rows, and Apple catalog rows warn while refresh catches up; active-key coverage, correctness, and other parity remain blocking. See [local checks](../local-proof.md). |
 | Control UI locale parity           | Advisory on automatic PR/`main`; blocking on manual/release CI.                                                                                                                                                                                                                                                                                          |
 | Excluded from CI                   | Plugin prerelease static checks, full `agentic-plugins` and extension batch sweeps, plugin prerelease Docker lanes. Docker prerelease runs only through `Full Release Validation`’s separate `Plugin Prerelease` dispatch with release-validation gate enabled.                                                                                          |
 
@@ -40,7 +40,7 @@ gh workflow run full-release-validation.yml --ref main \
   -f expected_sha="$VALIDATION_SHA"
 ```
 
-Gateway extended-stable shared publication requires complete candidate-owned Full Release Validation from an independently admitted `release-ci/*` harness: Q=C by default, or explicit reviewed main-ancestor Q, targeting frozen `extended-stable/YYYY.M.33`. Use the [admitted helper](/reference/full-release-validation/dispatch); moving-main fallbacks, direct `main` producers, and the diagnostic example above do not qualify. Current manifests also supply qualified npm preflight artifacts.
+Gateway extended-stable shared publication requires complete candidate-owned Full Release Validation from an independently admitted `release-ci/*` harness: Q=C by default, or explicit reviewed main-ancestor Q, targeting frozen `extended-stable/YYYY.M.33`. Use the [admitted helper](https://docs.openclaw.ai/reference/full-release-validation/dispatch); moving-main fallbacks, direct `main` producers, and the diagnostic example above do not qualify. Current manifests also supply qualified npm preflight artifacts.
 
 `OpenClaw Release Publish` dispatches from protected lightweight `release-publish/<sha12>-<epoch>` at frozen trusted-main Tooling SHA. With `npm_dist_tag=extended-stable`, it publishes official npm plugins/core, attaches evidence, publishes Docker, and finalizes a non-Latest GitHub Release. Only `extended-stable*` container aliases advance; ClawHub, native-app, website, regular npm `latest`, and private dist-tags are excluded. Core-resume verifies registry bytes before evidence/finalization; Docker-only recovery leaves GitHub finalization untouched. [Commands and recovery](https://github.com/openclaw/openclaw/blob/main/.agents/skills/release-openclaw-maintainer/references/extended-stable-publish.md).
 

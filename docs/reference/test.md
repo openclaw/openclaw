@@ -27,7 +27,7 @@ per reader job. Open the page that matches your task.
 
 For ordinary local tests, start at `docs/reference/test.md#routine-local-order`
 ([routine local order](/reference/test/local#routine-local-order)) and
-`#core-commands`; read [CI](/ci) when scope or runner behavior matters.
+`#core-commands`; read [CI](https://github.com/openclaw/openclaw/blob/main/contributing/ci.md) when scope or runner behavior matters.
 Follow the touched subtree's `AGENTS.md`.
 
 `pnpm verify` runs the full `check` and then `test` when that scope is justified.

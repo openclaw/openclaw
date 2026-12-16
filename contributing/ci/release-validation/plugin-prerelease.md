@@ -6,7 +6,7 @@ title: "Plugin Prerelease"
 sidebarTitle: "Plugin Prerelease"
 ---
 
-The separate Plugin Prerelease workflow, its batching limits, and when it runs. Part of the [Release validation workflows](/ci/release-validation) index.
+The separate Plugin Prerelease workflow, its batching limits, and when it runs. Part of the [Release validation workflows](../release-validation.md) index.
 
 ## Plugin Prerelease
 

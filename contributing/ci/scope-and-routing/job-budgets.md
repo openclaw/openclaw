@@ -7,7 +7,7 @@ title: "Job budgets and platform lanes"
 sidebarTitle: "Job budgets"
 ---
 
-Shard counts, concurrency and matrix budgets, lint memory policy, Android rows, and cache-key bounds. Part of the [CI scope and routing](/ci/scope-and-routing) index.
+Shard counts, concurrency and matrix budgets, lint memory policy, Android rows, and cache-key bounds. Part of the [CI scope and routing](../scope-and-routing.md) index.
 
 The standalone UI suite runs three native Vitest shards through the same group
 executor and cache leaf as its bounded four-file seed in the trusted warmer.

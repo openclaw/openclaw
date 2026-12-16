@@ -55,7 +55,7 @@ The same store release runs automatically every **Monday at 11:00 AM Pacific**,
 using `America/Los_Angeles` for daylight saving time. Weekly releases require
 native qualification and use `ios-store-release`; they are independent of the
 daily TestFlight enable switch. Only weekly store runs send Discord results.
-See [weekly mobile releases](https://docs.openclaw.ai/ci/scheduled-workflows#weekly-mobile-store-releases)
+See [weekly mobile releases](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#weekly-mobile-store-releases)
 for notification setup and scheduling behavior.
 
 Or use the same release entry point from a clean local `main` checkout that matches

@@ -225,7 +225,7 @@ failures follow the
 [failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures):
 matching signatures provide attribution; a job-name-only match still requires
 comparing the failed tests with the main run. The table does not waive a gate.
-See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
+See [failed CI test selection](https://docs.openclaw.ai/reference/scripts/pr-tooling#rerun-failed-ci-tests)
 for run targets, non-Vitest jobs, and options.
 
 ### Recover an existing PR run first
@@ -282,10 +282,10 @@ When the check fails, update the PR body instead of pushing another code commit.
 
 ## Adaptive test observations
 
-See [adaptive CI experiments](/ci/adaptive-testing) to export test observations
+See [adaptive CI experiments](adaptive-testing.md) to export test observations
 from resource-reporter logs without changing which tests CI runs.
 
 ## Related
 
-- [Install overview](/install)
-- [Release channels](/install/development-channels)
+- [Install overview](https://docs.openclaw.ai/install)
+- [Release channels](https://docs.openclaw.ai/install/development-channels)

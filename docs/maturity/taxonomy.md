@@ -3692,7 +3692,7 @@ A surface is a product area such as Gateway runtime, Discord, or the macOS app. 
         <div><span className="maturity-score maturity-score-alpha"><span className="maturity-score-label"><span className="maturity-level-pill maturity-level-alpha">Alpha</span><span>66%</span></span><span className="maturity-meter" aria-hidden="true"><span style={{ width: "66%" }} /></span></span></div>
         <div className="maturity-category-docs">
 
-    [Updating](/install/updating), [Ci](/ci)
+    [Updating](/install/updating), [Ci](https://github.com/openclaw/openclaw/blob/main/contributing/ci.md)
 
     </div>
       </div>

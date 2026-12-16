@@ -1981,40 +1981,6 @@
                 "zh-TW/reference/test/remote-proof"
               ]
             },
-            "zh-TW/ci",
-            {
-              "group": "CI",
-              "pages": [
-                "zh-TW/ci/pipeline",
-                "zh-TW/ci/watching-runs",
-                "zh-TW/ci/checkout",
-                "zh-TW/ci/scope-and-routing",
-                {
-                  "group": "範圍與路由",
-                  "pages": [
-                    "zh-TW/ci/scope-and-routing/selection",
-                    "zh-TW/ci/scope-and-routing/node-test-lanes",
-                    "zh-TW/ci/scope-and-routing/job-budgets",
-                    "zh-TW/ci/scope-and-routing/manual-dispatches"
-                  ]
-                },
-                "zh-TW/ci/runners",
-                "zh-TW/ci/capacity",
-                "zh-TW/ci/release-validation",
-                {
-                  "group": "版本驗證",
-                  "pages": [
-                    "zh-TW/ci/release-validation/full-release-validation",
-                    "zh-TW/ci/release-validation/live-and-e2e-shards",
-                    "zh-TW/ci/release-validation/package-acceptance",
-                    "zh-TW/ci/release-validation/install-smoke-and-docker-e2e",
-                    "zh-TW/ci/release-validation/plugin-prerelease"
-                  ]
-                },
-                "zh-TW/ci/scheduled-workflows",
-                "zh-TW/ci/local-proof"
-              ]
-            },
             "zh-TW/help/scripts",
             "zh-TW/concepts/qa-e2e-automation",
             {

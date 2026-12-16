@@ -132,5 +132,5 @@ in subsequent natural runs; do not infer network savings from this workload.
 
 ## Related
 
-- [Install overview](/install)
-- [Release channels](/install/development-channels)
+- [Install overview](https://docs.openclaw.ai/install)
+- [Release channels](https://docs.openclaw.ai/install/development-channels)

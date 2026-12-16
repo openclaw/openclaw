@@ -2,7 +2,7 @@
 
 Read the configured `OPENCLAW_CI_RUNNER_BACKEND` and the affected job's actual
 runner before applying provider-specific guidance. The
-[runner routing guide](../../../../docs/ci/runners.md#boat-build-qualification)
+[runner routing guide](../../../../contributing/ci/runners.md#boat-build-qualification)
 owns Boat's rollout, physical labels, and hosted fallbacks. Ordinary Boat CI starts
 with the GitHub-hosted plan and assigns only eligible Node jobs within the Boat
 start budget. Explicit Boat qualification uses the hybrid logical plan. A logical
@@ -50,7 +50,7 @@ gh variable delete OPENCLAW_CI_RUNNER_BACKEND --repo openclaw/openclaw
 
 Deletion exposes any inherited organization setting; with neither setting,
 `ci.yml` defaults to Blacksmith. See the
-[recovery procedure](../../../../docs/ci/runners.md#runner-backend-modes) for the full routing
+[recovery procedure](../../../../contributing/ci/runners.md#runner-backend-modes) for the full routing
 contract.
 
 The circuit breaker is manual.

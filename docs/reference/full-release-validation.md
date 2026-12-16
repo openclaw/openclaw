@@ -60,5 +60,5 @@ resolves. Each entry points at the page that now holds the content.
 ## Related
 
 - [Releasing](/reference/RELEASING)
-- [Release validation workflows](/ci/release-validation)
+- [Release validation workflows](https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md)
 - [Release performance sweep](/reference/release-performance-sweep)

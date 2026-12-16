@@ -429,8 +429,6 @@
     "docs/",
     "!docs/.generated/**",
     "!docs/.i18n/**",
-    "!docs/ci.md",
-    "!docs/ci/**",
     "!docs/concepts/qa-e2e-automation.md",
     "!docs/concepts/qa-e2e-automation/**",
     "!docs/channels/qa-channel.md",

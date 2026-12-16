@@ -200,7 +200,7 @@ to review production-path, provider-request, and failure/reconstruction evidence
 Redacting sensitive data is the contributor's responsibility. Remove secrets,
 tokens, private URLs, user data, and unrelated logs before posting proof.
 
-OpenClaw also uses a separate [Barnacle inactivity lifecycle](/ci/scheduled-workflows#barnacle-inactivity-lifecycle).
+OpenClaw also uses a separate [Barnacle inactivity lifecycle](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#barnacle-inactivity-lifecycle).
 Its human-activity clock, full notice grace and durable holds apply independently
 of advisory review labels. Coordinate with the maintainer working on an active item.
 
@@ -334,4 +334,4 @@ Projects that want similar review automation can study or fork ClawSweeper:
 ## Related
 
 - [Contributing](https://github.com/openclaw/openclaw/blob/main/CONTRIBUTING.md)
-- [CI pipeline](/ci)
+- [CI pipeline](https://github.com/openclaw/openclaw/blob/main/contributing/ci.md)
