@@ -17,6 +17,7 @@ import {
 import * as planOwner from "../../scripts/lib/ci-node-test-plan.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestVolumeBaseline,
   createSelectedNodeTestShardBundles,
   resolveCanonicalNodeTestConfig,
   type CompactNodeTestShard,
@@ -232,6 +233,15 @@ it("loads baseline plans only for requested profiles and reuses repeated request
     },
   });
   expect(requested).toEqual([]);
+  expect(
+    describe(
+      volumeGroup(
+        ["test/vitest/vitest.e2e.config.ts"],
+        ["test/prompt-cache-prefix-randomized.google.e2e.test.ts"],
+      ),
+    ).entries,
+  ).toEqual([]);
+  expect(requested).toEqual([]);
   expect(describe(first).entries[0]?.full?.count).toBe(2);
   expect(requested).toEqual([config]);
   expect(describe(sibling).entries[0]?.full?.count).toBe(1);
@@ -264,22 +274,23 @@ it("keeps unrelated UI discovery out of a real selected Node baseline", () => {
     syncBuiltinESMExports();
     process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = "node";
     const { createChangedNodeTestShards } = await import("./scripts/lib/ci-changed-node-test-plan.mts");
-    const { createNodeTestShardBundles } = await import("./scripts/lib/ci-node-test-plan.mts");
+    const { createNodeTestShardBundles, createNodeTestVolumeBaseline } = await import("./scripts/lib/ci-node-test-plan.mts");
     const target = "src/shared/fnv1a.test.ts";
     const requested = [];
     const eligibility = { changedPaths: [target], includeReleaseOnlyRuntimeTests: false, includePrExemptRuntimeTests: false };
+    const baseline = createNodeTestVolumeBaseline({
+      ...eligibility, runnerBackend: "blacksmith", compactMode: "pull-request",
+      includeProofTests: false, includeReleaseOnlyPluginShards: false, includeReleaseOnlyToolingShards: false,
+    });
     const jobs = createChangedNodeTestShards([target], {
-      ...eligibility, runnerBackend: "github", selectedTestTargets: [target],
+      ...eligibility, runnerBackend: "blacksmith", selectedTestTargets: [target],
       volumeContext: {
         revision: "a".repeat(40), runtimePolicy: "node", eligibility,
         fullPlan(requestedConfig) {
           requested.push(requestedConfig);
           baselineActive = true;
           try {
-            return createNodeTestShardBundles({
-              ...eligibility, requestedConfig, runnerBackend: "github", compactMode: "pull-request",
-              includeProofTests: false, includeReleaseOnlyPluginShards: false, includeReleaseOnlyToolingShards: false,
-            });
+            return baseline(requestedConfig);
           } finally { baselineActive = false; }
         },
       },
@@ -300,6 +311,14 @@ it("keeps unrelated UI discovery out of a real selected Node baseline", () => {
     const pluginJobs = createNodeTestShardBundles({ ...options, requestedConfig: "test/vitest/vitest.plugins.config.ts" });
     assert.ok(changedTestStats > 0);
     assert.ok(pluginJobs.flatMap(job => job.groups ?? []).some(group => group.configs.includes("test/vitest/vitest.plugins.config.ts") && group.includePatterns?.includes(changedPluginTest)));
+    changedTestStats = 0;
+    const sharedBaseline = createNodeTestVolumeBaseline(options);
+    sharedBaseline("test/vitest/vitest.infra.config.ts");
+    const firstBaselineStats = changedTestStats;
+    assert.ok(firstBaselineStats > 0);
+    sharedBaseline("test/vitest/vitest.runtime-config.config.ts");
+    sharedBaseline("test/vitest/vitest.infra.config.ts");
+    assert.equal(changedTestStats, firstBaselineStats);
   `,
     { imports: ["tsx"] },
   );
@@ -387,31 +406,34 @@ it("reuses resource-only profile changes after context, job and group environmen
   expect(fullPlan).toHaveBeenCalledTimes(2);
 });
 
-it("keeps a valid profile baseline independent of an unrelated global job-cap failure", () => {
-  const options = {
-    compactMode: "pull-request" as const,
-    runnerBackend: "blacksmith",
-    compactNodeJobCap: 1,
-    includeProofTests: false,
-    includeReleaseOnlyPluginShards: false,
-    includeReleaseOnlyToolingShards: false,
-    includeReleaseOnlyRuntimeTests: false,
-    includePrExemptRuntimeTests: false,
-    changedPaths: [],
-  };
-  expect(() => createNodeTestShardBundles(options)).toThrow(/exceeds .* jobs/u);
-  const config = "test/vitest/vitest.agents-spawn-production-boundary.config.ts";
-  const group = volumeGroup(
-    [config],
-    ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts"],
-  );
-  const describe = prepareNodeTestVolumes({
-    ...volumeContextFor([]),
-    eligibility: options,
-    fullPlan: (requestedConfig) => createNodeTestShardBundles({ ...options, requestedConfig }),
-  });
-  expect(describe(group).entries[0]?.full?.count).toBe(2);
-});
+it.each(["blacksmith", "boat", "runson"])(
+  "keeps a valid profile baseline independent of an unrelated global job-cap failure under %s",
+  (runnerBackend) => {
+    const options = {
+      compactMode: "pull-request" as const,
+      runnerBackend,
+      compactNodeJobCap: 1,
+      includeProofTests: false,
+      includeReleaseOnlyPluginShards: false,
+      includeReleaseOnlyToolingShards: false,
+      includeReleaseOnlyRuntimeTests: false,
+      includePrExemptRuntimeTests: false,
+      changedPaths: [],
+    };
+    expect(() => createNodeTestShardBundles(options)).toThrow(/exceeds .* jobs/u);
+    const config = "test/vitest/vitest.agents-spawn-production-boundary.config.ts";
+    const group = volumeGroup(
+      [config],
+      ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts"],
+    );
+    const describe = prepareNodeTestVolumes({
+      ...volumeContextFor([]),
+      eligibility: options,
+      fullPlan: createNodeTestVolumeBaseline(options),
+    });
+    expect(describe(group).entries[0]?.full?.count).toBe(2);
+  },
+);
 
 it("adds volumes to all-tooling selections without changing execution bytes", () => {
   const targets = ["test/scripts/ci-workflow-planning.test.ts"];
@@ -553,12 +575,14 @@ describeSuite("new inventory measurement", () => {
   };
   let full: readonly CompactNodeTestShard[];
   let fullSchedule: readonly CompactNodeTestShard[];
+  let scopedBaseline: ReturnType<typeof createNodeTestVolumeBaseline>;
   let selections: readonly { target: string; selected: NodeTestShardGroup }[];
 
   beforeAll(() => {
     useNodePlanningTimings();
     const configs = new Set(measuredConfigCases.map(({ config }) => config));
     fullSchedule = createNodeTestShardBundles(fullPlanOptions);
+    scopedBaseline = createNodeTestVolumeBaseline(fullPlanOptions);
     full = fullSchedule.flatMap((job) => {
       const groups = job.groups.filter((group) =>
         group.configs.some((config) => configs.has(config)),
@@ -588,7 +612,11 @@ describeSuite("new inventory measurement", () => {
           ...group,
           configs: [config],
           includePatterns: [target],
-          env: { ...job.env, ...group.env },
+          env: {
+            OPENCLAW_E2E_USE_PREBUILT_DIST: job.pretestBuildMode === "private-qa" ? "1" : "",
+            ...job.env,
+            ...group.env,
+          },
         },
       };
     });
@@ -621,8 +649,7 @@ describeSuite("new inventory measurement", () => {
     const entries = describe(selected, [target]).entries;
     const scoped = prepareNodeTestVolumes({
       ...context,
-      fullPlan: (requestedConfig) =>
-        createNodeTestShardBundles({ ...fullPlanOptions, requestedConfig }),
+      fullPlan: scopedBaseline,
     });
     expect(scoped(selected, [target])).toEqual(describe(selected, [target]));
     expect(entries.map((entry) => entry.runtime).toSorted()).toEqual(
@@ -652,14 +679,17 @@ describeSuite("new inventory measurement", () => {
     const complete = prepareNodeTestVolumes({ ...context, fullPlan: () => fullSchedule });
     const scoped = prepareNodeTestVolumes({
       ...context,
-      fullPlan: (requestedConfig) =>
-        createNodeTestShardBundles({ ...fullPlanOptions, requestedConfig }),
+      fullPlan: scopedBaseline,
     });
     const profiles = new Set<string>();
     const checkedConfigs = new Set<string>();
     for (const job of fullSchedule) {
       for (const group of job.groups) {
-        const env = { ...job.env, ...group.env };
+        const env = {
+          OPENCLAW_E2E_USE_PREBUILT_DIST: job.pretestBuildMode === "private-qa" ? "1" : "",
+          ...job.env,
+          ...group.env,
+        };
         for (const config of group.configs) {
           const profile = `${config}:${nodeTestVolumeEnvironment(env, Object.keys(env)).semantic}`;
           if (profiles.has(profile)) {
@@ -681,6 +711,42 @@ describeSuite("new inventory measurement", () => {
     expect([...checkedConfigs]).toEqual(
       expect.arrayContaining(embeddedAgentVitestProjectOwners.map((owner) => owner.config)),
     );
+  });
+
+  it("retains ordinary groups sharing private QA preparation on GitHub", () => {
+    const options = { ...fullPlanOptions, runnerBackend: "github" };
+    const schedule = createNodeTestShardBundles(options);
+    const candidate = schedule.flatMap((job) =>
+      job.pretestBuildMode === "private-qa"
+        ? job.groups.flatMap((group) =>
+            group.pretestBuildMode === undefined
+              ? group.configs.flatMap((config) => {
+                  const target = listNodeTestVolumeConfigFiles(config)?.find(
+                    (file) => !group.includePatterns || group.includePatterns.includes(file),
+                  );
+                  return target ? [{ job, group, config, target }] : [];
+                })
+              : [],
+          )
+        : [],
+    )[0];
+    const { job, group, config, target } = expectDefined(candidate, "mixed preparation job");
+    const selected = {
+      ...group,
+      configs: [config],
+      includePatterns: [target],
+      env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1", ...job.env, ...group.env },
+    };
+    const context = { ...volumeContextFor([]), eligibility: fullPlanOptions };
+    const expected = prepareNodeTestVolumes({ ...context, fullPlan: () => schedule });
+    const baseline = createNodeTestVolumeBaseline(options);
+    const projected = baseline(config);
+    const before = JSON.stringify(projected);
+    const actual = prepareNodeTestVolumes({ ...context, fullPlan: baseline });
+    expect(expected(selected, [target]).entries[0]?.full?.count).toBeGreaterThan(0);
+    expect(actual(selected, [target])).toEqual(expected(selected, [target]));
+    expect(baseline(config)).toBe(projected);
+    expect(JSON.stringify(projected)).toBe(before);
   });
 
   it("does not change executable plans", () => {

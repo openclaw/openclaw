@@ -236,6 +236,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "xai", model: "grok-4.3", scope: "catalog" },
   ],
   [
+    "XAI_GROK_FRONTIER",
+    "extensions/xai/model-profiles/grok-frontier.yml",
+    { provider: "xai", model: ["grok-4.5", "grok-4.6", "grok-4.7"], scope: "catalog" },
+  ],
+  [
     "MISTRAL_REALTIME_TRANSCRIPTION",
     "extensions/mistral/model-profiles/realtime-transcription.yml",
     {
@@ -368,9 +373,50 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
   ],
   [
+    "OLLAMA_CLOUD_THINKING",
+    "extensions/ollama/model-profiles/cloud-thinking.yml",
+    {
+      provider: "ollama-cloud",
+      canonicalModelId: [
+        "kimi-k2.6",
+        "kimi-k2.7-code",
+        "kimi-k3",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro:0813",
+        "gemma4",
+        "gemma4:31b",
+        "glm-5.2",
+        "gpt-oss:120b",
+        "gpt-oss:20b",
+        "minimax-m2.7",
+        "minimax-m3",
+        "nemotron-3-nano:30b",
+        "nemotron-3-super",
+        "nemotron-3-ultra",
+      ],
+      defaultThinkingLevels: ["off", "low", "medium", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "ZAI_GLM_BINARY",
+    "extensions/zai/model-profiles/glm-binary.yml",
+    {
+      provider: "zai",
+      canonicalModelId: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"],
+      defaultThinkingLevels: ["off", "low"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    {
+      provider: "zai",
+      canonicalModelId: "glm-5.2",
+      defaultThinkingLevels: ["off", "low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "BASETEN_DEEPSEEK_V41_FLASH",
@@ -425,6 +471,21 @@ const profileSources = /** @type {const} */ ([
       provider: "mistral",
       model: ["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"],
       scope: "catalog",
+    },
+  ],
+  [
+    "MISTRAL_ZAI_GLM_53",
+    "extensions/mistral/model-profiles/zai-glm-5-3.yml",
+    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+  ],
+  [
+    "MISTRAL_API_REASONING",
+    "extensions/mistral/model-profiles/api-reasoning.yml",
+    {
+      provider: "mistral",
+      canonicalModelId: ["zai-glm-5-4", "deepseek-v4-1-flash-1017"],
+      defaultThinkingLevels: ["low", "high", "max"],
+      fallback: "defaultThinkingLevel",
     },
   ],
   [

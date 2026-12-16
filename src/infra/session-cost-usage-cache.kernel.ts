@@ -47,7 +47,6 @@ const RETIRED_ROLLUP_SCOPES = [
   "session-cost-usage-rollup-v2",
   LEGACY_USAGE_COST_PARTITION_SCOPE,
 ];
-const SQLITE_MIGRATED_PARTITION_SCOPES = [USAGE_COST_PARTITION_SCOPE, USAGE_COST_QUARTER_SCOPE];
 const ROLLUP_PRUNE_BATCH_SIZE = 32;
 
 type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries"> & {
@@ -416,17 +415,7 @@ function isRetiredSessionCostUsageCacheEntry(
   return eb.or([
     ...base,
     eb.and([
-      eb("scope", "=", ROLLUP_SCOPE),
-      eb.exists(
-        eb
-          .selectFrom("session_usage_sources as s")
-          .select("s.rollup_key")
-          .whereRef("s.rollup_key", "=", "cache_entries.key")
-          .where(hasValidReplacement),
-      ),
-    ]),
-    eb.and([
-      eb("scope", "in", SQLITE_MIGRATED_PARTITION_SCOPES),
+      eb("scope", "=", USAGE_COST_QUARTER_SCOPE),
       eb(
         eb.fn<string>("substr", [
           eb.ref("cache_entries.key"),

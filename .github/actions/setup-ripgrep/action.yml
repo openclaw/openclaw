@@ -26,7 +26,7 @@ runs:
         esac
         install_dir="$(mktemp -d "$RUNNER_TEMP/openclaw-ripgrep.XXXXXX")"
         archive="$install_dir/ripgrep.tar.gz"
-        curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 \
+        curl --fail --location --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 \
           "https://github.com/BurntSushi/ripgrep/releases/download/$version/ripgrep-$version-$target.tar.gz" \
           --output "$archive"
         echo "$checksum  $archive" | sha256sum --check --strict

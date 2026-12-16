@@ -183,6 +183,36 @@ it("rejects duplicate or unsorted manifest paths", () => {
     );
   }
 });
+
+it("preserves nested canonical Unicode directories and files", () => {
+  const directories = ["α", "α/β", "α/β/γ"];
+  const entries = [namedFile("α/β/γ/file")];
+  expect(
+    readManifest({ ...manifest, entries: [...directories.map(directory), ...entries] }),
+  ).toEqual({ ...manifest, entries, directories });
+});
+
+it.each([
+  ["missing grandparent", [directory("a/b"), namedFile("a/b/file")]],
+  ["file ancestor", [namedFile("a"), directory("a/b"), namedFile("a/b/file")]],
+  [
+    "symlink ancestor",
+    [
+      { path: "a", type: "symlink", mode: 0o777, target: "target" },
+      directory("a/b"),
+      namedFile("a/b/file"),
+    ],
+  ],
+  ["file parent", [directory("a"), namedFile("a/b"), namedFile("a/b/file")]],
+])("rejects a nested manifest with a %s", (_name, entries) => {
+  expect(() => readManifest({ ...manifest, entries })).toThrow("non-directory parent");
+});
+
+it("validates later raw entries before checking earlier ancestry", () => {
+  expect(() =>
+    readManifest({ ...manifest, entries: [namedFile("missing/child"), namedFile("z/")] }),
+  ).toThrow("unsafe path");
+});
 it.each(["baseDirectories", "appliedDirectories", "appliedManifestRef"] as const)(
   "validates optional journal field %s without reordering directories",
   (field) => {
