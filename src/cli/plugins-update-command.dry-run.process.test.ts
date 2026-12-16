@@ -50,7 +50,13 @@ try {
 
 afterAll(async () => original?.cleanup());
 
-it.each(["CLI startup", "cold handler", "invalid CLI startup"])(
+it.each([
+  "CLI startup",
+  "hooks CLI startup",
+  "cold handler",
+  "invalid CLI startup",
+  "invalid hooks CLI startup",
+])(
   "does not change copied config or state during plugin update preview through %s",
   async (entrypoint) => {
     const result = await runCliProcessChild(
@@ -62,11 +68,14 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Command } from "commander";
 import { ExitError } from "./src/runtime.ts";
+import { enableConsoleCapture } from "./src/logging/console.ts";
+import { flushLogger } from "./src/logging/logger.ts";
 import { listDirectoryTreeStrictSync } from "./src/infra/directory-walk.ts";
 import { closeOpenClawStateDatabaseAsync } from "./src/state/openclaw-state-db.ts";
 import { resolveOpenClawStateSqlitePath } from "./src/state/openclaw-state-db.paths.ts";
 import { withOpenClawTestState } from "./src/test-utils/openclaw-test-state.ts";
 import { registerPluginsCli } from "./src/cli/plugins-cli.ts";
+import { registerHooksCli } from "./src/cli/hooks-cli.ts";
 import { runPluginUpdateCommand } from "./src/cli/plugins-update-command.ts";
 import { registerPreActionHooks } from "./src/cli/program/preaction.ts";
 
@@ -89,12 +98,16 @@ const original = ${JSON.stringify({ stateDir: original.stateDir, configPath: ori
 await withOpenClawTestState(options, async (copied) => {
   fs.cpSync(original.stateDir, copied.stateDir, { recursive: true });
   assert.deepEqual(fs.readFileSync(copied.configPath), fs.readFileSync(original.configPath));
-  const invalid = ${JSON.stringify(entrypoint)} === "invalid CLI startup";
+  const invalid = ${JSON.stringify(entrypoint)}.startsWith("invalid");
+  const config = JSON.parse(fs.readFileSync(copied.configPath, "utf8"));
+  const logPath = copied.statePath("preview.log");
+  const logBytes = "existing log must survive preview\\n";
+  config.logging = { level: "info", file: logPath };
   if (invalid) {
-    const config = JSON.parse(fs.readFileSync(copied.configPath, "utf8"));
     config.gateway.mode = "invalid-for-preview";
-    fs.writeFileSync(copied.configPath, JSON.stringify(config));
   }
+  fs.writeFileSync(copied.configPath, JSON.stringify(config));
+  fs.writeFileSync(logPath, logBytes);
   const before = stateBytes(copied.stateDir);
   const inspectionPath = copied.path("health-inspection.sqlite");
   fs.copyFileSync(resolveOpenClawStateSqlitePath(copied.env), inspectionPath);
@@ -107,11 +120,14 @@ await withOpenClawTestState(options, async (copied) => {
   } finally {
     inspection.close();
   }
+  enableConsoleCapture();
   if (${JSON.stringify(entrypoint)} !== "cold handler") {
-    process.argv = [process.execPath, "openclaw", "plugins", "update", "--all", "--dry-run"];
+    const command = ${JSON.stringify(entrypoint)}.includes("hooks") ? "hooks" : "plugins";
+    process.argv = [process.execPath, "openclaw", command, "update", "--all", "--dry-run"];
     const program = new Command().name("openclaw").exitOverride();
     registerPreActionHooks(program, "0.0.0-test");
-    registerPluginsCli(program);
+    if (command === "hooks") registerHooksCli(program);
+    else registerPluginsCli(program);
     let refused = false;
     try {
       await program.parseAsync(process.argv);
@@ -125,12 +141,14 @@ await withOpenClawTestState(options, async (copied) => {
     await runPluginUpdateCommand({ ids: [], opts: { all: true, dryRun: true } });
   }
   await closeOpenClawStateDatabaseAsync();
+  await flushLogger();
+  assert.equal(fs.readFileSync(logPath, "utf8"), logBytes, "preview changed configured log");
   assert.deepEqual(stateBytes(copied.stateDir), before, "preview changed copied state");
 });
 `),
     );
     expect(result.code, result.stderr).toBe(0);
-    if (entrypoint === "invalid CLI startup") {
+    if (entrypoint.startsWith("invalid")) {
       expect(result.stderr).toContain(
         "Cannot update plugins or hooks while the config is invalid.",
       );

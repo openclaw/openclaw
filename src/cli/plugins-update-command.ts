@@ -15,6 +15,7 @@ import { readHookInstalls } from "../hooks/installs.js";
 import { updateNpmInstalledHookPacks } from "../hooks/update.js";
 import { readDeferredPluginMigrationsAsync } from "../infra/deferred-plugin-migrations.js";
 import { normalizeUpdateChannel, resolveRegistryUpdateChannel } from "../infra/update-channels.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { resolveSourceCheckoutBundledPluginIds } from "../plugins/bundled-sources.js";
 import {
   assertRecordsOnlyUpdateConfigFresh,
@@ -192,8 +193,8 @@ export async function runPluginUpdateCommand(params: RunPluginUpdateCommandParam
     return;
   }
   if (params.opts.dryRun) {
-    const exitCode = await withArtifactPreservingStateReads(() =>
-      runPluginUpdateCommandUnlocked(params),
+    const exitCode = await withoutFileLogging(() =>
+      withArtifactPreservingStateReads(() => runPluginUpdateCommandUnlocked(params)),
     );
     if (exitCode !== 0) {
       defaultRuntime.exit(exitCode);
