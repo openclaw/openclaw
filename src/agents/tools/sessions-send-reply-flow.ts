@@ -109,6 +109,7 @@ export function startSessionsSendReplyFlow(
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
+              replyExpectation: params.requester?.orchestratorWorker ? "required" : undefined,
               agentToolCaller: params.requester?.orchestratorWorker
                 ? { ...params.requester, assertCurrent: () => request.custody.assertCurrent() }
                 : (params.requester ?? readRetainedRequesterToolCaller()),
