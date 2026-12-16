@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
+  collectModuleSpecifiers,
   collectRootDependencyOwnershipAudit,
   collectRootDependencyOwnershipCheckErrors,
 } from "../../scripts/root-dependency-ownership-audit.mts";
@@ -62,6 +63,16 @@ it("classifies root dependencies referenced through constant dynamic imports", (
     ["clawpdf", "core_runtime"],
     ["sqlite-vec", "core_runtime"],
   ]);
+});
+
+it("keeps case-insensitive resolve references without lowercase resolve text", () => {
+  expect([
+    ...collectModuleSpecifiers(`
+      const PACKAGE = "constant-package";
+      moduleREQUIRE.RESOLVE(PACKAGE);
+      moduleREQUIRE.RESOLVE("literal-package");
+    `),
+  ]).toEqual(["literal-package", "constant-package"]);
 });
 
 it("does not fail an explicitly root-owned extension runtime dependency", () => {

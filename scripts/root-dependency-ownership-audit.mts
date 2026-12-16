@@ -9,17 +9,22 @@ import { packageNameFromSpecifier } from "./lib/plugin-package-dependencies.mts"
 
 const DEFAULT_SCAN_ROOTS = ["src", "extensions", "packages", "ui", "scripts", "test"];
 const SCANNED_EXTENSIONS = new Set([".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"]);
+const RESOLVE_CALL_PATTERN = /\.resolve\s*\(/i;
+const REQUIRE_RESOLVE_LITERAL_PATTERN =
+  /\b(?:require|[_$A-Za-z][\w$]*require[\w$]*)\.resolve\s*\(\s*["']([^"']+)["']\s*\)/gi;
+const REQUIRE_RESOLVE_CONSTANT_PATTERN =
+  /\b(?:require|[_$A-Za-z][\w$]*require[\w$]*)\.resolve\s*\(\s*([_$A-Za-z][\w$]*)\s*\)/gi;
 const IMPORT_PATTERNS = [
   /\bfrom\s*["']([^"']+)["']/g,
   /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
   /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-  /\b(?:require|[_$A-Za-z][\w$]*require[\w$]*)\.resolve\s*\(\s*["']([^"']+)["']\s*\)/gi,
+  REQUIRE_RESOLVE_LITERAL_PATTERN,
 ];
 const STRING_CONSTANT_PATTERN = /\b(?:const|let|var)\s+([_$A-Za-z][\w$]*)\s*=\s*["']([^"']+)["']/g;
 const DYNAMIC_CONSTANT_IMPORT_PATTERNS = [
   /\bimport\s*\(\s*([_$A-Za-z][\w$]*)\s*\)/g,
   /\brequire\s*\(\s*([_$A-Za-z][\w$]*)\s*\)/g,
-  /\b(?:require|[_$A-Za-z][\w$]*require[\w$]*)\.resolve\s*\(\s*([_$A-Za-z][\w$]*)\s*\)/gi,
+  REQUIRE_RESOLVE_CONSTANT_PATTERN,
 ];
 const ROOT_OWNED_EXTENSION_RUNTIME_DEPENDENCIES = new Map([
   [
@@ -105,7 +110,11 @@ function sectionFor(relativePath: string) {
 
 export function collectModuleSpecifiers(source: string): Set<string> {
   const specifiers = new Set<string>();
+  const hasResolveCall = RESOLVE_CALL_PATTERN.test(source);
   for (const pattern of IMPORT_PATTERNS) {
+    if (pattern === REQUIRE_RESOLVE_LITERAL_PATTERN && !hasResolveCall) {
+      continue;
+    }
     for (const match of source.matchAll(pattern)) {
       if (match[1]) {
         specifiers.add(match[1]);
@@ -119,6 +128,9 @@ export function collectModuleSpecifiers(source: string): Set<string> {
     }
   }
   for (const pattern of DYNAMIC_CONSTANT_IMPORT_PATTERNS) {
+    if (pattern === REQUIRE_RESOLVE_CONSTANT_PATTERN && !hasResolveCall) {
+      continue;
+    }
     for (const match of source.matchAll(pattern)) {
       const specifier = match[1] ? stringConstants.get(match[1]) : undefined;
       if (specifier) {
