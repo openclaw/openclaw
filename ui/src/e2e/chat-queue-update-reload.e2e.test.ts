@@ -19,6 +19,8 @@ const suite = createControlUiE2eSuite({
 });
 const activePane = "openclaw-chat-pane.chat-pane-cache__pane--active";
 const composerSelector = ".agent-chat__composer-combobox textarea";
+const retiredRecoveryAssets =
+  /\/assets\/(?:toast-view|toast-notice|private-composer-recovery-content|modal-dialog)-[^/]+\.(?:js|css)(?:\?.*)?$/u;
 
 async function installQueueGateway(page: Page, names = ["original", "second"]) {
   await page.clock.install();
@@ -90,7 +92,6 @@ async function reviewStaleBuild(page: Page, gateway: Gateway, build: string) {
     automaticReload.then(() => "reloaded" as const),
     (async () => {
       await refresh.click();
-      await exactButton(page, "Review private draft").click();
       await dialog.waitFor();
       return "held" as const;
     })(),
@@ -315,9 +316,8 @@ suite.define(() => {
       .locator(`[data-session-key="${ordinaryKey}"] a.sidebar-recent-session__link`)
       .click();
     await siblingPane.locator(composer).fill(siblingDraft);
-    const recoveryReady = page.waitForResponse(
-      (response) =>
-        response.url().includes("private-composer-recovery-content-") && response.status() === 200,
+    await page.route(retiredRecoveryAssets, (route) =>
+      route.fulfill({ status: 404, body: "Old build asset removed" }),
     );
     await privatePane.locator(composer).fill(privateDraft);
     await privatePane.locator(".agent-chat__file-input").setInputFiles({
@@ -326,15 +326,9 @@ suite.define(() => {
       buffer: Buffer.from("QA832 staged private attachment — 雪"),
     });
     await privatePane.getByText("private-note.txt", { exact: true }).first().waitFor();
-    await (await recoveryReady).finished();
     await privatePane.locator(composer).press("Control+Home");
     await privatePane.locator(composer).press("ArrowUp");
     expect(await privatePane.locator(composer).inputValue()).toBe("Earlier private prompt");
-    const retiredRecoveryAssets =
-      /\/assets\/(?:toast-view|toast-notice|private-composer-recovery-content|modal-dialog)-[^/]+\.(?:js|css)(?:\?.*)?$/u;
-    await page.route(retiredRecoveryAssets, (route) =>
-      route.fulfill({ status: 404, body: "Old build asset removed" }),
-    );
     page.on("domcontentloaded", () => {
       reloads += 1;
     });
@@ -366,7 +360,7 @@ suite.define(() => {
     expect(await privatePane.locator(composer).inputValue()).toBe("Earlier private prompt");
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await refresh.click();
-    await exactButton(page, "Review private draft").click();
+    await dialog.waitFor();
     expect(
       await dialog.getByRole("textbox", { name: "Draft text", exact: true }).inputValue(),
     ).toBe(privateDraft);
@@ -387,6 +381,9 @@ suite.define(() => {
       await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}new`);
+      await page.route(retiredRecoveryAssets, (route) =>
+        route.fulfill({ status: 404, body: "Old build asset removed" }),
+      );
       await page.getByRole("switch", { name: "Incognito", exact: true }).click();
       const composer = page.locator(".new-session-page textarea");
       const text = "Private New Session draft — café 雪 🦞";
@@ -427,7 +424,8 @@ suite.define(() => {
       }
       await exactButton(dialog, "Keep in this tab").click();
       await page.getByRole("button", { name: /OpenClaw was updated/u }).click();
-      await exactButton(page, "Review private draft").click();
+      await dialog.waitFor();
+      await page.unroute(retiredRecoveryAssets);
       const reloaded = page.waitForEvent("domcontentloaded");
       await exactButton(dialog, "Discard this draft and refresh").click();
       await reloaded;

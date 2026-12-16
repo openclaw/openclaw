@@ -25,7 +25,6 @@ const historyError = "History could not be refreshed";
 const noop = () => {};
 vi.mock("./components/private-composer-recovery-dialog.tsx", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./components/private-composer-recovery-dialog.tsx")>()),
-  preloadPrivateComposerRecovery: vi.fn(async () => undefined),
   reviewPrivateComposerDraft: recovery.review,
 }));
 vi.mock("../../lib/toast.ts", () => ({ showToast: recovery.toast }));
@@ -103,7 +102,6 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     const releaseOther = scenario === "guard" ? registerGuard(() => false, noop) : noop;
     onTestFinished(releaseOther);
     expect(canReloadControlUiDocument(true)).toBe(false);
-    recovery.toast.mock.lastCall?.[0].onAction?.();
     expect(recovery.review).toHaveBeenCalledOnce();
     expect(recovery.review).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -181,14 +181,7 @@ export function createChatAttachmentHandoff(
   };
   const unregister = registerControlUiReloadGuard(
     () => !privateEntry(),
-    () =>
-      showToast({
-        severity: "error",
-        actionPrimary: true,
-        message: t("chat.privateDraftReload.blocked"),
-        actionLabel: t("chat.privateDraftReload.review"),
-        onAction: () => void review(),
-      }),
+    () => void review(),
   );
 
   return {

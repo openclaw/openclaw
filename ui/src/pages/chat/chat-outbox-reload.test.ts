@@ -26,7 +26,6 @@ import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-messag
 vi.mock("./components/private-composer-recovery-dialog.tsx", async (original) => ({
   ...(await original<typeof import("./components/private-composer-recovery-dialog.tsx")>()),
   reviewPrivateComposerDraft: vi.fn(),
-  preloadPrivateComposerRecovery: vi.fn(async () => undefined),
 }));
 vi.mock("../../lib/toast.ts", async (original) => ({
   ...(await original<typeof import("../../lib/toast.ts")>()),
@@ -122,9 +121,6 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   events.publish({ ...events.gateway.snapshot, phase: "reload-required" });
   const open = async () => {
     expect(canReloadControlUiDocument(true)).toBe(false);
-    const action = vi.mocked(showToast).mock.calls.at(-1)?.[0].onAction;
-    expect(action).toBeTypeOf("function");
-    action!();
     await Promise.resolve();
     await Promise.resolve();
   };

@@ -8,10 +8,7 @@ import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { showToast } from "../../lib/toast.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
-import {
-  preloadPrivateComposerRecovery,
-  reviewPrivateComposerDraft,
-} from "./components/private-composer-recovery-dialog.tsx";
+import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 
 registerChatComposerEnglish();
 
@@ -39,9 +36,6 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       settings: gateway.connection,
     }) === options.ownerKey();
   const changed = () => {
-    if (options.inputs.size && binding) {
-      void preloadPrivateComposerRecovery().catch(() => undefined);
-    }
     if (active && !active.current()) {
       active.controller.abort();
     }
@@ -112,14 +106,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
   };
   const unregister = registerControlUiReloadGuard(
     () => options.inputs.size === 0,
-    () =>
-      showToast({
-        severity: "error",
-        actionPrimary: true,
-        message: t("chat.queue.memoryOnlyReloadBlocked"),
-        actionLabel: t("chat.queue.memoryOnlyReview"),
-        onAction: () => void review(),
-      }),
+    () => void review(),
   );
   return {
     changed,

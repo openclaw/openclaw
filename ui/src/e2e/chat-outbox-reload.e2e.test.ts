@@ -50,16 +50,6 @@ suite.define(() => {
         await page.getByText(file.name, { exact: true }).first().waitFor();
         const oldAssets =
           /\/assets\/(?:private-composer-recovery-content|sidebar-update-runtime|sidebar-notification-card|en-update-actions)-[^/]+\.(?:js|css)(?:\?.*)?$/u;
-        expect(
-          await page.evaluate(() =>
-            performance
-              .getEntriesByType("resource")
-              .some((entry) => entry.name.includes("private-composer-recovery-content-")),
-          ),
-        ).toBe(false);
-        const recoveryReady = page.waitForResponse(
-          (response) => oldAssets.test(response.url()) && response.status() === 200,
-        );
         await gateway.deferNext("sessions.create");
         await page.getByRole("button", { name: "Start session", exact: true }).click();
         const created = await gateway.waitForRequest("sessions.create");
@@ -76,7 +66,6 @@ suite.define(() => {
         const pending = page.locator(".chat-group.user", { hasText: retainedText });
         await pending.getByText("Not sent", { exact: true }).waitFor();
         expect(await readOutboxQueue(page)).toEqual([]);
-        await (await recoveryReady).finished();
         await page.route(oldAssets, (route) =>
           route.fulfill({ status: 404, body: "Old build asset removed" }),
         );
@@ -113,10 +102,7 @@ suite.define(() => {
           .getByRole("status")
           .filter({ hasText: "OpenClaw was updated" })
           .getByRole("button", { name: "Reload", exact: true });
-        const blocked = page.getByText(
-          "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
-          { exact: true },
-        );
+        const dialog = page.locator('openclaw-modal-dialog[label="Unsent pending message"]');
         const outcome = await Promise.race([
           navigation,
           (async () => {
@@ -125,8 +111,8 @@ suite.define(() => {
                 throw error;
               }
             });
-            await refresh.click();
-            await blocked.waitFor();
+            await refresh.press("Enter");
+            await dialog.waitFor();
             return "held" as const;
           })(),
         ]);
@@ -136,9 +122,6 @@ suite.define(() => {
         expect(reloads).toBe(0);
         await pending.getByText(file.name, { exact: true }).first().waitFor();
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        const review = page.getByRole("button", { name: "Review pending input", exact: true });
-        const dialog = page.locator('openclaw-modal-dialog[label="Unsent pending message"]');
-        await review.press("Enter");
         await dialog.waitFor();
         const keep = dialog.getByRole("button", { name: "Keep in this tab", exact: true });
         await expect
@@ -149,7 +132,6 @@ suite.define(() => {
         expect(reloads).toBe(0);
         await pending.waitFor();
         await refresh.click();
-        await review.click();
         await dialog.waitFor();
         expect(
           await dialog.getByRole("textbox", { name: "Message text", exact: true }).inputValue(),
@@ -176,7 +158,7 @@ suite.define(() => {
         expect(reloads).toBe(0);
         await pending.waitFor();
         await refresh.click();
-        await review.click();
+        await dialog.waitFor();
         await page.unroute(oldAssets);
         const reloaded = page.waitForEvent("domcontentloaded");
         await dialog

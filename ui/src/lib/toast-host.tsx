@@ -6,10 +6,6 @@ import { toastOwnerFor, type ToastProperties, type ToastMethods } from "./toast.
 
 const ToastView = lazy(() => import("./toast-view.tsx"), { export: "ToastView" });
 
-export function preloadToastView() {
-  return ToastView.preload();
-}
-
 if (typeof customElements !== "undefined") {
   defineSolidBridge<ToastProperties, ToastMethods>(
     "openclaw-toast-host",

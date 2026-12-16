@@ -177,7 +177,6 @@ it("discards only the reviewed private fallback and preserves other retained inp
     },
   });
   expect(canReloadControlUiDocument(true)).toBe(false);
-  reviewUi.toast.mock.lastCall?.[0].onAction?.();
   expect(reviewUi.review).toHaveBeenCalledOnce();
   pending.resolve(true);
   await pending.promise;

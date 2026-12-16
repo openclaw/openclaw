@@ -24,10 +24,7 @@ import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
-import {
-  preloadPrivateComposerRecovery,
-  reviewPrivateComposerDraft,
-} from "./components/private-composer-recovery-dialog.tsx";
+import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { markChatComposerEdit } from "./composer-draft-storage.ts";
 import {
   captureChatComposerOwner,
@@ -295,13 +292,7 @@ export function createChatState<TState extends ChatPageHost>(
           () => stateValue !== state || (!state.chatQueuedEdit && !hasPrivateDraft(state)),
           () => {
             if (!state.chatQueuedEdit && hasPrivateDraft(state)) {
-              showToast({
-                severity: "error",
-                actionPrimary: true,
-                message: t("chat.privateDraftReload.blocked"),
-                actionLabel: t("chat.privateDraftReload.review"),
-                onAction: () => void reviewPrivateDraft(state),
-              });
+              void reviewPrivateDraft(state);
               return;
             }
             const edit = state.chatQueuedEdit;
@@ -562,9 +553,6 @@ export function createChatState<TState extends ChatPageHost>(
       draft.attachmentReadRevision !== publishedDraft.attachmentReadRevision ||
       draft.goalDraftMode !== publishedDraft.goalDraftMode
     ) {
-      if (stateValue && hasPrivateDraft(stateValue)) {
-        void preloadPrivateComposerRecovery().catch(() => undefined);
-      }
       publishComposerDraft();
     }
     onStateChange?.();

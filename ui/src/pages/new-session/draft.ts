@@ -6,10 +6,7 @@ import { readPresenceEntries } from "../../app/user-profile.ts";
 import { t } from "../../i18n/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { showToast } from "../../lib/toast.ts";
-import {
-  preloadPrivateComposerRecovery,
-  reviewPrivateComposerDraft,
-} from "../chat/components/private-composer-recovery-dialog.tsx";
+import { reviewPrivateComposerDraft } from "../chat/components/private-composer-recovery-dialog.tsx";
 import { isTarget as isCatalogTarget } from "./catalog-target.ts";
 import type { DraftPreferenceOptions } from "./draft-gateway-contract.ts";
 import { DraftGatewayState } from "./draft-gateway-state.ts";
@@ -35,19 +32,15 @@ export class NewSessionDraft {
   private readonly changed: () => void;
   private modelDefaultsPolicy: "last-used" | "configured" | null | undefined;
 
-  private hasPrivateDraft() {
-    return (
-      this.submission?.visibility === "incognito" &&
+  private protectPrivateDraftFromReload() {
+    const hasDraft = () =>
+      this.submission.visibility === "incognito" &&
       Boolean(
         this.submission.message ||
         this.submission.mentions.length ||
         this.submission.attachmentDraft.attachments.length ||
         this.submission.attachmentDraft.reads.pendingReads,
-      )
-    );
-  }
-
-  private protectPrivateDraftFromReload() {
+      );
     const showBlocked = (changed = false) =>
       showToast({
         severity: "error",
@@ -58,12 +51,7 @@ export class NewSessionDraft {
       });
     const review = async () => {
       const context = this.read().context;
-      if (
-        !context ||
-        !this.read().isConnected ||
-        !this.hasPrivateDraft() ||
-        this.privateDraftReview
-      ) {
+      if (!context || !this.read().isConnected || !hasDraft() || this.privateDraftReview) {
         return;
       }
       const controller = new AbortController();
@@ -101,7 +89,7 @@ export class NewSessionDraft {
           signal: controller.signal,
         });
         if (!current()) {
-          if (currentOwner() && this.hasPrivateDraft()) {
+          if (currentOwner() && hasDraft()) {
             showBlocked(true);
           }
           return;
@@ -126,15 +114,15 @@ export class NewSessionDraft {
           this.read().context === context &&
           context.gateway.connection === connection &&
           context.gateway.snapshot.client === client &&
-          this.hasPrivateDraft()
+          hasDraft()
         ) {
           showBlocked(true);
         }
       }
     };
     const unregister = registerControlUiReloadGuard(
-      () => !this.hasPrivateDraft(),
-      () => showBlocked(),
+      () => !hasDraft(),
+      () => void review(),
     );
     return () => {
       unregister();
@@ -153,9 +141,6 @@ export class NewSessionDraft {
       },
   ) {
     const changed = (this.changed = () => {
-      if (this.hasPrivateDraft()) {
-        void preloadPrivateComposerRecovery().catch(() => undefined);
-      }
       if (this.privateDraftReview && !this.privateDraftReview.isCurrent()) {
         this.privateDraftReview.controller.abort("draft-changed");
       }
