@@ -21,7 +21,6 @@ import { withRegisteredNativeEmbeddedRun } from "./client-native-run.test-suppor
 
 installNativePluginTestHooks();
 
-// This entry-point proof executes a real Linux shell; provider lifecycle controls are portable.
 it.runIf(process.platform === "linux")(
   "registered native delegation replay dispatches a completed subscription delegation once while allowing fresh IDs",
   async () => {
@@ -97,7 +96,6 @@ it.runIf(process.platform === "linux")(
         });
         const settle = async () => {
           await Promise.race([completed.promise, failed.promise]);
-          // Final append precedes the controller's finally; join its settlement turn.
           await nextEventLoopTurn();
         };
         socket.serverEvent(nativeDelegation("D1", "Carry out the action."));
@@ -105,8 +103,6 @@ it.runIf(process.platform === "linux")(
         expect(admitted).toHaveBeenCalledTimes(1);
         completed = createDeferredCore();
         socket.serverEvent(nativeDelegation("D1", "Carry out the action."));
-        // Admission is synchronous at this registered producer. If the original bug
-        // starts a duplicate, join it rather than canceling it with the fresh request.
         if (admitted.mock.calls.length > 1) {
           await settle();
         }

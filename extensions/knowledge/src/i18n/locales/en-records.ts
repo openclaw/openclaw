@@ -1,4 +1,3 @@
-/** English Knowledge copy for browsing, records and recent activity; merged by `en.ts`. */
 export default {
   browse: {
     types: {

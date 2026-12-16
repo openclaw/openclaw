@@ -137,7 +137,6 @@ it("retires verified migration originals only after a later native update is acc
     expect((await fs.stat(backup)).size).toBeGreaterThan(0);
     const second = state.path("second-update", "native");
     await updateMigrateCommand(second);
-    // Migration alone must not release originals while the supervisor can roll back.
     expect((await fs.stat(backup)).size).toBeGreaterThan(0);
     await updateFinishCommand(second);
     await expect(fs.stat(backup)).rejects.toMatchObject({ code: "ENOENT" });
@@ -194,7 +193,6 @@ it.each(["sqlite", "postgres"] as const)(
           warning: expect.stringContaining("Configure a resolvable PostgreSQL DSN"),
         });
 
-        // Read the physical SQLite ledger, not the same selector that performed the write.
         using db = new DatabaseSync(sqlitePath, { readOnly: true });
         const hasHistory = db
           .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'update_runs'")
@@ -317,7 +315,7 @@ it("migrates the Claws preference through candidate Doctor with a rollback origi
     const receipt = JSON.parse(await readText(`${backupRoot}.receipt.json`));
     expect(receipt.status).toBe("migrated");
     expect(engineInspection).not.toHaveBeenCalled();
-    expect(receipt.deferredInspectionCheckIds).toContain("core/doctor/database-engine");
+    expect(receipt.deferredInspectionCheckIds).toEqual([]);
     expect(receipt.configFiles).toContainEqual(
       expect.objectContaining({ path: state.configPath, raw: original }),
     );
@@ -352,7 +350,6 @@ it("migrates retired heartbeat config with its backed-up state only once", async
     await closeOpenClawStateDatabaseAsync();
     {
       using db = new DatabaseSync(databasePath);
-      // Schema 30 changed the scheduler contract, not the schema 29 table layout.
       db.exec(`
           PRAGMA user_version=29;
           UPDATE schema_meta SET schema_version=29 WHERE meta_key='primary';
@@ -511,7 +508,6 @@ it.each(["restored", "failed", "finished", "retried", "absent", "symlink", "unch
       expect(runDoctor).toHaveBeenCalledOnce();
       expect((await readReceipt()).status).toBe(fail ? "failed" : "migrated");
       if (outcome === "finished") {
-        // A receipt from an earlier candidate has no start time: it retires unrecorded.
         const { startedAtMs, deferredInspectionCheckIds, ...legacy } = await readReceipt();
         await fs.writeFile(receiptPath, JSON.stringify(legacy));
         await updateFinishCommand(backupRoot);
@@ -519,7 +515,6 @@ it.each(["restored", "failed", "finished", "retried", "absent", "symlink", "unch
         expect(receipt).toMatchObject({ status: "finished", configFiles: [] });
         await expect(fs.stat(receipt.backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
         expect(listUpdateRuns({}, { env: state.env })).toEqual([]);
-        // With it, the run starts at migration, and a retried finish keeps the one record.
         await fs.writeFile(
           receiptPath,
           JSON.stringify({ ...receipt, startedAtMs, deferredInspectionCheckIds }),
@@ -685,7 +680,6 @@ it.each([false, true])(
       );
       const manifest =
         '{"carrier":"postgres-schema","schema":"restore_11111111111111111111111111111111"}';
-      // The backup owner supplies server-capture entries; migrate persists the real receipt.
       vi.spyOn(databaseBackup, "createUpdateDatabaseBackup").mockImplementation(async () => {
         for (const exported of exportDirectories) {
           await fs.mkdir(exported, { recursive: true });
@@ -743,7 +737,6 @@ it.each([false, true])(
         expect.objectContaining({ status: "finished", receipt: `${backupRoot}.receipt.json` }),
       );
       expect(output.mock.lastCall?.[0]).not.toHaveProperty("warning");
-      // Finished receipts also retry after their manifests have already been removed.
       await updateFinishCommand(backupRoot);
       expect(discard).toHaveBeenCalledTimes(failCleanup ? 2 : 1);
       expect(output.mock.lastCall?.[0]).not.toHaveProperty("warning");

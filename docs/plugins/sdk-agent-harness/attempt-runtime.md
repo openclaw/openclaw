@@ -381,6 +381,14 @@ Set `event.modelIterations` when the harness observes model calls directly, and
 `ctx.skillWorkshopAvailable` are deprecated aliases for those two fields,
 supported through 2026-12-31.
 
+Set `ctx.readOnly` from `params.hostCapabilities.readOnly`, narrowed by any
+stricter native runtime policy. The host captures the admitted session mode and
+participant ceiling before handing control to the harness. Treat an absent
+value as read-only. Delayed work retains this restriction; it does not gain
+write authority when the foreground session's mode changes. Forked-turn outcomes
+report their effective `readOnly` restriction, including a session that became
+read-only before the queued fork started.
+
 Set `completedTurnSource` to the transcript target and entry id of the turn's
 final message. The helpers resolve it once, under the turn lease, and pass
 `ctx.completedTurn` to `agent_end` hooks. Omit it when the turn left no final

@@ -1,7 +1,3 @@
-/** Synthetic, approved notes for project-memory-storage-measure.ts; never uses live state.
- * node --import ./scripts/tsx.mjs scripts/perf/project-memory-vault-fixture.ts
- *   --root <new fixture> --records 50000
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

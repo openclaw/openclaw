@@ -4,7 +4,6 @@ import { Check, Errors } from "typebox/value";
 export const text = (max = 200) => Type.String({ maxLength: max });
 export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
-/** Validation failures as "path: message", for rejections the agent can act on. */
 export const schemaErrors = (schema: TSchema, value: unknown, prefix = "") =>
   [...Errors(schema, value)].map((e) => `${prefix}${e.instancePath || "/"}: ${e.message}`);
 export const name = Type.String({ pattern: "^[a-z][a-z0-9_-]{0,63}$" });
@@ -36,7 +35,6 @@ export const Recall = Type.Object(
 );
 export type Recall = Static<typeof Recall>;
 
-/** Returns only complete service-issued recall approvals. Invalid authored blocks fail closed. */
 export function approvedRecall(value: unknown): Recall | undefined {
   if (value === undefined || !Check(Recall, value)) {
     return undefined;
@@ -58,7 +56,6 @@ export function approvedRecall(value: unknown): Recall | undefined {
 }
 export const Evidence = Type.Object(
   {
-    // Resolved citations retain origin identity across reads, edits and serialization.
     source: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     path: text(500),
     sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
@@ -128,7 +125,6 @@ export const RecordAnnotations = Type.Object(
   },
   { additionalProperties: false },
 );
-/** Annotations accepted while creating or saving a record. Identity candidates are set on an existing record with knowledge_annotate. */
 export const CreateAnnotations = Type.Object(
   {
     ...RecordAnnotations.properties,
@@ -138,8 +134,6 @@ export const CreateAnnotations = Type.Object(
 );
 export const Scope = Type.Union([
   Type.Object({ visibility: Type.Literal("sample") }, { additionalProperties: false }),
-  // Store-owned partitions: the store's private knowledge, or one trusted
-  // conversation's knowledge. Writers are recorded in history, not here.
   Type.Object({ visibility: Type.Literal("private") }, { additionalProperties: false }),
   Type.Object(
     {
@@ -150,7 +144,6 @@ export const Scope = Type.Union([
   ),
 ]);
 export type Scope = Static<typeof Scope>;
-/** What one identity merge added to its surviving page, so an unmerge can remove exactly that. */
 export const MergedFrom = Type.Object(
   {
     id,
@@ -239,7 +232,6 @@ export const Envelope = Type.Object(
           "^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2}))?$",
       }),
     ),
-    // Authored frontmatter is extensible. Only the tagged claim block carries Knowledge dates.
     claim_occurrence: Type.Optional(Type.Unknown()),
     valid_from: Type.Optional(timestamp),
     valid_until: Type.Optional(timestamp),
@@ -248,9 +240,7 @@ export const Envelope = Type.Object(
     due_at: Type.Optional(Type.String({ maxLength: 40 })),
     attribution: Type.Optional(text(1000)),
     entities: Type.Optional(Type.Array(id, { maxItems: 100 })),
-    /** Saver's free-text description of a claim's subject; maintenance uses it to link the claim. */
     subject_hint: Type.Optional(text(200)),
-    // Preserve malformed authored blocks for diagnostics while automatic recall validates separately.
     recall: Type.Optional(Type.Unknown()),
     from: Type.Optional(id),
     to: Type.Optional(id),
@@ -326,7 +316,6 @@ type RecordSummary = {
   valid: boolean;
   writtenByAgentId?: string;
 };
-/** `redirected` maps authored references to merged pages onto their survivors (current reads only). */
 export type LoadedRecord = RecordSummary & {
   metadata: Envelope;
   body: string;

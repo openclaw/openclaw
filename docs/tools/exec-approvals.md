@@ -294,6 +294,39 @@ Default is `full` for gateway/node hosts. A `sandbox` host defaults to
 `deny` instead.
 </ParamField>
 
+### Permanent exec grants (`allowAlways`)
+
+Set `allowAlways: false` in the host approvals document to offer only **Allow
+once** and **Deny** for new exec approvals. This is a host policy setting, not a
+`tools.exec` or per-command argument. It defaults to `true` when omitted.
+Resolution is per agent: `agents.<id>.allowAlways`, then
+`agents["*"].allowAlways`, then `defaults.allowAlways`. An explicit agent value
+can override the wildcard or default in either direction.
+
+Combine it with `security: "allowlist"` and `ask: "on-miss"` to keep approved
+commands running automatically while requiring a one-time decision for misses.
+For example, merge this field into your existing defaults without replacing
+other settings or allowlists:
+
+```json
+{ "defaults": { "allowAlways": false } }
+```
+
+The restriction applies to new command grants and automation standing grants,
+including typed and RPC decisions. Existing grants and manual allowlist rules
+remain usable until revoked; one-time approval does not add a reusable rule.
+Operators can still edit policy and allowlists deliberately. MCP tool grants
+and other approval kinds are unchanged. Setting `true` does not override
+`ask: "always"`, one-shot transports, or commands that cannot be persisted safely.
+
+Configure each execution host separately using [Approvals CLI](/cli/approvals).
+Gateway/headless hosts and the macOS companion use this setting; Windows
+companion host-native rules are a separate policy surface. Update both the
+Gateway and the execution host before enabling this setting. Changing the
+effective value invalidates pending execution approvals, including one-time
+approvals. A pending automation approval cannot mint a new standing grant
+after the host disables permanent grants.
+
 ### `exec.ask`
 
 <ParamField path="ask" type='"off" | "on-miss" | "always"'>
@@ -666,6 +699,10 @@ so up front: automation approvals carry a scope line describing exactly what
 Always allow will mint.
 
 Card and ledger previews truncate sanitized text without splitting UTF-16 surrogate pairs.
+Discord and Slack pending exec cards keep the beginning and end of long commands
+at whole-grapheme boundaries, with a marker showing how many characters were hidden.
+When `gateway.publicOrigin` is configured and the Control UI is enabled, shortened
+cards also include a **Review in OpenClaw** link to the full command.
 Those display limits do not shorten the command, working directory, or
 environment used to bind and match a grant.
 
@@ -783,6 +820,10 @@ When a prompt is required, the gateway broadcasts
 `exec.approval.requested` to operator clients. The Control UI and macOS
 app resolve it via `exec.approval.resolve`, then the gateway forwards the
 approved request to the node host.
+
+To see which environment variables a command overrides, open **Request details**
+in the live Control UI approval prompt or expand the command on mobile.
+The details show variable names only. The approval remains bound to the exact values.
 
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch

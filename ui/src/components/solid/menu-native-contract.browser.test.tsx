@@ -585,7 +585,6 @@ it.each(["ltr", "rtl"] as const)(
     const menu = page.getByRole("menu", { name: "Layout", exact: true }).element();
     await waitForSolid(() => {
       expect(menu.getAttribute("data-phase")).toBe("open");
-      // The opening transition scales DOM bounds; measure its final geometry.
       expect(getComputedStyle(menu).scale).toBe("1");
       expect(menu.querySelectorAll(".shortcut-kbd")).toHaveLength(4);
     });
@@ -600,7 +599,6 @@ it.each(["ltr", "rtl"] as const)(
     ).toBeLessThan(1);
     await import("../../styles/chat/side-panel.css");
     const after = bounds();
-    // WebKit can retain ~0.03px rounding; a real style-induced shift is whole pixels.
     for (const [index, rect] of after.entries()) {
       expect(Math.abs(rect[edge] - before[index]![edge])).toBeLessThan(0.5);
       expect(Math.abs(rect.width - before[index]!.width)).toBeLessThan(0.5);

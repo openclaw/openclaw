@@ -3,7 +3,6 @@ import path from "node:path";
 import type { JSHandle, Page } from "playwright";
 import { observeTranscriptPaint } from "./control-ui-transcript-paint-probe.ts";
 
-/** Diagnostic only: DOM reads and compositor capture invalidate timing comparisons. */
 function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
   const thread =
     document.querySelector<HTMLElement>(".chat-pane-cache__pane--active .chat-thread") ??
@@ -235,7 +234,6 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
             height: rect.height,
             size: row.dataset.rowSize,
             screenDeltaY: previous === undefined ? null : rect.top - previous,
-            // Zero means motion is fully explained by native scrolling/viewport movement.
             layoutDeltaY:
               previous === undefined ? null : rect.top - previous + scrollDelta - viewportDelta,
           };
@@ -244,8 +242,6 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
         .slice(0, 32);
       const block = thread.querySelector<HTMLElement>(".chat-virtual-block");
       const blockRect = block?.getBoundingClientRect();
-      // Text rectangles establish DOM readiness, not whether those pixels painted.
-      // Skip parked descendants before layout reads, as the scroll probe does.
       const visibleBubbles = [
         ...thread.querySelectorAll<HTMLElement>(".chat-bubble[data-entry-id]"),
       ]
@@ -418,7 +414,6 @@ export async function startTranscriptLayoutAudit(
     }
     imageBytes += bytes.length;
     const file = `frame-${String(images.length).padStart(4, "0")}.jpg`;
-    // Preserve the audit's epoch-seconds image clock for existing analyzers.
     images.push({
       file,
       timestamp: timestamp / 1_000,

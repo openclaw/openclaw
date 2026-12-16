@@ -23,7 +23,7 @@ by the earlier installed-Template lifecycle can be
 [released to ordinary agents](#agents-from-the-earlier-lifecycle).
 
 Templates are available by default, with no Labs or replacement settings switch.
-Open **ClawHub → Templates** to browse and review them. The historical
+Open **Customize → Templates** to browse and review them. The historical
 `gateway.controlUi.experimental.templates` setting remains an advanced opt-out:
 an explicit `false` stays off on upgrade; unset or `true` permits discovery and Add.
 Set it to `true` or remove an existing `false` to enable Templates again.
@@ -41,7 +41,7 @@ path whose filename is `CLAW.md`, such as `CLAW.md` or `nested/CLAW.md`. Local
 If inspection reports an encoding error, re-encode the source file as UTF-8 and retry;
 Add refuses it before creating an agent or workspace.
 Publishing and searching Templates through ClawHub use the separate registry
-surface. The Control UI can browse official and community Templates from **ClawHub → Templates** at `/templates`
+surface. The Control UI can browse official and community Templates from **Customize → Templates** at `/templates`
 without a Labs opt-in.
 
 ## Add an unpublished local project to a running Gateway
@@ -73,7 +73,7 @@ apply. Paths refer to directories on the Gateway host, not the caller's machine.
 
 ## Import a Template archive in the Control UI
 
-With Templates enabled, open **ClawHub → Templates**, click **+ Import** (the Import
+With Templates enabled, open **Customize → Templates**, click **+ Import** (the Import
 icon in the header on mobile), and select a `.tgz` built with
 `openclaw templates build`. The file is read from your
 browser's computer, not from a path on the Gateway. Uploads are limited to 1 MiB
@@ -89,8 +89,10 @@ does not install it. The exact archive bytes bind the review to installation
 through the existing live Add owner; no publication or restart is needed. The
 origin and ClawHub scan status of a local file are unverified. Current operator-admin authority is required. Canceling,
 leaving the page, or changing the connection drops the browser's pending archive.
-After a successful import, the Control UI opens the new agent's chat. If the UI
-can't open it, choose **Retry opening chat** to try again without reinstalling.
+After a successful import, the Control UI opens the new agent's chat.
+If the first reply takes longer than expected, OpenClaw finishes installing
+the items you approved. Choose **Open chat** to see the reply when it arrives.
+If the chat fails to open, choose **Retry opening chat** without reinstalling.
 After an uncertain installation result, inspect the agent before uploading again.
 
 For API clients, the same `templates.add.plan` and `templates.add.apply` methods
@@ -194,7 +196,7 @@ its result into later helper turns; users do not need to paste the review JSON.
 The host uses the requesting session's existing setup-change approval policy;
 an agent-supplied `approved: true` does not authorize installation. Trust warnings require exact human approval even under Full Access. Review and
 installation retain the original administrator connection, cancellation, and
-revocation checks and use the same installer as **ClawHub → Templates**. Templates
+revocation checks and use the same installer as **Customize → Templates**. Templates
 must already be enabled in **Settings → Labs**. The helper does not enable Labs,
 install local paths, publish Templates, or gain shell access.
 
@@ -327,6 +329,23 @@ automations:
     session: main
     message: Summarize active incidents.
 ```
+
+### Optional scripts in public Templates
+
+When you publish a draft, OpenClaw moves workspace and bundled skill scripts
+to `template-scripts/` in the package. The rest of each path is where the
+script belongs in the new workspace. For example, `template-scripts/scripts/brief.py`
+becomes `scripts/brief.py` only after the recipient turns it on. Keep these
+files outside the folders and workspace files declared in `CLAW.md`. Older
+clients can add the agent and ignore the optional scripts.
+
+**Add** leaves the scripts out. In **Settings → Agents**, choose the new
+agent and open **Files → Optional scripts**. Select **Review script** to
+read the code. Choose **Turn on script** only if you trust it. This copies
+the file without running it or replacing an existing file. Private drafts
+and local projects keep their original files.
+
+### Bundled skills
 
 A bundled skill folder must contain a valid root `SKILL.md`. Add installs that
 folder under the new agent's ordinary workspace `skills/` directory, using its
@@ -507,7 +526,10 @@ local path takes precedence over a registry name; use `./name` to make a local
 source explicit.
 
 Registry previews require network access but do not create an agent, workspace,
-installed dependency, or retained Template source. Review the exact version,
+installed dependency, or retained Template source. A `templates.add.plan` request
+from a client without `operator.admin` checks bundled plugins without installing
+their npm dependencies, so dependency install-policy warnings appear only in the
+review of a client that can add the Template. Review the exact version,
 digest, requirements, and trust warnings in `--dry-run --json` output. A warned
 Template release requires `--acknowledge-clawhub-risk` when adding it. Template
 approval never approves its skill or plugin dependencies: their existing trust

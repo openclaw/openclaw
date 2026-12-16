@@ -1,6 +1,5 @@
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 
-/** The launching host retains the write end of stdin for this process's lifetime. */
 export function installGatewayHostLifeline(onHostExit: () => void): (() => void) | undefined {
   const lifeline = process.env.OPENCLAW_GATEWAY_HOST_LIFELINE?.trim();
   if (!lifeline) {

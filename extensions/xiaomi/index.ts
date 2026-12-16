@@ -2,6 +2,7 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   OpenClawConfig,
   ProviderAuthMethod,
+  ProviderDefaultThinkingPolicyContext,
   ProviderRuntimeModel,
   ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
@@ -41,11 +42,11 @@ const XIAOMI_WIZARD_GROUP = {
   groupLabel: "Xiaomi",
   groupHint: "Pay-as-you-go / Token Plan",
 };
+const MIMO_PROFILE_MODEL_IDS = new Set(["mimo-v2.6-flash", "mimo-v2.6-pro"]);
 const MIMO_REASONING_MODEL_IDS = new Set([
   "mimo-v2.5",
   "mimo-v2.5-pro",
-  "mimo-v2.6-flash",
-  "mimo-v2.6-pro",
+  ...MIMO_PROFILE_MODEL_IDS,
   "mimo-v2.6-pro-ultraspeed",
 ]);
 
@@ -55,6 +56,10 @@ const MIMO_THINKING_PROFILE = {
   })),
   defaultLevel: "high",
 } satisfies ProviderThinkingProfile;
+
+function isXiaomiProvider(provider: string) {
+  return provider === XIAOMI_PROVIDER_ID || provider === XIAOMI_TOKEN_PLAN_PROVIDER_ID;
+}
 
 const XIAOMI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({
@@ -68,12 +73,23 @@ const XIAOMI_PROVIDER_HOOKS = {
       baseStreamFn: ctx.streamFn,
       thinkingLevel: ctx.thinkingLevel,
       shouldPatchModel: (model) =>
-        (model.provider === XIAOMI_PROVIDER_ID ||
-          model.provider === XIAOMI_TOKEN_PLAN_PROVIDER_ID) &&
-        MIMO_REASONING_MODEL_IDS.has(model.id.toLowerCase()),
+        isXiaomiProvider(model.provider) && MIMO_REASONING_MODEL_IDS.has(model.id.toLowerCase()),
     }),
-  resolveThinkingProfile: ({ modelId }: { modelId: string }) =>
-    MIMO_REASONING_MODEL_IDS.has(modelId.toLowerCase()) ? MIMO_THINKING_PROFILE : undefined,
+  resolveThinkingProfile: (ctx: ProviderDefaultThinkingPolicyContext) => {
+    if (!MIMO_REASONING_MODEL_IDS.has(ctx.modelId.toLowerCase())) {
+      return undefined;
+    }
+    const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
+    return requestedDefaultLevel !== undefined &&
+      MIMO_PROFILE_MODEL_IDS.has(ctx.modelId) &&
+      isXiaomiProvider(ctx.provider) &&
+      ctx.agentRuntime === "openclaw" &&
+      ctx.api === "openai-completions" &&
+      (requestedDefaultLevel === "adaptive" ||
+        ctx.thinkingLevelMap?.[requestedDefaultLevel] !== null)
+      ? { ...MIMO_THINKING_PROFILE, requestedDefaultLevel }
+      : MIMO_THINKING_PROFILE;
+  },
   isModernModelRef: ({ modelId }: { modelId: string }) =>
     MIMO_REASONING_MODEL_IDS.has(modelId.toLowerCase()),
 };

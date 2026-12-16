@@ -130,6 +130,20 @@ describe("exec approvals CLI", () => {
     expect(output).not.toContain("Exists");
   });
 
+  it.each([
+    [false, "off"],
+    [true, "on"],
+  ] as const)(
+    "shows an explicit allowAlways=%s default in human output",
+    async (allowAlways, label) => {
+      localSnapshot.file = { version: 1, defaults: { allowAlways } };
+
+      await runApprovalsCommand(["approvals", "get"]);
+
+      expect(loggedOutput()).toContain(`allowAlways=${label}`);
+    },
+  );
+
   it("sanitizes stored allowlist patterns in human output without changing JSON", async () => {
     const pattern = "/tmp/safe\u001b[31mred\u001b[0m\u001b]0;pwned\u0007\nnext\trow\rback\bspace🦞";
     setLocalSocket("/tmp/local-exec-approvals.sock", "fixture-token");
@@ -577,25 +591,27 @@ describe("exec approvals CLI", () => {
     },
   );
 
-  it("keeps MCP tool grants when removing the last exec allowlist entry", async () => {
-    readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
-    const grant = createMcpToolGrant();
-    localSnapshot.file = {
-      version: 1,
-      agents: { main: { allowlist: [{ pattern: "/usr/bin/uname" }], mcpTools: [grant] } },
-    };
+  it.each([{ mcpTools: [createMcpToolGrant()] }, { allowAlways: false }])(
+    "preserves agent policy %j when removing the last exec allowlist entry",
+    async (policy) => {
+      readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
+      localSnapshot.file = {
+        version: 1,
+        agents: { main: { allowlist: [{ pattern: "/usr/bin/uname" }], ...policy } },
+      };
 
-    await runApprovalsCommand([
-      "approvals",
-      "allowlist",
-      "remove",
-      "/usr/bin/uname",
-      "--agent",
-      "main",
-    ]);
+      await runApprovalsCommand([
+        "approvals",
+        "allowlist",
+        "remove",
+        "/usr/bin/uname",
+        "--agent",
+        "main",
+      ]);
 
-    expect(localSnapshot.file.agents).toEqual({ main: { mcpTools: [grant] } });
-  });
+      expect(localSnapshot.file.agents).toEqual({ main: policy });
+    },
+  );
 
   it("rejects agents.default before saving local exec approvals", async () => {
     const filePath = policyFile({ version: 1, agents: { default: {} } });

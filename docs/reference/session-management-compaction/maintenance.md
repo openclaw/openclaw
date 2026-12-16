@@ -10,19 +10,20 @@ title: "Store maintenance and retention"
 
 `session.maintenance` controls automatic maintenance for SQLite session rows, SQLite transcript rows, archive artifacts, and trajectory sidecars:
 
-| Key                     | Default               | Notes                                                                                             |
-| ----------------------- | --------------------- | ------------------------------------------------------------------------------------------------- |
-| `mode`                  | `"enforce"`           | or `"warn"` (report age, count, and disk-budget policies without applying them)                   |
-| `pruneAfter`            | `"30d"`               | stale-entry age cutoff                                                                            |
-| `archiveDashboardAfter` | `"7d"`                | dashboard archiving cutoff; `false` or `0` disables only this trigger                             |
-| `maxEntries`            | `5000`                | cap on unarchived session rows when protection permits                                            |
-| `preserveRecent`        | disabled              | inactivity window protecting interactive sessions and their history generations; `false` disables |
-| `resetArchiveRetention` | keep (no age cutoff)  | age cutoff for `*.reset.*`/`*.deleted.*` transcript archives; a duration opts into deletion       |
-| `maxDiskBytes`          | `10gb`                | per-agent sessions disk budget; `false`, `0`, or `"0"` disables                                   |
-| `highWaterBytes`        | 80% of `maxDiskBytes` | target after cleanup; zero-resolving values use the default, and negatives are invalid            |
-| `trajectoryMaxBytes`    | 512 MiB               | per-agent budget for logical, uncompressed trajectory event bytes                                 |
-| `coldStorage.enabled`   | `true`                | move eligible inactive transcript payloads to compressed JSONL files in a background worker       |
-| `coldStorage.afterDays` | `30`                  | positive integer inactivity cutoff in days for cold storage                                       |
+| Key                      | Default               | Notes                                                                                             |
+| ------------------------ | --------------------- | ------------------------------------------------------------------------------------------------- |
+| `mode`                   | `"enforce"`           | or `"warn"` (report age, count, and disk-budget policies without applying them)                   |
+| `pruneAfter`             | `"30d"`               | stale-entry age cutoff                                                                            |
+| `archiveDashboardAfter`  | `"7d"`                | dashboard archiving cutoff; `false` or `0` disables only this trigger                             |
+| `maxEntries`             | `5000`                | cap on unarchived session rows when protection permits                                            |
+| `preserveRecent`         | disabled              | inactivity window protecting interactive sessions and their history generations; `false` disables |
+| `resetArchiveRetention`  | keep (no age cutoff)  | age cutoff for `*.reset.*`/`*.deleted.*` transcript archives; a duration opts into deletion       |
+| `maxDiskBytes`           | `10gb`                | per-agent sessions disk budget; `false`, `0`, or `"0"` disables                                   |
+| `highWaterBytes`         | 80% of `maxDiskBytes` | target after cleanup; zero-resolving values use the default, and negatives are invalid            |
+| `trajectoryArchiveGuard` | `false`               | preserve unacknowledged SQLite trajectory archives under age, size, and rolling-window pressure   |
+| `trajectoryMaxBytes`     | 512 MiB               | per-agent budget for logical, uncompressed trajectory event bytes                                 |
+| `coldStorage.enabled`    | `true`                | move eligible inactive transcript payloads to compressed JSONL files in a background worker       |
+| `coldStorage.afterDays`  | `30`                  | positive integer inactivity cutoff in days for cold storage                                       |
 
 The Gateway applies configured reset/deletion archive expiry at startup and once
 per minute, independently of cron and cold storage. `mode: "warn"` and disabled
@@ -38,10 +39,10 @@ store's reset custody; ordinary archive expiry and disk-budget pruning do not
 remove them.
 
 If an archive file export fails after deletion commits, its stored archive
-remains in SQLite for retry. Creating an unrelated new session does not retry
-that export or fail because of it. Retry the deletion after resolving the file
-error to publish the retained archive, even if the deleted session is already
-absent.
+remains in SQLite for retry. Starting a new session or continuing an existing
+conversation does not retry another session's failed export. After resolving
+the file error, retry the deletion to publish the retained archive, even if
+the deleted session is already absent.
 
 Archive admission allows at most 128 outstanding claims. Archive and transcript
 reconciliation tasks request retirement after three minutes. Their FIFO slots,
@@ -171,6 +172,12 @@ background batches with work budgets of 128 transcripts and 64 MiB without
 requiring a new message. Changes to these settings apply to future work without
 restarting the Gateway; turning the feature off does not discard or strand
 existing cold history.
+
+When the Gateway stops or restarts, cold storage cancels pending preparation
+and stops starting new archive transactions. A transaction already authorized
+to commit finishes before the database closes. When the Gateway has a spawn
+broker, it starts SQLite preparation children through the broker so that
+starting a child does not block the Gateway main thread.
 
 `coldStorage.enabled` is a separate, default-on policy. It runs even when
 `session.maintenance.mode` is `warn`; that mode controls age, count, and

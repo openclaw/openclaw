@@ -21,7 +21,6 @@ function dropUpload(path: string, shell: string, uploadPathStyle?: "native", ove
     gatewaySessionId: "session-1",
     shell,
     status: "live",
-    // Only the terminal I/O adapter is substituted; upload admission is real.
     controller: terminal as unknown as GhosttyTerminalController,
   };
   const request = vi.fn().mockResolvedValue({ path, size: 4, uploadPathStyle });

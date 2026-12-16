@@ -19,10 +19,7 @@ async function request(url, options, service) {
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
       });
-    } catch {
-      // An ambiguous Discord transport failure can produce a duplicate message.
-      // A bounded retry is preferable to silently losing the release result.
-    }
+    } catch {}
     if (response?.ok) {
       return response;
     }
@@ -151,8 +148,6 @@ function releaseResult(run, jobs, platform) {
   if (upload?.conclusion === "skipped") {
     return { passed: false, detail: `${reason} Upload was not started.` };
   }
-  // The prepare/upload step also builds, captures screenshots, and stages the
-  // store release. Its failure alone cannot establish whether the store accepted a build.
   return { passed: false, detail: `${reason} Store acceptance is unconfirmed.` };
 }
 
@@ -247,7 +242,6 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  // Never emit request errors or response bodies: Discord URLs contain credentials.
   console.error(
     `::error::${error instanceof NotificationError ? error.message : "Mobile store release notification failed; check the workflow configuration."}`,
   );

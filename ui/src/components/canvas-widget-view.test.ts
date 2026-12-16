@@ -400,7 +400,6 @@ describe("Canvas widget view", () => {
         method: "ui/notifications/sandbox-resource-loaded",
         params: { renderId },
       });
-      // Stored wrappers can miss host state until their document finishes loading.
       expect(post).toHaveBeenCalledWith(
         { type: "openclaw:widget-board-host", nonce },
         new URL(target.src).origin,
@@ -871,8 +870,32 @@ describe("Canvas widget view", () => {
     },
   );
 
+  it("keeps the notice without a known-denied wake, then wakes once when wake access arrives", async () => {
+    const view = mount(client, "cv_runtime_session_writer", document.body, [
+      "operator.sessions.read",
+      "operator.sessions.write",
+    ]);
+    const report = { type: "openclaw:widget-runtime-error", message: "Missing element" };
+    message(await frameFor(view), report);
+    await view.updateComplete;
+    expect(notice(view)).toBe("Widget script error: Missing element");
+    expect(client.request.mock.calls.filter(([method]) => method === "wake")).toHaveLength(0);
+    await transition(view, "connected", {
+      hello: gatewayHelloForMethods(
+        ["canvas.document.view", "wake"],
+        ["operator.sessions.read", "operator.sessions.write", "operator.write"],
+      ),
+    });
+    const upgraded = await frameFor(view);
+    message(upgraded, report);
+    message(upgraded, report);
+    await view.updateComplete;
+    expect(client.request.mock.calls.filter(([method]) => method === "wake")).toEqual([
+      ["wake", expect.objectContaining({ mode: "now", sessionKey: view.sessionKey })],
+    ]);
+  });
+
   it("refreshes theme tokens inside a shadow-root chat without reloading the document", async () => {
-    // jsdom does not allocate browsing contexts for shadow-root iframes; Chromium covers them end to end.
     vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue(window);
     const container = document.createElement("div");
     document.body.append(container);

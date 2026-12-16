@@ -66,7 +66,6 @@
   color: var(--muted);
 }
 
-/* These bodies borrow the host's scrollport; they never constrain the roster height. */
 .chat-sharing-mobile {
   display: flex;
   flex-direction: column;
@@ -301,6 +300,15 @@
   display: flex;
   width: 28px;
   height: 28px;
+}
+
+.chat-sharing-mobile__tool-grants {
+  grid-column: 2 / -1;
+  padding-bottom: 8px;
+}
+
+.chat-sharing-mobile__tool-grants .chat-session-tool-grants {
+  margin: 0;
 }
 
 .chat-sharing-mobile__person-name {

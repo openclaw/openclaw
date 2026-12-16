@@ -184,8 +184,6 @@ function buildExistingProviderConfig(
     params.persistence.kind === "preserve"
       ? endpointSafe
       : stripAuthOverrides(endpointSafe, params.persistence.kind === "upsert");
-  // A refreshable connection saves no model rows. Persist successful keyless setup explicitly
-  // so inference does not depend on inferring a synthetic credential from a populated catalog.
   const keyless =
     params.persistence.kind === "remove"
       ? !hasLlamaServerAuthorizationHeader(existing?.headers)
@@ -208,7 +206,6 @@ function buildExistingProviderConfig(
       catalogModels: params.discovery.models.map(({ config }) => config),
     },
   );
-  // The connection owner decides catalog seeding; auth fields stay with this owner.
   return normalizeLlamaServerProviderConfig(
     {
       ...existing,
@@ -280,7 +277,8 @@ async function removeDefaultAuthProfile(
 
 async function discoverForSetup(
   ctx: ProviderAppGuidedSetupContext,
-  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
+  server: LlamaServerIdentity,
+  availabilityOnly = false,
 ) {
   const provider = ctx.config.models?.providers?.[server.id];
   if (provider?.localService) {
@@ -298,8 +296,6 @@ async function discoverForSetup(
           server,
           config: ctx.config,
         }).catch((error: unknown) => {
-          // An unconfigured local server may accept anonymous discovery. Other auth failures
-          // (for example an unresolved SecretRef) still stop this candidate.
           if (
             !provider?.apiKey &&
             !provider?.auth &&
@@ -316,7 +312,8 @@ async function discoverForSetup(
     const discovery = await discoverLlamaServer({
       server,
       baseUrl: provider?.baseUrl ?? server.defaultOrigin,
-      requireAppListener: server.id === LLAMA_APP_SERVER.id && !provider,
+      requireAppListener: server.id === LLAMA_APP_SERVER.id && (!provider || availabilityOnly),
+      availabilityOnly,
       apiKey,
       headers,
       allowPrivateNetwork: provider?.request?.allowPrivateNetwork,
@@ -331,7 +328,12 @@ async function discoverForSetup(
   }
 }
 
-/** Read-only discovery for the guided local-provider setup ladder. */
+export async function detectLlamaAppAvailability(
+  ctx: ProviderAppGuidedSetupContext,
+): Promise<boolean> {
+  return (await discoverForSetup(ctx, LLAMA_APP_SERVER, true)) !== null;
+}
+
 export async function detectLlamaServerSetup(
   ctx: ProviderAppGuidedSetupContext,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -350,7 +352,6 @@ export async function detectLlamaServerSetup(
   };
 }
 
-/** Rechecks one guided candidate and returns the config needed for a live probe. */
 export async function prepareLlamaServerSetup(
   ctx: ProviderAppGuidedSetupContext & { modelRef: string },
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -384,7 +385,6 @@ export async function runLlamaServerSetup(
   const serverName = server.id === LLAMA_CPP_SERVER.id ? "llama-server" : `${server.label} server`;
   const baseUrl = await ctx.prompter.text({
     message: `${server.label} URL`,
-    // Prefill only a saved URL: a prefilled default makes typed input append to it.
     initialValue: existing?.baseUrl
       ? resolveLlamaServerEndpoint(existing.baseUrl, server).origin
       : undefined,
@@ -598,7 +598,6 @@ export async function validateLlamaServerNonInteractive(
   return true;
 }
 
-/** Non-interactive setup with optional API-key persistence. */
 export async function configureLlamaServerNonInteractive(
   ctx: ProviderAuthMethodNonInteractiveContext,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,

@@ -65,6 +65,8 @@ pre-upgrade backup and its matching build. Reinstalling the older package is not
 | 46      | Retain PostgreSQL transcripts that exceed the full-text search vector limit; metadata-only SQLite advance                                                                                                                                              | `Unreleased` |
 | 47      | Locale-independent PostgreSQL keyword search for transcripts and installed text-search extensions; SQLite advances metadata only                                                                                                                       | `Unreleased` |
 
+| 48 | Compact trajectory archive run index and contiguous acknowledgment watermark; existing event bytes are unchanged | `Unreleased` |
+
 Schema 1 first appeared in `v2026.5.30-beta.1` and was also written by the
 extended-stable `v2026.7.35`. Versions 2, 4, 5–6, and 7 were development-only
 intermediates whose changes first shipped with schema 8 in `v2026.7.2-beta.1`.
@@ -83,6 +85,39 @@ including shared agent registration. Run `openclaw doctor --fix` with OpenClaw
 be verified, follow the explicit agent-restoration instructions it reports, then
 rerun Doctor before upgrading the copy. Schema-8 and later session migrations
 remain supported.
+
+### Cold cleanup marks (same-version additive table)
+
+Agent schema 48 adds `session_transcript_cold_cleanup_marks`, one row per file-backed
+cold archive. A row records that cold cleanup discovery scanned every transcript row of
+that archive and found nothing to clean. It also records the archive digest, archive
+time, cleanup rule version and last sequence number it observed. Later discovery passes
+skip the row scan for such archives. Neither schema marker advances, and no stored
+transcript, archive or index row changes.
+
+Fresh databases declare the table in the canonical schema. Existing SQLite stores create
+it on first use: the first full discovery pass that finds a fully clean file archive asks
+the cold maintenance write to install it with idempotent `CREATE TABLE IF NOT EXISTS`, and
+the next full pass records the first verified marks. Stores without file archives never
+create it. The upgrade performs no bulk work. Admission accepts a store without the table,
+and discovery rescans every archive until marks are recorded. Deleting a session or completing a restoration deletes the
+archive row, and the foreign key cascade removes its mark. Writing transcript rows back
+into a cold session (a restoration's row phase or the cold navigation migration) clears
+the mark's verification in the same transaction. Other transcript writers refuse cold sessions.
+
+Older same-version builds accept the extra table and ignore it. They do not clear a mark
+when their own partial restoration writes rows back. A mark verified before such a
+write can then let discovery skip that archive's leftover rows. The rows stay in SQLite
+until the seven-day re-verification or until a completed restoration deletes the
+archive row. No transcript data is lost.
+
+PostgreSQL schema 48 keeps its sealed generated catalog. PostgreSQL cold cleanup never
+reads marks, and the portability report records the table as a SQLite-only omission.
+PostgreSQL adoption belongs to the next natural agent migration.
+
+### Agent schema 48
+
+The migration creates empty archive metadata tables and indexes. It does not scan or rewrite trajectory events. Opting in to the SQLite archive guard starts a paced, resumable backfill. Existing readers keep their schema floor, but a build without the guard does not honor the archive watermark. Do not downgrade during an export you still need to protect.
 
 ### Agent schema 46
 

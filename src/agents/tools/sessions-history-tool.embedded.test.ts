@@ -196,8 +196,6 @@ it("seeks older whole activity pages across sparse stored rows, split receipts a
         },
       ],
     });
-    // Split the failed result and command across the eight-read budget. The
-    // result is addressable without being misidentified as a shell command.
     for (const stamp of [10, 11, 12, 13]) {
       await say(stamp);
     }
@@ -219,7 +217,6 @@ it("seeks older whole activity pages across sparse stored rows, split receipts a
     ).toMatchObject({
       messages: [{ command: "false", resultMessageId: failure, status: "failed" }],
     });
-    // Stale source identity: exercise the embedded Gateway's real window reset.
     const stale = resolveChatHistoryPageCursors(
       {
         sessionId: scope.sessionId,
@@ -501,7 +498,6 @@ it("recovers split shell output from a bounded anchored reread, never from an or
         ],
       }),
     );
-    // Both tools record the same result envelope. Only the call distinguishes them.
     const resultIds = [];
     for (const [toolCallId, text] of [
       ["shell", "/work"],
@@ -532,7 +528,6 @@ it("recovers split shell output from a bounded anchored reread, never from an or
     ]);
     const sparse = await read({});
     expect(sparse).toMatchObject({ messages: [], olderCursor: expect.any(String) });
-    // Move the original call outside an unanchored four-row tail.
     for (const timestamp of [3, 4]) {
       await manager.appendMessageAsync({ role: "user", content: "later append", timestamp });
     }

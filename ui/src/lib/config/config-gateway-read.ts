@@ -26,10 +26,6 @@ export type ConfigSnapshotLoadOptions = LoadConfigOptions & {
   };
 };
 
-// Observers re-ensure config on every publication, and every read publishes.
-// A failed foreground read therefore waits before an ensure may repeat it on
-// the same connection. A typed denial stays terminal for that connection;
-// explicit refreshes and reconnects still read at once.
 const CONFIG_READ_RETRY_DELAY_MS = 5_000;
 const failedReads = new WeakMap<
   RuntimeConfigState,
@@ -41,7 +37,6 @@ function canStartConfigRead(state: RuntimeConfigState): boolean {
   return Boolean(client && state.connected && hasOperatorReadAccess(client.auth));
 }
 
-/** Whether an ensure-style caller may start a read now, rather than spin on one that cannot help. */
 export function canEnsureConfigRead(state: RuntimeConfigState): boolean {
   if (!canStartConfigRead(state)) {
     return false;
@@ -66,7 +61,6 @@ function startConfigLoad(
   const read = beginConfigRead(state, client);
   void readConfig(state, read, options, isCurrentLoad).then((result) => {
     if (currentConfigRead(state) === read) {
-      // Keep last-good editor data, but don't present it as verified after a failed read.
       state.configReadFailed = !result.ok;
       if (!options.background) {
         if (result.ok) {
@@ -98,8 +92,6 @@ export async function refreshConfigSnapshotAfterMutation(
   state: RuntimeConfigState,
   options: ConfigSnapshotLoadOptions,
 ): Promise<Result<void, string>> {
-  // A generation event can precede the RPC's final commit. Always issue a fresh
-  // read here; only actual later reads can satisfy this mutation's refresh.
   let read = startConfigLoad(state, options);
   if (!read) {
     return failure("Configuration is unavailable; reconnect and try again.");
@@ -132,7 +124,6 @@ async function readConfig(
   if (!options.background) {
     state.configLoading = true;
   }
-  // Foreground reads replace transient errors, but a retained draft conflict still needs resolution.
   if (
     !options.snapshotOwner.hasUnacknowledgedDraftWrite() &&
     state.configAutoSaveStatus !== "conflict" &&
@@ -160,14 +151,11 @@ async function readConfig(
     if (state.configRecoveryError !== null && (!res.exists || !res.valid)) {
       return failure(state.configRecoveryError);
     }
-    // Recovery captures the latest intent before a clean draft is replaced.
     options.beforeApplySnapshot?.();
     if (!isCurrent()) {
       return failure("The configuration refresh was superseded.");
     }
     options.snapshotOwner.applySnapshot(res, options);
-    // An explicit reload reconciles a clean patch failure. Background applied-revision
-    // polling must leave the rejected intent and its explanation visible.
     if (
       !options.background &&
       !state.configFormDirty &&

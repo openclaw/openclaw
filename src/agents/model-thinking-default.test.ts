@@ -1,6 +1,6 @@
 import { parseAgentProfileV2Yaml, type AgentProfileV2Resource } from "agentprofiles";
 import { assert, describe, expect, it, vi } from "vitest";
-import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
+import { isProviderThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { Model } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -494,9 +494,19 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
           },
         );
       }
+      for (const modelId of ["muse-spark-1.3-contributor", "muse-spark-1.2"]) {
+        const sibling = prepareCandidateModelProfile({
+          provider,
+          modelId,
+          wireModelId: modelId,
+          runtime: agentRuntime,
+        });
+        expect(sibling.modelProfile.resolved.profileId, modelId).toBe(
+          "openclaw/meta-muse-spark-standard",
+        );
+      }
       for (const route of [
-        { provider, modelId: "muse-spark-1.3-contributor", runtime: agentRuntime },
-        { provider, modelId: "muse-spark-1.2", runtime: agentRuntime },
+        { provider, modelId: "muse-spark-1.3-preview", runtime: agentRuntime },
         { provider, modelId: model, runtime: "openclaw" },
         { provider: "other", modelId: model, runtime: agentRuntime },
       ]) {
@@ -716,17 +726,27 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           effective: "medium",
         },
         { name: "native runtime", runtime: "codex", requested: "xhigh", effective: "xhigh" },
-        {
-          name: "Token Plan",
-          provider: "qwen-token-plan",
-          requested: "xhigh",
-          effective: "xhigh",
-        },
       ];
       const scenarios = ["qwen3.8-flash", "qwen3.8-max"].flatMap((modelId) =>
         cases.map((testCase) => Object.assign({ modelId }, testCase)),
       );
-      const qwen4Cases: Array<(typeof cases)[number] & { modelId: string }> = [
+      const modelCases: Array<(typeof cases)[number] & { modelId: string }> = [
+        {
+          modelId: "qwen3.8-flash",
+          name: "Token Plan",
+          provider: "qwen-token-plan",
+          requested: "xhigh",
+          effective: "xhigh",
+          accepted: true,
+        },
+        {
+          modelId: "qwen3.8-max",
+          name: "Token Plan",
+          provider: "qwen-token-plan",
+          requested: "xhigh",
+          effective: "xhigh",
+          accepted: true,
+        },
         {
           modelId: "qwen4-max",
           name: "authored high",
@@ -797,6 +817,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           provider: "qwen-token-plan",
           requested: "high",
           effective: "high",
+          accepted: true,
         },
         {
           modelId: "qwen4-max",
@@ -821,7 +842,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           effective: "high",
         },
       ];
-      for (const { modelId, ...testCase } of [...scenarios, ...qwen4Cases]) {
+      for (const { modelId, ...testCase } of [...scenarios, ...modelCases]) {
         const provider = testCase.provider ?? "qwen";
         const runtime = testCase.runtime ?? "openclaw";
         const row: ModelCatalogEntry = {
@@ -888,7 +909,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
             await options?.onPayload?.(payload, wireModel);
             return createAssistantMessageEventStream();
           };
-          assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+          assert(isProviderThinkLevel(selection.level), "Qwen profiles select provider levels");
           const wrapped = wrap({
             provider,
             modelId,
@@ -987,7 +1008,6 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         cfg,
         provider: "qwen",
         model: modelId,
-        // The caller has selected this wire row; preserve its identity with the prepared profile.
         catalogResolver: () => row,
         agentRuntime: "openclaw",
         providerPolicySource: registry,
@@ -1020,7 +1040,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         await options?.onPayload?.(payload, wireModel);
         return createAssistantMessageEventStream();
       };
-      assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+      assert(isProviderThinkLevel(selection.level), "Qwen profiles select provider levels");
       const wrapped = wrap({
         provider: "qwen",
         modelId,
@@ -1117,7 +1137,6 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           cfg,
           provider: "qwen",
           model: qwen4ModelId,
-          // The caller has selected this wire row; preserve its identity with the prepared profile.
           catalogResolver: () => qwen4Row,
           agentRuntime: "openclaw",
           providerPolicySource: registry,
@@ -1150,7 +1169,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           await options?.onPayload?.(qwen4Payload, wireModel);
           return createAssistantMessageEventStream();
         };
-        assert(qwen4Selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+        assert(isProviderThinkLevel(qwen4Selection.level), "Qwen profiles select provider levels");
         const wrappedQwen4 = wrapQwen4({
           provider: "qwen",
           modelId: qwen4ModelId,

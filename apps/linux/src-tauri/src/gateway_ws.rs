@@ -71,7 +71,21 @@ pub(crate) enum ConfirmedTerminalReply {
     Stopped,
 }
 
-#[derive(Clone)]
+impl ConfirmedTerminalReply {
+    pub(crate) fn from_receipt(receipt: &Value) -> Option<Self> {
+        if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+            Some(Self::Silent)
+        } else if receipt["status"] == "error"
+            && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+        {
+            Some(Self::Stopped)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
@@ -199,6 +213,8 @@ pub(crate) struct ChatSendResult {
     #[serde(flatten)]
     ack: QuickChatAck,
     pub(crate) gateway_generation: GatewayGeneration,
+    #[serde(skip_serializing)]
+    pub(crate) side_question: bool,
 }
 
 impl ChatSendResult {
@@ -698,6 +714,21 @@ impl GatewayClient {
         self.set_configuration(app, Some(config));
     }
 
+    pub fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
+        let unchanged = self
+            .inner
+            .config
+            .lock()
+            .expect("gateway config mutex poisoned")
+            .config
+            .as_ref()
+            == Some(config);
+        if unchanged && !self.is_connected() {
+            self.resume_reconnect();
+        }
+        unchanged
+    }
+
     pub fn clear_configuration(&self, app: &AppHandle) {
         self.set_configuration(app, None);
     }
@@ -916,6 +947,11 @@ impl GatewayClient {
         generation: GatewayGeneration,
     ) -> Result<ChatSendResult, RequestFailure> {
         self.with_generation(generation, || Ok(()))?;
+        let side_question = message
+            .split_once(|c: char| c == ':' || c.is_whitespace())
+            .is_some_and(|(command, _)| {
+                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
+            });
         let request = if let Some(run_id) = retry_run_id {
             GatewayRequest::ChatAbort {
                 target: target.clone(),
@@ -957,6 +993,7 @@ impl GatewayClient {
             target,
             ack,
             gateway_generation: generation,
+            side_question,
         })
     }
 
@@ -987,17 +1024,7 @@ impl GatewayClient {
         generation: GatewayGeneration,
     ) -> Result<Option<ConfirmedTerminalReply>, String> {
         let receipt = self.chat_run_result(run_id, generation, 5000).await?;
-        Ok(
-            if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
-                Some(ConfirmedTerminalReply::Silent)
-            } else if receipt["status"] == "error"
-                && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
-            {
-                Some(ConfirmedTerminalReply::Stopped)
-            } else {
-                None
-            },
-        )
+        Ok(ConfirmedTerminalReply::from_receipt(&receipt))
     }
 
     pub(crate) async fn chat_history(
@@ -4365,6 +4392,25 @@ esac
         }
     }
 
+    #[test]
+    fn local_recovery_resumes_only_the_unchanged_gateway() {
+        let client = GatewayClient::new();
+        let url = "ws://localhost".into();
+        let mut config = GatewayWsConfig::new(url, None, None, None, GatewayOwnership::Local);
+        let owner = client.replace_configuration(Some(config.clone()));
+        let (commands, mut receiver) = mpsc::channel(1);
+        *client.inner.commands.lock().unwrap() = Some(commands);
+
+        assert!(client.resume_if_configured(&config));
+        assert_eq!(client.generation().0, owner);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(DriverCommand::Reconfigure)
+        ));
+        config.token = Some("rotated".into());
+        assert!(!client.resume_if_configured(&config));
+    }
+
     #[tokio::test]
     async fn reopening_quick_chat_resumes_only_a_paused_reconnect() {
         let client = GatewayClient::new();
@@ -4470,6 +4516,7 @@ esac
                 message: None,
             }),
             gateway_generation: GatewayGeneration(1),
+            side_question: true,
         };
         assert_eq!(
             serde_json::to_value(result).expect("serialized chat send result"),

@@ -7,9 +7,6 @@ type AgentHarnessSetupVerificationContext = Parameters<NonNullable<AgentHarness[
 
 function museDisplayName(modelId: string, displayLabel: unknown): string {
   const label = typeof displayLabel === "string" ? displayLabel : modelId;
-  // Muse Code 1.3.0 returns raw IDs for these native-only offerings, and gives
-  // Full Contributor its sibling's ID as a label. Correct presentation only;
-  // model/list remains the authority for executable IDs and account access.
   if (
     label === modelId ||
     (modelId === "muse-wonder-full-1.0-contributor" && label === "muse-wonder-1.0-contributor")
@@ -26,7 +23,6 @@ function museDisplayName(modelId: string, displayLabel: unknown): string {
   return label;
 }
 
-/** One lifecycle owner for read-only catalog hosts; every read still asks Meta for live access. */
 export class MuseCatalogReader {
   private current: { binaryPath: string; pool: MusePool } | undefined;
   private readonly retireWhenIdle = new WeakSet<MuseRuntime>();
@@ -46,8 +42,6 @@ export class MuseCatalogReader {
       ctx.signal.throwIfAborted();
       ctx.assertCurrent();
     }
-    // Catalog checks do not need a workspace. The pool retires a host whenever
-    // the managed credential or environment key changes, including before commit.
     const lease = await this.current.pool.acquire(undefined, undefined, true, ctx.signal);
     try {
       ctx.signal.throwIfAborted();
@@ -80,8 +74,6 @@ export class MuseCatalogReader {
       );
     } finally {
       if (ctx.signal.aborted) {
-        // MSP cannot cancel one model/list request. Retire its host only after
-        // the other readers settle, rather than failing their requests too.
         this.retireWhenIdle.add(lease.runtime);
       }
       lease.release();

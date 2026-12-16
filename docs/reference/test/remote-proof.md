@@ -437,6 +437,11 @@ A package-manager proxy can return its interruption status before the wrapper
 finishes. That status or remote lease completion alone does not establish that
 local cleanup finished.
 
+After a successful Linux command exit, the wrapper waits up to two minutes for the
+independent staging writer to finish and record its closure receipt. It returns
+as soon as the writer closes. A timeout or receipt failure leaves the source
+protected. If the receipt arrives later, use the per-ID recovery command below.
+
 Cleanup errors are reported and make an otherwise successful invocation fail;
 an existing nonzero command or cancellation status is preserved. If child
 termination cannot be verified, the wrapper retains its local inputs and reports
@@ -464,7 +469,12 @@ node scripts/crabbox-wrapper.mjs staging recover <id>
 ```
 
 These local commands use the existing Crabbox binary without installing it,
-starting a provider, changing claims, or stopping a lease. Recovery checks the
+starting a provider, changing claims, or stopping a lease. During verification,
+supported POSIX interrupts cancel owned subprocesses and wait for their cleanup
+before releasing recovery's own lock. Let shutdown finish before retrying.
+Synchronous disposal may already have completed when a late interrupt is observed.
+Abrupt recovery loss or unverified child cleanup still leaves the lock protected;
+recovery does not reclaim old locks from PID absence. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
 unchanged staging. The disposable transport index may change its Git cache bytes,

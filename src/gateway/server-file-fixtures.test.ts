@@ -25,7 +25,7 @@ it("preserves Gateway fixture identity within a file and retires state before th
     first.runtime.dispatchInboundMessageMock.mockImplementation(dispatch);
     first.runtime
       .getGatewayTestHoistedState()
-      .runBtwSideQuestion.mockResolvedValue("first-file-btw");
+      .runSessionSideFork.mockResolvedValue("first-file-side-fork");
     firstRegistry.channels = [];
     firstRegistry.speechProviders = [];
 
@@ -53,7 +53,7 @@ it("preserves Gateway fixture identity within a file and retires state before th
     expect(next.runtime.dispatchInboundMessageMock.getMockImplementation()).toBeUndefined();
     expect(next.runtime.dispatchInboundMessageMock).not.toHaveBeenCalled();
     await expect(
-      next.runtime.getGatewayTestHoistedState().runBtwSideQuestion(),
+      next.runtime.getGatewayTestHoistedState().runSessionSideFork(),
     ).resolves.toBeUndefined();
     expect(next.plugins.getTestPluginRegistry()).not.toBe(firstRegistry);
     expect(next.plugins.getTestPluginRegistry().channels.length).toBeGreaterThan(0);

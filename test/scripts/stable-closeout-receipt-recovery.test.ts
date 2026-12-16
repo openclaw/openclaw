@@ -12,8 +12,6 @@ const workflow = parse(readFileSync(".github/workflows/openclaw-stable-main-clos
 const step = workflow.jobs.verify.steps.find(
   (entry: { name: string }) => entry.name === "Verify release workflow evidence",
 );
-// Execute the shipped caller, replacing only file/API transport. The recovery
-// verifier, original admission, child receipts and release controls remain real.
 const script = step.run.match(
   /node --input-type=module - "\$RUNNER_TEMP\/full-release-validation-run.json"[^\n]* <<'NODE'\n([\s\S]*?)\nNODE/u,
 )?.[1];

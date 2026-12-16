@@ -6,7 +6,6 @@ import { registerPreferencesEnglish } from "./en-preferences.ts";
 import { registerSettingsSidebarEnglish } from "./en-settings-sidebar.ts";
 import { en } from "./en.ts";
 
-// Settings copy loads with its lazy page or search, not the startup shell.
 const enSettings = {
   languages: {
     en: "English",
@@ -239,6 +238,20 @@ const enSettings = {
       collapsePreview: "Collapse preview",
       editFile: "Edit file",
       closePreview: "Close preview",
+      scriptsTitle: "Optional scripts",
+      scriptsHint:
+        "Scripts can run commands on your device. Read each one before you turn it on. You can leave them all off.",
+      scriptReview: "Review script",
+      scriptEnable: "Turn on script",
+      scriptEnabled: "On",
+      scriptConflict: "A file or folder already has this name. Keep it, or move it and try again.",
+      scriptFolderBlocked:
+        "This script needs a folder at “{path}”, but a file is there. Keep the file, or move it and try again.",
+      retryScripts: "Retry loading optional scripts",
+      scriptListFailed: "Couldn’t load optional scripts.",
+      scriptUnavailable: "This script can’t be displayed, so it stays off.",
+      scriptFailed: "Couldn’t open this script. Select “Review script” to try again.",
+      scriptEnableFailed: "Couldn’t turn on this script. Review it again.",
       coreFilesTitle: "Core files",
       coreFilesSubtitle: "Instructions for this agent’s behavior, identity, and tools.",
       workspace: "Workspace",
@@ -476,6 +489,7 @@ const enSettings = {
       voice: "Voice",
       customCommand: "Custom command…",
       groupCloud: "Cloud",
+      groupLocal: "Local",
       groupConfigured: "Configured",
       program: "Program",
       arguments: "Arguments (one per line)",
@@ -520,7 +534,7 @@ const enSettings = {
       default: "Provider default",
       unsupported: "unsupported",
       unsupportedDefault:
-        "This saved voice is unavailable for the selected route. Provider default will be used.",
+        "The saved voice name doesn’t exactly match an available voice in this list.",
     },
     gptLive: {
       title: "GPT-Live",
@@ -531,14 +545,32 @@ const enSettings = {
       title: "Speech to text",
       unavailableHint: "Connect to the Gateway to check speech-to-text readiness.",
       failedHint: "Couldn’t check whether speech to text is ready.",
-      readyWithoutProvider: "A local transcription model is ready.",
-      localModels: "Local audio models",
+      readyWithoutProvider: "Transcription is ready.",
+      useVoiceNotes: "Use voice note settings",
+      voiceNotesNotReady: "Check the voice notes model.",
+      voiceNotesHint: "Use the same audio model as voice notes.",
+      automaticHint: "Let the Gateway choose a provider.",
+      inheritedNotReady: "{provider} isn’t ready. {guidance}",
+      noneReady: "No provider is ready for automatic selection. Choose a provider to set it up.",
+      untested: "Setup found · Not tested",
+      localSetup: "Check local setup in Plugins.",
+      noKeyOwner: "Choose a system agent before adding a provider key.",
+      checkingSetup: "Checking setup options…",
+      setupFailed: "Couldn’t load setup options.",
+      retrySetup: "Retry dictation setup check",
+      retryVoiceNotes: "Retry voice note setup check",
+      checkAuth: "Check provider authentication.",
+      checkKey: "Check the API key in Models.",
+      checkEnvironment: "Check the API key on the Gateway.",
+      checkSetup: "Check provider setup in Plugins.",
+      unavailableProvider: "Provider not listed. Check Plugins or choose another provider.",
+      openPlugins: "Open Plugins",
       talkVoiceCall: "{provider} live transcription, set in Voice Call settings.",
       talkVoiceModel: "{provider}, set by the voice model in AI Agents settings.",
       talkAutomatic: "{provider} live transcription, picked automatically from your keys.",
       talkNotSetUp: "Not set up yet. Add a live transcription key in Voice Call settings.",
-      talkUsesVoiceNotes: "Uses the voice notes model below.",
-      talkUsesFallback: "Uses {provider}, because the voice notes model below isn’t ready.",
+      talkUsesVoiceNotes: "Uses the voice notes model.",
+      talkUsesFallback: "Uses {provider}, because the voice notes model isn’t ready.",
       talkUses: "Uses {provider}.",
       change: "Change",
       setUp: "Set up",
@@ -551,6 +583,7 @@ const enSettings = {
       providerNotReady: "Not ready",
       providerNotReadyDescription:
         "{provider} can’t transcribe yet. It may need a key, which is added on Settings → Models, or it may not support speech to text.",
+      providerSignIn: "Check your {provider} sign-in in Models.",
       providerKeyOutsideModels:
         "{provider} isn’t ready for voice notes. Choose another model, or set its API key in the Gateway’s environment if it needs one.",
       openModels: "Open Models",
@@ -1171,6 +1204,11 @@ const enSettings = {
       saveFailed:
         "OpenClaw couldn’t confirm your cloud device settings were saved. Check what’s saved before trying again.",
       deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
+      poolNotStarted: "Saving the pool limit didn’t start. Try again.",
+      retentionNotStarted: "Saving the snapshot retention policy didn’t start. Try again.",
+      repositoryNotStarted: "Changing this repository’s default profile didn’t start. Try again.",
+      profileSaveNotStarted: "Saving the cloud device profile didn’t start. Try again.",
+      profileDeleteNotStarted: "Deleting {profile} didn’t start. Try again.",
     },
   },
   modelProviders: {
@@ -1228,6 +1266,33 @@ const enSettings = {
       discover: "Find local models",
     },
     noMatches: "No providers match your search.",
+    pull: {
+      title: "Pull a model",
+      description:
+        "Ask the llmman or Ollama server this Gateway uses to download a model. Nothing downloads until you press Pull.",
+      provider: "Server",
+      providerLlmman: "llmman",
+      providerOllama: "Ollama",
+      model: "Model",
+      modelPlaceholder: "qwen3.8, gemma4:e4b or hf.co/org/model",
+      button: "Pull",
+      cancel: "Cancel",
+      cancelling: "Cancelling…",
+      stopWatching: "Stop watching",
+      stoppingWatch: "Stopping…",
+      preparing: "Starting the download…",
+      progressLabel: "Download progress for {model}",
+      bytes: "{completed} of {total}",
+      succeeded: "{model} was pulled to {provider}. The model lists on this page are refreshed.",
+      failed:
+        "Could not pull {model} ({reason}). Check that the {provider} server is running, reachable and has free disk space, then press Pull again.",
+      cancelled: "Pull of {model} was cancelled.",
+      detached:
+        "Stopped watching {model}. {provider} may still be downloading it; check the {provider} server.",
+      cancelFailed: "Could not cancel the pull: {reason}",
+      stopWatchingFailed: "Could not stop watching the pull: {reason}",
+      unexpectedReply: "The Gateway sent an unexpected reply.",
+    },
     updated: "Updated {time}",
     status: {
       ok: "Signed in",
@@ -1238,6 +1303,7 @@ const enSettings = {
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
       denied: "Can’t access the provider’s model list",
       signInExpired: "Sign-in expired",
+      accessUnconfirmed: "Access unconfirmed",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
       configured: "Account added",
@@ -1245,9 +1311,7 @@ const enSettings = {
     },
     expiresIn: "Account access expires in {time}",
     signInAgainBy: "Sign in again by {day}",
-    accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
-    accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
     models: "{count} models",
     modelOne: "1 model",
     modelsAvailable: "{available} of {count} models available",
@@ -1333,12 +1397,15 @@ const enSettings = {
       set: "Set API key",
       replace: "Replace",
       replaceNamed: "Replace API key",
+      replaceFor: "Replace the API key for {account}",
+      configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
       outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
       outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "The provider didn’t accept this key. Enter a different one.",
+      checkFailed:
+        "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:
@@ -1383,7 +1450,6 @@ const enSettings = {
       title: "Sign out of {account}?",
       confirm:
         "The saved sign-in for {provider} is removed from OpenClaw. You can add this account again later.",
-      loggingOut: "Signing out…",
       done: "Signed out",
       deviceAction: "Sign out on this device",
       deviceActionFor: "Sign out {account} on this device",
@@ -2402,6 +2468,7 @@ const enSettings = {
     sessionStorage: {
       title: "Session storage",
       description: "Chat counts and disk usage across agent databases.",
+      limits: "Session maintenance limits",
       transcripts: "Chats",
       transcriptCounts: "{hot} uncompressed · {cold} archived",
       database: "Databases",
@@ -2583,7 +2650,6 @@ export const registerSettingsEnglish = Object.assign(
     en.memoryPage = enSettings.memoryPage;
     en.modelProviders = enSettings.modelProviders;
     en.searchPage = enSettings.searchPage;
-    // Extend the shared objects: eager save/update copy and existing readers survive.
     en.cloudWorkersPage = enSettings.cloudWorkersPage;
     Object.assign(en.connection, enSettings.connection);
     Object.assign(en.configPage, enSettings.configPage);

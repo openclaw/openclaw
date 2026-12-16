@@ -4,7 +4,9 @@ import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-co
 import {
   createXaiRealtimeTranscriptionProviderMetadata,
   normalizeXaiRealtimeTranscriptionProviderConfig,
+  resolveXaiTranscriptionLocality,
 } from "./capability-provider-metadata-factory.js";
+import { XAI_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 import { normalizeXaiRealtimeBaseUrl } from "./realtime-voice-config.js";
 import { xaiUserAgentHeaderFor } from "./src/xai-user-agent.js";
 
@@ -29,9 +31,14 @@ export function buildXaiRealtimeTranscriptionProvider(
 ): RealtimeTranscriptionProviderPlugin {
   return {
     ...createXaiRealtimeTranscriptionProviderMetadata(runtime),
+    get local() {
+      return resolveXaiTranscriptionLocality();
+    },
     createSession: (req) => {
       const config = normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
       const baseUrl = normalizeXaiRealtimeBaseUrl(config.baseUrl);
+      const endpointingMs =
+        config.endpointingMs ?? XAI_REALTIME_TRANSCRIPTION_DEFAULTS.segmentation.endpointingMs;
       const callbacks = { ...req };
       let lastTranscript: string | undefined;
       let speechStarted = false;
@@ -64,13 +71,12 @@ export function buildXaiRealtimeTranscriptionProvider(
           url.searchParams.set("sample_rate", String(config.sampleRate ?? 8000));
           url.searchParams.set("encoding", config.encoding ?? "mulaw");
           url.searchParams.set("interim_results", String(config.interimResults ?? true));
-          url.searchParams.set("endpointing", String(config.endpointingMs ?? 800));
+          url.searchParams.set("endpointing", String(endpointingMs));
           if (config.language) {
             url.searchParams.set("language", config.language);
           }
           return url.toString();
         },
-        // createSession stays synchronous; resolve credentials for each (re)connect.
         headers: async () => {
           const direct =
             normalizeOptionalString(config.apiKey) ??
@@ -97,7 +103,6 @@ export function buildXaiRealtimeTranscriptionProvider(
           "xAI realtime transcription connection closed before ready",
         reconnectLimitMessage: "xAI realtime transcription reconnect limit reached",
         onOpen: () => {
-          // A replacement stream cannot finalize the previous stream's locked chunks.
           if (lockedTranscript) {
             emitTranscript(lockedTranscript);
           }
@@ -126,13 +131,11 @@ export function buildXaiRealtimeTranscriptionProvider(
                 return;
               }
               if (!speechStarted) {
-                // Dedupe final/terminal echoes within one utterance, not identical later turns.
                 lastTranscript = undefined;
                 speechStarted = true;
                 callbacks.onSpeechStart?.();
               }
               if (event.is_final && event.speech_final) {
-                // xAI already stitches every chunk into the utterance final.
                 emitTranscript(text);
                 return;
               }

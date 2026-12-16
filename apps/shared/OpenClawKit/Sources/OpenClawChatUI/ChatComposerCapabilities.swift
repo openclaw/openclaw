@@ -7,7 +7,7 @@ public enum OpenClawChatPermissionMode: String, Codable, CaseIterable, Hashable,
     case workspace
     case full
 
-    /// Names and summaries match the Control UI permission picker.
+    /// Names match the Control UI permission picker.
     public var displayName: String {
         switch self {
         case .readOnly: String(localized: "Read only")
@@ -19,8 +19,7 @@ public enum OpenClawChatPermissionMode: String, Codable, CaseIterable, Hashable,
 
     public var summary: String {
         switch self {
-        case .readOnly:
-            String(localized: "Can read files in this session’s workspace. Can’t edit files or run commands.")
+        case .readOnly: String(localized: "Reads workspace files. Can’t edit or run commands.")
         case .guarded: String(localized: "Asks you before doing anything outside the workspace.")
         case .workspace: String(localized: "An AI reviewer approves actions outside the workspace.")
         case .full: String(localized: "Edits files and runs commands anywhere, without review.")
