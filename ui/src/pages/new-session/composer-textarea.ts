@@ -127,8 +127,10 @@ export function createNewSessionComposerTextarea() {
         agentId: scope.agentId,
         projectId: scope.commandProjectId,
         shouldApply: () => client.hello === hello && control.ownsSkillCommands(client, scope),
-        onResolved: () => {
-          skillCommandHello = hello;
+        onResolved: (_commands, loaded) => {
+          if (loaded) {
+            skillCommandHello = hello;
+          }
         },
       });
     },

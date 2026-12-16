@@ -195,7 +195,7 @@ export async function refreshSlashCommands(params: {
   sessionSkillScope?: string;
   publish?: boolean;
   shouldApply?: () => boolean;
-  onResolved?: (commands: readonly SlashCommandDef[]) => void;
+  onResolved?: (commands: readonly SlashCommandDef[], loaded: boolean) => void;
 }): Promise<void> {
   const agentId = params.agentId?.trim() || undefined;
   const projectId = params.sessionKey ? undefined : params.projectId?.trim() || undefined;
@@ -229,10 +229,11 @@ export async function refreshSlashCommands(params: {
   ) {
     return;
   }
+  const resolvedCommands = commands ?? buildFallbackSlashCommands();
   if (publish ? activeOwner === owner : sameCommandOwner(activeOwner, owner)) {
-    replaceSlashCommands(commands ?? buildFallbackSlashCommands());
+    replaceSlashCommands(resolvedCommands);
   }
-  if (commands) {
-    params.onResolved?.(commands);
+  if (params.client) {
+    params.onResolved?.(resolvedCommands, commands !== undefined);
   }
 }

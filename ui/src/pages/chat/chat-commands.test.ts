@@ -23,7 +23,7 @@ import {
 } from "../../test-helpers/gateway-methods.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { refreshChatCommands } from "./chat-session-commands.ts";
+import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
 const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
@@ -262,12 +262,28 @@ describe("refreshSlashCommands", () => {
   });
 
   it("keeps local fallback commands after repeated gateway failures", async () => {
-    const { request, refresh } = catalogFixture();
+    const { client, request, refresh } = catalogFixture();
     request.mockRejectedValue(new Error("offline"));
     await refresh();
     await refresh();
     expect(request).toHaveBeenCalledTimes(2);
     expect(commandByName("help")).toMatchObject({ key: "help", executeLocal: true });
+
+    const sessionKey = "agent:main:existing";
+    const host = makeChatHost({ client, sessionKey, assistantAgentId: "main" }) as ChatPageHost;
+    request.mockResolvedValueOnce(commandResult("retired_skill"));
+    await refreshChatCommands(host);
+    expect(readChatSessionCommands(host)).toContainEqual(
+      expect.objectContaining({ name: "retired_skill" }),
+    );
+    invalidateSessionSlashCommands(client, { agentId: "main", sessionKey });
+    await refreshChatCommands(host);
+    expect(readChatSessionCommands(host)).not.toContainEqual(
+      expect.objectContaining({ name: "retired_skill" }),
+    );
+    expect(readChatSessionCommands(host)).toContainEqual(
+      expect.objectContaining({ name: "help", executeLocal: true }),
+    );
   });
 
   it("coalesces duplicate refreshes for the same agent", async () => {
