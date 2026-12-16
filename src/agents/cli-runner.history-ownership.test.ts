@@ -55,51 +55,48 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
   return { target, context };
 }
 
-it.each([true, false])(
-  "retains silent Claude history without delivering it (native final=%s)",
-  async (nativeFinal) => {
-    const { target, context } = await prepareHistoryRun("silent", "silent-run");
-    context.params.messageChannel = "webchat";
-    execute.mockImplementationOnce(async (_context, _session, options) => {
-      if (!nativeFinal) {
-        options?.onNativeReply?.({
-          text: "Checking the manifest now.",
-          cliSessionId: "native",
-          externalId: "note-uuid",
-          commentary: true,
-          timestamp: 1,
-        });
-      }
-      return {
-        text: nativeFinal ? "NO_REPLY" : "Checking the manifest now.\n\nNO_REPLY",
-        ...(nativeFinal ? {} : { rawFinalText: "NO_REPLY" }),
-        sessionId: "native",
-        resumeCheckpointId: nativeFinal ? "silent-uuid" : "note-uuid",
-      };
-    });
-    const result = await runPreparedCliAgent(context);
-    expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
-    expect(result.payloads).toBeUndefined();
-    expect(await loadCliSessionHistoryMessages({ sessionTarget: target })).toMatchObject([
-      {
-        content: [{ type: "text", text: nativeFinal ? "NO_REPLY" : "Checking the manifest now." }],
-        __openclaw: {
-          importedFrom: "claude-cli",
-          cliSessionId: "native",
-          externalId: nativeFinal ? "silent-uuid" : "note-uuid",
-        },
-        ...(nativeFinal
-          ? {}
-          : {
-              openclawStreamFallback: {
-                source: "segment",
-                itemId: "cli-assistant:silent-run",
-              },
-            }),
+it.each([true, false])("keeps silent Claude history (native final=%s)", async (nativeFinal) => {
+  const { target, context } = await prepareHistoryRun("silent", "silent-run");
+  context.params.messageChannel = "webchat";
+  execute.mockImplementationOnce(async (_context, _session, options) => {
+    if (!nativeFinal) {
+      options?.onNativeReply?.({
+        text: "Checking the manifest now.",
+        cliSessionId: "native",
+        externalId: "note-uuid",
+        commentary: true,
+        timestamp: 1,
+      });
+    }
+    return {
+      text: nativeFinal ? "NO_REPLY" : "Checking the manifest now.\n\nNO_REPLY",
+      ...(nativeFinal ? {} : { rawFinalText: "NO_REPLY" }),
+      sessionId: "native",
+      resumeCheckpointId: nativeFinal ? "silent-uuid" : "note-uuid",
+    };
+  });
+  const result = await runPreparedCliAgent(context);
+  expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+  expect(result.payloads).toBeUndefined();
+  expect(await loadCliSessionHistoryMessages({ sessionTarget: target })).toMatchObject([
+    {
+      content: [{ type: "text", text: nativeFinal ? "NO_REPLY" : "Checking the manifest now." }],
+      __openclaw: {
+        importedFrom: "claude-cli",
+        cliSessionId: "native",
+        externalId: nativeFinal ? "silent-uuid" : "note-uuid",
       },
-    ]);
-  },
-);
+      ...(nativeFinal
+        ? {}
+        : {
+            openclawStreamFallback: {
+              source: "segment",
+              itemId: "cli-assistant:silent-run",
+            },
+          }),
+    },
+  ]);
+});
 
 it.each(["current", "missing", "other run"] as const)(
   "publishes a receipt checkpoint only on its delivered row (mirror: %s)",
@@ -421,65 +418,63 @@ it.each([
   { transformed: false, interrupted: true, yielded: false, emptyFinal: false },
   { transformed: false, interrupted: false, yielded: true, emptyFinal: false },
   { transformed: false, interrupted: true, yielded: false, emptyFinal: true },
-])(
-  "settles Claude history safely: %j",
-  async ({ transformed, interrupted, yielded, emptyFinal }) => {
-    const { target, context } = await prepareHistoryRun("ownership", "owner-run");
-    const replacements = [{ from: "Done", to: "Finished" }];
-    const parsed: CliOutput = {
-      text: "Checking now\nChecking inputs\nDone",
-      rawFinalText: emptyFinal ? "" : "Done",
-      sessionId: "native-session",
-      resumeCheckpointId: "final-uuid",
-      ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
-      ...(yielded ? { yielded: true } : {}),
-    };
-    execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
-    if (transformed) {
-      context.backendResolved.textTransforms = { output: replacements };
-    }
-    await runPreparedCliAgent(context);
-    const local = (await loadTranscriptEvents(target)).flatMap((event) =>
-      typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
-    );
-    expect(local).toHaveLength(1);
-    if (interrupted || yielded) {
-      expect(local[0]).toMatchObject({
-        content: [{ type: "text", text: "Checking now\nChecking inputs\nDone" }],
-      });
-      expect(local[0]).not.toHaveProperty("__openclaw.externalId");
-      return;
-    }
+])("settles Claude history safely: %j", async (testCase) => {
+  const { transformed, interrupted, yielded, emptyFinal } = testCase;
+  const { target, context } = await prepareHistoryRun("ownership", "owner-run");
+  const replacements = [{ from: "Done", to: "Finished" }];
+  const parsed: CliOutput = {
+    text: "Checking now\nChecking inputs\nDone",
+    rawFinalText: emptyFinal ? "" : "Done",
+    sessionId: "native-session",
+    resumeCheckpointId: "final-uuid",
+    ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
+    ...(yielded ? { yielded: true } : {}),
+  };
+  execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
+  if (transformed) {
+    context.backendResolved.textTransforms = { output: replacements };
+  }
+  await runPreparedCliAgent(context);
+  const local = (await loadTranscriptEvents(target)).flatMap((event) =>
+    typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+  );
+  expect(local).toHaveLength(1);
+  if (interrupted || yielded) {
     expect(local[0]).toMatchObject({
-      content: [{ type: "text", text: transformed ? "Finished" : "Done" }],
+      content: [{ type: "text", text: "Checking now\nChecking inputs\nDone" }],
+    });
+    expect(local[0]).not.toHaveProperty("__openclaw.externalId");
+    return;
+  }
+  expect(local[0]).toMatchObject({
+    content: [{ type: "text", text: transformed ? "Finished" : "Done" }],
+    __openclaw: {
+      importedFrom: "claude-cli",
+      cliSessionId: "native-session",
+      externalId: "final-uuid",
+    },
+  });
+  const index = new MemoryCliSessionHistoryIndex();
+  index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
+  const startedAt = Date.now() - 10_000;
+  for (const [offset, uuid, text] of [
+    [0, "progress-uuid", "Checking now"],
+    [1, "second-progress-uuid", "Checking inputs"],
+    [2, "final-uuid", "Done"],
+  ] as const) {
+    index.appendImported({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      timestamp: startedAt + offset * 1000,
       __openclaw: {
         importedFrom: "claude-cli",
         cliSessionId: "native-session",
-        externalId: "final-uuid",
+        externalId: uuid,
       },
     });
-    const index = new MemoryCliSessionHistoryIndex();
-    index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
-    const startedAt = Date.now() - 10_000;
-    for (const [offset, uuid, text] of [
-      [0, "progress-uuid", "Checking now"],
-      [1, "second-progress-uuid", "Checking inputs"],
-      [2, "final-uuid", "Done"],
-    ] as const) {
-      index.appendImported({
-        role: "assistant",
-        content: [{ type: "text", text }],
-        timestamp: startedAt + offset * 1000,
-        __openclaw: {
-          importedFrom: "claude-cli",
-          cliSessionId: "native-session",
-          externalId: uuid,
-        },
-      });
-    }
-    index.finish();
-    expect(index.count).toBe(3);
-    expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
-    index.close();
-  },
-);
+  }
+  index.finish();
+  expect(index.count).toBe(3);
+  expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
+  index.close();
+});
