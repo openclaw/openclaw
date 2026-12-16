@@ -77,6 +77,7 @@ it(
       verboseDefault: "on",
       reasoningDefault: "stream",
       thinkingDefault: "low",
+      fastModeDefault: "auto",
       typingMode: "instant",
       typingIntervalSeconds: 3,
       blockStreamingDefault: "on",
@@ -93,6 +94,7 @@ it(
       verboseDefault: "off",
       reasoningDefault: "on",
       thinkingDefault: "high",
+      fastModeDefault: false,
       toolProgressDetail: "explain",
       humanDelay: { mode: "custom", minMs: 100, maxMs: 200 },
       typingMode: "never",
@@ -106,7 +108,9 @@ it(
         blockStreamingChunk: { minChars: null, maxChars: 900, breakPreference: "newline" },
         blockStreamingCoalesce: { minChars: 150, maxChars: null, idleMs: 0 },
       },
-      entries: { main: { typingMode: null, humanDelay: { minMs: null, maxMs: 300 } } },
+      entries: {
+        main: { fastModeDefault: null, typingMode: null, humanDelay: { minMs: null, maxMs: 300 } },
+      },
     });
     expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
     expect(getRuntimeConfig().agents?.defaults?.blockStreamingChunk).toEqual({
@@ -117,6 +121,7 @@ it(
       minChars: 150,
       idleMs: 0,
     });
+    expect(getRuntimeConfig().agents?.entries?.main?.fastModeDefault).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.typingMode).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.humanDelay).toEqual({
       mode: "custom",

@@ -55,6 +55,7 @@ export function isAgentResponsePreference(key: string): boolean {
     key === "verboseDefault" ||
     key === "reasoningDefault" ||
     key === "thinkingDefault" ||
+    key === "fastModeDefault" ||
     key === "toolProgressDetail" ||
     key === "typingMode" ||
     key === "humanDelay" ||
