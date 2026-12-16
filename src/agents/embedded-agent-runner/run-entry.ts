@@ -765,12 +765,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               ...originalFallbackResult.attempts.filter(
                 (attempt) =>
                   attempt.code !== PROVIDER_REFUSAL_FAILOVER_CODE ||
-                  attempt.provider !== capturedCyberRefusal.provider ||
-                  attempt.model !== capturedCyberRefusal.model,
+                  attempt.provider !== target.provider ||
+                  attempt.model !== target.model,
               ),
               {
-                provider: capturedCyberRefusal.provider,
-                model: capturedCyberRefusal.model,
+                provider: target.provider,
+                model: target.model,
                 error: "OpenAI cyber policy refusal",
                 reason: "unknown",
                 code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
