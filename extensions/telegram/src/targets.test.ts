@@ -12,12 +12,19 @@ describe("parseTelegramTarget", () => {
   it("resolves legacy group prefixes before compact topic IDs", () => {
     expect(parseTelegramTarget("group:123")).toEqual({ chatId: "123", chatType: "direct" });
     expect(parseTelegramTarget("group:-1001:42")).toEqual({
-      chatId: "-1001", chatType: "group", messageThreadId: 42,
+      chatId: "-1001",
+      chatType: "group",
+      messageThreadId: 42,
     });
     expect(parseTelegramTarget("group:-1001:direct-topic:42")).toEqual({
-      chatId: "-1001", chatType: "group", directMessagesTopicId: 42,
+      chatId: "-1001",
+      chatType: "group",
+      directMessagesTopicId: 42,
     });
-    expect(parseTelegramTarget("@group:123")).toMatchObject({chatId: "@group", messageThreadId: 123});
+    expect(parseTelegramTarget("@group:123")).toMatchObject({
+      chatId: "@group",
+      messageThreadId: 123,
+    });
   });
 
   it("does not route unsafe topic suffixes", () => {

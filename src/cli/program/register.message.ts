@@ -162,12 +162,18 @@ function messageRegistryOptions(
 }
 
 async function explicitGatewayConfigured() {
-  return Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim()) ||
+  return (
+    Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim()) ||
     Boolean(process.env.OPENCLAW_GATEWAY_PORT?.trim()) ||
-    (await import("../../config/gateway-dispatch-config.js")).readGatewayDispatchConfig().gateway?.mode === "remote";
+    (await import("../../config/gateway-dispatch-config.js")).readGatewayDispatchConfig().gateway
+      ?.mode === "remote"
+  );
 }
 
-async function selectMessageChannel(config: Awaited<ReturnType<typeof readCommandConfig>>, channel?: string) {
+async function selectMessageChannel(
+  config: Awaited<ReturnType<typeof readCommandConfig>>,
+  channel?: string,
+) {
   const named = normalizeMessageChannel(channel);
   const disabled = named && channelDisabledReason(config, named);
   if (named && disabled) {
@@ -230,8 +236,13 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       );
       if ("disabled" in selected) {
         const [only] = selected.disabled;
-        if (action !== "thread-reply" || args.dryRun === true || !only ||
-          selected.disabled.length !== 1 || !(await explicitGatewayConfigured())) {
+        if (
+          action !== "thread-reply" ||
+          args.dryRun === true ||
+          !only ||
+          selected.disabled.length !== 1 ||
+          !(await explicitGatewayConfigured())
+        ) {
           throw selected.error;
         }
         const request = adapt(only, getChannelPlugin(only));

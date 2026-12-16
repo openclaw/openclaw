@@ -448,29 +448,42 @@ describe("message actions through the CLI parser", () => {
     async (scenario) => {
       const config = {
         gateway: { mode: "remote" },
-        channels: { telegram: {enabled:false}, ...(scenario==="ambiguous" ? {discord:{enabled:false}} : {}) },
+        channels: {
+          telegram: { enabled: false },
+          ...(scenario === "ambiguous" ? { discord: { enabled: false } } : {}),
+        },
       };
-      readGatewayDispatchConfigMock.mockReturnValue({gateway:{mode:"remote"}});
+      readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
       readRuntimeConfig.mockResolvedValue(config);
-      readCommandConfigSnapshot.mockResolvedValue({snapshot:{config}});
+      readCommandConfigSnapshot.mockResolvedValue({ snapshot: { config } });
       getChannelPluginMock.mockImplementation((id: string) => ({
-        id, actions: {
-          resolveCliActionRequest: ({args}: {args: Record<string,unknown>}) => ({action:"send",args}),
-          resolveExecutionMode: () => scenario==="local"?"local":"gateway",
+        id,
+        actions: {
+          resolveCliActionRequest: ({ args }: { args: Record<string, unknown> }) => ({
+            action: "send",
+            args,
+          }),
+          resolveExecutionMode: () => (scenario === "local" ? "local" : "gateway"),
         },
       }));
-      resolveMessageChannelSelectionMock.mockRejectedValueOnce(new NoConfiguredMessageChannelError("No local channel"));
+      resolveMessageChannelSelectionMock.mockRejectedValueOnce(
+        new NoConfiguredMessageChannelError("No local channel"),
+      );
       const target = "-1001:topic:23";
-      await runAction("thread-reply", {target, message: "hello", dryRun: scenario==="dry"});
+      await runAction("thread-reply", { target, message: "hello", dryRun: scenario === "dry" });
       expect(stateOwnerMock).not.toHaveBeenCalled();
       expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
-      if(scenario==="single"){
+      if (scenario === "single") {
         expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({action:"send",channel:"telegram",target}),
-          expect.anything(),expect.anything(),
-          expect.objectContaining({requestOwner:expect.any(Function),allowedChannels:["telegram"]}),
+          expect.objectContaining({ action: "send", channel: "telegram", target }),
+          expect.anything(),
+          expect.anything(),
+          expect.objectContaining({
+            requestOwner: expect.any(Function),
+            allowedChannels: ["telegram"],
+          }),
         );
-      }else{
+      } else {
         expect(messageCommandMock).not.toHaveBeenCalled();
         expect(errorMock).toHaveBeenCalledOnce();
       }
