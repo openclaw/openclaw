@@ -5,6 +5,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
+  PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
+} from "../../scripts/lib/package-lifecycle-marker.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   resetGatewayWorkAdmission,
@@ -427,6 +431,39 @@ describe("running installation replacement", () => {
       pending.resolve(metadata);
       await checking;
     }
+  });
+
+  it.each([PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH, LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH])(
+    "keeps the running Gateway until the package lifecycle marker %s is gone",
+    async (relative) => {
+      const handoff = registerReplacement();
+      const marker = path.join(fixture.root, relative);
+      await fs.writeFile(marker, "");
+      await writeIdentity();
+      await owner.checkGatewayInstallationReplacement();
+      await owner.checkGatewayInstallationReplacement();
+      expectPending(handoff);
+      await fs.rm(marker);
+      await owner.checkGatewayInstallationReplacement();
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(owner.getGatewayInstallationReplacement()).toMatchObject({
+        onDisk: { version: "2026.9.5", buildId: "build-after" },
+      });
+    },
+  );
+
+  it("answers a missing chunk during an unfinished install without restarting the Gateway", async () => {
+    const handoff = registerReplacement();
+    const marker = path.join(fixture.root, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH);
+    await fs.writeFile(marker, "");
+    const missing = missingChunk("dist/runtime.js");
+    expect(owner.classifyGatewayStaleInstall(missing)?.error.details).toMatchObject({
+      code: "STALE_INSTALL",
+    });
+    expectPending(handoff);
+    await fs.rm(marker);
+    expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
+    expect(handoff).toHaveBeenCalledOnce();
   });
 
   it("reports missing runtime chunks without taking over a held suspension", () => {

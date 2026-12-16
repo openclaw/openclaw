@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,10 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
+import {
+  LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
+  PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
+} from "../../scripts/lib/package-lifecycle-marker.mjs";
 import { formatCliCommand } from "../cli/command-format.js";
 import {
   resolveOpenClawInstallationRootSync,
@@ -264,6 +268,28 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
   return observer.legacyTrialCheck;
 }
 
+const PACKAGE_LIFECYCLE_MARKERS = [
+  PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
+  LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
+];
+
+async function isPackageLifecyclePending(root: string): Promise<boolean> {
+  for (const marker of PACKAGE_LIFECYCLE_MARKERS) {
+    try {
+      await fs.access(path.join(root, marker));
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function isPackageLifecyclePendingSync(root: string | null): boolean {
+  if (!root) {
+    return false;
+  }
+  return PACKAGE_LIFECYCLE_MARKERS.some((marker) => existsSync(path.join(root, marker)));
+}
+
 export async function checkGatewayInstallationReplacement(): Promise<boolean> {
   const observer = installationState.observer;
   if (observer?.readiness) {
@@ -293,6 +319,7 @@ export async function checkGatewayInstallationReplacement(): Promise<boolean> {
       const replaced = version !== observer.running.version || buildId !== observer.running.buildId;
       if (
         replaced &&
+        !(await isPackageLifecyclePending(root)) &&
         !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey)))
       ) {
         recordReplacement(observer, { version, buildId });
@@ -346,7 +373,7 @@ export function classifyGatewayStaleInstall(error: unknown): {
   if (!missingRuntime) {
     return null;
   }
-  if (observer) {
+  if (observer && !isPackageLifecyclePendingSync(observer.installationRoot ?? observer.root)) {
     recordReplacement(observer);
   }
   const restartCommand = formatCliCommand("openclaw gateway restart");
