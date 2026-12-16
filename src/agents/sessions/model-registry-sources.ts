@@ -259,10 +259,14 @@ export function readGeneratedPluginModelCatalogProviders<
         // A different host can serve a smaller or larger model under the same name.
         if (
           (metadata.parameterCount !== undefined || metadata.family !== undefined) &&
-          !modelTransportRoutesMatch(row, {
-            api: model.api ?? provider.api,
-            baseUrl: model.baseUrl ?? provider.baseUrl,
-          })
+          !modelTransportRoutesMatch(
+            row,
+            {
+              api: model.api ?? provider.api,
+              baseUrl: model.baseUrl ?? provider.baseUrl,
+            },
+            params.pluginMetadataSnapshot?.owners.providerEndpoints ?? [],
+          )
         ) {
           delete metadata.parameterCount;
           delete metadata.family;

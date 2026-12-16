@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
+import type { PluginManifestProviderEndpoint } from "../plugins/manifest-types.js";
 import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
 import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 
@@ -55,6 +56,7 @@ export function modelTransportRoutesPhysicallyMatch(
 export function modelTransportRoutesMatch(
   catalogRoute: ModelTransportRoute,
   configuredRoute: ModelTransportRoute,
+  capturedEndpoints?: readonly PluginManifestProviderEndpoint[],
 ): boolean {
   if (modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute)) {
     return true;
@@ -69,11 +71,13 @@ export function modelTransportRoutesMatch(
     return false;
   }
   const endpoints =
+    capturedEndpoints ??
     (
       snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
         allowWorkspaceScopedSnapshot: true,
       }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
-    )?.owners.providerEndpoints ?? [];
+    )?.owners.providerEndpoints ??
+    [];
   const endpointClass = (baseUrl: string) => {
     const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
     const normalizedBaseUrl = baseUrl.toLowerCase();

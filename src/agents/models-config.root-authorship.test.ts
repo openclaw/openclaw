@@ -381,10 +381,10 @@ it.each([
       const model = registry.find(provider, id);
       expect(model?.baseUrl).toBe(id === "pinned" ? native.baseUrl : baseUrl);
       expect(model?.thinkingLevelMap).toEqual(expected);
-      const refresh = same || id === "pinned";
+      const sharesRoute = same || id === "pinned";
       for (const projection of [row, model]) {
-        expect(projection?.parameterCount).toBe(refresh ? 4_000_000_000 : undefined);
-        expect(projection?.family).toBe(refresh ? "meta" : undefined);
+        expect(projection?.parameterCount).toBe(sharesRoute ? 4_000_000_000 : undefined);
+        expect(projection?.family).toBe(sharesRoute ? "meta" : undefined);
       }
     }
   }

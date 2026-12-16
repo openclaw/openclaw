@@ -173,11 +173,15 @@ describe("ModelRegistry generated catalog description", () => {
   ])(
     "describes listed IDs while preserving reported efforts $efforts (catalog compat: $catalogCompat)",
     ({ efforts, catalogCompat }) => {
+      const regionalUrl = "https://region.example.test/v1";
       const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
         plugins: [
           {
             id: pluginId,
             providers: [provider],
+            providerEndpoints: [
+              { endpointClass: "modelstudio-native", baseUrls: [baseUrl, regionalUrl] },
+            ],
             modelCatalog: {
               providers: { [provider]: { baseUrl, api: "openai-completions", models: [] } },
               discovery: { [provider]: "refreshable" },
@@ -201,6 +205,7 @@ describe("ModelRegistry generated catalog description", () => {
                 hostedRow("saved-host"),
                 hostedRow("saved-api"),
                 hostedRow("same-host"),
+                hostedRow("same-region-class"),
               ],
             },
           },
@@ -244,6 +249,7 @@ describe("ModelRegistry generated catalog description", () => {
                             family: "local",
                           },
                           { ...discovered("same-host"), baseUrl: baseUrl + "/" },
+                          { ...discovered("same-region-class"), baseUrl: regionalUrl },
                           discovered("unknown-listed"),
                         ],
                       },
@@ -281,6 +287,11 @@ describe("ModelRegistry generated catalog description", () => {
         api: "openai-responses",
         parameterCount: 42_000_000_000,
         family: "local",
+      });
+      expect(registry.find(provider, "same-region-class")).toMatchObject({
+        baseUrl: regionalUrl,
+        parameterCount: 4_000_000_000,
+        family: "meta",
       });
       expect(registry.find(provider, "same-host")).toMatchObject({
         parameterCount: 4_000_000_000,
