@@ -42,7 +42,9 @@ async function readWindowsPortRange(signal: AbortSignal): Promise<string> {
   );
   const [{ error, stdout }] = await Promise.all([
     result.promise,
-    new Promise<void>((resolve) => child.once("close", () => resolve())),
+    new Promise<void>((resolve) => {
+      child.once("close", () => resolve());
+    }),
   ]);
   if (error) {
     throw error;
@@ -83,7 +85,11 @@ async function getPortPool(signal?: AbortSignal): Promise<PortPool> {
   const read = hostPortPool.pending;
   read.waiters += 1;
   try {
-    return await racePromiseWithAbortSignal(read.promise, waiterSignal, (aborted) => aborted.reason);
+    return await racePromiseWithAbortSignal(
+      read.promise,
+      waiterSignal,
+      (aborted) => aborted.reason,
+    );
   } finally {
     read.waiters -= 1;
     if (read.waiters === 0 && hostPortPool.pending === read) {

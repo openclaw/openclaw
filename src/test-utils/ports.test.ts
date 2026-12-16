@@ -29,7 +29,12 @@ vi.mock("node:child_process", async (importOriginal) => {
         return actual.execFile(file, args, options, callback);
       }
       if (host.windowsScript !== undefined) {
-        const child = actual.execFile(process.execPath, ["-e", host.windowsScript], options, callback);
+        const child = actual.execFile(
+          process.execPath,
+          ["-e", host.windowsScript],
+          options,
+          callback,
+        );
         host.windowsChild = child;
         child.once("spawn", () => host.windowsSpawned());
         return child;
@@ -129,6 +134,7 @@ beforeEach(async () => {
   host.windowsChild = undefined;
   host.windowsSpawned = () => {};
   host.rejectPort.mockReset();
+  host.probes.clear();
   savedPool = Object.getOwnPropertyDescriptor(globalThis, poolKey);
   Reflect.deleteProperty(globalThis, poolKey);
   ports = await import("./ports.js");
@@ -225,7 +231,13 @@ it("lets the fixture lifetime bound slow Windows port inspection", async (contex
   host.windowsSpawned = spawned;
   const { acquireTestPortBlock } = await import("./port-claims.js");
   const durable = acquireTestPortBlock({ offsets: [0, 1], signal: context.signal });
-  const bounded = acquireTestPortBlock({ offsets: [0, 1] }).catch((error: unknown) => error);
+  const bounded = acquireTestPortBlock({ offsets: [0, 1] }).then(
+    async (claim) => {
+      await claim.release();
+      return claim;
+    },
+    (error: unknown) => error,
+  );
   const claim = await durable;
   try {
     expect(await bounded).toMatchObject({ name: "TimeoutError" });
