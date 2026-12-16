@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import * as ts from "typescript/ast";
@@ -759,8 +760,11 @@ export async function collectSessionAccessorFindings(repoRoot: string) {
   await collectFileViolations({
     repoRoot,
     sourceRoots: resolveSourceRoots(repoRoot, sourceRoots),
-    // Escaped identifiers and string keys need the decoded syntax walk.
-    skipSource: (content) => !content.includes("\\") && !sessionAccessorSyntaxTrigger.test(content),
+    skipFile: (fileName) => {
+      const content = readFileSync(fileName, "utf8");
+      // Escaped identifiers and string keys need the decoded syntax walk.
+      return !content.includes("\\") && !sessionAccessorSyntaxTrigger.test(content);
+    },
     findViolations: (content, fileName, sourceFile) => {
       const filePath = path.relative(repoRoot, fileName);
       const relativePath = normalizeRelativePath(filePath);
