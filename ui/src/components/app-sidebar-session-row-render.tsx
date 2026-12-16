@@ -157,12 +157,12 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     if (params.pinReorder && !organizer.isDraggingChildSession) {
       const bounds = rowElement.getBoundingClientRect();
       const offset = event.clientY - bounds.top;
-      if (!movable() || offset <= bounds.height / 4 || offset >= bounds.height * 0.75) {
+      if (!canReceiveChild() || offset <= bounds.height / 4 || offset >= bounds.height * 0.75) {
         organizer.sectionDrag(event, "pinned", undefined, false, session().key);
         return;
       }
     }
-    organizer.sessionRowDrag(event, actionSession(), movable());
+    organizer.sessionRowDrag(event, actionSession(), canReceiveChild());
   };
   const archiveLabel = createMemo(() => {
     const sessionValue = session();
@@ -178,14 +178,15 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const movable = createMemo(
+  const canReceiveChild = createMemo(
     () =>
       !display() &&
       !session().snapshot &&
       archiveAllowed() &&
-      canNestSession(session()) &&
+      persistentMoveRow(session()) &&
       host().readSessionMutationAccess(sessionMoveAccess(session())).allowed,
   );
+  const movable = createMemo(() => canReceiveChild() && canNestSession(session()));
   const promotable = createMemo(
     () =>
       (session().isChild || Boolean(session().sidebarParentKey)) &&

@@ -31,6 +31,7 @@ async function mountFamily(
     promoted?: boolean;
     chosenParent?: boolean;
     archivedChild?: boolean;
+    categorizedDestination?: boolean;
   } = {},
 ) {
   const row = (id: string, updatedAt: number, extra: Partial<GatewaySessionRow>) => ({
@@ -60,6 +61,9 @@ async function mountFamily(
         row("planning", 3, {
           label: "Release planning",
           ...(options.archivedChild ? { category: "Projects" } : {}),
+          ...(options.categorizedDestination
+            ? { category: "Projects", spawnedBy: "agent:main:main" }
+            : {}),
         }),
         row("descendant", 4, { label: "Nested work", parentSessionKey: family.child.key }),
         row("subagent:run", 5, { label: "Hidden run" }),
@@ -286,36 +290,49 @@ it.each(["promoted", "archived parent"])(
   },
 );
 
-it("previews the eligible parent row and does not fall through to a section drop", async () => {
-  const { sidebar, family, patches } = await mountFamily({
-    activeParent: true,
-    destinations: true,
-  });
-  const transfer = createDataTransferStub();
-  const drag = (key: string, type: string) => {
-    const event = new Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "dataTransfer", { value: transfer });
-    sidebar
-      .querySelector(`[data-session-key="${key}"].sidebar-recent-session`)!
-      .dispatchEvent(event);
-    return event.defaultPrevented;
-  };
-  drag(family.parent.key, "dragstart");
-  expect(drag(family.child.key, "dragover")).toBe(false);
-  drag(family.parent.key, "dragend");
-  drag(family.child.key, "dragstart");
-  expect(drag("agent:main:planning", "dragover")).toBe(true);
-  await sidebar.updateComplete;
-  expect(
-    sidebar.querySelector(".sidebar-recent-session--parent-drop")?.getAttribute("data-session-key"),
-  ).toBe("agent:main:planning");
-  drag("agent:main:planning", "drop");
-  await expect
-    .poll(() => patches)
-    .toEqual([
-      expect.objectContaining({ key: family.child.key, sidebarParentKey: "agent:main:planning" }),
-    ]);
-});
+it.each([false, true])(
+  "previews eligible parents independently of whether they can be moved (categorized=%s)",
+  async (categorizedDestination) => {
+    const { sidebar, family, patches } = await mountFamily({
+      activeParent: true,
+      destinations: true,
+      categorizedDestination,
+    });
+    sidebar.sessionsGrouping = "category";
+    await sidebar.updateComplete;
+    const transfer = createDataTransferStub();
+    const drag = (key: string, type: string) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: transfer });
+      sidebar
+        .querySelector(`[data-session-key="${key}"].sidebar-recent-session`)!
+        .dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    if (categorizedDestination) {
+      drag("agent:main:planning", "dragstart");
+      expect(drag(family.child.key, "dragover")).toBe(false);
+      drag("agent:main:planning", "dragend");
+    }
+    drag(family.parent.key, "dragstart");
+    expect(drag(family.child.key, "dragover")).toBe(false);
+    drag(family.parent.key, "dragend");
+    drag(family.child.key, "dragstart");
+    expect(drag("agent:main:planning", "dragover")).toBe(true);
+    await sidebar.updateComplete;
+    expect(
+      sidebar
+        .querySelector(".sidebar-recent-session--parent-drop")
+        ?.getAttribute("data-session-key"),
+    ).toBe("agent:main:planning");
+    drag("agent:main:planning", "drop");
+    await expect
+      .poll(() => patches)
+      .toEqual([
+        expect.objectContaining({ key: family.child.key, sidebarParentKey: "agent:main:planning" }),
+      ]);
+  },
+);
 
 it("restores the chosen parent when undoing a move to top level", async () => {
   const { sidebar, family, patches } = await mountFamily({
