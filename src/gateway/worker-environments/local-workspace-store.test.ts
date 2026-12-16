@@ -7,6 +7,7 @@ import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
@@ -322,7 +323,11 @@ it("looks up workspace identity without returning pending recovery payloads", as
   });
   const recovered = await readLocalWorkspaceProjection(worktreeId, env);
   expect(recovered?.pending_ref).toBe(fixture.pending_ref);
-  expect(Buffer.from(recovered!.journal_pack!)).toEqual(fixture.journal_pack);
+  expectBytesEqual(
+    Buffer.from(recovered!.journal_pack!),
+    fixture.journal_pack,
+    "recovered journal pack",
+  );
 });
 
 it.each(["absent", "same", "distinct"] as const)(
