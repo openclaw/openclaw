@@ -21,6 +21,7 @@ import { isProgressCardRefreshInputProvenance } from "../../sessions/input-prove
 import {
   isCompetingSessionControllerWorkActive,
   captureSessionTarget,
+  isSessionMutationActive,
   type SessionEffectRef,
 } from "../../sessions/session-controller.lifecycle.js";
 import { bindSessionEffectTransition } from "../../sessions/session-controller.owner-context.js";
@@ -422,13 +423,23 @@ export function createChatSendWorkAdmission(params: {
       if (!admittedRevision || !expectedSessionId) {
         return undefined;
       }
+      if (
+        !terminal.isActive() &&
+        isSessionMutationActive(
+          terminal.storePath,
+          [terminal.target.canonicalKey, terminal.target.storeKey],
+          ["reset", "delete"],
+        )
+      ) {
+        throw new CommandTranscriptDestinationChangedError();
+      }
       const current = await params.readCurrentSessionEntry();
       if (
         !current ||
         current.archivedAt !== undefined ||
         current.lifecycleRevision !== admittedRevision
       ) {
-        return undefined;
+        throw new CommandTranscriptDestinationChangedError();
       }
       const sessionId = current.sessionId?.trim();
       return sessionId && sessionId !== expectedSessionId ? sessionId : undefined;

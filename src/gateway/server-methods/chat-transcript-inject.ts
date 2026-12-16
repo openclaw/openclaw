@@ -1,6 +1,7 @@
 import type { HumanMention } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
+import { CommandTranscriptDestinationChangedError } from "../../config/sessions/command-transcript-destination-error.js";
 import {
   persistSessionTranscriptTurn,
   type SessionTranscriptTurnPersistOptions,
@@ -27,6 +28,7 @@ export type GatewayInjectedTranscriptAppendResult = {
   replayed?: true;
   skipped?: boolean;
   error?: string;
+  destinationChanged?: true;
 };
 
 export type GatewayInjectedTtsSupplementMarker = {
@@ -229,6 +231,12 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
       ...(appended.appended ? {} : { replayed: true as const }),
     };
   } catch (err) {
-    return { ok: false, error: formatErrorMessage(err) };
+    return {
+      ok: false,
+      error: formatErrorMessage(err),
+      ...(err instanceof CommandTranscriptDestinationChangedError
+        ? { destinationChanged: true }
+        : {}),
+    };
   }
 }

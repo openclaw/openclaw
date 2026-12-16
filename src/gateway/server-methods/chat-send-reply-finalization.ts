@@ -4,6 +4,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
   deferGatewayTranscriptAppendAfterActiveTurn,
+  type DeferredCommandExchangeOutcome,
   prepareCommandTranscriptReply,
   shouldDeferDeliveredCommandExchange,
 } from "../../config/sessions/command-transcript.js";
@@ -378,6 +379,31 @@ export async function finalizeChatSendDispatchedReplies(
       const deferredReplyEventId = randomUUID();
       if (authorizeDelivery("transcript append")) {
         const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
+        const requesterConnId = params.requesterConnId;
+        const notifyHistoryFailure = (destinationChanged: boolean) => {
+          if (!requesterConnId) {
+            return;
+          }
+          context.broadcastToConnIds(
+            "agent",
+            {
+              runId: clientRunId,
+              sessionKey,
+              ...(agentId ? { agentId } : {}),
+              seq: 0,
+              stream: "notice",
+              ts: Date.now(),
+              data: {
+                phase: "command_history_not_saved",
+                message: destinationChanged
+                  ? "Command history was not saved because the session changed."
+                  : "Command history could not be saved.",
+              },
+            },
+            new Set([requesterConnId]),
+            { sessionKeys: [sessionKey] },
+          );
+        };
         try {
           void deferGatewayTranscriptAppendAfterActiveTurn(
             {
@@ -389,9 +415,9 @@ export async function finalizeChatSendDispatchedReplies(
                 persistDeferredCommandInput(params, persistUserTurnTranscript),
               onDeferredSettled: releaseDeferredPersistence,
             },
-            async (receipt) => {
+            async (receipt): Promise<DeferredCommandExchangeOutcome> => {
               if (!shouldAppendAssistantTranscript) {
-                return;
+                return { ok: true };
               }
               const committed = readDeferredCommandDestination(receipt);
               const appended = await appendInjectedAssistantMessageToTranscript({
@@ -411,28 +437,33 @@ export async function finalizeChatSendDispatchedReplies(
                 config: cfg,
                 onMessageCommitted: retainCommittedChatReplyMedia,
               });
-              if (!appended.ok) {
-                context.logGateway.warn(
-                  `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
-                );
-              }
+              return appended.ok
+                ? { ok: true }
+                : {
+                    ok: false,
+                    reason: appended.destinationChanged
+                      ? "destination changed"
+                      : "transcript recording failed",
+                  };
             },
           ).then(
             (outcome) => {
               if (outcome.ok) {
                 return;
               }
-              const message = `deferred command transcript not recorded (${outcome.reason}) for session ${transcriptSessionKey}`;
+              const historyFailure = `deferred command transcript not recorded (${outcome.reason}) for session ${transcriptSessionKey}`;
               if (outcome.reason === "destination changed") {
-                context.logGateway.debug(message);
+                context.logGateway.debug(historyFailure);
               } else {
-                context.logGateway.warn(message);
+                context.logGateway.warn(historyFailure);
               }
+              notifyHistoryFailure(outcome.reason === "destination changed");
             },
             (error: unknown) => {
               context.logGateway.warn(
                 `deferred command transcript not recorded (${formatErrorMessage(error)}) for session ${transcriptSessionKey}`,
               );
+              notifyHistoryFailure(false);
             },
           );
         } catch (error) {

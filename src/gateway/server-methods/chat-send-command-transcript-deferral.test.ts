@@ -3,6 +3,7 @@ import path from "node:path";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { expect, it, vi } from "vitest";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { CommandTranscriptDestinationChangedError } from "../../config/sessions/command-transcript-destination-error.js";
 import {
   appendTranscriptMessage,
   loadSessionEntryReadOnly,
@@ -85,6 +86,7 @@ async function finalizeCommand(
     assertDeferredCommandDestination?: () => void;
     resolveDeferredCommandInputSessionId?: () => Promise<string | undefined>;
     clientRunId?: string;
+    requesterConnId?: string;
   } = {},
 ) {
   await finalizeChatSendDispatchedReplies({
@@ -438,15 +440,30 @@ it("skips the acknowledgement when the acknowledged input does not persist", asy
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
       "/think ultra",
       persistUserTurnTranscript,
-      { retainDeferredCommandPersistence: work.retain },
+      { retainDeferredCommandPersistence: work.retain, requesterConnId: "requester" },
     );
     work.release();
     expect(admissionReleased).toBe(false);
     await expectTranscriptUntouchedWhileActive(fixture, before);
+    expect(fixture.context.broadcastToConnIds).not.toHaveBeenCalled();
     activeRun.complete();
     await vi.waitFor(() => expect(admissionReleased).toBe(true), { timeout: 15_000 });
     expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1);
     expect(await readMessages(fixture)).toEqual(before);
+    expect(fixture.context.broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "agent",
+      expect.objectContaining({
+        runId: "mid-turn-command-run",
+        sessionKey: fixture.scope.sessionKey,
+        stream: "notice",
+        data: {
+          phase: "command_history_not_saved",
+          message: "Command history could not be saved.",
+        },
+      }),
+      new Set(["requester"]),
+      { sessionKeys: [fixture.scope.sessionKey] },
+    );
   });
 });
 
@@ -454,6 +471,7 @@ it("skips the acknowledgement when the session destination rebinds while waiting
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
     const reboundSessionId = "rebound-cloud-session";
+    const debug = vi.spyOn(fixture.context.logGateway, "debug");
     let admissionReleased = false;
     const work = createChatSendWorkAdmission({
       admission: {
@@ -470,7 +488,7 @@ it("skips the acknowledgement when the session destination rebinds while waiting
         sessionKey: fixture.scope.sessionKey,
       });
       if (current?.sessionId !== fixture.scope.sessionId) {
-        throw new Error("Committed chat input session changed");
+        throw new CommandTranscriptDestinationChangedError();
       }
     });
     const persistUserTurnTranscript = vi.fn(() => persistedCommandInput(fixture, "/think ultra"));
@@ -482,6 +500,7 @@ it("skips the acknowledgement when the session destination rebinds while waiting
       {
         retainDeferredCommandPersistence: work.retain,
         assertDeferredCommandDestination,
+        requesterConnId: "requester",
       },
     );
     work.release();
@@ -499,6 +518,20 @@ it("skips the acknowledgement when the session destination rebinds while waiting
     expect(assertDeferredCommandDestination).toHaveBeenCalled();
     expect(await readMessages(fixture)).toEqual(before);
     expect(await readMessages(fixture, reboundSessionId)).toEqual([]);
+    expect(debug).toHaveBeenCalledWith(
+      `deferred command transcript not recorded (destination changed) for session ${fixture.scope.sessionKey}`,
+    );
+    expect(fixture.context.broadcastToConnIds).toHaveBeenCalledWith(
+      "agent",
+      expect.objectContaining({
+        data: {
+          phase: "command_history_not_saved",
+          message: "Command history was not saved because the session changed.",
+        },
+      }),
+      new Set(["requester"]),
+      { sessionKeys: [fixture.scope.sessionKey] },
+    );
   });
 });
 

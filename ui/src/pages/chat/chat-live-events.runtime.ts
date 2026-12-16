@@ -17,6 +17,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
+import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   pullRequestLinksIn,
@@ -308,6 +309,19 @@ function applyPageGatewayEvent(
   if (event.event === "agent" || event.event === "session.tool") {
     // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
     const payload = event.payload as AgentEventPayload | undefined;
+    if (
+      event.event === "agent" &&
+      payload?.stream === "notice" &&
+      payload.data.phase === "command_history_not_saved" &&
+      typeof payload.data.message === "string" &&
+      typeof payload.sessionKey === "string"
+    ) {
+      if (visibleSessionMatches(state, payload.sessionKey, payload.agentId)) {
+        setChatError(state, payload.data.message);
+        chatRunPresentation(state).publish();
+      }
+      return;
+    }
     if (
       payload?.stream === "notice" &&
       payload.data.phase === "chat_error" &&
