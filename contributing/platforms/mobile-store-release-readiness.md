@@ -16,7 +16,7 @@ App Review submission and Play production promotion remain release-owner decisio
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | iOS App Store or TestFlight | Exported IPA, including the main app, share extension, Live Activity widget, and watch companion. Record which distribution path produced the build.                                                                          |
 | Google Play                 | Signed phone `playRelease` and Wear release AABs. Inspect the two bundles independently, including on the internal track.                                                                                                     |
-| Android outside Play        | Signed `thirdPartyRelease` APK, when distributing one. Current Android store releases are independent of Gateway tags. See [Install outside Google Play](/platforms/android#install-outside-google-play) for historical APKs. |
+| Android outside Play        | Signed `thirdPartyRelease` APK, when distributing one. Current Android store releases are independent of Gateway tags. See [Install outside Google Play](https://docs.openclaw.ai/platforms/android#install-outside-google-play) for historical APKs. |
 
 Use the [iOS release runbook](https://github.com/openclaw/openclaw/blob/main/apps/ios/VERSIONING.md)
 and [Android release runbook](https://github.com/openclaw/openclaw/blob/main/apps/android/VERSIONING.md)
@@ -97,7 +97,7 @@ evidence for each applicable step.
       and [Play reviewer access](https://support.google.com/googleplay/android-developer/answer/15748846).
 - [ ] Reconcile the public policy and in-app links, Apple App Privacy, and Play
       Data safety against the observed data flows. See
-      [Mobile privacy disclosure review](/platforms/mobile-privacy-disclosures).
+      [Mobile privacy disclosure review](https://docs.openclaw.ai/platforms/mobile-privacy-disclosures).
 - [ ] Verify applicable foreground-service declarations, use-case videos,
       age and content ratings, location-sharing descriptors, developer or trader
       verification, and storefront-specific requirements in the relevant console.

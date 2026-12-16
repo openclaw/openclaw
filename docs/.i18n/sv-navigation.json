@@ -516,12 +516,6 @@
           "group": "macOS-kompanjonapp",
           "pages": [
             {
-              "group": "Konfiguration",
-              "pages": [
-                "sv/platforms/mac/dev-setup"
-              ]
-            },
-            {
               "group": "Körmiljö",
               "pages": [
                 "sv/platforms/mac/bundled-gateway"

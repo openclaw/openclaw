@@ -1035,7 +1035,6 @@
             {
               "group": "設定",
               "pages": [
-                "zh-TW/platforms/mac/dev-setup",
                 "zh-TW/platforms/mac/menu-bar",
                 "zh-TW/platforms/mac/icon",
                 "zh-TW/platforms/mac/permissions",

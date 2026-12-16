@@ -19,7 +19,7 @@ scenario:
   docsRefs:
     - docs/gateway/cloud-workers/session-lifecycle.md
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/worker/embedded-agent-transcript.runtime.ts
     - src/gateway/worker-environments/transcript-commit.ts

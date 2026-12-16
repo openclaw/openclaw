@@ -27,7 +27,7 @@ the app's login window. Once completed there, the app must show the account.
 
 Use a disposable Tart guest or credentialless macOS Actions worker, with
 macOS 26.2+ and Xcode 26.4+ / Swift 6.3. Follow
-[Mac development setup](/platforms/mac/dev-setup) for the current Node/pnpm and
+[Mac development setup](dev-setup.md) for the current Node/pnpm and
 build requirements. A temporary HOME or a test filter on an operator desktop is
 not isolation. Do not mount the host's Keychain, OpenClaw state, or browser profiles
 into the guest. Keep its ordinary system temporary-directory configuration.
@@ -151,11 +151,11 @@ open dist/OpenClaw.app
 Use the normal signing identity. For an otherwise credentialless disposable VM,
 the documented development-only alternative is
 `ALLOW_ADHOC_SIGNING=1 scripts/package-mac-app.sh`; this is not evidence of
-production signing or TCC persistence. See [signing](/platforms/mac/signing).
+production signing or TCC persistence. See [signing](https://docs.openclaw.ai/platforms/mac/signing).
 
 Use **This Mac**, its test Gateway, and the OpenClaw ID Labs configuration already
 known to work in the browser. If using a separate source Gateway, also follow
-[the native transport build instructions](/gateway/remote#openclaw-id-from-a-source-checkout).
+[the native transport build instructions](https://docs.openclaw.ai/gateway/remote#openclaw-id-from-a-source-checkout).
 Verify the app is connected to that Gateway, rather than a host-machine Gateway
 or an older installed app. Never paste tokens into the test report.
 

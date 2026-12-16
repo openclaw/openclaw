@@ -510,12 +510,6 @@
           "group": "macOS eşlikçi uygulaması",
           "pages": [
             {
-              "group": "Kurulum",
-              "pages": [
-                "tr/platforms/mac/dev-setup"
-              ]
-            },
-            {
               "group": "Çalışma zamanı",
               "pages": [
                 "tr/platforms/mac/bundled-gateway"

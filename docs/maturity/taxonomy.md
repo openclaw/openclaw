@@ -3216,7 +3216,7 @@ A surface is a product area such as Gateway runtime, Discord, or the macOS app. 
         <div><span className="maturity-score maturity-score-beta"><span className="maturity-score-label"><span className="maturity-level-pill maturity-level-beta">Beta</span><span>78%</span></span><span className="maturity-meter" aria-hidden="true"><span style={{ width: "78%" }} /></span></span></div>
         <div className="maturity-category-docs">
 
-    [Bundled Gateway](/platforms/mac/bundled-gateway), [Macos](/platforms/macos), [Dev Setup](/platforms/mac/dev-setup)
+    [Bundled Gateway](/platforms/mac/bundled-gateway), [Macos](/platforms/macos), [Dev Setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md)
 
     </div>
       </div>

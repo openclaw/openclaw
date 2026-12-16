@@ -31,7 +31,7 @@ The platform defaults come from [Bun's SQLite build policy](https://github.com/o
 Both desktop apps and CI consume the single `scripts/lib/openclaw-bun.json` pin.
 Every repin requires both CI's paired Bun replay and Bun-only smoke, and the
 native macOS app's checks and two-binary test set; a failure in either blocks the
-pin for all consumers. See [shared runtime pin](/platforms/mac/dev-setup#shared-bun-pin-and-repin-gate).
+pin for all consumers. See [shared runtime pin](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#shared-bun-pin-and-repin-gate).
 The Linux Tauri app leaves existing Gateway services unchanged on startup and
 updates. Switching to its current bundled Bun requires **Use bundled runtime…**;
 see [explicit runtime selection](/platforms/linux#adopt-the-bundled-runtime).
@@ -55,7 +55,7 @@ migrate through the installed updater before a same-version switch to Bun,
 with verified Node rollback. Independently managed services and saved operator
 runtime pins remain with their existing owner. See
 [Gateway on macOS](/platforms/mac/bundled-gateway) and
-[macOS developer setup](/platforms/mac/dev-setup).
+[macOS developer setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md).
 
 <a id="sqlite-library-selection" />
 

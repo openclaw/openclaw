@@ -48,7 +48,7 @@ beside an installed release. To replace a release install, see
 [Replace an installed release app](#replace-an-installed-release-app).
 Packaging requires a real signing identity by default and fails if none is
 available. Ad-hoc signing is an explicit opt-in; it does not preserve TCC
-permissions. See [macOS signing](/platforms/mac/signing).
+permissions. See [macOS signing](https://docs.openclaw.ai/platforms/mac/signing).
 
 Packaging builds the JavaScript runtime and Control UI, then stages the full
 standard package with production dependencies under
@@ -71,7 +71,7 @@ build-time Node and npm, then stages Bun and SQLite. No Node executable or
 npm/corepack/npx shims ship in the app.
 
 For an executable-plus-sidecar packaging input, the separate
-[standalone builder](/install/standalone) emits `openclaw`, `runtime/`, and a
+[standalone builder](https://docs.openclaw.ai/install/standalone) emits `openclaw`, `runtime/`, and a
 manifest with compiler provenance and mode-specific signing entitlements.
 Desktop packaging owns seeding and replacement of that complete artifact.
 
@@ -138,7 +138,7 @@ rather than shipping a helper that fails on its first speech request.
 The private worker uses read-only core config bootstrap rather than Gateway-wide
 Doctor preflight. Node plugin validation, MCP lifecycle, and node-owned identity
 and exec-approval startup migrations remain enabled. See
-[Gateway ownership](/platforms/mac/bundled-gateway) for the boundary.
+[Gateway ownership](https://docs.openclaw.ai/platforms/mac/bundled-gateway) for the boundary.
 
 Set `OPENCLAW_SKIP_MLX_TTS=1` to package a dev/proof build without the local
 MLX voice helper. This skips the `openclaw-mlx-tts` binary and its large
@@ -213,7 +213,7 @@ replay and Bun-only smoke, plus the macOS runtime checks and two-binary test set
 Neither app nor CI advances when either gate fails. A Linux-only regression
 also stops the shared repin. Preserve the last tag admitted by both gates while
 investigating; a published prerelease alone is not admission. Record the exact
-tag and gate evidence in the PR. See [CI runtime selection](/ci/pipeline#test-runtime-selection).
+tag and gate evidence in the PR. See [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection).
 
 After the gates pass, download `manifest.json` and `SHA256SUMS` from that exact
 release and verify the manifest and asset checksums. Regenerate all six entries together:
@@ -246,7 +246,7 @@ Runtime copies live at `<state>/runtime/<runtimeBuildId>/`. App-hosted children
 and app-managed Bun LaunchAgents use concrete build paths; only the terminal
 shim uses `runtime/current`. Post-update setup reseeds the payload and refreshes
 app-owned Bun service pins before verifying health and collecting old builds.
-See [Gateway on macOS](/platforms/mac/bundled-gateway).
+See [Gateway on macOS](https://docs.openclaw.ai/platforms/mac/bundled-gateway).
 
 For manual development recovery, install the matching CLI yourself. Read the
 version from the app: choose **About OpenClaw** in the menu bar, or run
@@ -267,7 +267,7 @@ runtime for the Gateway itself.
 ## Run native tests safely
 
 For the account-menu sign-in return path, see
-[OpenClaw ID sign-in testing](/platforms/mac/openclaw-id-sign-in-testing) for
+[OpenClaw ID sign-in testing](openclaw-id-sign-in-testing.md) for
 the focused WebKit regression, Tart/Actions commands, and full-app checks.
 
 Run the full macOS app test suite in a disposable macOS VM or CI worker with
@@ -482,5 +482,5 @@ as a last resort.
 
 ## Related
 
-- [macOS app](/platforms/macos)
-- [Install overview](/install)
+- [macOS app](https://docs.openclaw.ai/platforms/macos)
+- [Install overview](https://docs.openclaw.ai/install)

@@ -20,7 +20,7 @@ scenario:
     - Gateway logs and process metrics are captured, with CPU retained as diagnostic evidence and RSS kept under its broad anomaly threshold.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/plugins/manifest.md
   codeRefs:
     - extensions/qa-lab/src/suite.ts
