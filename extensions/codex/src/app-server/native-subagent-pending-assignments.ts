@@ -194,20 +194,21 @@ export function mutateNativePendingAssignments(params: {
   ) {
     return { applied: false };
   }
-  const remaining = assignments.filter((entry) => entry !== existing);
-  if (!params.consume) {
-    if (existing && existing.nativeTurnId === assignment.nativeTurnId) {
-      mergeNativeAssignmentMetadata(existing, assignment);
-      assignment = existing;
-    } else if (existing?.recordedCompletion && !assignment.recordedCompletion) {
+  let next = assignments;
+  if (params.consume) {
+    next = assignments.filter((entry) => entry !== existing);
+  } else if (!existing) {
+    next.push(assignment);
+  } else if (existing.nativeTurnId === assignment.nativeTurnId) {
+    mergeNativeAssignmentMetadata(existing, assignment);
+  } else {
+    if (existing.recordedCompletion && !assignment.recordedCompletion) {
       assignment = { ...assignment, recordedCompletion: existing.recordedCompletion };
     }
-    remaining.push(assignment);
+    next = mergeNativePendingAssignments(
+      assignments.map((entry) => (entry === existing ? assignment : entry)),
+    );
   }
-  const next =
-    !params.consume && existing && existing.nativeTurnId !== assignment.nativeTurnId
-      ? mergeNativePendingAssignments(remaining)
-      : remaining;
   return {
     applied: true,
     next: next.length ? { version: 1 as const, assignments: next } : undefined,

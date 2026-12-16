@@ -41,7 +41,14 @@ function findPendingAssignment(
           entry.nativeTurnId === recovery.nativeTurnId &&
           (assignment.nativeTurnId === undefined || entry.runId === assignment.runId))),
   );
-  if (!recovery && !surviving && !assignment.nativeTurnId && pending.some(sameWorker)) {
+  if (
+    !recovery &&
+    !surviving &&
+    pending.some(
+      (entry) =>
+        sameWorker(entry) && (!assignment.nativeTurnId || entry.runId === assignment.runId),
+    )
+  ) {
     return assignment;
   }
   return surviving;
@@ -268,10 +275,12 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return;
     }
-    const batch: Restoration = { custody: owner.completionCustody.retain(), attempt: 0 };
+    const previous = this.restorations.get(state);
+    const custody = previous?.custody.isCurrent() ? previous.custody : owner.completionCustody;
+    const batch: Restoration = { custody: custody.retain(), attempt: 0 };
     this.retire(state);
     this.restorations.set(state, batch);
-    await this.restorePending(state, batch);
+    await this.restorePending(state, batch, previous?.failed);
   }
 
   private canObserve(state: ParentState, childThreadId: string): boolean {
@@ -287,7 +296,11 @@ export class CodexNativeSubagentAssignmentInventory {
     );
   }
 
-  private async restorePending(state: ParentState, batch: Restoration): Promise<void> {
+  private async restorePending(
+    state: ParentState,
+    batch: Restoration,
+    previous?: Restoration["failed"],
+  ): Promise<void> {
     const { custody } = batch;
     const store = state.assignmentStore;
     const current = state.historyOwner;
@@ -318,7 +331,10 @@ export class CodexNativeSubagentAssignmentInventory {
         ) {
           continue;
         }
-        const assignment = batch.failed ? findPendingAssignment(assignments, saved) : saved;
+        const retry = batch.failed
+          ? saved
+          : previous?.get(childThreadId)?.find((entry) => entry.runId === saved.runId);
+        const assignment = retry ? findPendingAssignment(assignments, retry) : saved;
         if (!assignment) {
           continue;
         }

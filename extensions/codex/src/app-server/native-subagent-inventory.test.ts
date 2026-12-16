@@ -866,7 +866,71 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["unchanged", "recorded again", "canonical locator", "bound during backoff"])(
+  it.each([
+    ["interrupted", false],
+    ["completed", false],
+    ["interrupted", true],
+    ["completed", true],
+  ] as const)(
+    "checks whether a saved turn was %s before following its new ID during backoff (another owner %s)",
+    async (status, anotherOwner) => {
+      const f = await fixture();
+      const initial = {
+        runId: "codex-thread:child-thread",
+        childThreadId: "child-thread",
+        nativeTurnId: "child-turn",
+        nativeParentThreadId: "parent-thread",
+        owner: f.historyOwner(),
+      };
+      await f.record(initial);
+      const client = createClient();
+      client.setThreadReadFactory("child-thread", () => {
+        throw new Error("history unavailable");
+      });
+      const recovered = await f.register(client);
+      try {
+        await recovered.ready;
+        const surviving = { ...initial, nativeTurnId: "resumed-turn" };
+        await f.record(surviving);
+        client.setThreadReadFactory("child-thread", () =>
+          prependHistory(
+            finalHistory("resumed-turn", "Resumed result"),
+            threadRead({ turnId: initial.nativeTurnId, status }),
+          ),
+        );
+        const peer = anotherOwner ? await f.register(client) : undefined;
+        try {
+          await peer?.ready;
+          await vi.advanceTimersByTimeAsync(2_000);
+        } finally {
+          await peer?.unregister();
+        }
+        await recovered.unregister();
+        if (status === "interrupted") {
+          expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              childSessionKey: initial.runId,
+              result: "Resumed result",
+            }),
+          );
+          expect(await f.assignments()).toEqual([]);
+        } else {
+          expect(f.deliver).not.toHaveBeenCalled();
+          expect(await f.assignments()).toEqual([surviving]);
+        }
+      } finally {
+        await closeAssignment(recovered, client);
+      }
+    },
+  );
+
+  it.each([
+    "unchanged",
+    "recorded again",
+    "canonical locator",
+    "bound during backoff",
+    "another owner",
+  ])(
     "restores an earlier run before a newer active run on the same worker (%s)",
     async (change) => {
       const f = await fixture();
@@ -902,6 +966,7 @@ describe("native pending assignment inventory through registered monitor admissi
         return latest;
       });
       const recovered = await f.register(client);
+      let peer: Awaited<ReturnType<typeof f.register>> | undefined;
       try {
         await recovered.ready;
         const pending = recovered.listPendingChildren().length;
@@ -912,8 +977,17 @@ describe("native pending assignment inventory through registered monitor admissi
         if (change !== "unchanged") {
           await f.record(first);
         }
+        expect((await f.assignments())?.map((entry) => entry.nativeTurnId)).toEqual([
+          "first-turn",
+          "second-turn",
+        ]);
+        if (change === "another owner") {
+          peer = await f.register(client);
+          await peer.ready;
+        }
         await vi.advanceTimersByTimeAsync(2_000);
         await completeChild(client, "Second result", "second-turn");
+        await peer?.unregister();
         await recovered.unregister();
         expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual([
           "First result",
@@ -922,6 +996,7 @@ describe("native pending assignment inventory through registered monitor admissi
         expect(pending).toBe(0);
         expect(await f.assignments()).toEqual([]);
       } finally {
+        await peer?.unregister();
         await closeAssignment(recovered, client);
       }
     },
