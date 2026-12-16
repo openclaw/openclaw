@@ -97,7 +97,7 @@ it("publishes private Telegram topic renames when conversation label is the send
     ConversationLabel: "Synthetic Sender",
     SessionKey: sessionKey,
   };
-  const rename = (title: string, source?: "automatic" | "explicit" | "quoted") =>
+  const rename = (title: string, source?: "automatic" | "created" | "explicit" | "quoted") =>
     recordInboundSessionMeta({
       ...scope,
       ctx: { ...ctx, ThreadLabel: title, ThreadLabelSource: source },
@@ -112,6 +112,7 @@ it("publishes private Telegram topic renames when conversation label is the send
 
   expectedTitle = "Test 5";
   await rename("Test 5", "explicit");
+  await rename("Initial title", "created");
   await rename("New Thread", "automatic");
 
   expect(loadSessionEntry(scope)).toMatchObject({
