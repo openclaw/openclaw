@@ -604,6 +604,7 @@ if (args[0] === 'pack') {
           OPENCLAW_UPDATE_IN_PROGRESS: "1",
           NODE_OPTIONS: `--no-deprecation --require=${JSON.stringify(countOpens)}`,
           NPM_CONFIG_ALLOW_SCRIPTS: "unrelated",
+          npm_config_ignore_scripts: "true",
           npm_config_global: "true",
           npm_config_location: "global",
           npm_config_package_lock: "false",
