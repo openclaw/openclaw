@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import type { OpenClawConfig, TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -23,7 +27,11 @@ import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.j
 import { TelegramConfigSchema } from "./config-schema.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { createForumTopicTelegram } from "./send-forum-topics.js";
-import { getTopicMetadata } from "./topic-name-cache.js";
+import {
+  getTopicMetadata,
+  readTelegramTopicSnapshot,
+  resolveTelegramAccountTopicCacheScope,
+} from "./topic-name-cache.js";
 
 let updateId = 12_000;
 let storePath: string;
@@ -69,7 +77,7 @@ async function receive(bot: Bot, message: NonNullable<Update["message"]>) {
   expect(runtimeError).not.toHaveBeenCalled();
 }
 
-async function createTopic(cfg: OpenClawConfig, creatorToken?: string) {
+async function createTopic(cfg: OpenClawConfig, creatorToken?: string, agentId = "main") {
   apiResponses.set("createForumTopic", {
     ok: true,
     result: { message_thread_id: 99, name: "Bot topic", icon_color: 7322096 },
@@ -79,13 +87,78 @@ async function createTopic(cfg: OpenClawConfig, creatorToken?: string) {
     ...(creatorToken ? { token: creatorToken } : {}),
   });
   await expect(
-    getTopicMetadata(groupChat.id, 99, resolveStorePath(cfg.session?.store, { agentId: "main" })),
+    getTopicMetadata(
+      groupChat.id,
+      99,
+      resolveTelegramAccountTopicCacheScope(
+        resolveStorePath(cfg.session?.store, { agentId }),
+        "default",
+      ),
+    ),
   ).resolves.toMatchObject({
     creatorUserId: creatorToken ? 123456789 : telegramBotInfoForTest.id,
   });
 }
 
 describe("Telegram bot-created topic mention policy", () => {
+  it.each([
+    { requireMention: true, botMention: false, matches: true, admitted: true },
+    { requireMention: false, botMention: true, matches: true, admitted: false },
+    { requireMention: true, botMention: false, matches: false, admitted: false },
+    { requireMention: false, botMention: true, matches: false, admitted: true },
+  ])(
+    "preserves bot ownership after an upgrade without sharing old forum metadata %j",
+    async ({ requireMention, botMention, matches, admitted }) => {
+      const cfg = config({ requireMention, requireMentionInBotThreads: botMention });
+      const hash = createHash("sha256").update(storePath).digest("hex").slice(0, 16);
+      const previous = createPluginStateKeyedStoreForTests("telegram", {
+        namespace: `telegram.topic-name-cache.${hash}`,
+        maxEntries: 2048,
+      });
+      await previous.register(`${groupChat.id}:99`, {
+        name: "Unattributed",
+        creatorUserId: telegramBotInfoForTest.id + (matches ? 0 : 1),
+        closed: true,
+        updatedAt: 123,
+      });
+      resetTelegramTopicNameCacheForTest();
+      resetPluginStateStoreForTests();
+      const bot = await createBot(false, true, cfg);
+      await receive(bot, topicMessage("Follow up"));
+      await receive(bot, { ...topicMessage(""), text: undefined, photo });
+      expect(harness.replySpy).toHaveBeenCalledTimes(admitted ? 2 : 0);
+      expect(apiCalls.mock.calls.some(([method]) => method === "getFile")).toBe(admitted);
+      if (admitted) {
+        expect(harness.replySpy.mock.calls[0]?.[0].TopicName).toBeUndefined();
+      }
+      const scoped = await readTelegramTopicSnapshot(
+        String(groupChat.id),
+        resolveTelegramAccountTopicCacheScope(storePath, "default"),
+      );
+      expect(scoped.get(99)?.name).toBeUndefined();
+      expect(scoped.get(99)?.closed).toBeUndefined();
+    },
+  );
+
+  it("admits forum photos under the current account owner after binding reload", async () => {
+    const bound = (agentId: string): OpenClawConfig => ({
+      ...config({ requireMention: true, requireMentionInBotThreads: false }),
+      session: { store: path.join(path.dirname(storePath), "{agentId}", "sessions.json") },
+      agents: { entries: { "agent-a": {}, "agent-b": {} } },
+      bindings: [{ agentId, match: { channel: "telegram", accountId: "default" } }],
+    });
+    const bot = await createBot(false, true, bound("agent-a"));
+    const after = bound("agent-b");
+    publishTelegramTestConfig(after);
+    await createTopic(after, undefined, "agent-b");
+    await receive(bot, { ...topicMessage(""), text: undefined, photo });
+    expect(apiCalls).toHaveBeenCalledWith("getFile", expect.anything());
+    expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+      TopicName: "Bot topic",
+      SessionKey: "agent:agent-b:telegram:group:-10042001:topic:99",
+    });
+  });
+
   it("accepts text and media in its created topic after reopen while keeping parent and sender gates", async () => {
     const cfg = config({
       requireMention: true,

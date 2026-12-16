@@ -65,14 +65,13 @@ export function resolveThreadActions(
   declared: ChannelThreadOperations = {},
 ): ChannelThreadActions {
   const { reply, ...native } = declared;
-  const routes: ChannelThreadActions = { ...threadCommands, ...native, reply: reply?.action ?? threadCommands.reply };
-  for (const operation of operationNames) {
-    const action = routes[operation];
-    if (!action || !available.includes(action)) {
-      delete routes[operation];
-    }
-  }
-  return routes;
+  const routes: ChannelThreadActions = { ...native, reply: reply?.action };
+  return Object.fromEntries(
+    operationNames.flatMap((operation) => {
+      const action = routes[operation] ?? threadCommands[operation];
+      return available.includes(action) ? [[operation, action]] : [];
+    }),
+  );
 }
 
 export function resolveCliThreadAction(

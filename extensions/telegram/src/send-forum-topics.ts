@@ -1,7 +1,21 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import {
+  recordSessionMetaFromInbound,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
-import { isSafeToRetrySendError, isTelegramClientRejection, isTelegramTopicNotModifiedError } from "./network-errors.js";
+import { buildTelegramInboundOriginTarget } from "./bot/helpers.js";
+import {
+  inspectTelegramConversationRouteAsync,
+  resolveTelegramTargetSession,
+} from "./conversation-route.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
+import {
+  isSafeToRetrySendError,
+  isTelegramClientRejection,
+  isTelegramTopicNotModifiedError,
+} from "./network-errors.js";
 import {
   createTelegramNonIdempotentRequestWithDiag,
   withTelegramApiContext,
@@ -34,12 +48,11 @@ type TelegramCreateForumTopicParams = NonNullable<
   Parameters<TelegramApiContext["api"]["createForumTopic"]>[2]
 >;
 
-function topicScope(context: TelegramApiContext, chatId: string) {
+function topicScope(context: TelegramApiContext) {
   return resolveTelegramTopicNameCacheScope({
     cfg: context.cfg,
     accountId: context.account.accountId,
     ownerAgentId: context.ownerAgentId,
-    direct: resolveTelegramTargetChatType(chatId) === "direct",
   });
 }
 
@@ -47,6 +60,47 @@ type TelegramEditForumTopicOpts = TelegramMessageActionOpts & {
   name?: string;
   iconCustomEmojiId?: string;
 };
+
+async function recordPrivateTopicRename(
+  { cfg, account }: TelegramApiContext,
+  chatId: string,
+  id: number,
+  name: string,
+) {
+  const { topicConfig } = resolveTelegramScopedGroupConfig(account.config, chatId, id);
+  const peer = { cfg, chatId, isGroup: false, senderId: chatId };
+  const { route, bindingMode } = await inspectTelegramConversationRouteAsync({
+    ...peer,
+    accountId: account.accountId,
+    threadSpec: { scope: "dm", id },
+    topicAgentId: topicConfig?.agentId,
+  });
+  if (bindingMode.kind !== "none") {
+    return;
+  }
+  const sessionKey = resolveTelegramTargetSession({
+    ...peer,
+    route,
+    bindingMode,
+    dmThreadId: id,
+    botHasTopicsEnabled: true,
+  });
+  await recordSessionMetaFromInbound({
+    sessionKey,
+    storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
+    createIfMissing: false,
+    keepDeliveryRoute: true,
+    ctx: {
+      Provider: "telegram",
+      ChatType: "direct",
+      AccountId: account.accountId,
+      To: buildTelegramInboundOriginTarget(chatId),
+      MessageThreadId: id,
+      ThreadLabel: name,
+      ThreadLabelSource: "explicit",
+    },
+  });
+}
 
 export async function editForumTopicTelegram(
   chatIdInput: string | number,
@@ -120,12 +174,19 @@ export async function editForumTopicTelegram(
       chatId,
       messageThreadId,
       changes,
-      topicScope(context, chatId),
+      topicScope(context),
       "edit",
-      context.account.accountId,
+      "observe",
     ).catch((err: unknown) => {
       logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
     });
+    if (trimmedName && resolveTelegramTargetChatType(chatId) === "direct") {
+      await recordPrivateTopicRename(context, chatId, messageThreadId, trimmedName).catch(
+        (err: unknown) => {
+          logVerbose(`telegram: topic session title persistence failed after edit: ${String(err)}`);
+        },
+      );
+    }
     return { ok: true as const, chatId, messageThreadId, ...changes };
   });
 }
@@ -155,21 +216,14 @@ export async function controlForumTopicTelegram(
     const change = topicControlMetadata[action];
     const result = { ok: true, chatId, threadId, ...change };
     try {
-      await updateTopicMetadata(
-        chatId,
-        threadId,
-        change,
-        topicScope(context, chatId),
-        "edit",
-        context.account.accountId,
-      );
+      await updateTopicMetadata(chatId, threadId, change, topicScope(context), "edit", "observe");
       return result;
     } catch (err) {
       logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);
       return {
         ...result,
         warning:
-          "Telegram applied the change. The local topic record may be stale. Check the topic in Telegram before retrying.",
+          "Change applied. Local state may be stale. Check the topic in Telegram before retrying.",
       };
     }
   });
@@ -211,10 +265,12 @@ export async function deleteForumTopicTelegram(
     if (!direct && threadId === TELEGRAM_GENERAL_TOPIC_ID) {
       throw new Error("Telegram does not support deleting General.");
     }
-    const key = telegramTopicDeletionKey(account.accountId, chatId, threadId);
+    const userId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
+    const key = telegramTopicDeletionKey(account.accountId, chatId, threadId, userId);
     const progress = openTelegramTopicProgress();
     const alreadyDeleted = await progress.lookup(key);
     const warnings: string[] = [];
+    let recorded = Boolean(alreadyDeleted);
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
     } else {
@@ -228,7 +284,6 @@ export async function deleteForumTopicTelegram(
         throw new Error("Select a private bot topic or a topic in a Telegram forum supergroup.");
       }
       if (!direct) {
-        const userId = resolveTelegramBotUserIdFromToken(account.token);
         if (!userId) {
           throw new Error("Check the configured bot account before deleting a topic.");
         }
@@ -247,19 +302,25 @@ export async function deleteForumTopicTelegram(
         retry: opts.retry,
         verbose: opts.verbose,
       });
-      await requestTopicMutation(request, "deleteForumTopic", opts.assertPlatformSendAuthorized, () =>
-        api.deleteForumTopic(chatId, threadId),
+      await requestTopicMutation(
+        request,
+        "deleteForumTopic",
+        opts.assertPlatformSendAuthorized,
+        () => api.deleteForumTopic(chatId, threadId),
       );
       try {
         await progress.register(key, true);
+        recorded = true;
       } catch {
-        warnings.push("Local discovery may still show the deleted topic.");
+        warnings.push(
+          "Telegram deleted the topic, but OpenClaw could not record the deletion. Do not repeat the delete command. Verify the topic in Telegram, check local storage and remove its stale configured address.",
+        );
       }
     }
     try {
-      await forgetTelegramTopic(chatId, threadId, topicScope(context, chatId));
+      await forgetTelegramTopic(chatId, threadId, topicScope(context));
     } catch {
-      warnings.push("The topic name cache could not be cleared.");
+      warnings.push("The cached topic name could not be cleared. Check local storage.");
     }
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
@@ -272,6 +333,11 @@ export async function deleteForumTopicTelegram(
       );
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
+    }
+    if (recorded && warnings.length) {
+      warnings.push(
+        "Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.",
+      );
     }
     return {
       ok: true,
@@ -347,8 +413,11 @@ export async function createForumTopicTelegram(
       }
 
       const hasExtra = Object.keys(extra).length > 0;
-      const result = await requestTopicMutation(requestWithDiag, "createForumTopic", assertPlatformSendAuthorized, () =>
-        api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined),
+      const result = await requestTopicMutation(
+        requestWithDiag,
+        "createForumTopic",
+        assertPlatformSendAuthorized,
+        () => api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined),
       );
 
       const topicId = result.message_thread_id;
@@ -362,8 +431,8 @@ export async function createForumTopicTelegram(
           iconColor: result.icon_color ?? opts.iconColor,
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
-        topicScope(context, normalizedChatId),
-        account.accountId,
+        topicScope(context),
+        "observe",
       ).catch((err: unknown) => {
         logVerbose(`telegram: topic metadata persistence failed after creation: ${String(err)}`);
       });

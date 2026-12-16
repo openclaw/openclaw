@@ -35,6 +35,7 @@ import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capabili
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
+import { parseThreadSessionSuffix } from "../../sessions/session-key-utils.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
@@ -73,7 +74,9 @@ import {
 import {
   resolveAndApplyOutboundReplyToId,
   resolveAndApplyOutboundThreadId,
+  suppressesImplicitThreading,
 } from "./message-action-threading.js";
+import { resolveThreadContextTarget } from "./outbound-policy.js";
 import {
   executeSendAction,
   hasCorePresentationDelivery,
@@ -387,11 +390,12 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   throwIfAborted(abortSignal);
   const action: ChannelMessageActionName = "send";
   const to = readToolStringParam(params, "to", { required: true });
+  const contextTarget = resolveThreadContextTarget(to, params.threadId, channelPlugin.threading);
   let sendPayload = await buildMessagePayload({
     actionParams: params,
     input,
     channel,
-    target: to,
+    target: contextTarget,
     accountId,
     agentId,
   });
@@ -428,6 +432,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
 
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
+    target: contextTarget,
     toolContext: input.toolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });
@@ -448,7 +453,9 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sourceReplySessionKey,
+          currentSessionKey: suppressesImplicitThreading(params)
+            ? parseThreadSessionSuffix(input.sourceReplySessionKey).baseSessionKey
+            : input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,

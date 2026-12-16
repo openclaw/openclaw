@@ -45,7 +45,7 @@ async function excludeDeleted(params: DirectoryConfigParams, chatId: string, ids
   const accountId = params.accountId?.trim()
     ? normalizeAccountId(params.accountId)
     : resolveDefaultTelegramAccountSelection(params.cfg).accountId;
-  const deleted = await readDeletedTelegramTopics(accountId, chatId);
+  const deleted = await readDeletedTelegramTopics(accountId, chatId, params.cfg);
   return ids.filter((id) => !deleted.has(id));
 }
 
@@ -139,8 +139,15 @@ export async function resolveTelegramThreadParent(
   if (chat.type === "private" && !chatId.startsWith("-")) {
     return { scope: "dm" as const, username: undefined };
   }
-  if (!chatId.startsWith("-") || chat.type !== "supergroup" || (!chat.is_direct_messages && !chat.is_forum)) {
+  if (
+    !chatId.startsWith("-") ||
+    chat.type !== "supergroup" ||
+    (!chat.is_direct_messages && !chat.is_forum)
+  ) {
     return undefined;
   }
-  return { scope: chat.is_direct_messages ? "direct-messages" as const : "forum" as const, username: chat.username };
+  return {
+    scope: chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const),
+    username: chat.username,
+  };
 }
