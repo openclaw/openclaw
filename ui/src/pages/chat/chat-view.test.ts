@@ -524,6 +524,108 @@ describe("chat transcript rendering", () => {
     );
   });
 
+  it.each([
+    { content: "MEDIA:/tmp/report.pdf", spoken: "Attached file: report.pdf" },
+    {
+      content: "Here is the report.\nMEDIA:/tmp/report.pdf",
+      spoken: "Attached file: report.pdf Here is the report.",
+    },
+    { content: "MEDIA:/tmp/report.png", spoken: "Attached file: report.png" },
+    {
+      content: "Your chart.\nMEDIA:https://example.com/chart.png",
+      spoken: "Attached file: chart.png Your chart.",
+    },
+  ])("announces the attachment instead of its media directive ($spoken)", async (testCase) => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const history = [{ id: "ask", role: "user", content: "Send the report" }];
+    renderChatInto(container, { transcript, messages: history });
+    await waitForElement(container, ".chat-virtual-row");
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, { id: "reply", role: "assistant", content: testCase.content }],
+    });
+    expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
+      testCase.spoken,
+    );
+  });
+
+  it("announces only the attachment when a spoken reply gains it under the same id", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const history = [{ id: "ask", role: "user", content: "Send the report" }];
+    renderChatInto(container, { transcript, messages: history });
+    await waitForElement(container, ".chat-virtual-row");
+    const region = () => container.querySelector(".chat-transcript-announcement")?.textContent;
+    const reply = { id: "reply", role: "assistant", __openclaw: { id: "reply" } };
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, { ...reply, content: "Here is the report." }],
+    });
+    expect(region()).toBe("Here is the report.");
+    renderChatInto(container, {
+      transcript,
+      messages: [
+        ...history,
+        {
+          ...reply,
+          content: [
+            { type: "text", text: "Here is the report." },
+            {
+              type: "attachment",
+              attachment: { url: "/media/summary.pdf", kind: "document", label: "summary.pdf" },
+            },
+          ],
+        },
+      ],
+    });
+    expect(region()).toBe("Attached file: summary.pdf");
+  });
+
+  it("keeps the attachment announced when delivery replaces its directive with an image", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const history = [
+      { id: "ask-earlier", role: "user", content: "Hi" },
+      { id: "earlier", role: "assistant", content: "Earlier answer." },
+      { id: "ask", role: "user", content: "Send the chart" },
+    ];
+    renderChatInto(container, { transcript, messages: history });
+    await waitForElement(container, ".chat-virtual-row");
+    const region = () => container.querySelector(".chat-transcript-announcement")?.textContent;
+    const reply = { id: "reply", role: "assistant", __openclaw: { id: "reply" } };
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, { ...reply, content: "MEDIA:/tmp/report.png" }],
+    });
+    expect(region()).toBe("Attached file: report.png");
+    renderChatInto(container, {
+      transcript,
+      messages: [
+        ...history,
+        {
+          ...reply,
+          content: [{ type: "image", url: "/media/report/full", alt: "report.png" }],
+        },
+      ],
+    });
+    expect(region()).toBe("Attached file: report.png");
+  });
+
+  it("does not announce attachments in restored history", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    renderChatInto(container, {
+      transcript,
+      messages: [
+        { id: "ask", role: "user", content: "Send the report" },
+        { id: "reply", role: "assistant", content: "MEDIA:/tmp/report.pdf" },
+      ],
+    });
+    await waitForElement(container, ".chat-virtual-row");
+    expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
+  });
+
   it("does not announce a switch backfilled before an already visible answer", async () => {
     const transcript = createTestTranscript();
     const container = createComposerContainer();

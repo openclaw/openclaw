@@ -1,11 +1,13 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { splitMediaOutput } from "../../../../../src/media/parse-output.js";
 import type { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
+import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
@@ -23,6 +25,8 @@ registerChatMessageMetadataEnglish();
 type AnnouncementPart = {
   key: string;
   text: string;
+  // Attachment labels already in `text`, so a later update to the same reply speaks only new ones.
+  attachments?: readonly string[];
 };
 
 export type TranscriptAnnouncement = {
@@ -53,19 +57,58 @@ function assistantMessageAttachmentFailureText(message: unknown): string | null 
   return failureText || null;
 }
 
-function assistantMessageAnnouncementText(message: unknown): string | null {
-  const text = extractTextCached(message)?.trim();
-  const failureText = assistantMessageAttachmentFailureText(message);
-  return [failureText, text].filter(Boolean).join(" ") || null;
+// Media directives are delivery instructions, not prose: speak the attachment the chat shows instead.
+function spokenProse(text: string | null | undefined): string {
+  return text ? splitMediaOutput(text, { extractAudioDirectives: false }).text.trim() : "";
+}
+
+// Delivery replaces a directive's attachment with an image block, so name images as the frame does.
+function assistantMessageAttachmentLabels(message: unknown): string[] {
+  const label = (name: string | undefined) =>
+    name ? `${t("chat.attachments.attachedFile")}: ${name}` : t("chat.attachments.attachedFile");
+  return normalizeMessage(message).content.flatMap((item) => {
+    if (item.type === "attachment") {
+      return [label(item.attachment.label)];
+    }
+    if (item.type !== "image") {
+      return [];
+    }
+    const named = item.sources.find((source) => source.fileName?.trim() || source.alt?.trim());
+    return [label(named?.fileName?.trim() || named?.alt?.trim())];
+  });
+}
+
+function assistantMessageAnnouncement(
+  message: unknown,
+): { text: string; attachments: string[] } | null {
+  const attachments = assistantMessageAttachmentLabels(message);
+  const text = [
+    assistantMessageAttachmentFailureText(message),
+    ...attachments,
+    spokenProse(extractTextCached(message)),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return text ? { text, attachments } : null;
+}
+
+function assistantMessageFailureAnnouncement(message: unknown) {
+  const text = assistantMessageAttachmentFailureText(message);
+  return text ? { text, attachments: [] } : null;
 }
 
 export function latestTranscriptAnnouncement(
   items: readonly ChatRenderItem[],
   liveItem?: ChatRenderItem,
 ): AnnouncementPart | null {
-  const announcement = (key: string, text: string): AnnouncementPart => ({
+  const announcement = (
+    key: string,
+    text: string,
+    attachments: readonly string[] = [],
+  ): AnnouncementPart => ({
     key,
     text: truncateUtf16Safe(text, ANNOUNCEMENT_MAX_CHARS),
+    ...(attachments.length ? { attachments } : {}),
   });
   for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
     const base = items[itemIndex];
@@ -73,15 +116,15 @@ export function latestTranscriptAnnouncement(
     if (!item) {
       continue;
     }
-    let messageText = assistantMessageAnnouncementText;
+    let messageAnnouncement = assistantMessageAnnouncement;
     if (item.kind === "agent-run-frame") {
       if (item.outcome.kind === "completed") {
         const owner = item.outcome.actionOwner;
-        const text = owner ? assistantMessageAnnouncementText(owner.message) : null;
-        if (owner && text) {
-          return announcement(owner.key, text);
+        const spoken = owner ? assistantMessageAnnouncement(owner.message) : null;
+        if (owner && spoken) {
+          return announcement(owner.key, spoken.text, spoken.attachments);
         }
-        messageText = assistantMessageAttachmentFailureText;
+        messageAnnouncement = assistantMessageFailureAnnouncement;
       }
       if (item.outcome.kind === "failed") {
         continue;
@@ -91,10 +134,10 @@ export function latestTranscriptAnnouncement(
       if (part.kind === "stream-run") {
         if (item.kind === "agent-run-frame" && item.outcome.kind !== "completed") {
           const text = part.parts.findLast(
-            (streamPart) => streamPart.kind === "stream" && streamPart.text.trim(),
+            (streamPart) => streamPart.kind === "stream" && spokenProse(streamPart.text),
           );
           if (text?.kind === "stream") {
-            return announcement(text.key, text.text.trim());
+            return announcement(text.key, spokenProse(text.text));
           }
         }
         continue;
@@ -131,9 +174,9 @@ export function latestTranscriptAnnouncement(
         }
         for (let index = group.messages.length - 1; index >= 0; index -= 1) {
           const source = group.messages[index];
-          const text = messageText(source?.message);
-          if (text) {
-            return announcement(source?.key ?? group.key, text);
+          const spoken = messageAnnouncement(source?.message);
+          if (spoken) {
+            return announcement(source?.key ?? group.key, spoken.text, spoken.attachments);
           }
         }
       }
@@ -155,6 +198,7 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
+  private replyAttachments: readonly string[] = [];
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
   private lastMessage: unknown;
@@ -171,6 +215,7 @@ export class TranscriptAnnouncementState {
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
       this.replyKey = reply?.key ?? null;
+      this.replyAttachments = reply?.attachments ?? [];
       this.fallbackKey = fallback?.key;
       this.current = null;
       return;
@@ -183,6 +228,11 @@ export class TranscriptAnnouncementState {
       }
     }
     const newReply = reply && reply.key !== this.replyKey;
+    // The same reply can gain its attachment later, as when delivery replaces a provisional row.
+    const newAttachments =
+      reply && !newReply
+        ? (reply.attachments ?? []).filter((label) => !this.replyAttachments.includes(label))
+        : [];
     const attempt = announcement?.attempt;
     const saved = announcement?.saved;
     const newFallback = fallback && fallback.key !== this.fallbackKey;
@@ -208,14 +258,17 @@ export class TranscriptAnnouncementState {
       }
       this.pendingAttempts.models.add(attempt.model);
     }
-    if (newReply || newAttempt || (newFallback && !alreadyAnnounced)) {
+    if (newReply || newAttempt || newAttachments.length || (newFallback && !alreadyAnnounced)) {
       this.replyKey = reply?.key ?? this.replyKey;
+      if (reply) {
+        this.replyAttachments = reply.attachments ?? [];
+      }
       const modelText = newAttempt
         ? attempt.text
         : newFallback && !alreadyAnnounced && fallback.text;
       const text = [
         modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS),
-        newReply && reply.text,
+        newReply ? reply.text : newAttachments.join(" "),
       ]
         .filter(Boolean)
         .join(" ");
