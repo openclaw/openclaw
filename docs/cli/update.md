@@ -149,7 +149,9 @@ to 57.75 seconds; then close processes holding the installation and retry.
 names the same installation, package updates refuse with `gateway-stop-unverified`.
 Stop the Gateway through systemd, launchd, Task Scheduler, or its terminal (or
 `openclaw gateway stop`), then rerun. Inspect with
-`openclaw gateway status --deep --json`.
+`openclaw gateway status --deep --json`. An unrecorded Gateway process change
+during the stop's drain refuses with
+`Gateway process changed during maintenance drain`.
 
 **Temp directories.** If the system temp root has a group- or world-writable
 ancestor without the sticky bit, OpenClaw warns and uses private scratch under
@@ -279,9 +281,13 @@ lines). npm failures keep the first five `npm ERR!` / `npm error` lines; longer
 lines end in `…[truncated]`. Owed steps appear as `finalize:owed:<id>` rows.
 Abandoned and superseded rows get `reconcile:abandoned` or `reconcile:superseded`
 steps. Recorded step IDs include `candidate-admission`, `candidate-recovery`,
-`activated-gateway-startup`, `post-stop-checks`, `post-install-verify`,
-`package-swap`, `updater-runtime-retention`, `managed-service-executor-check`,
-`managed-service-install`, `managed-service-restart`, and `update-driver-handoff`.
+`candidate-state-snapshot`, `candidate-doctor`, `candidate-gateway-startup`,
+`candidate-state-cleanup`, `activated-gateway-startup`, `post-stop-checks`,
+`post-install-verify`, `package-swap`, `updater-runtime-retention`,
+`managed-service-executor-check`, `managed-service-install`,
+`managed-service-restart`, and `update-driver-handoff`. A
+`warning:plugin-cohort:replaced-installation` entry names both directories when
+an interrupted plugin commit finished after another build was installed.
 
 Gateway clients with `operator.admin` can read history:
 

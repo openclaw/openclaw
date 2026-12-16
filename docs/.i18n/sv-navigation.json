@@ -736,6 +736,8 @@
                 {
                   "group": "Uppdatering",
                   "pages": [
+                    "sv/cli/update/repair-and-recovery",
+                    "sv/cli/update/how-updates-run"
                   ]
                 }
               ]
