@@ -17,7 +17,7 @@ it("uses explicit session transport before inherited Responses transport for dic
   const dir = path.join(workspace.path, ".openclaw");
   await fs.mkdir(dir);
   const file = path.join(dir, "settings.json");
-  const supports = (transport?: string) => {
+  const supports = async (transport?: string) => {
     const cfg: OpenClawConfig = {
       agents: {
         entries: { main: { workspace: workspace.path } },
@@ -33,13 +33,19 @@ it("uses explicit session transport before inherited Responses transport for dic
         },
       },
     };
-    return supportsDictationAudio({
-      cfg,
-      agentId: "main",
-      sessionKey: "agent:main:example",
-      provider: "fixture",
-      model: "audio",
-    });
+    const sessionId = "dictation-standalone";
+    try {
+      return await supportsDictationAudio({
+        cfg,
+        sessionEntry: { sessionId },
+        agentId: "main",
+        sessionKey: "agent:main:example",
+        provider: "fixture",
+        model: "audio",
+      });
+    } finally {
+      clearPreparedEmbeddedAgentSettings([sessionId]);
+    }
   };
   expect(await supports()).toBe(true);
   await fs.writeFile(file, JSON.stringify({ transport: "websocket" }));
@@ -101,6 +107,12 @@ it.each(["websocket", "sse"])(
     } finally {
       clearPreparedEmbeddedAgentSettings([sessionId]);
     }
-    expect(await supports()).toBe(transport !== "sse");
+    try {
+      expect(await supports()).toBe(transport !== "sse");
+      await fs.writeFile(file, JSON.stringify({ transport }));
+      expect(await supports()).toBe(transport !== "sse");
+    } finally {
+      clearPreparedEmbeddedAgentSettings([sessionId]);
+    }
   },
 );

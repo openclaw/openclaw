@@ -176,31 +176,43 @@ export async function supportsDictationAudio(
       return false;
     }
     const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
-    const { model } = await resolveModelAsync(provider, modelId, agentDir, cfg, {
-      agentId,
-      workspaceDir,
-      preparedModelRuntime: runtime,
-      skipAgentDiscovery: true,
-      selectedModelStores: true,
-      modelIdSource: "selected",
-    });
+    const { captureProviderCatalogExpiries } =
+      await import("../plugins/provider-catalog-expiry.js");
+    const {
+      value: { model },
+    } = await captureProviderCatalogExpiries(
+      () =>
+        resolveModelAsync(provider, modelId, agentDir, cfg, {
+          agentId,
+          workspaceDir,
+          preparedModelRuntime: runtime,
+          skipAgentDiscovery: true,
+          selectedModelStores: true,
+          modelIdSource: "selected",
+        }),
+      { refresh: true, providerIds: [provider] },
+    );
     if (!model) {
       return false;
     }
     let transport: unknown;
     if (model.api === "openai-responses") {
       const { resolveAgentRunCwd } = await import("./agent-scope.js");
-      const { readAgentSettingsSnapshot } = await import("./agent-project-settings-prepared.js");
-      const { SettingsManager } = await import("./sessions/settings-manager.js");
+      if (!sessionEntry?.sessionId) {
+        return false;
+      }
+      const { createPreparedEmbeddedAgentSettingsManager } =
+        await import("./agent-project-settings.js");
       const { resolveExplicitSettingsTransport, resolvePreparedExtraParams } =
         await import("./embedded-agent-runner/extra-params.js");
-      const settings = readAgentSettingsSnapshot({
-        sessionId: sessionEntry?.sessionId,
+      const settingsManager = createPreparedEmbeddedAgentSettingsManager({
+        sessionId: sessionEntry.sessionId,
+        agentId,
+        pluginMetadataSnapshot: runtime?.metadataSnapshot,
         cfg,
         agentDir,
         cwd: resolveAgentRunCwd(cfg, agentId) ?? workspaceDir,
       });
-      const settingsManager = SettingsManager.inMemory(settings);
       transport =
         resolveExplicitSettingsTransport({
           settingsManager,

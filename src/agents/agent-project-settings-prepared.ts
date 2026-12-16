@@ -49,68 +49,40 @@ export function clearPreparedEmbeddedAgentSettings(sessionIds: Iterable<string |
   }
 }
 
-function readSettingsLayers(params: Omit<PreparedSettingsParams, "sessionId">) {
-  const globalSettings = readSettingsScope(join(params.agentDir, "settings.json"));
-  const projectSettings = readSettingsScope(join(params.cwd, CONFIG_DIR_NAME, "settings.json"));
-  const metadata =
-    params.pluginMetadataSnapshot ??
-    loadPluginMetadataSnapshot({ workspaceDir: params.cwd, config: params.cfg ?? {} });
-  const pluginSettings = loadEnabledBundleAgentSettingsSnapshot({
-    ...params,
-    pluginMetadataSnapshot: metadata,
-  });
-  const settings = buildEmbeddedAgentSettingsSnapshot({
-    globalSettings,
-    pluginSettings,
-    projectSettings,
-    policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
-  });
-  return { globalSettings, projectSettings, metadata, pluginSettings, settings };
-}
-
-type SettingsSelection = Omit<PreparedSettingsParams, "sessionId"> & { sessionId?: string };
-
-function currentSettings(params: SettingsSelection, configKey: string | undefined) {
-  const prepared = params.sessionId ? preparedSessionSettings.get(params.sessionId) : undefined;
-  return prepared &&
-    prepared.cwd === params.cwd &&
-    prepared.agentDir === params.agentDir &&
-    prepared.configKey === configKey
-    ? prepared
-    : undefined;
-}
-
-export function readAgentSettingsSnapshot(params: SettingsSelection) {
-  const prepared = currentSettings(
-    params,
-    params.cfg ? resolveRuntimeConfigCacheKey(params.cfg) : undefined,
-  );
-  if (!prepared) {
-    return readSettingsLayers(params).settings;
-  }
-  return (
-    prepared.embeddedSnapshot ??
-    buildEmbeddedAgentSettingsSnapshot({
-      globalSettings: prepared.globalSettings,
-      projectSettings: prepared.projectSettings,
-      pluginSettings: prepared.pluginSettings,
-      policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
-    })
-  );
-}
-
 export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): PreparedSettings {
   const configKey = params.cfg ? resolveRuntimeConfigCacheKey(params.cfg) : undefined;
-  let prepared = currentSettings(params, configKey);
-  if (!prepared || prepared.pluginMetadataSnapshot !== params.pluginMetadataSnapshot) {
-    const { settings, ...layers } = readSettingsLayers(params);
+  let prepared = preparedSessionSettings.get(params.sessionId);
+  if (
+    !prepared ||
+    prepared.cwd !== params.cwd ||
+    prepared.agentDir !== params.agentDir ||
+    prepared.configKey !== configKey ||
+    prepared.pluginMetadataSnapshot !== params.pluginMetadataSnapshot
+  ) {
+    const globalSettings = readSettingsScope(join(params.agentDir, "settings.json"));
+    const projectSettings = readSettingsScope(join(params.cwd, CONFIG_DIR_NAME, "settings.json"));
+    const metadata =
+      params.pluginMetadataSnapshot ??
+      loadPluginMetadataSnapshot({ workspaceDir: params.cwd, config: params.cfg ?? {} });
+    const pluginSettings = loadEnabledBundleAgentSettingsSnapshot({
+      ...params,
+      pluginMetadataSnapshot: metadata,
+    });
     prepared = {
-      ...layers,
       cwd: params.cwd,
       agentDir: params.agentDir,
       configKey,
       pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-      providerRetryCount: settings.retry?.provider?.maxRetries,
+      metadata,
+      globalSettings,
+      projectSettings,
+      pluginSettings,
+      providerRetryCount: buildEmbeddedAgentSettingsSnapshot({
+        globalSettings,
+        pluginSettings,
+        projectSettings,
+        policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
+      }).retry?.provider?.maxRetries,
     };
   }
   preparedSessionSettings.delete(params.sessionId);
