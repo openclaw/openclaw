@@ -91,22 +91,17 @@ afterEach(async () => {
 
 describe("Code Mode MCP namespace", () => {
   it("warns for discarded MCP calls but not namespace discovery", async () => {
-    const target = materializedMcpTool({
-      name: "fixture__save",
-      serverName: "fixture",
-      toolName: "save",
-    });
+    const target = invoiceTool("save");
     target.resultContentSource = "network";
     const h = harness([target]);
-    const discovery = await h.run(`await MCP.fixture.$api();`);
-    expect(resultDetails(discovery).status).toBe("completed");
-    expect(resultDetails(discovery).warnings).toBeUndefined();
-    const response = await h.run(`await MCP.fixture.save({});`);
-    expect(target.execute).toHaveBeenCalledTimes(1);
-    const text = resultText(response);
-    const frameEnd = text.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT");
-    expect(frameEnd).toBeGreaterThan(0);
-    expect(text.indexOf("Check for effects before retrying")).toBeGreaterThan(frameEnd);
+    const discovery = resultDetails(await h.run(`await MCP.accounting.$api();`));
+    expect(discovery.status).toBe("completed");
+    expect(discovery.warnings).toBeUndefined();
+    const text = resultText(await h.run(`await MCP.accounting.save({});`));
+    expect(target.execute).toHaveBeenCalledOnce();
+    expect(text).toMatch(
+      /<<<END_EXTERNAL_UNTRUSTED_CONTENT.*>>>\s+.*Check for effects before retrying/u,
+    );
   });
 
   it("renders bundled MCP declarations once across execs until the catalog changes", async () => {

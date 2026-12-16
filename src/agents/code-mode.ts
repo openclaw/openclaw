@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
   copyInternalToolResultState,
@@ -25,11 +26,7 @@ import {
 } from "./code-mode-errors.js";
 import { runCodeModeExec, runWait } from "./code-mode-execution.js";
 import { runCodeModeScriptHeadless } from "./code-mode-headless.js";
-import {
-  codeModeOutputValue,
-  isCodeModeTruncationMarker,
-  takeRetainedCodeModeValue,
-} from "./code-mode-json.js";
+import { isCodeModeTruncationMarker, takeRetainedCodeModeValue } from "./code-mode-json.js";
 import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
@@ -271,6 +268,14 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
   );
 }
 
+function outputValue(entry: unknown): unknown {
+  return isRecord(entry) && entry.type === "text"
+    ? entry.text
+    : isRecord(entry) && entry.type === "json"
+      ? entry.value
+      : entry;
+}
+
 const RETRY_WARNING =
   "The cell called tools but returned no result. Check for effects before retrying.";
 
@@ -300,7 +305,7 @@ function renderCompletedText(
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return runtime?.ownToolText(text) ?? text;
   };
-  const parts = (result.output ?? []).map((entry) => render(codeModeOutputValue(entry)));
+  const parts = (result.output ?? []).map((entry) => render(outputValue(entry)));
   if (result.value !== null && result.value !== undefined) {
     parts.push(render(result.value));
   }
@@ -327,42 +332,26 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
     markCodeModePermissionChangeResult(result, signal);
-    if (
-      runtime &&
-      result.status === "waiting" &&
-      result.output.some((entry) => {
-        const part = codeModeOutputValue(entry);
+    if (runtime && result.status === "waiting") {
+      runtime.hasCodeModeOutput ||= result.output.some((entry) => {
+        const part = outputValue(entry);
         return typeof part !== "string" || part.trim().length > 0;
-      })
-    ) {
-      runtime.hasCodeModeOutput = true;
+      });
     }
-    const completedText =
+    const completed =
       result.status === "completed" ? renderCompletedText(result, runtime) : undefined;
+    const details = runtime ? { ...result, telemetry: telemetry(runtime) } : result;
     const controlResult = formatToolSearchControlResult(
-      runtime
-        ? {
-            ...result,
-            ...(completedText?.retryWarnings ? { warnings: completedText.retryWarnings } : {}),
-            telemetry: telemetry(runtime),
-          }
-        : result,
+      completed?.retryWarnings ? { ...details, warnings: completed.retryWarnings } : details,
       runtime,
       {
         terminalBatchStatus: result.status,
-        ...(completedText !== undefined
-          ? {
-              modelContent: [
-                {
-                  type: "text" as const,
-                  text: completedText.text,
-                },
-              ],
-            }
+        ...(completed
+          ? { modelContent: [{ type: "text" as const, text: completed.text }] }
           : { modelPayload: result }),
       },
     );
-    if (completedText?.retryWarnings) {
+    if (completed?.retryWarnings) {
       controlResult.content.push({ type: "text", text: RETRY_WARNING });
     }
     if (result.status === "completed") {

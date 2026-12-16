@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { createJsonTextFitter } from "./code-mode-json-fit.js";
@@ -85,14 +84,6 @@ export function captureCodeModeValue(
       ? Math.max(maxBytes, structuredMaxBytes)
       : maxBytes;
   return retainSource(json, Buffer.byteLength(json, "utf8"), allowance);
-}
-
-export function codeModeOutputValue(entry: unknown): unknown {
-  return isRecord(entry) && entry.type === "text"
-    ? entry.text
-    : isRecord(entry) && entry.type === "json"
-      ? entry.value
-      : entry;
 }
 
 export function captureCodeModeOutput(output: unknown[], maxBytes: number): CodeModeOutputSource {

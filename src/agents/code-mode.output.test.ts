@@ -11,6 +11,7 @@ import {
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
   expectOriginalCodeModeMarker,
+  jsonTool,
   mcpTool,
   pluginTool,
   pluginToolWithExecute,
@@ -136,48 +137,32 @@ describe("Code Mode output provenance", () => {
     },
   );
 
-  it("requires reconciliation when a cell discards nested tool results", async () => {
-    const write = vi.fn(async () => jsonResult({ saved: true }));
-    const h = createCatalogCodeModeHarness([pluginToolWithExecute("save_row", "Save", write)]);
-    const response = await h.execute(`await save_row({});`, "discard");
-    expect(write).toHaveBeenCalledTimes(1);
-    expect(resultText(response)).toContain("Check for effects before retrying");
-    expect(resultDetails(response)).toMatchObject({
-      status: "completed",
-      warnings: [expect.stringContaining("Check for effects before retrying")],
-    });
-    const emptyText = await h.execute(`await save_row({}); text("");`, "empty-text");
-    expect(resultText(emptyText)).toContain("Check for effects before retrying");
-    expect(resultDetails(emptyText).output).toEqual([{ type: "text", text: "" }]);
-    const blank = await h.execute(`await save_row({}); text("  "); json("");`, "blank");
-    expect(resultText(blank)).toContain("Check for effects before retrying");
-    const emptyValue = await h.execute(`await save_row({}); return "";`, "empty-value");
-    expect(resultText(emptyValue)).toContain("Check for effects before retrying");
-    expect(resultText(await h.execute(`return null;`, "empty"))).toBe("(no output)");
-    expect(resultText(await h.execute(`json(await save_row({}));`, "emit"))).toBe('{"saved":true}');
-    clearToolSearchCatalog(h.ctx);
-  });
-
-  it("checks the rendered tool text without dropping a structured receipt", async () => {
+  it("warns only when the model receives no visible tool result", async () => {
     const receipt = { saved: true };
-    const write = vi.fn(async () => textResult("  ", receipt));
-    const h = createCatalogCodeModeHarness([pluginToolWithExecute("save_row", "Save", write)]);
-    const response = await h.execute(`return await save_row({});`, "blank-receipt");
-    expect(write).toHaveBeenCalledTimes(1);
-    expect(resultText(response)).toContain("Check for effects before retrying");
-    expect(resultDetails(response)).toMatchObject({ status: "completed", value: receipt });
-    clearToolSearchCatalog(h.ctx);
-  });
-
-  it("keeps a receipt emitted before a wait visible to completion", async () => {
-    const h = createCatalogCodeModeHarness([
-      pluginToolWithExecute("save_row", "Save", async () => jsonResult({ saved: true })),
-    ]);
+    const save = jsonTool("save_row", receipt);
+    const blank = pluginToolWithExecute("blank", "Save", async () => textResult("  ", receipt));
+    const h = createCatalogCodeModeHarness([save, blank]);
+    const warning = "Check for effects before retrying";
+    for (const suffix of ["", 'text("");', 'text("  "); json("");', 'return "";']) {
+      const response = await h.execute(`await save_row({}); ${suffix}`);
+      expect(resultText(response)).toContain(warning);
+      expect(resultDetails(response)).toMatchObject({
+        status: "completed",
+        warnings: [expect.stringContaining(warning)],
+      });
+      if (suffix === 'text("");') {
+        expect(resultDetails(response).output).toEqual([{ type: "text", text: "" }]);
+      }
+    }
+    expect(save.execute).toHaveBeenCalledTimes(4);
+    const projected = await h.execute(`return await blank({});`);
+    expect(blank.execute).toHaveBeenCalledOnce();
+    expect(resultText(projected)).toContain(warning);
+    expect(resultDetails(projected)).toMatchObject({ status: "completed", value: receipt });
+    expect(resultText(await h.execute(`return null;`))).toBe("(no output)");
+    expect(resultText(await h.execute(`json(await save_row({}));`))).toBe('{"saved":true}');
     const first = await h.run(`json(await save_row({})); await yield_control();`);
-    expect(first).toMatchObject({
-      status: "waiting",
-      output: [{ type: "json", value: { saved: true } }],
-    });
+    expect(first).toMatchObject({ status: "waiting", output: [{ type: "json", value: receipt }] });
     const done = await h.resume(first);
     expect(done.status).toBe("completed");
     expect(done.warnings).toBeUndefined();
