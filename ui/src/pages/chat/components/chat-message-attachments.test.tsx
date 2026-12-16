@@ -9,7 +9,7 @@ import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
-import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
+import { AssistantAttachments, MessageAttachment } from "./chat-message-attachments-solid.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import { stubObjectUrls, ticketResponse } from "./chat-message-media.test-helpers.ts";
@@ -71,6 +71,21 @@ function AttachmentContent(props: AttachmentTestProps) {
     </>
   );
 }
+
+it("keeps the video preview footprint while checking the saved attachment", () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise(() => {})),
+  );
+  const item = makeAttachment("media://inbound/survey.mp4", "survey.mp4", "video/mp4", {
+    kind: "video",
+  });
+  const view = mountSolid(() => (
+    <MessageAttachment item={item} options={{}} presentation="preview" />
+  ));
+  expect(view.container.querySelector(".chat-video-preview__content--poster")).not.toBeNull();
+  expect(view.container.querySelector("video, button, a")).toBeNull();
+});
 
 function draw(
   content: AssistantAttachmentItem[],

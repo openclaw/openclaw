@@ -612,6 +612,26 @@ it.each([
   },
 );
 
+it("keeps the measured tail at the end on the first resize delivery", async () => {
+  const { host, thread, row, distance } = await mountFollowingFixture();
+  const before = thread.scrollTop;
+  const firstResize = new Promise<number>((resolve) => {
+    const observer = new ResizeObserver(() => {
+      if (row.offsetHeight === 964) {
+        observer.disconnect();
+        resolve(thread.scrollTop);
+      }
+    });
+    observer.observe(row);
+    onTestFinished(() => observer.disconnect());
+  });
+  host.lastRowHeight += 64;
+  host.requestRender();
+  expect(await firstResize).toBe(before + 64);
+  await settleFrames();
+  expect(distance()).toBe(0);
+});
+
 it("does not expose unmeasured intrinsic overflow as an independent scroll range", async () => {
   const { host, thread, row, extent, distance } = await mountFollowingFixture();
   const original = thread.scrollTop;

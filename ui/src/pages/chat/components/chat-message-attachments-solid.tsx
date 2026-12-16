@@ -420,6 +420,20 @@ function AttachmentContent(
   const ready = () => !props.admission || Boolean(model().media);
   return (
     <Switch fallback={card()}>
+      <Match
+        when={
+          props.presentation === "preview" &&
+          attachment().kind === "video" &&
+          model().resolved?.status === "checking"
+        }
+      >
+        <div
+          class="chat-video-preview__content chat-video-preview__content--poster"
+          role="img"
+          aria-label={title()}
+          aria-busy="true"
+        />
+      </Match>
       <Match when={unavailable()}>
         <AssistantAttachmentStatusCard
           label={attachment().label}
