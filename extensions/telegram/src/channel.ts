@@ -420,7 +420,10 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramDeliveryThread(parsed, parseTelegramThreadId(params.threadId));
+        const thread = resolveTelegramDeliveryThread(
+          parsed,
+          parseTelegramThreadId(params.threadId),
+        );
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });

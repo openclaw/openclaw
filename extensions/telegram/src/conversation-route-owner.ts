@@ -23,7 +23,11 @@ import {
 } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
-import { buildTelegramConversationId, resolveTelegramDeliveryThread, resolveTelegramTargetThread } from "./topic-conversation.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramDeliveryThread,
+  resolveTelegramTargetThread,
+} from "./topic-conversation.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
   inputs: readonly Parameters<

@@ -83,12 +83,14 @@ export function resolveTelegramDeliveryThread(
   target: TelegramTarget,
   messageThreadId?: number | null,
 ): TelegramThreadSpec {
-  return resolveTelegramSendThreadSpec({
-    targetMessageThreadId: target.messageThreadId,
-    targetDirectMessagesTopicId: target.directMessagesTopicId,
-    messageThreadId: messageThreadId ?? undefined,
-    chatType: target.chatType,
-  }) ?? { scope: "none" };
+  return (
+    resolveTelegramSendThreadSpec({
+      targetMessageThreadId: target.messageThreadId,
+      targetDirectMessagesTopicId: target.directMessagesTopicId,
+      messageThreadId: messageThreadId ?? undefined,
+      chatType: target.chatType,
+    }) ?? { scope: "none" }
+  );
 }
 
 export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {

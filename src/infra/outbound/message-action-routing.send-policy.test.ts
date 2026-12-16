@@ -100,27 +100,38 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
-  it.each([88, "88"])("checks the effective Telegram send topic before dispatch for %s", async (threadId) => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "api.ts",
-    });
-    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]));
-    const target = "-1001:topic:77";
-    await expect(runMessageAction({
-      cfg: {
-        channels: { telegram: { botToken: "123:test" } },
-        tools: { message: { crossContext: { allowWithinProvider: false } } },
-      },
-      action: "send",
-      params: { channel: "telegram", target, threadId, message: "threaded" },
-      toolContext: { currentChannelProvider: "telegram", currentChannelId: target, currentThreadTs: "77" },
-      dryRun: true,
-    })).rejects.toMatchObject({
-      reasonCode: "message_cross_context_denied",
-      policyRef: "message-cross-context:target",
-    });
-  });
+  it.each([88, "88"])(
+    "checks the effective Telegram send topic before dispatch for %s",
+    async (threadId) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const target = "-1001:topic:77";
+      await expect(
+        runMessageAction({
+          cfg: {
+            channels: { telegram: { botToken: "123:test" } },
+            tools: { message: { crossContext: { allowWithinProvider: false } } },
+          },
+          action: "send",
+          params: { channel: "telegram", target, threadId, message: "threaded" },
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: target,
+            currentThreadTs: "77",
+          },
+          dryRun: true,
+        }),
+      ).rejects.toMatchObject({
+        reasonCode: "message_cross_context_denied",
+        policyRef: "message-cross-context:target",
+      });
+    },
+  );
 
   it("accepts Telegram numeric forum topic targets through plugin-owned grammar", async () => {
     setActivePluginRegistry(
