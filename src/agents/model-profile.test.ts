@@ -104,6 +104,24 @@ describe("OpenClaw model profiles", () => {
     expect(resolveToolSearchConfig({ tools: { toolSearch: {} } }).enabled).toBe(false);
   });
 
+  it("does not accept compact Tool Search presets on leaves", () => {
+    const compactToolSearch = {
+      enabled: true,
+      mode: "tools",
+      searchDefaultLimit: 2,
+      maxSearchLimit: 3,
+    };
+    const child = fixtureProfile("compact", {
+      "openclaw.ai": {
+        schemaVersion: 1,
+        embedded: { chat: { defaults: { tools: { compactToolSearch } } } },
+      },
+    });
+    expect(() => prepareFixture([child])).toThrow(
+      "Invalid openclaw.ai settings in model profile openclaw/compact.",
+    );
+  });
+
   it("projects Code Mode inheritance and field origins only for embedded chat", () => {
     const codeProfile = (codeMode: Record<string, unknown>) =>
       fixtureProfile("code", {
