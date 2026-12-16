@@ -416,7 +416,7 @@ function selectHandoff<T>(input: {
   // The widest pointer: nothing included (the count widened to any included number), newest
   // ids listed. An allowance it does not fit gets the pointer without ids, and an allowance
   // even that does not fit gets neither pointer nor history, so no cut goes unannounced.
-  const allIds = items.flatMap((item) => item.ids ?? []);
+
   const widest = (ids: readonly string[]) =>
     Math.max(
       pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))),
@@ -425,8 +425,22 @@ function selectHandoff<T>(input: {
   const fits = (ids: readonly string[]) => widest(ids) <= input.maxBytes;
   const fitsPointer = total > 0 && fits([]);
   const outside =
-    replay?.lookupIds?.filter((id) => !allIds.includes(id)).slice(available - total) ?? [];
-  const candidates = [...outside, ...allIds.slice(-MAX_POINTER_IDS)].slice(-MAX_POINTER_IDS);
+    replay?.lookupIds
+      ?.filter((id) => !items.some((item) => item.ids?.includes(id)))
+      .slice(available - total) ?? [];
+  const newestIds = (included?: ReadonlySet<number>) => {
+    const ids: string[] = [];
+    for (let index = items.length - 1; index >= 0 && ids.length < MAX_POINTER_IDS; index--) {
+      if (index === goal) {
+        ids.unshift(...outside);
+      }
+      if (!included?.has(index)) {
+        ids.unshift(...(items[index]!.ids?.slice(-MAX_POINTER_IDS) ?? []));
+      }
+    }
+    return ids.slice(-MAX_POINTER_IDS);
+  };
+  const candidates = newestIds();
   const idLimit = fitsPointer && fits(candidates) ? MAX_POINTER_IDS : 0;
   const pointerIds = idLimit ? candidates : [];
   const originalReserve = replay?.reservedBytes ?? 0;
@@ -477,9 +491,7 @@ function selectHandoff<T>(input: {
     keepSummary ? 1 : 0,
   );
   const omitted = total - included;
-  const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
-  const lookupIds =
-    pointer.historyTool && idLimit ? [...outside, ...omittedIds].slice(-idLimit) : [];
+  const lookupIds = pointer.historyTool && idLimit ? newestIds(selected) : [];
   return {
     values,
     omitted,
