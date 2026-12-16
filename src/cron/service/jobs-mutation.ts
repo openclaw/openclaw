@@ -120,13 +120,14 @@ export function finalizeUpdatedJob(params: {
   // The occurrence is still due. Recheck admission under the edited policy
   // without resetting the waiting episode or the schedule.
   const deferred = nextJob.state.admissionDeferred;
+  const activeHoursEligibilityChanged =
+    !isDeepStrictEqual(job.activeHours, nextJob.activeHours) || job.enabled !== nextJob.enabled;
   if (
     deferred &&
     nextJob.schedule.kind === "at" &&
-    (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
-      (job.idleOnly && !nextJob.idleOnly))
+    (activeHoursEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
   ) {
-    if (!isDeepStrictEqual(job.activeHours, nextJob.activeHours)) {
+    if (activeHoursEligibilityChanged) {
       deferred.activeHoursEligibleAtMs =
         firstCronActiveTimeInRange(
           job.activeHours,
@@ -165,7 +166,9 @@ export function finalizeUpdatedJob(params: {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
     // the old one and looks perpetually stale against the new slots.
-    delete nextJob.state.admissionDeferred;
+    if (!enablementOnly || nextJob.schedule.kind !== "at") {
+      delete nextJob.state.admissionDeferred;
+    }
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
     // A paced timestamp is owned by the exact schedule, pacing bounds, and
