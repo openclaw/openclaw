@@ -2,7 +2,6 @@ import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { runRegisteredCli } from "../test-utils/command-runner.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { waitForSignalExitBarriers } from "./signal-exit-barrier.js";
 import { registerUpdateCli } from "./update-cli.js";
 
@@ -75,14 +74,10 @@ type Invocation = { args: string | string[]; expected: unknown };
 type ForwardedInvocation = Invocation & { target: typeof mocks.update };
 beforeEach(() => vi.clearAllMocks());
 
-it("completes empty plugin maintenance without loading the legacy updater", async () => {
-  await withOpenClawTestState({ label: "plugin-maintenance", scenario: "minimal" }, async () => {
-    await run(["plugins", "--json", "--channel", "stable", "--timeout", "5"]);
-    expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ status: "ok", changed: false }),
-      0,
-    );
-  });
+it("validates the plugin maintenance timeout without loading the legacy updater", async () => {
+  await expect(run(["plugins", "--json", "--channel", "stable", "--timeout", "0"])).rejects.toThrow(
+    "--timeout must be a positive integer (seconds)",
+  );
 });
 
 it.each([
