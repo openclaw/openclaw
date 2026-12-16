@@ -102,10 +102,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a545bd1f8db015bf2271384f80670831c197ad01
+          ref: d0cde4f4fa296284add25ddf0a4f0ee283357ba9
           persist-credentials: false
       - name: Verify pinned checker source
-        run: test "$(git rev-parse HEAD)" = a545bd1f8db015bf2271384f80670831c197ad01
+        run: test "$(git rev-parse HEAD)" = d0cde4f4fa296284add25ddf0a4f0ee283357ba9
       - uses: ./.github/actions/setup-node-env
         with:
           node-version: "24.22.1"
@@ -116,7 +116,13 @@ jobs:
         run: |
           node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ios-release-e2e-build.test.ts test/scripts/stable-release-source-workflow.test.ts --maxWorkers=1
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
-          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/lib/ios-test-results.mjs test/scripts/ios-release-e2e.test.ts test/scripts/ios-test-results.test.ts test/scripts/stable-release-source-workflow.test.ts
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json \
+            scripts/ios-release-e2e.ts scripts/ios-simulator-capabilities.ts \
+            scripts/lib/ios-release-e2e-native.ts scripts/lib/ios-simulator-capabilities.ts \
+            scripts/lib/ios-test-results.mjs scripts/lib/ios-test-results.d.mts config/knip.config.ts \
+            test/scripts/ios-release-e2e-build.test.ts test/scripts/ios-release-e2e.test.ts \
+            test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts \
+            test/scripts/stable-release-source-workflow.test.ts
           pnpm check:workflows
       - name: Write exact-source harness receipt
         if: always()
@@ -128,7 +134,7 @@ jobs:
           import {writeFileSync} from 'node:fs';
           import path from 'node:path';
           const targetSha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-          const expectedSource='a545bd1f8db015bf2271384f80670831c197ad01';
+          const expectedSource='d0cde4f4fa296284add25ddf0a4f0ee283357ba9';
           const checks=process.env.CHECKS_RESULT;
           const proof={schema:1,kind:'capability-harness',targetSha,expectedSource,checks,
             status:targetSha===expectedSource&&checks==='success'?'passed':'failed',
