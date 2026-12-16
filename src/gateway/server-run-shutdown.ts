@@ -132,7 +132,7 @@ async function settleGatewayRunShutdown(
   const reason = createAgentRunRestartAbortError();
   params.cancelReceivedWork?.(reason);
   const interrupted = effects.interrupt(reason);
-  const subagentMs = Math.min(10_000, remainingCleanupMs());
+  const subagentMs = remainingCleanupMs();
   try {
     await raceWithTimeout(
       () => subagents,
