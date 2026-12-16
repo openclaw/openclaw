@@ -10,7 +10,9 @@ const sourcePath = "src/gateway/worker-environments/workspace-manifest.ts";
 const sourceUrl = new URL(`../${sourcePath}`, import.meta.url);
 const baselineRef = process.argv[2];
 if (!baselineRef) {
-  throw new Error("Usage: node --import ./scripts/tsx.mjs scripts/bench-workspace-manifest.mts <baseline-ref>");
+  throw new Error(
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-workspace-manifest.mts <baseline-ref>",
+  );
 }
 const samples = 12;
 const iterations = 5;
@@ -23,23 +25,31 @@ const baselineSource = execFileSync("git", ["show", `${baselineCommit}:${sourceP
   encoding: "utf8",
 });
 const candidateSource = await readFile(sourceUrl, "utf8");
-strictEqual(candidateSource, execFileSync("git", ["show", `${candidateCommit}:${sourcePath}`], { encoding: "utf8" }));
+strictEqual(
+  candidateSource,
+  execFileSync("git", ["show", `${candidateCommit}:${sourcePath}`], { encoding: "utf8" }),
+);
 git("diff", "--exit-code", "HEAD");
 const sourceHash = (value: string) => createHash("sha256").update(value).digest("hex");
 
 async function load(source: string, instrument = false) {
-  let code = stripTypeScriptTypes(source).replaceAll(/from "([^"]+)"/gu, (_match, specifier: string) => {
-    const resolved = specifier.startsWith(".")
-      ? new URL(specifier, sourceUrl).href
-      : import.meta.resolve(specifier);
-    return `from ${JSON.stringify(resolved)}`;
-  });
+  let code = stripTypeScriptTypes(source).replaceAll(
+    /from "([^"]+)"/gu,
+    (_match, specifier: string) => {
+      const resolved = specifier.startsWith(".")
+        ? new URL(specifier, sourceUrl).href
+        : import.meta.resolve(specifier);
+      return `from ${JSON.stringify(resolved)}`;
+    },
+  );
   if (instrument) {
     code = `let count = 0; function countedGet(map, key) { count++; return map.get(key); }
 export function parentChecks() { return count; }
 ${code.replaceAll("byPath.get(", "countedGet(byPath, ")}`;
   }
-  const loaded = (await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`)) as ManifestModule & {
+  const loaded = (await import(
+    `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`
+  )) as ManifestModule & {
     parentChecks?: () => number;
   };
   return loaded;
@@ -72,10 +82,16 @@ for (const depth of [1, 4, 8, 32]) {
       entries.push({ path: prefix, type: "directory", mode: 0o700 });
     }
     for (let index = 0; index < leafCount / 100; index++) {
-      entries.push({ path: `${prefix}/file${String(index).padStart(3, "0")}`, type: "file", mode: 0o644, size: 0, sha256 });
+      entries.push({
+        path: `${prefix}/file${String(index).padStart(3, "0")}`,
+        type: "file",
+        mode: 0o644,
+        size: 0,
+        sha256,
+      });
     }
   }
-  entries.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  entries.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
   const raw = JSON.stringify({ version: 1, baseCommit: null, entries });
   const ref = `sha256:${createHash("sha256").update(raw).digest("hex")}`;
   const parse = (module: ManifestModule) => module.parseWorkerWorkspaceManifest(raw, ref);
@@ -89,9 +105,14 @@ for (const depth of [1, 4, 8, 32]) {
     parse(baseline);
     parse(candidate);
   }
-  const measurements = { baseline: [] as { wallMs: number; cpuMs: number }[], candidate: [] as { wallMs: number; cpuMs: number }[] };
+  const measurements = {
+    baseline: [] as { wallMs: number; cpuMs: number }[],
+    candidate: [] as { wallMs: number; cpuMs: number }[],
+  };
   for (let sample = 0; sample < samples; sample++) {
-    for (const name of sample % 2 ? ["candidate", "baseline"] as const : ["baseline", "candidate"] as const) {
+    for (const name of sample % 2
+      ? (["candidate", "baseline"] as const)
+      : (["baseline", "candidate"] as const)) {
       const module = name === "baseline" ? baseline : candidate;
       const cpu = process.cpuUsage();
       const started = performance.now();
@@ -104,9 +125,45 @@ for (const depth of [1, 4, 8, 32]) {
       measurements[name].push({ wallMs, cpuMs: (usage.user + usage.system) / 1000 / iterations });
     }
   }
-  results.push({ depth, leafCount, entries: entries.length, rawBytes: Buffer.byteLength(raw), parentChecks: { baseline: checks[0], candidate: checks[1] }, baseline: { wallMs: summary(measurements.baseline.map((m) => m.wallMs)), cpuMs: summary(measurements.baseline.map((m) => m.cpuMs)) }, candidate: { wallMs: summary(measurements.candidate.map((m) => m.wallMs)), cpuMs: summary(measurements.candidate.map((m) => m.cpuMs)) }, samples: measurements });
+  results.push({
+    depth,
+    leafCount,
+    entries: entries.length,
+    rawBytes: Buffer.byteLength(raw),
+    parentChecks: { baseline: checks[0], candidate: checks[1] },
+    baseline: {
+      wallMs: summary(measurements.baseline.map((m) => m.wallMs)),
+      cpuMs: summary(measurements.baseline.map((m) => m.cpuMs)),
+    },
+    candidate: {
+      wallMs: summary(measurements.candidate.map((m) => m.wallMs)),
+      cpuMs: summary(measurements.candidate.map((m) => m.cpuMs)),
+    },
+    samples: measurements,
+  });
 }
 strictEqual(await readFile(sourceUrl, "utf8"), candidateSource);
 strictEqual(git("rev-parse", "HEAD"), candidateCommit);
 git("diff", "--exit-code", "HEAD");
-console.log(JSON.stringify({ baselineCommit, candidateCommit, baselineSourceSha256: sourceHash(baselineSource), candidateSourceSha256: sourceHash(candidateSource), runtime: process.version, platform: process.platform, arch: process.arch, cpuCount: availableParallelism(), hostLoad, finalHostLoad: loadavg(), samples, iterations, warmup, results }, null, 2));
+console.log(
+  JSON.stringify(
+    {
+      baselineCommit,
+      candidateCommit,
+      baselineSourceSha256: sourceHash(baselineSource),
+      candidateSourceSha256: sourceHash(candidateSource),
+      runtime: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      cpuCount: availableParallelism(),
+      hostLoad,
+      finalHostLoad: loadavg(),
+      samples,
+      iterations,
+      warmup,
+      results,
+    },
+    null,
+    2,
+  ),
+);
