@@ -969,10 +969,7 @@ export async function loadCliSessionPromptContext(
         message.role === "user" ||
         message.role === "assistant" ||
         message.role === "toolResult",
-    ) ??
-    (hasSummary
-      ? [summary, ...history.slice(-(MAX_CLI_SESSION_HISTORY_MESSAGES - 1))]
-      : history.slice(-MAX_CLI_SESSION_HISTORY_MESSAGES));
+    ) ?? (hasSummary ? [summary, ...history] : history);
   const reseedMessages = selected.map((message): CliSessionReseedMessage => {
     const timestamp = timestampMsToIsoString(message.timestamp);
     return message.role === "compactionSummary"
