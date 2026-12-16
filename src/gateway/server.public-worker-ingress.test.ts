@@ -375,6 +375,7 @@ it("forces connection kind from the route in both directions", () =>
       role: "operator",
       scopes: [],
     });
+    await import("./server/ws-connection/message-handler.js");
     await expectInvalidRoute(harness.url("/"), workerConnect(harness.credential));
   }));
 
