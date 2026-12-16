@@ -149,13 +149,18 @@ type PendingDate = {
   accepted: string[];
 };
 
-export type PendingImportDates = { sourceHash?: string; pendingDates: PendingDate[] };
+export type PendingImportDates = {
+  sourceHash?: string;
+  pendingDates: PendingDate[];
+  settledRequests: string[];
+};
 
 export function reconcileImportDates(
   pending: PendingDate[],
   learning: Pick<RememberInput, "excerpt" | "items">,
   accepted: RememberInput["items"],
   results: readonly RememberResult[],
+  replayed: boolean,
   start?: number,
 ) {
   const passage = digest(learning.excerpt);
@@ -208,6 +213,7 @@ export function reconcileImportDates(
       missing.add(date);
       unresolved.set(group, missing);
     } else if (
+      !replayed &&
       (result.status === "inserted" || group.passage === passage) &&
       !group.accepted.includes(date)
     ) {

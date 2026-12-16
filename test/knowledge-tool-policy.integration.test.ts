@@ -282,7 +282,7 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
             ? "The courier arrived on 2026-11-08."
             : item.text,
       )
-      .join("\n") + "\nThe courier arrived on 2026-11-07.";
+      .join("\n") + "\nThe courier arrived on 2026-11-07.\nThe courier arrived on 2026-11-06.";
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   await writeFile(path.join(workspace, note), excerpt);
   const check = { operation: "check", files: [{ path: note }] };
@@ -313,6 +313,16 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
     });
   };
   const other = { ...items[3]!, occurred_at: "2026-11-07" };
+  start();
+  const earlier = {
+    operation: "save",
+    file: (await f.tool(progress, check)).files[0],
+    result: {
+      excerpt: "The courier arrived on 2026-11-06.",
+      items: [{ ...other, occurred_at: "2026-11-06" }],
+    },
+  };
+  expect(await f.tool(progress, earlier)).toMatchObject({ saved: 1 });
   expect(await submit([...items, other])).toMatchObject({
     saved: 4,
     completed: [],
@@ -323,6 +333,12 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
     completed: [],
     unresolvedDate: true,
   });
+  expect(await f.tool(progress, earlier)).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 0,
+    alreadyKnown: 1,
+  });
   const correction = { ...other, occurred_at: "2026-11-08" };
   expect(await submit([correction], "The courier arrived on 2026-11-08.")).toMatchObject({
     saved: 1,
@@ -331,10 +347,17 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
   start();
   expect((await f.tool(progress, check)).completed).toEqual([note]);
   const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
-  expect(hits).toHaveLength(5);
+  expect(hits).toHaveLength(6);
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
   expect(details.map((detail) => detail.occurredAt)).toEqual(
-    expect.arrayContaining(["2025-04-27", "2025-09", "2026-11-09", "2026-11-08", "2026-11-07"]),
+    expect.arrayContaining([
+      "2025-04-27",
+      "2025-09",
+      "2026-11-09",
+      "2026-11-08",
+      "2026-11-07",
+      "2026-11-06",
+    ]),
   );
 });
 
