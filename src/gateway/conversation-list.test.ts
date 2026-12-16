@@ -58,13 +58,7 @@ function directoryList(kind: ChannelDirectoryEntryKind, entries: Record<string, 
   return vi.fn(async () => Object.entries(entries).map(([id, name]) => ({ kind, id, name })));
 }
 
-function directoryFixture(
-  channel: string,
-  directory: ChannelDirectoryAdapter,
-  route: (input: { target: string }) => Promise<ReturnType<typeof outboundRoute>>,
-  registration: "none" | "capture" | "project" = "none",
-) {
-  let discovered: ConversationIdentity[] = [];
+function stubDirectory(channel: string, directory: ChannelDirectoryAdapter) {
   vi.spyOn(channelResolution, "resolveOutboundChannelPlugin").mockImplementation(() => ({
     ...createChannelTestPluginBase({ id: channel }),
     config: {
@@ -75,6 +69,16 @@ function directoryFixture(
     },
     directory,
   }));
+}
+
+function directoryFixture(
+  channel: string,
+  directory: ChannelDirectoryAdapter,
+  route: (input: { target: string }) => Promise<ReturnType<typeof outboundRoute>>,
+  registration: "none" | "capture" | "project" = "none",
+) {
+  let discovered: ConversationIdentity[] = [];
+  stubDirectory(channel, directory);
   const resolveRoute = vi
     .spyOn(outboundSession, "resolveOutboundSessionRoute")
     .mockImplementation(route);
@@ -238,7 +242,7 @@ describe("runGatewayConversationList", () => {
           notice,
           resolve: ({ target, threadId }) =>
             target.startsWith(parent + "/") && threadId
-              ? { threadId, target, name: "Current " + threadId }
+              ? { threadId, target, name: threadId === "12" ? "Current " + threadId : undefined }
               : undefined,
         }),
       },
@@ -254,6 +258,7 @@ describe("runGatewayConversationList", () => {
       threadId: target.split("/")[1],
       firstSeenAt: 1,
       lastSeenAt: i + 2,
+      label: "Local label",
       observedFromSession: true as const,
     }));
     vi.mocked(listConversations).mockResolvedValue(rows);
@@ -283,7 +288,7 @@ describe("runGatewayConversationList", () => {
         notice: "show",
       },
     });
-    expect(last.conversations.map((entry) => entry.target)).toEqual(["chat/22"]);
+    expect(last.conversations).toMatchObject([{ target: "chat/22", label: "Local label" }]);
     expect(last.threads).toEqual({
       parent: "chat",
       hasMore: false,
@@ -351,6 +356,44 @@ describe("runGatewayConversationList", () => {
     await expect(acknowledge()).resolves.toEqual({ conversations: [] });
     expect(saved).toBe(true);
   });
+
+  it.each(["none", "one", "different"])(
+    "retries thread backfill with %s of the expected routes available",
+    async (routes) => {
+      const onRegistered = vi.fn(async () => {});
+      const fixture = directoryFixture(
+        "reef",
+        {
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
+            resolve: ({ target }) =>
+              target.startsWith(parent + "/") ? { target, threadId: target.split("/")[1]! } : undefined,
+            onRegistered,
+          }),
+        },
+        async ({ target }) => outboundRoute("reef", target),
+        "project",
+      );
+      fixture.resolveRoute.mockResolvedValueOnce(
+        routes === "different" ? outboundRoute("reef", "chat/22") : null,
+      );
+      if (routes === "none") {
+        fixture.resolveRoute.mockResolvedValueOnce(null);
+      }
+      const options = { threads: { accountId: "default", parent: "chat" }, limit: 1 };
+      const partial = await fixture.run(options);
+      expect(partial.conversations.map(({ target }) => target)).toEqual(
+        routes === "none" ? [] : ["chat/22"],
+      );
+      expect(onRegistered).not.toHaveBeenCalled();
+
+      const retried = await fixture.run(options);
+      expect(retried.threads?.hasMore).toBe(true);
+      expect(retried.conversations[0]?.target).toBe("chat/11");
+      expect(onRegistered).toHaveBeenCalledOnce();
+    },
+  );
 
   it("registers only selected thread addresses and rejects config changes before a delayed listing completes", async () => {
     const onRegistered = vi.fn(async () => {});
@@ -480,6 +523,41 @@ describe("worker conversation reads", () => {
   });
   afterEach(() => vi.restoreAllMocks());
   afterAll(async () => state.cleanup());
+
+  it("keeps the thread address without reviving an evicted directory title", async () => {
+    const path = state.statePath("topic-labels.sqlite");
+    openOpenClawAgentDatabase({ agentId: "main", path });
+    let name: string | undefined = "Builds";
+    stubDirectory("reef", {
+      prepareThreadListing: async ({ parent }) => ({
+        parent,
+        entries: name ? [{ kind: "user", id: "chat/11", name }] : [],
+        resolve: ({ target }) => target === "chat/11" ? { target, threadId: "11", name } : undefined,
+      }),
+    });
+    vi.spyOn(outboundSession, "resolveOutboundSessionRoute").mockImplementation(
+      async ({ target }) => outboundRoute("reef", target),
+    );
+    const list = async () => {
+      const result = await runGatewayConversationList({
+        config: { ...config(), session: { store: path } },
+        agentId: "main",
+        channel: "reef",
+        limit: 10,
+        threads: { accountId: "default", parent: "chat" },
+      });
+      expect(result.conversations).toHaveLength(1);
+      return result.conversations[0]!;
+    };
+    const created = await list();
+    expect(created.label).toBe("Builds");
+    name = "Deploys";
+    expect((await list()).label).toBe("Deploys");
+    name = undefined;
+    const evicted = await list();
+    expect(evicted.conversationRef).toBe(created.conversationRef);
+    expect(evicted.label).toBeUndefined();
+  });
 
   it("reads a shared store's list, exact address and primary binding without caller-thread SQLite", async () => {
     const observer = observeParentSqlite();

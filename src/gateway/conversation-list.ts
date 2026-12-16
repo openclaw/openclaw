@@ -123,6 +123,7 @@ export async function runGatewayConversationList(params: {
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
   const discoveredConversationRefs = new Set<string>();
+  let routesComplete = true;
   if (params.channel) {
     const plugin = resolveOutboundChannelPlugin({
       channel: params.channel,
@@ -218,7 +219,8 @@ export async function runGatewayConversationList(params: {
         }
         for (const entry of entries.values()) {
           const target = entry.id.trim();
-          if (!target || (listing && !listing.resolve({ target }))) {
+          const expected = target ? listing?.resolve({ target }) : undefined;
+          if (!target || (listing && !expected)) {
             continue;
           }
           const display = entry.name?.trim() || entry.handle?.trim() || undefined;
@@ -238,6 +240,7 @@ export async function runGatewayConversationList(params: {
             },
           });
           if (!route) {
+            routesComplete = false;
             continue;
           }
           const identity = buildConversationIdentity({
@@ -250,15 +253,20 @@ export async function runGatewayConversationList(params: {
             ...(route.peer.kind === "direct"
               ? { nativeDirectUserId: route.peer.id }
               : { nativeChannelId: route.peer.id }),
-            ...(display ? { label: display } : {}),
+            ...(display && !listing ? { label: display } : {}),
           });
-          if (
-            identity &&
-            (!listing ||
-              listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId }))
-          ) {
-            identities.set(identity.conversationRef, identity);
+          if (!identity) {
+            routesComplete = false;
+            continue;
           }
+          if (listing && expected) {
+            const resolved = listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId });
+            if (resolved?.target !== expected.target || resolved.threadId !== expected.threadId) {
+              routesComplete = false;
+              continue;
+            }
+          }
+          identities.set(identity.conversationRef, identity);
         }
       }
       const discoveredIdentities = [...identities.values()];
@@ -350,7 +358,7 @@ export async function runGatewayConversationList(params: {
     assertScopeCurrent();
     const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
     const visible = new Set(eligible.map((row) => row.conversationRef));
-    if ([...discoveredConversationRefs].every((ref) => visible.has(ref))) {
+    if (routesComplete && [...discoveredConversationRefs].every((ref) => visible.has(ref))) {
       await listing.onRegistered?.();
     }
     if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
