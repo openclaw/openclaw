@@ -509,6 +509,7 @@ export async function prepareGatewayKernelState(params: {
   );
   const transportBridge = createGatewayTransportBridge();
   const openclawIdService = createOpenClawIdService({
+    v2: opts.openClawIdAuthority,
     memberRolePresets: bootstrap.memberRolePresets,
     resetScheduler: () => resolvePluginGatewayContext()?.cron,
     scheduledWorkImpact: (lineage) =>
