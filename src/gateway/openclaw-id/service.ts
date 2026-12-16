@@ -353,6 +353,13 @@ export function createOpenClawIdService(params: {
       homeRelayUrl = settings.relayUrl;
       const runtimeSignal = lifecycle.signal;
       const browser = live;
+      const lostDuringStartup = () =>
+        browser ? registrationStandby(browser.registration.status()) : null;
+      const lost = lostDuringStartup();
+      if (lost) {
+        status = { state: "failed", reason: lost };
+        return;
+      }
       admittedBrowser = browser?.browserMembership() ?? null;
       runtime = await startTunnelRuntime({
         settings,
@@ -384,6 +391,12 @@ export function createOpenClawIdService(params: {
           ? { answerBrowserChannel: browser.answerBrowserChannel }
           : { handleApi: handleTunnelApi }),
       });
+      const lostAfterStart = lostDuringStartup();
+      if (lostAfterStart) {
+        await stopRuntime();
+        status = { state: "failed", reason: lostAfterStart };
+        return;
+      }
       refreshBrowserChannels();
       status = openClawIdTunnelStatus(runtime.supervisor.status());
       ownerAttention.observeStatus(status);

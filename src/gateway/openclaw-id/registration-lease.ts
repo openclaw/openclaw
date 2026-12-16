@@ -38,9 +38,12 @@ export function createRegistrationLease(params: {
   signer: LeaseSigner;
   audience: string;
   retryMs: number;
+  /** Upper bound for one challenge and lease round trip. */
+  requestTimeoutMs?: number;
   now?: () => number;
   onError?: (error: unknown) => void;
 }) {
+  const requestTimeoutMs = params.requestTimeoutMs ?? 10_000;
   const now = params.now ?? (() => performance.now());
   const run = Symbol("registration-lease-run");
   const listeners = new Set<() => void>();
@@ -51,6 +54,7 @@ export function createRegistrationLease(params: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<void> = Promise.resolve();
+  let inflight: AbortController | undefined;
 
   const notify = () => {
     for (const listener of listeners) {
@@ -82,30 +86,50 @@ export function createRegistrationLease(params: {
       return;
     }
     held = null;
+    inflight?.abort();
     notify();
     schedule(params.retryMs, acquire);
   }
   function hold(next: Held, sentAt: number, validForMs: number) {
     const changed = held?.instance !== next.instance;
     held = next;
-    clearTimeout(expiry);
-    expiry = setTimeout(
-      () => {
-        if (held === next && now() >= next.deadline) {
-          lose();
-        }
-      },
-      Math.max(0, next.deadline - now()),
-    );
-    expiry.unref?.();
+    armExpiry(next);
     schedule(Math.max(MIN_RENEW_MS, sentAt + validForMs / 3 - now()), renew);
     if (changed) {
       notify();
     }
   }
 
-  async function request(pin: LeasePin, op: RegistrationLeaseRequest["op"], holder: string | null) {
-    const signal = lifecycle.signal;
+  function armExpiry(next: Held) {
+    clearTimeout(expiry);
+    expiry = setTimeout(
+      () => {
+        if (held !== next) {
+          return;
+        }
+        if (now() >= next.deadline) {
+          lose();
+        } else {
+          armExpiry(next);
+        }
+      },
+      Math.max(1, Math.ceil(next.deadline - now())),
+    );
+    expiry.unref?.();
+  }
+
+  async function request(
+    pin: LeasePin,
+    op: RegistrationLeaseRequest["op"],
+    holder: string | null,
+    deadline = Number.POSITIVE_INFINITY,
+  ) {
+    inflight = new AbortController();
+    const signal = AbortSignal.any([
+      lifecycle.signal,
+      inflight.signal,
+      AbortSignal.timeout(Math.max(1, Math.min(requestTimeoutMs, deadline - now()))),
+    ]);
     const sentAt = now();
     const challenge = await params.transport.challenge(pin.clawId, signal);
     const statement = await params.signer.sign({
@@ -159,7 +183,11 @@ export function createRegistrationLease(params: {
 
   async function renew() {
     const current = live();
-    if (!started || !current) {
+    if (!started) {
+      return;
+    }
+    if (!current) {
+      lose();
       return;
     }
     const pin = params.signer.pin();
@@ -168,7 +196,7 @@ export function createRegistrationLease(params: {
       return;
     }
     try {
-      const result = await request(pin, "renew", current.holder);
+      const result = await request(pin, "renew", current.holder, current.deadline);
       if (!started || held !== current) {
         return;
       }
@@ -257,10 +285,7 @@ export function createRegistrationLease(params: {
       held = null;
       if (current) {
         notify();
-        const pin = params.signer.pin();
-        if (pin?.clawId === current.clawId && pin.bindingDigest === current.bindingDigest) {
-          await release(pin, current.holder, current.deadline);
-        }
+        await release(current, current.holder, current.deadline);
       }
     },
     subscribe(listener) {

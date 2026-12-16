@@ -95,7 +95,7 @@ export async function createLiveAuthority(
       return pinned && { clawId: pinned.binding.clawId, bindingDigest: pinned.bindingDigest };
     },
     async sign(request: RegistrationLeaseRequest) {
-      const pinned = leasePin();
+      const pinned = leasePin(request.op === "release");
       return pinned && signRegistrationLease(pinned, request, pinned.sign);
     },
     matches(current: unknown) {
@@ -108,11 +108,18 @@ export async function createLiveAuthority(
       );
     },
   });
-  function leasePin() {
+  /** Release stays signable after shutdown begins, so a stopping run can hand over promptly. */
+  function leasePin(releasing = false) {
     const stored = trust();
     const binding = stored?.publicBinding;
     const key = signer;
-    if (!active() || !stored || !binding || !key || binding.gatewayKey !== key.gatewayKey) {
+    if (
+      (!releasing && !active()) ||
+      !stored ||
+      !binding ||
+      !key ||
+      binding.gatewayKey !== key.gatewayKey
+    ) {
       return null;
     }
     return { binding, bindingDigest: stored.binding.bindingDigest, sign: key.sign };

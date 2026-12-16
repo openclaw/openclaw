@@ -34,7 +34,9 @@ function harness(answers: Array<LeaseAnswer | Error>) {
     signer: {
       pin: () => pinned,
       sign: async (request) =>
-        pinned ? JSON.stringify({ op: request.op, holder: request.holder }) : null,
+        pinned || request.op === "release"
+          ? JSON.stringify({ op: request.op, holder: request.holder })
+          : null,
       matches: (current) => current === "head",
     },
     audience: "https://discovery.test",
@@ -189,5 +191,94 @@ describe("registration lease", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(lease.current(binding)).toBeNull();
     await lease.stop();
+  });
+
+  it("expires even when its timer fires before the deadline", async () => {
+    const answers: LeaseAnswer[] = [
+      { status: "granted", holder, validForMs: 2_000, current: "head" },
+    ];
+    let lag = 0;
+    const lease = createRegistrationLease({
+      transport: {
+        challenge: async () => "c".repeat(43),
+        lease: async () => {
+          const next = answers.shift();
+          if (!next) {
+            throw new Error("network");
+          }
+          return next;
+        },
+      },
+      signer: { pin: () => pin, sign: async () => "{}", matches: () => true },
+      audience: "https://discovery.test",
+      retryMs: 1_000,
+      now: () => Date.now() - lag,
+    });
+    const changes = vi.fn();
+    lease.subscribe(changes);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.current(binding)).not.toBeNull();
+    lag = 1;
+    await vi.advanceTimersByTimeAsync(2_000);
+    lag = 0;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(lease.current(binding)).toBeNull();
+    expect(changes).toHaveBeenCalledTimes(2);
+    answers.push({ status: "granted", holder, validForMs: 2_000, current: "head" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lease.current(binding)).not.toBeNull();
+    await lease.stop();
+  });
+
+  it("abandons a stalled renewal at the deadline so reacquisition is not blocked", async () => {
+    const ops: string[] = [];
+    let stall = true;
+    const lease = createRegistrationLease({
+      transport: {
+        challenge: async () => "c".repeat(43),
+        lease: (_clawId, statement, signal) => {
+          const op = JSON.parse(statement).op;
+          ops.push(op);
+          if (op === "renew" && stall) {
+            return new Promise((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          }
+          return Promise.resolve({ status: "granted", holder, validForMs: 3_000, current: "head" });
+        },
+      },
+      signer: {
+        pin: () => pin,
+        sign: async (request) => JSON.stringify({ op: request.op }),
+        matches: () => true,
+      },
+      audience: "https://discovery.test",
+      retryMs: 500,
+      now: () => Date.now(),
+    });
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = lease.current(binding);
+    expect(first).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(lease.current(binding)).toBeNull();
+    stall = false;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(ops.slice(0, 3)).toEqual(["acquire", "renew", "acquire"]);
+    expect(lease.current(binding)?.instance).not.toBe(first?.instance);
+    await lease.stop();
+  });
+
+  it("still releases on stop once the pin is no longer offered for new work", async () => {
+    const { lease, requests, setPin } = harness([
+      { status: "granted", holder, validForMs: 30_000, current: "head" },
+      { status: "released" },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    setPin(null);
+    await lease.stop();
+    expect(requests.map((r) => r.op)).toEqual(["acquire", "release"]);
   });
 });
