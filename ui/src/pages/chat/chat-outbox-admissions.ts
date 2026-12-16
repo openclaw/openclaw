@@ -4,20 +4,10 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import type { DictationAudio } from "./chat-dictation.ts";
+import type { DictationSubmission } from "./chat-dictation.ts";
 
 export class ChatOutboxAdmissions {
-  private readonly recordings = new Map<
-    string,
-    {
-      host: Composer;
-      scopeKey: string;
-      runId: string;
-      clip: DictationAudio;
-      resume?: () => void;
-      stop: () => void;
-    }
-  >();
+  private readonly recordings = new Map<string, DictationSubmission>();
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
@@ -54,14 +44,6 @@ export class ChatOutboxAdmissions {
   }
   cancelRequests(host: Composer, scope?: StoredChatOutboxScope, runId?: string): void {
     const scopeKey = scope ? storedChatOutboxScopeKey(scope) : undefined;
-    for (const [id, recording] of this.recordings) {
-      const matches = scope
-        ? recording.host.client === host.client && recording.scopeKey === scopeKey
-        : recording.host === host;
-      if (matches && (!runId || recording.runId === runId)) {
-        this.discardRecording(id);
-      }
-    }
     for (const request of this.requests) {
       const matches = scope
         ? request.client === host.client && request.scopeKey === scopeKey
@@ -77,42 +59,21 @@ export class ChatOutboxAdmissions {
     scope: StoredChatOutboxScope,
     id: string,
     runId: string,
-    clip: DictationAudio,
+    recording: DictationSubmission,
   ) {
     this.hold(scope, [id]);
-    const stop = listen(clip.consent, "abort", () => this.discardRecording(id), { once: true });
-    this.recordings.set(id, { host, scopeKey: storedChatOutboxScopeKey(scope), runId, clip, stop });
-    if (clip.consent.aborted) {
-      this.discardRecording(id);
-    }
+    this.recordings.set(id, recording);
+    const request = this.beginRequest(host, scope, runId);
+    const stop = listen(request.signal, "abort", recording.interrupt, { once: true });
+    return () => {
+      stop();
+      request.release();
+      this.release(id);
+    };
   }
 
-  waitForRecordingEdit(id: string) {
-    const recording = this.recordings.get(id);
-    if (!recording) {
-      return undefined;
-    }
-    return new Promise<void>((resolve) => {
-      recording.resume = resolve;
-    });
-  }
-
-  resumeRecording(id: string) {
-    const recording = this.recordings.get(id);
-    recording?.resume?.();
-    if (recording) {
-      delete recording.resume;
-    }
-  }
-
-  discardRecording(id: string) {
-    const recording = this.recordings.get(id);
-    if (recording) {
-      recording.clip.wavBase64 = "";
-      recording.stop();
-      this.recordings.delete(id);
-      recording.resume?.();
-    }
+  recording(id: string) {
+    return this.recordings.get(id);
   }
 
   hold(scope: StoredChatOutboxScope, ids: readonly string[], onSettled?: () => void): void {
@@ -137,7 +98,8 @@ export class ChatOutboxAdmissions {
   }
 
   release(id: string): void {
-    this.discardRecording(id);
+    this.recordings.get(id)?.dispose();
+    this.recordings.delete(id);
     for (const [key, pending] of this.pending) {
       pending.delete(id);
       if (!pending.size) {

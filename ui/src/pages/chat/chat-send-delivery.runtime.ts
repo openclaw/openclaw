@@ -294,26 +294,17 @@ export async function sendPreparedChatQueueItem(
             );
           }
         }
-        const recording = options?.dictationAudio;
         const ack = await requestChatSend(host, {
           message,
-          dictationAudio: recording?.clip,
-          onRequestStart: (withAudio) => {
-            if (recording) {
-              if (!recording.isCurrent()) {
-                throw new Error(INTERRUPTED_SETTINGS_WAIT_ERROR);
-              }
-              recording.request = withAudio ? "audio" : "text";
-            }
-            if (withAudio) {
-              settleDictation = trackDictationTurn(
-                host,
-                runId,
-                sessionKey,
-                prepared.agentId,
-                message,
-              );
-            }
+          dictationAudio: options?.dictationAudio,
+          onAudioSend: () => {
+            settleDictation = trackDictationTurn(
+              host,
+              runId,
+              sessionKey,
+              prepared.agentId,
+              message,
+            );
           },
           workContext: prepared.workContext,
           appContext: prepared.appContext,
@@ -477,16 +468,8 @@ export async function sendPreparedChatQueueItem(
         }
         return "sent";
       } catch (err) {
-        if (
-          options?.dictationAudio &&
-          !options.dictationAudio.request &&
-          !options.dictationAudio.isCurrent()
-        ) {
-          options.dictationAudio.request = "interrupted";
-          return "failed";
-        }
-        if (settleDictation) {
-          settleDictation();
+        if (settleDictation || options?.dictationAudio?.interrupted) {
+          settleDictation?.();
           return "failed";
         }
         if (!requestConnectionIsCurrent()) {

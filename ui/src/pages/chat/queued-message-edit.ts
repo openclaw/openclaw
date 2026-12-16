@@ -32,6 +32,7 @@ export type QueuedMessageEdit = {
   readonly sessionKey: string;
   source: ChatQueueItem;
   sourceWasDurable: boolean;
+  onCancel?: () => void;
 };
 
 type QueuedMessageEditHost = ChatQueueScopedSessionHost & {
@@ -141,6 +142,7 @@ export function beginQueuedMessageEdit(
     revision: 0,
     ...(item.replyToId ? { replyToId: item.replyToId } : {}),
     source: { ...item },
+    onCancel: chatOutboxOwner(host).admissions.recording(id)?.cancelEdit,
     sourceWasDurable: chatOutboxOwner(host).durable(host, id) !== undefined,
   };
   publishQueuedMessageEdit(host);
@@ -156,7 +158,7 @@ export function updateQueuedMessageEdit(
   if (!edit) {
     return false;
   }
-  chatOutboxOwner(host).admissions.discardRecording(edit.id);
+  chatOutboxOwner(host).admissions.recording(edit.id)?.discard();
   edit.mentions = mentions ?? updateHumanMentions(edit.draftText, draftText, edit.mentions);
   edit.draftText = draftText;
   edit.revision += 1;
@@ -169,8 +171,8 @@ export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {
   if (!edit) {
     return false;
   }
+  edit.onCancel?.();
   host.chatQueuedEdit = null;
-  chatOutboxOwner(host).admissions.resumeRecording(edit.id);
   publishQueuedMessageEdit(host);
   return true;
 }

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { setImmediate as afterMicrotasks } from "node:timers/promises";
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -20,7 +21,7 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
-import { trackDictationTurn } from "./chat-dictation.ts";
+import { type DictationAudio, trackDictationTurn } from "./chat-dictation.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -64,6 +65,24 @@ function publishAppContext(host: ChatHost) {
   });
 }
 
+function createDictationAudio(): DictationAudio {
+  let clip: { wavBase64: string } | undefined = { wavBase64: "clip" };
+  return {
+    consent: expectDefined(dictationAudioConsent(), "consent"),
+    get available() {
+      return clip !== undefined;
+    },
+    discard() {
+      clip = undefined;
+    },
+    take() {
+      const payload = clip;
+      clip = undefined;
+      return payload;
+    },
+  };
+}
+
 it.each(["app", "work", "resume"])(
   "sends dictated text once with %s context instead of audio",
   async (kind) => {
@@ -90,10 +109,7 @@ it.each(["app", "work", "resume"])(
       host.reconnectResumeSessionId = "session-a";
     }
     await handleSendChat(host, undefined, {
-      dictationAudio: {
-        wavBase64: "clip",
-        consent: expectDefined(dictationAudioConsent(), "consent"),
-      },
+      dictationAudio: createDictationAudio(),
     });
     expectRequestCounts(host.request, { "chat.send": 1, "chat.dictationSupport": 0 });
     const payload = findChatSendPayload(host);
@@ -134,10 +150,7 @@ async function holdDictationPreflight(onHandoff?: (host: ChatHost) => void) {
       "chat.send": send,
     },
   });
-  const dictationAudio = {
-    wavBase64: "clip",
-    consent: expectDefined(dictationAudioConsent(), "consent"),
-  };
+  const dictationAudio = createDictationAudio();
   const submitting = handleSendChat(host, undefined, {
     dictationAudio,
     onOutboxAdmitted: () => {
@@ -261,51 +274,132 @@ it.each([false, true])(
   },
 );
 
-it.each(["changed", "identical", "untouched"])(
-  "checks the first queued edit even after cancel: %s",
-  async (edit) => {
-    const { host, item, send, release } = await holdDictationPreflight();
-    expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
-    if (edit !== "untouched") {
-      expect(updateQueuedMessageEdit(host, edit === "identical" ? item.text : "Changed")).toBe(
-        true,
-      );
-    }
+async function expectRetiredDictation({
+  host,
+  send,
+  dictationAudio,
+}: Awaited<ReturnType<typeof holdDictationPreflight>>) {
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(dictationAudio.available).toBe(false);
+  expect(host.chatQueue).toEqual([]);
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(host.chatError).toBeNull();
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledTimes(1);
+}
+
+it.each([false, true])(
+  "keeps the same edit rules when the editor opens during delivery setup (changed %s)",
+  async (changed) => {
+    const opened = createDeferred<void>();
+    const pending = await holdDictationPreflight((pane) => {
+      const row = expectDefined(pane.chatQueue[0], "queued dictation");
+      expect(beginQueuedMessageEdit(pane, row.id)).toBe("started");
+      if (changed) {
+        expect(updateQueuedMessageEdit(pane, row.text)).toBe(true);
+      }
+      opened.resolve();
+    });
+    const { host, send, release } = pending;
+    const settled = release(true);
+    await opened.promise;
+    await afterMicrotasks();
+    expect(send).not.toHaveBeenCalled();
     expect(cancelQueuedMessageEdit(host)).toBe(true);
-    await release(true);
-    expect(send).toHaveBeenCalledTimes(1);
-    const payload = findChatSendPayload(host);
-    expect(payload.message).toBe(item.text);
-    expect(payload.dictationAudio).toEqual(
-      edit === "untouched" ? { wavBase64: "clip" } : undefined,
+    await settled;
+    await resumeStoredChatOutboxes(host);
+    await expectRetiredDictation(pending);
+    expect(findChatSendPayload(host).dictationAudio).toEqual(
+      changed ? undefined : { wavBase64: "clip" },
     );
   },
 );
 
-it("keeps an untouched queued recording while support finishes before edit cancellation", async () => {
-  const { host, item, send, release } = await holdDictationPreflight();
-  expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
-  const settled = release(true);
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-  expect(send).not.toHaveBeenCalled();
-  expect(cancelQueuedMessageEdit(host)).toBe(true);
-  await settled;
-  await resumeStoredChatOutboxes(host);
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(findChatSendPayload(host).dictationAudio).toEqual({ wavBase64: "clip" });
+describe.each(["before", "after"])("support resolves %s queued edit cancellation", (order) => {
+  it.each(["changed", "identical", "untouched", "unsupported"])(
+    "sends the original transcript once: %s",
+    async (mode) => {
+      const pending = await holdDictationPreflight();
+      const { host, item, send, dictationAudio, release } = pending;
+      expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+      if (mode === "changed" || mode === "identical") {
+        expect(updateQueuedMessageEdit(host, mode === "identical" ? item.text : "Changed")).toBe(
+          true,
+        );
+        expect(dictationAudio.available).toBe(false);
+      }
+      const supported = mode !== "unsupported";
+      const settled = order === "before" ? release(supported) : undefined;
+      await afterMicrotasks();
+      await resumeStoredChatOutboxes(host);
+      expect(send).not.toHaveBeenCalled();
+      expect(cancelQueuedMessageEdit(host)).toBe(true);
+      await (settled ?? release(supported));
+      await resumeStoredChatOutboxes(host);
+      await expectRetiredDictation(pending);
+      const payload = findChatSendPayload(host);
+      expect(payload.message).toBe(item.text);
+      expect(payload.dictationAudio).toEqual(
+        mode === "untouched" ? { wavBase64: "clip" } : undefined,
+      );
+    },
+  );
 });
 
+it.each(["pending", "supported", "unsupported", "edited", "revoked"])(
+  "requires explicit text retry after reconnect and edit cancellation: %s",
+  async (mode) => {
+    const pending = await holdDictationPreflight();
+    const { host, item, send, dictationAudio, release } = pending;
+    expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+    if (mode === "edited") {
+      expect(updateQueuedMessageEdit(host, "Changed")).toBe(true);
+    }
+    const settled = mode === "pending" ? undefined : release(mode !== "unsupported");
+    await afterMicrotasks();
+    if (mode === "revoked") {
+      setDictationAudioEnabled(false);
+      await afterMicrotasks();
+    }
+    host.connected = false;
+    host.connectionEpoch++;
+    markQueuedChatSendsWaitingForReconnect(host);
+    expect(dictationAudio.available).toBe(false);
+    const draft = mode === "pending" ? "" : "A newer draft";
+    host.chatMessage = draft;
+    await (settled ?? release(true));
+    host.connected = true;
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(cancelQueuedMessageEdit(host)).toBe(true);
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(host.chatQueue).toMatchObject([
+      {
+        id: item.id,
+        text: item.text,
+        sendState: "failed",
+        sendError: expect.stringContaining("again as text"),
+      },
+    ]);
+    await retryQueuedChatMessage(host, item.id, { source: "user" });
+    expect(host.chatMessage).toBe(draft);
+    await expectRetiredDictation(pending);
+    expect(findChatSendPayload(host).message).toBe(item.text);
+    expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
+  },
+);
+
 it("leaves a queued dictation edit alone and sends only the saved text", async () => {
-  const { host, item, send, release } = await holdDictationPreflight();
+  const pending = await holdDictationPreflight();
+  const { host, item, send, release } = pending;
   expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
   expect(updateQueuedMessageEdit(host, "Edited transcript")).toBe(true);
   await release(true);
   await resumeStoredChatOutboxes(host);
   expect(send).not.toHaveBeenCalled();
   await handleSendChat(host, "Edited transcript", { resumeQueuedMessageEditId: item.id });
-  expect(send).toHaveBeenCalledTimes(1);
+  await expectRetiredDictation(pending);
   expect(findChatSendPayload(host).message).toBe("Edited transcript");
   expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
 });
@@ -354,10 +448,7 @@ it.each(["rejected", "uncertain", "provider"])(
       requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
     });
     await handleSendChat(host, undefined, {
-      dictationAudio: {
-        wavBase64: "clip",
-        consent: expectDefined(dictationAudioConsent(), "consent"),
-      },
+      dictationAudio: createDictationAudio(),
     });
     expect(send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ dictationAudio: { wavBase64: "clip" } }),

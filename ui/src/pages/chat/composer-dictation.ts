@@ -73,10 +73,14 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   takeClip(draft: string) {
-    const audio =
-      this.clipText === draft && dictationAudioConsent() ? this.clip?.take() : undefined;
-    this.discardClip();
-    return audio;
+    const clip = this.clip;
+    if (!clip?.available || this.clipText !== draft || clip.consent !== dictationAudioConsent()) {
+      this.discardClip();
+      return;
+    }
+    this.clip = undefined;
+    this.clipText = undefined;
+    return clip;
   }
 
   private commits: ComposerDictationCommits | undefined;

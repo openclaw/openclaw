@@ -291,7 +291,6 @@ export function createChatComposerContext(
     if (state.composerDraftScope !== draftScope || recalling() || !canSubmitDraft(draft)) {
       return false;
     }
-    const audio = state.dictation?.takeClip(draft);
     state.composerComposing = false;
     state.tasks()?.clearAccepted();
     interaction.setComposition(null);
@@ -304,13 +303,17 @@ export function createChatComposerContext(
       void goalComposer.submit(submissionAction);
       return true;
     }
+    const audio = state.dictation?.takeClip(draft);
     const completion = audio
       ? props.onSend(followUpModeOverride, submissionAction, audio)
       : props.onSend(followUpModeOverride, submissionAction);
     syncComposerDraftAfterSend(state.composerTextarea);
     if (completion) {
-      void completion.then(settleSubmittedCommandMenus, () => undefined);
+      void completion
+        .then(settleSubmittedCommandMenus, () => undefined)
+        .finally(() => audio?.discard());
     } else {
+      audio?.discard();
       settleSubmittedCommandMenus();
     }
     return true;

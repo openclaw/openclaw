@@ -36,7 +36,9 @@ it.each(["error", "final"] as const)(
     });
     await handleSendChat(host, undefined, {
       dictationAudio: {
-        wavBase64: "clip",
+        available: true,
+        discard() {},
+        take: () => ({ wavBase64: "clip" }),
         consent: expectDefined(dictationAudioConsent(), "consent"),
       },
     });

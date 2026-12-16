@@ -5,7 +5,6 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
-import { dictationAudioConsent } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -17,7 +16,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
-import type { DictationAudio } from "./chat-dictation.ts";
+import type { DictationSubmission } from "./chat-dictation.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
@@ -59,8 +58,8 @@ export async function requestChatSend(
   state: ChatHost,
   params: ChatSendRouting & {
     message: string;
-    dictationAudio?: DictationAudio;
-    onRequestStart?: (withAudio: boolean) => void;
+    dictationAudio?: DictationSubmission;
+    onAudioSend?: () => void;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -113,16 +112,11 @@ export async function requestChatSend(
         request.signal.throwIfAborted();
       }
     }
-    const recording =
-      params.dictationAudio?.wavBase64 &&
-      !params.dictationAudio.consent.aborted &&
-      params.dictationAudio.consent === dictationAudioConsent()
-        ? params.dictationAudio
-        : undefined;
+    const recording = params.dictationAudio?.start();
     if (recording) {
       assertUploadsEnabled(state.uploadConfig);
+      params.onAudioSend?.();
     }
-    params.onRequestStart?.(Boolean(recording));
     payload = await client.request(
       "chat.send",
       {
@@ -133,7 +127,7 @@ export async function requestChatSend(
         ...(sessionId ? { sessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
-        ...(recording ? { dictationAudio: { wavBase64: recording.wavBase64 } } : {}),
+        ...(recording ? { dictationAudio: recording } : {}),
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),

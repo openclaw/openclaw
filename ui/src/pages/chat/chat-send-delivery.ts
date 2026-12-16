@@ -77,7 +77,10 @@ export async function sendQueuedChatMessage(
     await import("./chat-send-delivery.runtime.ts").catch((error: unknown) => ({
       sendPreparedChatQueueItem: { error },
     }));
-  if (!connectionIsCurrent() || (options?.dictationAudio && !options.dictationAudio.isCurrent())) {
+  if (
+    (options?.dictationAudio && !(await options.dictationAudio.awaitHandoff())) ||
+    !connectionIsCurrent()
+  ) {
     return "pending";
   }
   const current = readQueuedMessageById(host, id);

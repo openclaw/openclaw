@@ -4,6 +4,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { dictationAudioConsent } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   resolveUiConversationIdentity,
@@ -16,21 +17,107 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 
-export type DictationAudio = { wavBase64: string; consent: AbortSignal };
+export type DictationAudio = {
+  readonly consent: AbortSignal;
+  readonly available: boolean;
+  discard(): void;
+  take(): { wavBase64: string } | undefined;
+};
 
-export async function supportsDictationAudio(host: ChatHost, sessionKey: string, agentId?: string) {
-  const consent = dictationAudioConsent();
-  if (!consent || !host.client) {
-    return false;
+export class DictationSubmission {
+  private phase: "pending" | "interrupted" | "audio" | "text" = "pending";
+  private resume?: () => void;
+  private readonly stop: () => void;
+
+  constructor(
+    private readonly clip: DictationAudio,
+    private readonly ownsDraft: () => boolean,
+    private readonly recover: () => void,
+    private readonly editing: () => boolean,
+  ) {
+    this.stop = listen(clip.consent, "abort", this.discard, { once: true });
   }
-  try {
-    const result = await host.client.request<{ supported: boolean }>("chat.dictationSupport", {
-      sessionKey,
-      ...(agentId ? { agentId } : {}),
-    });
-    return result?.supported === true && dictationAudioConsent() === consent;
-  } catch {
-    return false;
+
+  get interrupted() {
+    return this.phase === "interrupted" || (this.phase === "pending" && !this.ownsDraft());
+  }
+  get sentAudio() {
+    return this.phase === "audio";
+  }
+  get pending() {
+    return this.phase === "pending";
+  }
+  private get eligible() {
+    return (
+      this.clip.available &&
+      !this.clip.consent.aborted &&
+      this.clip.consent === dictationAudioConsent()
+    );
+  }
+
+  readonly cancelEdit = () => {
+    if (this.interrupted) {
+      this.recover();
+    }
+    this.resumeEdit();
+  };
+  private resumeEdit() {
+    this.resume?.();
+    this.resume = undefined;
+  }
+  readonly discard = () => {
+    this.clip.discard();
+    this.resumeEdit();
+  };
+  readonly interrupt = () => {
+    if (this.pending) {
+      this.phase = "interrupted";
+    }
+    this.discard();
+  };
+  dispose() {
+    this.stop();
+    this.discard();
+  }
+
+  async prepare(host: ChatHost, sessionKey: string, agentId: string | undefined) {
+    if (!this.eligible || !host.client || this.interrupted) {
+      return false;
+    }
+    try {
+      const result = await host.client.request<{ supported: boolean }>("chat.dictationSupport", {
+        sessionKey,
+        ...(agentId ? { agentId } : {}),
+      });
+      if (result?.supported !== true) {
+        this.discard();
+        return false;
+      }
+    } catch {
+      this.discard();
+      return false;
+    }
+    return this.eligible && !this.interrupted;
+  }
+
+  async awaitHandoff() {
+    while (this.eligible && !this.interrupted && this.editing()) {
+      await new Promise<void>((resolve) => {
+        this.resume = resolve;
+      });
+    }
+    return !this.interrupted && !this.editing();
+  }
+
+  start() {
+    if (!this.pending || this.interrupted) {
+      this.interrupt();
+      throw new Error(t("chat.sendErrors.dictationResend"));
+    }
+    const audio = this.eligible ? this.clip.take() : undefined;
+    this.phase = audio ? "audio" : "text";
+    this.discard();
+    return audio;
   }
 }
 
