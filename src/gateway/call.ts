@@ -525,13 +525,13 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   });
   const opts = { ...input, ...clientOptions };
   let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
-  if (useStoredDeviceAuth) {
+  if (useStoredDeviceAuth || (preferRead && deviceIdentity && !token && !password)) {
     storedAuth ??= await loadStoredOperatorDeviceAuthToken(
       deviceIdentity,
       deviceAuthScope,
       opts.sharedStateMode,
     );
-    if (!storedAuth?.token && deviceAuthScope) {
+    if (useStoredDeviceAuth && !storedAuth?.token && deviceAuthScope) {
       throw new GatewayStoredDeviceAuthUnavailableError(
         [
           "No stored device auth for this gateway origin.",
@@ -596,28 +596,20 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     scopes,
     keepRequest: explicitScopes || useStoredDeviceAuth || Boolean(token || password),
     loadGrant: async () =>
-      storedAuth ??
-      (await loadStoredOperatorDeviceAuthToken(
-        deviceIdentity,
-        deviceAuthScope,
-        opts.sharedStateMode,
-      )),
+      storedAuth === undefined
+        ? await loadStoredOperatorDeviceAuthToken(
+            deviceIdentity,
+            deviceAuthScope,
+            opts.sharedStateMode,
+          )
+        : storedAuth,
   });
   const readGranted =
     preferRead &&
     (deviceIdentity
       ? !token &&
         !password &&
-        operatorScopeSatisfied(
-          READ_SCOPE,
-          (
-            await loadStoredOperatorDeviceAuthToken(
-              deviceIdentity,
-              deviceAuthScope,
-              opts.sharedStateMode,
-            )
-          )?.scopes ?? [],
-        )
+        Boolean(storedAuth?.token && operatorScopeSatisfied(READ_SCOPE, storedAuth.scopes))
       : omitDeviceIdentity);
   const effectiveScopes: OperatorScope[] | undefined =
     requestedStoredDeviceAuth && hasExplicitAuth && opts.requiredStoredDeviceAuthScopes

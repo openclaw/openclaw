@@ -159,6 +159,7 @@ it.each([
   await callGatewayCli({ method: "system-presence", token });
 
   expect(state.requestedScopes).toEqual([[expected]]);
+  expect(state.clientOptions?.preparedDeviceAuth).toEqual(token ? undefined : state.grant);
 });
 
 it("requests full presence when a local shared sign-in sends no device", async () => {
