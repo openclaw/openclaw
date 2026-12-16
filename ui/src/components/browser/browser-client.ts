@@ -517,7 +517,7 @@ export async function sendBrowserOperatorInput(
     }),
   );
   return {
-    openedTargetId: stringOrEmpty(result?.openedTargetId).trim() || undefined,
+    openedTargetId: stringOrEmpty(asRecord(result?.openedTab)?.targetId).trim() || undefined,
     sent: typeof result?.sent === "number" ? result.sent : 0,
     navigated: result?.navigated === true,
     blockedByDialog: result?.blockedByDialog === true,

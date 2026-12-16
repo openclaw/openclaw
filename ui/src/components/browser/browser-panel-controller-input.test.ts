@@ -82,19 +82,45 @@ function expectRequest(
 }
 
 describe("BrowserPanel capture and input ownership", () => {
-  it("opens a blank tab alongside the active page", async () => {
+  it("opens a new tab for an address submitted while allocation is pending", async () => {
     stubScreenshotMedia();
+    const opening = createDeferred<ReturnType<typeof makeTab>>();
+    const active = makeTab("active-tab", initialUrl, "Active");
     const blank = makeTab("blank-tab", "about:blank", "");
+    const visibleTabs = [active];
     const { controller, calls } = scenario("active-tab", initialUrl, {
-      "/tabs/open": () => blank,
+      "/tabs/open": async () => {
+        const tab = await opening.promise;
+        visibleTabs.push(tab);
+        return tab;
+      },
+      "/navigate": (request) => {
+        const tab = visibleTabs.find((candidate) => candidate.tabId === request.body?.targetId);
+        if (!tab || typeof request.body?.url !== "string") {
+          throw new Error("Unknown navigation target or URL");
+        }
+        tab.url = request.body.url;
+        return { ok: true };
+      },
       "/tabs": () => ({
         running: true,
-        tabs: [makeTab("active-tab", initialUrl, "Active"), blank],
+        tabs: [...visibleTabs],
       }),
-      ...captureRoutes(() => blank),
+      ...captureRoutes(
+        (request) => visibleTabs.find((tab) => tab.tabId === request.body?.targetId)!,
+      ),
     });
+    controller.tabs = [remoteTab("active-tab", active.targetId, active.title, initialUrl)];
     controller.beginNewTab();
-    await vi.waitFor(() => expect(controller.tabs).toHaveLength(2));
+    controller.urlDraft = destinationUrl;
+    controller.commitUrlDraft();
+    opening.resolve(blank);
+    await vi.waitFor(() => expect(controller.view?.url).toBe(destinationUrl));
+    expect(active.url).toBe(initialUrl);
+    expect(controller.tabs.map(({ id, url }) => ({ id, url }))).toEqual([
+      { id: "active-tab", url: initialUrl },
+      { id: "blank-tab", url: destinationUrl },
+    ]);
     expect(calls("/tabs/open")[0]?.body).toEqual({ url: "about:blank" });
     expect(controller.activeTargetId).toBe("blank-tab");
   });
@@ -105,7 +131,7 @@ describe("BrowserPanel capture and input ownership", () => {
       stubScreenshotMedia();
       const child = makeTab("child-tab", initialUrl, "Child");
       const { controller } = scenario("active-tab", initialUrl, {
-        "/operator/input": () => ({ sent: 1, openedTargetId }),
+        "/operator/input": () => ({ sent: 1, openedTab: { targetId: openedTargetId } }),
         "/tabs": () => ({
           running: true,
           tabs: [makeTab("other-tab", initialUrl, "Other"), child],
@@ -129,7 +155,7 @@ describe("BrowserPanel capture and input ownership", () => {
     controller.input.handleStageClick(new MouseEvent("click", { clientX: 20, clientY: 20 }));
     expect(calls("/operator/input")).toHaveLength(1);
     await controller.selectTab("other-tab");
-    reply.resolve({ sent: 1, openedTargetId: "child" });
+    reply.resolve({ sent: 1, openedTab: { targetId: "child" } });
     await flushBrowserResponses();
     expect(controller.activeTargetId).toBe("other-tab");
     expect(calls("/tabs")).toHaveLength(0);

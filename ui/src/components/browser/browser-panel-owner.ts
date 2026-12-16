@@ -53,6 +53,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let errorFromAction = false;
   const pendingCloses = new Set<Promise<void>>();
   const operations = createBrowserPanelOperations(host);
+  let pendingTab: { isCurrent: () => boolean; url: string } | null = null;
   const pendingInput = new BrowserPanelPendingInput();
   const panel = {
     ...initialBrowserPanelState(),
@@ -391,12 +392,26 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("errorText", null);
       panel.setState("pendingNewTab", false);
       let previousNavigationQueued = false;
+      let shouldNavigate = !options.newTab && Boolean(panel.activeTargetId);
       try {
         if (options.newTab || !panel.activeTargetId) {
-          const tab = await openBrowserTab(client, url);
+          const opening = { isCurrent: () => invocation.isCurrent(), url };
+          pendingTab = opening;
+          const tab = await openBrowserTab(client, url).finally(() => {
+            if (pendingTab === opening) {
+              pendingTab = null;
+            }
+          });
           if (!invocation.isCurrent()) {
             await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
             return;
+          }
+          if (opening.url !== url) {
+            if (!tab) {
+              throw new Error(t("browser.tabUnavailable"));
+            }
+            url = opening.url;
+            shouldNavigate = true;
           }
           const nextTargetId = tab?.id ?? panel.activeTargetId;
           if (nextTargetId !== panel.activeTargetId) {
@@ -406,7 +421,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             panel.exitCaptureModes();
           }
           panel.setState("activeTargetId", nextTargetId);
-        } else {
+        }
+        if (shouldNavigate && panel.activeTargetId) {
           invalidateViewOperations();
           invocation.epoch = operations.epoch;
           panel.exitCaptureModes();
@@ -427,7 +443,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (invocation.isCurrent() && panel.activeTargetId) {
           const targetId = panel.activeTargetId;
           await panel.refreshView(targetId, invocation.epoch);
-          if (!options.newTab && invocation.isCurrent() && panel.view?.targetId === targetId) {
+          if (shouldNavigate && invocation.isCurrent() && panel.view?.targetId === targetId) {
             operations.forgetNavigation(client, targetId);
           }
         }
@@ -508,7 +524,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         operations.resetRoute(route);
         panel.resetBrowserState();
-      } else if (targetId === panel.activeTargetId && !route) {
+      } else if (targetId === panel.activeTargetId && !route && !pendingTab?.isCurrent()) {
         return;
       } else if (
         options?.focusBrowserTab === false &&
@@ -722,6 +738,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const url = address ?? chromePage ?? resolveBrowserAddressInput(panel.urlDraft);
       if (!url) {
         return false;
+      }
+      if (chromePage === null && pendingTab?.isCurrent()) {
+        pendingTab.url = url;
+        return true;
       }
       void panel.openUrl(url, {
         newTab: chromePage !== null || panel.pendingNewTab || panel.tabs.length === 0,
