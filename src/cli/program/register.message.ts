@@ -173,7 +173,6 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
     return request ?? { action, args };
   }
 
-  // A cold CLI defers channel loading. Select and adapt while the inspection owns the plugins.
   const config = await captureRuntimeConfigAsyncReader()();
   const [{ acquirePluginRegistryForInspection }, { resolveMessageChannelSelection }] =
     await Promise.all([
@@ -204,7 +203,6 @@ async function resolveCliRequest(requestedAction: string, options: Record<string
     requestedAction === "topic-edit"
       ? await resolveCliThreadRequest(requestedAction, options)
       : { action: requestedAction, args: options };
-  // Gateway sends resolve attachments relative to the CLI's working directory.
   if (action === "send") {
     const { media, ...rest } = args;
     return {

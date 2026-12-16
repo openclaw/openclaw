@@ -552,7 +552,6 @@ export const dispatchTelegramMessage = async (
         try {
           await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
         } catch (err) {
-          // An unchanged title still settles an implicit name. Otherwise each turn retries it.
           if (!isTelegramTopicNotModifiedError(err)) {
             throw err;
           }

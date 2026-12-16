@@ -94,7 +94,6 @@ describe("registerMessageThreadCommands", () => {
   });
 
   it("selects the configured channel before adapting replies and normalizes attachment paths", async () => {
-    // A scoped inspection does not install custom IDs in the process-wide channel catalog.
     const plugin = {
       ...createChannelTestPluginBase({ id: "telegram" }),
       outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
@@ -102,7 +101,6 @@ describe("registerMessageThreadCommands", () => {
     };
     setActivePluginRegistry(createTestRegistry([]));
     const release = vi.fn(async () => {});
-    // Use the same loader instance installed by command.test-support as the lazy CLI import.
     const loader = await import("../../../plugins/loader.js");
     const inspection = vi
       .spyOn(loader, "acquirePluginRegistryForInspection")

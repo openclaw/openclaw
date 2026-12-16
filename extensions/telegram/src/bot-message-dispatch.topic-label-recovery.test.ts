@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { GrammyError } from "grammy";
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -11,6 +13,8 @@ import {
   generateTopicLabel,
   mockDefaultSessionEntry,
 } from "./bot-message-dispatch.test-harness.js";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
+import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
   getTopicMetadata,
@@ -123,6 +127,63 @@ describeTelegramDispatch("DM topic label recovery", () => {
     ]);
     expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ name: "Manual invoice title" });
     expect(edit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { source: "v2026.12.13", retry: true },
+    { source: "explicit", retry: false },
+  ])("handles the same New Thread title from $source after restart", async ({ retry }) => {
+    const store = createContext().turn.storePath;
+    const scope = resolveTelegramDirectTopicNameCacheScope(store, "default");
+    const name = "New Thread";
+    if (retry) {
+      const hash = createHash("sha256")
+        .update(store + "\u0000telegram-account:default")
+        .digest("hex")
+        .slice(0, 16);
+      const legacy = createPluginStateKeyedStoreForTests("telegram", {
+        namespace: `telegram.topic-name-cache.${hash}`,
+        maxEntries: 2_048,
+      });
+      await legacy.register("123:777", { name, updatedAt: 123 });
+    } else {
+      await updateTopicMetadata(123, 777, { name }, scope);
+    }
+    resetTelegramTopicNameCacheForTest();
+    const topic = await resolveTelegramForumTopicMetadata({
+      msg: {
+        message_id: 778,
+        date: 123,
+        chat: { id: 123, type: "private", first_name: "User" },
+        message_thread_id: 777,
+        is_topic_message: true,
+        text: "Resume",
+      },
+      scope,
+      threadId: 777,
+    });
+    expect(topic.topicName).toBe(name);
+    mockDefaultSessionEntry({ sessionId: "s1", systemSent: true, topicName: name });
+    replyWith("Done");
+    generateTopicLabel.mockResolvedValue("Invoice review");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const context = createContext({
+      implicitTopicName: topic.implicitName,
+      ctxPayload: {
+        ...createContext().ctxPayload,
+        ThreadLabel: topic.topicName,
+        RawBody: "Resume",
+      },
+    });
+    await dispatchWithContext({ context, bot, streamMode: "off" });
+    if (retry) {
+      await vi.waitFor(() =>
+        expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }),
+      );
+    } else {
+      expect(generateTopicLabel).not.toHaveBeenCalled();
+    }
   });
 
   it("settles an implicit name when Telegram already has the generated title", async () => {

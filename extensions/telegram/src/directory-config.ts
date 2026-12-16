@@ -36,8 +36,6 @@ function configuredTopicIds(config: TelegramAccountConfig, chatId: string) {
   });
 }
 
-// Directory search also resolves send targets by substring. Keep topic searches
-// disjoint from deliverable addresses so a missing suffix never selects a child.
 function topicQuery(params: DirectoryConfigParams) {
   const chatId = params.query?.trim().match(/^topics:(-?[1-9]\d*)$/i)?.[1];
   return chatId && parseStrictInteger(chatId) !== undefined ? chatId : undefined;
@@ -90,8 +88,6 @@ export const listTelegramDirectoryGroupsFromConfig =
   });
 
 export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigParams) {
-  // Only an explicit chat query may trigger a lookup. A negative ID alone cannot
-  // distinguish a forum from a channel inbox, and the two use different wire fields.
   const chatId = topicQuery(params);
   if (!chatId?.startsWith("-")) {
     return listTelegramDirectoryGroupsFromConfig(params);

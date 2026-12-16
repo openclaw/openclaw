@@ -158,7 +158,6 @@ export async function updateTopicMetadata(
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
-  // Creation can arrive via an old reply after a rename, closure or explicit icon removal.
   const changes = {
     ...(patch.name !== undefined
       ? { name: patch.name, implicitName: patch.implicitName ?? false }
