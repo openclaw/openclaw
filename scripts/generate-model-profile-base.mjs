@@ -324,7 +324,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MICROSOFT_SPEECH",
     "extensions/microsoft/model-profiles/speech.yml",
-    { provider: "microsoft", task: "speech-synthesis", language: true },
+    {
+      provider: "microsoft",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "opus"],
+    },
   ],
   [
     "MINIMAX_M3",
