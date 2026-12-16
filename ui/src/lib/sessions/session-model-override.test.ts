@@ -46,6 +46,45 @@ function modelFixture(patch: () => unknown) {
   };
 }
 
+it.each(["resolve", "reject"] as const)(
+  "notifies equal-value model patch start and %s with a retained override",
+  async (outcome) => {
+    const pending = createDeferred<unknown>();
+    let calls = 0;
+    const { sessions } = modelHarness({
+      "sessions.patch": () => (++calls === 1 ? { ok: true, key, entry: {} } : pending.promise),
+    });
+    const options = { deferListRefresh: true };
+    await sessions.patch(key, { model: "openai/gpt-same" }, options);
+    const pendingStates: boolean[] = [];
+    const stop = sessions.subscribe(() => {
+      const current = sessions.isModelPatchPending(key);
+      if (pendingStates.at(-1) !== current) {
+        pendingStates.push(current);
+      }
+    });
+    try {
+      const operation = sessions.patch(key, { model: "openai/gpt-same" }, options);
+      expect(pendingStates.at(-1)).toBe(true);
+      expect(sessions.isModelPatchPending(` ${key} `)).toBe(true);
+      expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-same");
+      if (outcome === "reject") {
+        const rejected = expect(operation).rejects.toThrow("model rejected");
+        pending.reject(new Error("model rejected"));
+        await rejected;
+      } else {
+        pending.resolve({ ok: true, key, entry: {} });
+        await operation;
+      }
+      expect(pendingStates.slice(-2)).toEqual([true, false]);
+      expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-same");
+    } finally {
+      stop();
+      sessions.dispose();
+    }
+  },
+);
+
 it("keeps a confirmed Access setting when a pre-patch list with a newer sampling time finishes", async () => {
   const initial = modelRow({
     updatedAt: 10,
@@ -189,7 +228,9 @@ it.each(["resolve", "reject"])(
     await sessions.patch(key, { model: "openai/gpt-old" }, { deferListRefresh: true });
     const operation = sessions.patch(key, { model: "openai/gpt-new" }, { deferListRefresh: true });
     expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-new");
+    expect(sessions.isModelPatchPending(key)).toBe(true);
     await expect(sessions.delete(key)).resolves.toMatchObject({ deleted: true });
+    expect(sessions.isModelPatchPending(key)).toBe(false);
     expect(sessions.state.modelOverrides).toEqual({});
     if (outcome === "resolve") {
       pending.resolve({ ok: true, key, entry: {} });
@@ -215,13 +256,19 @@ it("retains a confirmed patch without publishing its retired optimistic state", 
   const operation = sessions.patch(key, { model: "openai/gpt-new" });
   expect(sessions.state.modelOverrides[key]).toBe("openai/gpt-new");
 
+  expect(sessions.isModelPatchPending(key)).toBe(true);
+  expect(sessions.isModelPatchPending(inactiveKey)).toBe(true);
   publish(false);
+  expect(sessions.isModelPatchPending(key)).toBe(false);
+  expect(sessions.isModelPatchPending(inactiveKey)).toBe(false);
   expect(sessions.state.modelOverrides).toEqual({});
   publish(true);
   stalePatch.resolve({ ok: true, path: "", key, entry: {} });
 
   await expect(operation).resolves.toMatchObject({ ok: true, key });
   await inactiveOperation;
+  expect(sessions.isModelPatchPending(key)).toBe(false);
+  expect(sessions.isModelPatchPending(inactiveKey)).toBe(false);
   expect(sessions.state.modelOverrides).toEqual({});
   expect(sessions.state.error).toContain("completed on the previous connection");
 });
@@ -240,6 +287,7 @@ it("does not dispatch a queued patch on a replacement connection", async () => {
     { waitFor: priorPatch.promise },
   );
   expect(sessions.state.modelOverrides[key]).toBeUndefined();
+  expect(sessions.isModelPatchPending(key)).toBe(false);
   expect(request).not.toHaveBeenCalledWith("sessions.patch", expect.anything());
 
   publish(false);

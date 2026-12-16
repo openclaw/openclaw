@@ -3,20 +3,19 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
 import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { CyberAccessProgram } from "../../../api/types.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../../i18n/lib/translate.test-support.ts";
-import { sessionsResult as createSessionResult } from "../../../lib/sessions/session-capability.test-support.ts";
-import {
-  patchReceipt,
-  sessionRow,
-  sessionRpcHarness,
-} from "../../../lib/sessions/session-rpc.test-support.ts";
+import { sessionRpcHarness } from "../../../lib/sessions/session-rpc.test-support.ts";
 import { createSessionsListResult } from "../../../test-helpers/chat-model.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { createMediaQueryList } from "../../../test-helpers/media-query.ts";
 import { installModelPickerLayout } from "../../../test-helpers/model-picker-layout.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { renderControls } from "../chat-pane-session-controls.test-support.ts";
+import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
 import { ChatModelControls } from "./chat-model-controls.tsx";
 
 type Props = Parameters<typeof ChatModelControls>[0];
@@ -209,348 +208,212 @@ it("refreshes context choices when a replaced session has unchanged model facts"
   expect(view.container.querySelector(".chat-controls__context-trigger")).toBeNull();
 });
 
-it.each(["materialized", "rowless", "provider collision"] as const)(
-  "keeps optimistic model labels responsive without editing unconfirmed settings (%s)",
-  async (state) => {
-    const view = await controls({});
-    if (state === "rowless") {
-      view.update({
-        selectedSession: undefined,
-        thinkingSession: undefined,
-        sessionsResult: createSessionsListResult({
-          omitSessionFromList: true,
-          defaultsModel: "primary",
-          defaultsProvider: "example",
-          defaultsThinkingLevels: view.selectedSession.thinkingLevels,
-          defaultsThinkingDefault: "high",
-        }),
-      });
-    } else if (state === "provider collision") {
-      const session = { ...view.selectedSession, model: "other", modelProvider: "previous" };
-      view.update({ selectedSession: session, thinkingSession: session });
-    }
-    const previousLabel = view.model.textContent;
-    const option = (id: string) =>
-      view.container.querySelector<HTMLButtonElement>(`[data-chat-model-option="example/${id}"]`);
-    const selectSession = (model: string) => {
-      const sessions = createSessionsListResult({
-        model,
+it("updates model selection against a retained and replaced catalog", async () => {
+  const view = await controls({});
+  const option = (id: string) =>
+    view.container.querySelector<HTMLButtonElement>(`[data-chat-model-option="example/${id}"]`);
+  const selectSession = (model: string) => {
+    const sessions = createSessionsListResult({
+      model,
+      modelProvider: "example",
+      modelOverrideSource: "user",
+    });
+    view.update({ selectedSession: sessions.sessions[0], sessionsResult: sessions });
+  };
+
+  selectSession("other");
+  await waitForSolid(() => {
+    expect(option("other")?.getAttribute("aria-selected")).toBe("true");
+    expect(option("primary")?.getAttribute("aria-selected")).toBe("false");
+  });
+
+  view.update({
+    modelCatalog: [
+      { id: "other", name: "Other refreshed", provider: "example", supportsFastMode: true },
+      { id: "replacement", name: "Replacement", provider: "example", supportsFastMode: true },
+    ],
+  });
+  await waitForSolid(() => {
+    expect(option("other")?.textContent).toContain("Other refreshed");
+    expect(option("replacement")).not.toBeNull();
+    expect(option("primary")).toBeNull();
+  });
+
+  selectSession("replacement");
+  await waitForSolid(() => {
+    expect(option("replacement")?.getAttribute("aria-selected")).toBe("true");
+    expect(option("other")?.getAttribute("aria-selected")).toBe("false");
+    expect(view.model.textContent).toContain("Replacement");
+  });
+  expectDefined(option("other"), "refreshed model option").click();
+  expect(view.onModelSelect).toHaveBeenCalledWith("example/other", "main", undefined);
+});
+
+it.each([
+  { name: "selected", requested: "example/other", confirmed: "other", outcome: "resolve" },
+  { name: "rejected", requested: "example/other", confirmed: "other", outcome: "reject" },
+  {
+    name: "rowless",
+    requested: "example/other",
+    confirmed: "other",
+    outcome: "resolve",
+    rowless: true,
+  },
+  {
+    name: "rowless rejection",
+    requested: "example/other",
+    confirmed: "other",
+    outcome: "reject",
+    rowless: true,
+  },
+  { name: "default", requested: null, confirmed: "other", outcome: "resolve" },
+  { name: "ambiguous bare alias", requested: "shared", confirmed: "shared", outcome: "resolve" },
+])("gates only pending model settings through the session owner ($name)", async (testCase) => {
+  const key = "agent:main:main";
+  const initial = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const oldRow = {
+    ...initial.sessions[0]!,
+    key,
+    sessionId: "current",
+    updatedAt: 1,
+    thinkingLevel: "high",
+    thinkingLevels: [
+      { id: "low", label: "Low" },
+      { id: "high", label: "High" },
+    ],
+    contextWindow: "standard",
+    contextWindows: [{ id: "standard", label: "Standard", contextWindow: 100_000 }],
+  };
+  const listed = {
+    ...initial,
+    defaults: { ...oldRow, model: testCase.requested === null ? "other" : "primary" },
+    sessions: testCase.rowless ? [] : [oldRow],
+  };
+  const pending = createDeferred<unknown>();
+  const { sessions, client } = sessionRpcHarness(
+    {
+      "sessions.list": () => listed,
+      "sessions.patch": () => pending.promise,
+    },
+    createTestGatewayClient,
+  );
+  onTestFinished(() => sessions.dispose());
+  await sessions.refresh({ force: true });
+  const state = makeChatPageHost({
+    requestHandlers: {},
+    sessions,
+    client,
+    sessionKey: key,
+    sessionsResult: sessions.state.result,
+    chatModelCatalogInitialized: true,
+    chatModelCatalog: ["primary", "other", "shared"]
+      .map((id) => ({
+        id,
+        name: id,
+        provider: "example",
+        supportsFastMode: true,
+      }))
+      .concat([
+        {
+          id: "shared",
+          name: "Alternative shared",
+          provider: "alternative",
+          supportsFastMode: true,
+        },
+      ]),
+  });
+  const project = () => {
+    state.sessionsResult = sessions.state.result;
+    return renderControls(state).composerControls.model;
+  };
+  const onThinkingSelect = vi.fn();
+  const onFastModeSelect = vi.fn();
+  const onContextWindowSelect = vi.fn();
+  const view = await controls({
+    ...project(),
+    onThinkingSelect,
+    onFastModeSelect,
+    onContextWindowSelect,
+  });
+  const stop = sessions.subscribe(() =>
+    view.update({ ...project(), onThinkingSelect, onFastModeSelect, onContextWindowSelect }),
+  );
+  onTestFinished(stop);
+  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+  const operation = sessions.patch(key, { model: testCase.requested }, { deferListRefresh: true });
+  expect(sessions.state.modelOverrides[key]).toBe(testCase.requested);
+  expect(project().modelSettingsPending).toBe(true);
+  expect(view.model.getAttribute("aria-disabled")).toBe("false");
+  if (testCase.requested === "example/other") {
+    expect(view.model.textContent).toContain("other");
+  }
+  expect(view.effort.getAttribute("aria-disabled")).toBe("true");
+  expect(view.slider.disabled).toBe(true);
+  view.slider.value = "0";
+  view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(view.speed.disabled).toBe(true);
+  view.speed.click();
+  const context = view.container.querySelector<HTMLButtonElement>(
+    ".chat-controls__context-trigger",
+  )!;
+  expect(context.disabled).toBe(true);
+  context.click();
+  expect(onThinkingSelect).not.toHaveBeenCalled();
+  expect(onFastModeSelect).not.toHaveBeenCalled();
+  expect(onContextWindowSelect).not.toHaveBeenCalled();
+  const effortMenu = view.container.querySelector<HTMLDetailsElement>(
+    ".chat-controls__effort-picker",
+  )!;
+  effortMenu.open = false;
+  view.effort.click();
+  expect(effortMenu.open).toBe(false);
+  if (testCase.outcome === "reject") {
+    const rejected = expect(operation).rejects.toThrow("model rejected");
+    pending.reject(new Error("model rejected"));
+    await rejected;
+    expect(sessions.state.modelOverrides[key]).toBeUndefined();
+  } else {
+    pending.resolve({
+      ok: true,
+      key,
+      entry: {
+        sessionId: "current",
+        updatedAt: 2,
+        modelOverrideSource: testCase.requested === null ? "default" : "user",
+      },
+      resolved: {
+        model: testCase.confirmed,
         modelProvider: "example",
-        modelOverrideSource: "user",
-      });
-      const selectedSession = {
-        ...sessions.sessions[0]!,
         thinkingLevel: "high",
         thinkingLevels: [
           { id: "medium", label: "Medium" },
           { id: "high", label: "High" },
         ],
-      };
-      view.update({
-        selectedSession,
-        thinkingSession: selectedSession,
-        sessionsResult: sessions,
-      });
-    };
-
-    view.update({ modelOverrides: { main: "example/other" } });
-    expect(view.model.textContent).toContain("other");
-    expect(view.model.getAttribute("aria-disabled")).toBe("false");
-    expect(view.effort.textContent).toContain("High");
-    expect(view.effort.getAttribute("aria-disabled")).toBe("true");
-    expect(view.slider.disabled).toBe(true);
-    expect(view.speed.disabled).toBe(true);
-    view.slider.value = "0";
-    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
-    view.speed.click();
-    expect(view.onThinkingSelect).not.toHaveBeenCalled();
-    expect(view.onFastModeSelect).not.toHaveBeenCalled();
-    const picker = view.effort.closest("details")!;
-    picker.open = false;
-    view.effort.click();
-    expect(picker.open).toBe(false);
-
-    view.update({ modelOverrides: {} });
-    expect(view.model.textContent).toBe(previousLabel);
-    expect(view.effort.textContent).toContain("High");
-    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-    expect(view.slider.disabled).toBe(false);
-    expect(view.slider.dataset.chatThinkingValues).toBe("low,high");
-    expect(view.speed.disabled).toBe(false);
-    view.effort.click();
-    expect(picker.open).toBe(true);
-
-    view.update({ modelOverrides: { main: "example/other" } });
-    selectSession("other");
-    expect(view.effort.textContent).toContain("High");
-    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-    expect(view.slider.disabled).toBe(false);
-    expect(view.slider.dataset.chatThinkingValues).toBe("medium,high");
-    expect(view.speed.disabled).toBe(false);
-    view.update({ modelOverrides: {} });
-    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-    await waitForSolid(() => {
-      expect(option("other")?.getAttribute("aria-selected")).toBe("true");
-      expect(option("primary")?.getAttribute("aria-selected")).toBe("false");
+      },
     });
-
-    view.update({
-      modelCatalog: [
-        { id: "other", name: "Other refreshed", provider: "example", supportsFastMode: true },
-        { id: "replacement", name: "Replacement", provider: "example", supportsFastMode: true },
-      ],
-    });
-    await waitForSolid(() => {
-      expect(option("other")?.textContent).toContain("Other refreshed");
-      expect(option("replacement")).not.toBeNull();
-      expect(option("primary")).toBeNull();
-    });
-
-    selectSession("replacement");
-    await waitForSolid(() => {
-      expect(option("replacement")?.getAttribute("aria-selected")).toBe("true");
-      expect(option("other")?.getAttribute("aria-selected")).toBe("false");
-      expect(view.model.textContent).toContain("Replacement");
-    });
-    expectDefined(option("other"), "refreshed model option").click();
-    expect(view.onModelSelect).toHaveBeenCalledWith("example/other", "main", undefined);
-  },
-);
-
-it.each([
-  "draft",
-  "alias",
-  "default",
-  "default provider collision",
-  "agent default",
-  "restricted default",
-] as const)("reconciles %s model settings without stale edits", async (selection) => {
-  const view = await controls({});
-  const collidingDefaults = [
-    "default provider collision",
-    "agent default",
-    "restricted default",
-  ].includes(selection);
-  const session = {
-    ...view.selectedSession,
-    model: "shared",
-    modelProvider: "example",
-    modelOverrideSource: "user" as const,
-    contextWindow: "standard",
-    contextWindows: [
-      { id: "standard", label: "Standard", contextWindow: 100_000 },
-      { id: "extended", label: "Extended", contextWindow: 200_000 },
-    ],
-  };
-  if (collidingDefaults) {
-    view.update({
-      modelCatalog: [
-        { id: "shared", provider: "example", name: "Shared model", supportsFastMode: true },
-      ],
-      selectedSession: session,
-      thinkingSession: session,
-      sessionsResult: createSessionsListResult({
-        model: "shared",
-        modelProvider: "example",
-        defaultsModel: "shared",
-        defaultsProvider: "previous",
-      }),
-      ...(selection === "restricted default"
-        ? {
-            modelCatalogState: {
-              hasSnapshot: true,
-              status: "ready",
-              modelSelectionPolicy: { restricted: true, defaultModel: "example/shared" },
-            },
-          }
-        : {}),
-    });
+    await operation;
+    expect(sessions.state.modelOverrides[key]).toBe(testCase.requested);
   }
-  view.update({
-    modelOverrides: { main: selection === "draft" || selection === "alias" ? "primary" : null },
-    ...(selection === "draft" ? { selectedSession: undefined } : {}),
-    agentDefaultModel:
-      selection === "agent default"
-        ? "example/shared"
-        : selection === "restricted default"
-          ? "previous/shared"
-          : collidingDefaults
-            ? undefined
-            : "example/primary",
-  });
-  expect(view.model.textContent).toContain(collidingDefaults ? "Shared model" : "primary");
-  const pending = selection === "default provider collision";
-  expect(view.effort.getAttribute("aria-disabled")).toBe(String(pending));
-  expect(view.slider.disabled).toBe(pending);
-  view.slider.value = "0";
-  view.slider.dispatchEvent(new Event("change", { bubbles: true }));
-  if (!pending) {
-    expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "main");
-    return;
-  }
-  expect(view.onThinkingSelect).not.toHaveBeenCalled();
-  const context = () =>
-    view.container.querySelector<HTMLButtonElement>(".chat-controls__context-trigger");
-  expect(context()?.disabled).toBe(true);
-
-  view.update({ modelOverrides: {} });
+  expect(project().modelSettingsPending).toBe(false);
   expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-  expect(view.slider.disabled).toBe(false);
-  expect(context()?.disabled).toBe(false);
-  expect(view.slider.dataset.chatThinkingValues).toBe("low,high");
-
-  view.update({ modelOverrides: { main: null } });
-  const confirmed = {
-    ...session,
-    modelProvider: "previous",
-    modelOverrideSource: null,
-    thinkingLevels: [
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High" },
-    ],
-  };
-  view.update({ selectedSession: confirmed, thinkingSession: confirmed });
   expect(view.effort.textContent).toContain("High");
-  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-  expect(view.slider.disabled).toBe(false);
-  expect(context()?.disabled).toBe(false);
-  expect(view.slider.dataset.chatThinkingValues).toBe("medium,high");
-  view.update({ modelOverrides: {} });
+  effortMenu.open = true;
+  effortMenu.dispatchEvent(new Event("toggle"));
+  await waitForSolid(() =>
+    expect(
+      view.container.querySelector<HTMLInputElement>("[data-chat-thinking-slider]")?.disabled,
+    ).toBe(false),
+  );
+  const slider = view.container.querySelector<HTMLInputElement>("[data-chat-thinking-slider]")!;
+  slider.value = "0";
+  slider.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(onThinkingSelect).toHaveBeenCalledWith(
+    testCase.outcome === "reject" ? "low" : "medium",
+    key,
+  );
+  sessions.retireModelOverride(key);
   expect(view.effort.getAttribute("aria-disabled")).toBe("false");
 });
-
-it.each([
-  ["legacy provider", "openai-codex/shared", "openai-codex", "shared", "openai"],
-  ["declared model alias", "gemini-3-pro", "google", "gemini-3.1-pro-preview", "google"],
-  ["literal namespaced id", "acme/foo-1", "acme", "acme/foo-1", "acme"],
-  ["case-variant namespaced id", "acme/FOO-1", "acme", "acme/foo-1", "acme"],
-  ["case-variant declared alias", "gemini-3-pro", "google", "GEMINI-3.1-PRO-PREVIEW", "google"],
-])(
-  "unlocks confirmed %s settings with a retained override",
-  async (_name, model, provider, id, canonicalProvider) => {
-    const view = await controls({});
-    const selectedSession = { ...view.selectedSession, model, modelProvider: provider };
-    view.update({
-      modelCatalog: [
-        { id, provider: canonicalProvider, name: "Confirmed model", supportsFastMode: true },
-        { id: "foo-1", provider: "acme", name: "Unprefixed sibling" },
-      ],
-      modelOverrides: { main: `${canonicalProvider}/${id}` },
-      selectedSession,
-      thinkingSession: selectedSession,
-    });
-    expect(view.model.textContent).toContain("Confirmed model");
-    expect(view.effort.textContent).toContain("High");
-    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-    expect(view.slider.disabled).toBe(false);
-    view.slider.value = "0";
-    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "main");
-  },
-);
-
-it.each([
-  {
-    name: "bare provider aliases",
-    requested: "gpt-5",
-    model: "gpt-5",
-    provider: "openai",
-    otherProviders: ["openai-codex"],
-    editable: true,
-  },
-  {
-    name: "bare declared alias",
-    requested: "gemini-3-pro",
-    model: "gemini-3.1-pro-preview",
-    provider: "google",
-    otherProviders: [],
-    editable: true,
-  },
-  {
-    name: "ambiguous bare id",
-    requested: "shared",
-    model: "shared",
-    provider: "openai",
-    otherProviders: ["example"],
-    editable: false,
-  },
-])(
-  "handles owner-confirmed $name without guessing a provider",
-  async ({ requested, model, provider, otherProviders, editable }) => {
-    const profile = {
-      thinkingLevel: "high",
-      thinkingLevels: [
-        { id: "low", label: "Low" },
-        { id: "high", label: "High" },
-      ],
-      contextWindow: "standard",
-      contextWindows: [
-        { id: "standard", label: "Standard", contextWindow: 100_000 },
-        { id: "extended", label: "Extended", contextWindow: 200_000 },
-      ],
-    };
-    const initial = sessionRow("main", {
-      ...profile,
-      model: "old",
-      modelProvider: "example",
-      updatedAt: 1,
-    });
-    const { sessions, request } = sessionRpcHarness({
-      "sessions.list": () => createSessionResult([initial]),
-      "sessions.subscribe": () => ({ subscribed: true }),
-      "sessions.patch": () => ({
-        ...patchReceipt(initial.key, {
-          sessionId: initial.sessionId,
-          updatedAt: 2,
-          modelOverrideSource: "user",
-        }),
-        resolved: { ...profile, model, modelProvider: provider },
-      }),
-    });
-    await sessions.refresh({ force: true });
-    await sessions.patch(initial.key, { model: requested }, { deferListRefresh: true });
-    expect(request).toHaveBeenCalledWith(
-      "sessions.patch",
-      expect.objectContaining({
-        key: initial.key,
-        model: requested,
-      }),
-    );
-    expect(sessions.state.modelOverrides[initial.key]).toBe(requested);
-    const selectedSession = sessions.state.result?.sessions[0];
-    expect(selectedSession).toMatchObject({
-      model,
-      modelProvider: provider,
-      thinkingLevel: "high",
-    });
-    const view = await controls({ sessionKey: initial.key });
-    view.update({
-      modelCatalog: [provider, ...otherProviders].map((entryProvider) => ({
-        id: model,
-        provider: entryProvider,
-        name: "Confirmed model",
-        supportsFastMode: true,
-      })),
-      modelOverrides: sessions.state.modelOverrides,
-      selectedSession,
-      thinkingSession: selectedSession,
-      sessionsResult: sessions.state.result,
-    });
-    expect(view.effort.textContent).toContain("High");
-    expect(view.effort.getAttribute("aria-disabled")).toBe(String(!editable));
-    expect(view.slider.disabled).toBe(!editable);
-    expect(
-      view.container.querySelector<HTMLButtonElement>(".chat-controls__context-trigger")?.disabled,
-    ).toBe(!editable);
-    view.slider.value = "0";
-    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
-    if (editable) {
-      expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", initial.key);
-    } else {
-      expect(view.onThinkingSelect).not.toHaveBeenCalled();
-    }
-  },
-);
 
 it("prepares account headings only when the model picker opens", async () => {
   let profileReads = 0;

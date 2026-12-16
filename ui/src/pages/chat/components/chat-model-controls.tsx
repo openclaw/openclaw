@@ -1,16 +1,9 @@
-import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { createMemo, type Accessor } from "solid-js";
-import { normalizeAgentModelRefForConfig } from "../../../../../src/config/model-input.js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
-import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
-import {
-  buildQualifiedChatModelValue,
-  normalizeChatModelProviderId,
-  resolvePreferredServerChatModelValue,
-} from "../../../lib/chat/model-ref.ts";
+import { resolvePreferredServerChatModelValue } from "../../../lib/chat/model-ref.ts";
 import {
   hasNoConnectedChatModel,
   prepareChatModelSelectCatalog,
@@ -24,7 +17,6 @@ import {
   resolveModelRuntimeEntry,
 } from "../../../lib/model-runtime-choice.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import { ChatEffortPicker, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
   prepareChatModelCatalog,
@@ -42,47 +34,6 @@ registerEnglishCatalog(registerModelControlsEnglish);
 function formatPickerModelLabel(label: string): string {
   const match = /^Default \((.+)\)$/u.exec(label);
   return match?.[1] ?? label;
-}
-
-function canonicalModelSettingsIdentity(model: string, provider: string): string {
-  return normalizeAgentModelRefForConfig(
-    buildQualifiedChatModelValue(model, normalizeChatModelProviderId(provider)),
-  ).toLowerCase();
-}
-
-function modelSettingsIdentity(
-  model: string | null | undefined,
-  provider: string | null | undefined,
-  catalog: ModelCatalogEntry[],
-): string {
-  const explicitProvider = normalizeChatModelProviderId(provider ?? "");
-  const value = model?.trim() ?? "";
-  if (!explicitProvider && value && !value.includes("/")) {
-    const candidates = catalog.flatMap((entry) => {
-      const identity = canonicalModelSettingsIdentity(entry.id, entry.provider);
-      return canonicalModelSettingsIdentity(value, entry.provider) === identity ? [identity] : [];
-    });
-    const candidate = candidates[0];
-    if (candidate && candidates.every((identity) => identity === candidate)) {
-      return candidate;
-    }
-  }
-  const ref = parseModelCatalogRef(value);
-  const providerId = explicitProvider || normalizeChatModelProviderId(ref?.provider ?? "");
-  const modelId =
-    ref &&
-    normalizeChatModelProviderId(ref.provider) === providerId &&
-    !(
-      explicitProvider &&
-      catalog.some(
-        (entry) =>
-          normalizeChatModelProviderId(entry.provider) === providerId &&
-          entry.id.trim().toLowerCase() === value.toLowerCase(),
-      )
-    )
-      ? ref.modelId
-      : value;
-  return canonicalModelSettingsIdentity(modelId, providerId);
 }
 
 const MODEL_SELECTION_SCOPE_LABELS = new Map([
@@ -509,39 +460,11 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         props.selectedSession.placement.inference === "worker"
       ) &&
       hasNoConnectedChatModel(props.modelCatalog, props.modelAuthStatusResult);
-    const thinkingSession =
-      props.thinkingSession ??
-      props.sessionsResult?.sessions.find((row) =>
-        areUiSessionKeysEquivalent(row.key, props.sessionKey),
-      );
-    const thinkingDefaults = props.thinkingDefaults ?? props.sessionsResult?.defaults;
-    const settingsTarget =
-      thinkingSession?.model || thinkingSession?.modelProvider ? thinkingSession : thinkingDefaults;
-    const requestedModel = props.modelOverrides?.[props.sessionKey]?.trim();
-    const agentDefault = props.agentDefaultModel?.trim();
-    const defaultSettingsModel = policy?.restricted
-      ? policy.defaultModel
-      : agentDefault || props.sessionsResult?.defaults.model;
-    const defaultSettingsProvider =
-      policy?.restricted || agentDefault ? undefined : props.sessionsResult?.defaults.modelProvider;
-    const modelSettingsPending =
-      props.modelSwitching ||
-      (props.modelOverrides !== undefined &&
-        Object.hasOwn(props.modelOverrides, props.sessionKey) &&
-        modelSettingsIdentity(
-          requestedModel || defaultSettingsModel,
-          requestedModel ? undefined : defaultSettingsProvider,
-          props.modelCatalog,
-        ) !==
-          modelSettingsIdentity(
-            settingsTarget?.model,
-            settingsTarget?.modelProvider,
-            props.modelCatalog,
-          ));
+    const modelSettingsPending = props.modelSwitching || props.modelSettingsPending;
     const thinking = resolveChatThinkingSelectState({
       catalog: props.modelCatalog,
-      defaults: thinkingDefaults,
-      session: thinkingSession,
+      defaults: props.thinkingDefaults,
+      session: props.thinkingSession,
       sessionKey: props.sessionKey,
       sessionsResult: props.sessionsResult,
     });
