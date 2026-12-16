@@ -42,6 +42,7 @@ import {
   resolvePackageUpdateRoute,
 } from "../../update/installation-identity.js";
 import { checkUpdatePackageWriteAccess } from "../../update/package-write-access.js";
+import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
@@ -132,6 +133,10 @@ export async function previewUpdateCommand(params: {
           })
         : undefined;
     const packageRelease = packageRoute?.kind === "release";
+    const reportRefusal = (failure: UpdateDryRunFailure) => {
+      preflight.preflightFailures.push(failure);
+      preflight.preflightNotes.push(`Would refuse update: ${failure.message}`);
+    };
     if (
       packageRelease &&
       !target.packageAlreadyCurrent &&
@@ -139,8 +144,7 @@ export async function previewUpdateCommand(params: {
     ) {
       const refusal = await checkUpdatePackageWriteAccess(target.root, prepared.installKind, env);
       if (refusal) {
-        preflight.preflightFailures.push(refusal);
-        preflight.preflightNotes.push(`Would refuse update: ${refusal.message}`);
+        reportRefusal(refusal);
       }
     } else if (
       !packageRelease &&
@@ -154,7 +158,7 @@ export async function previewUpdateCommand(params: {
           DEFAULT_PACKAGE_NAME,
       );
       if (admission?.stderrTail) {
-        preflight.preflightFailures.push({
+        reportRefusal({
           reason:
             admission.name === "package-permissions"
               ? UPDATE_GLOBAL_PERMISSION_REASON
@@ -162,18 +166,22 @@ export async function previewUpdateCommand(params: {
           message: admission.stderrTail,
           failureFacts: admission.failureFacts,
         });
-        preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
     }
-    if (!target.packageAlreadyCurrent && owned) {
+    const pin =
+      target.previewFrontend && !target.packageAlreadyCurrent
+        ? await checkGatewayReleasePin(resolvePrefix(env), env)
+        : undefined;
+    if (pin) {
+      reportRefusal(pin);
+    } else if (!target.packageAlreadyCurrent && owned) {
       await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
         (error: unknown) => {
           if (!(error instanceof UpdatePreMutationError)) {
             throw error;
           }
           const { reason, message, failureFacts } = error;
-          preflight.preflightFailures.push({ reason, message, failureFacts });
-          preflight.preflightNotes.push(`Would refuse update: ${message}`);
+          reportRefusal({ reason, message, failureFacts });
         },
       );
     }
@@ -312,7 +320,7 @@ export async function previewUpdateCommand(params: {
       downgradeRisk: preflight.gitPin
         ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
         : target.downgradeRisk,
-      actions,
+      actions: pin ? [] : actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
     };

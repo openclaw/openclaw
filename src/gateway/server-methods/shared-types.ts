@@ -357,6 +357,7 @@ type GatewayTransportContext = {
   }) => void;
   disconnectClientsUsingSharedGatewayAuth?: () => void;
   terminalSessions?: TerminalSessionManager;
+  gatewayLocalTerminalBlockReason?: string;
   subscribeSessionEvents: (connId: string) => void;
   unsubscribeSessionEvents: (connId: string) => void;
   forgetConnectionAncestors: (connId: string) => void;
@@ -633,6 +634,8 @@ export type GatewayBroadcastOpts = {
   prepareSessionProjection?: PrepareSessionEventProjection;
   sessionSubscriptionVerified?: boolean;
   questionRecipient?: (client: GatewayClient) => boolean;
+  questionPending?: () => boolean;
+  ordinaryQuestionNotice?: true;
   questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;

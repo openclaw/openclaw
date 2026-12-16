@@ -46,6 +46,9 @@ export function printUpdatePreviewText(
   }
 
   const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
+    if (lines.length === 0) {
+      return;
+    }
     defaultRuntime.log("");
     defaultRuntime.log(theme.heading(heading));
     for (const line of lines) {
@@ -53,7 +56,5 @@ export function printUpdatePreviewText(
     }
   };
   printSection("Planned actions:", preview.actions);
-  if (preview.notes.length > 0) {
-    printSection("Notes:", preview.notes, theme.muted);
-  }
+  printSection("Notes:", preview.notes, theme.muted);
 }

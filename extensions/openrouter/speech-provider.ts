@@ -3,10 +3,10 @@ import {
   type SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-provider";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENROUTER_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import { OPENROUTER_BASE_URL } from "./provider-defaults.js";
 
 const DEFAULT_OPENROUTER_TTS_MODEL = "hexgrad/kokoro-82m";
-const DEFAULT_OPENROUTER_TTS_VOICE = "af_alloy";
 const OPENROUTER_TTS_MODELS = [
   DEFAULT_OPENROUTER_TTS_MODEL,
   "elevenlabs/eleven-turbo-v2",
@@ -16,14 +16,15 @@ const OPENROUTER_TTS_MODELS = [
 const OPENROUTER_TTS_RESPONSE_FORMATS = ["mp3", "pcm"] as const;
 
 export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
+  const defaultVoice = OPENROUTER_SPEECH_DEFAULTS.voice;
   return createOpenAiCompatibleSpeechProvider({
     id: "openrouter",
     label: "OpenRouter",
     autoSelectOrder: 35,
     models: OPENROUTER_TTS_MODELS,
-    voices: [DEFAULT_OPENROUTER_TTS_VOICE],
+    voices: [defaultVoice],
     defaultModel: DEFAULT_OPENROUTER_TTS_MODEL,
-    defaultVoice: DEFAULT_OPENROUTER_TTS_VOICE,
+    defaultVoice,
     defaultBaseUrl: OPENROUTER_BASE_URL,
     defaultTimeoutMs: 120_000,
     envKey: "OPENROUTER_API_KEY",

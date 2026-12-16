@@ -363,9 +363,9 @@ async function proveRealGatewayContracts(): Promise<void> {
         profileId: "development",
         idempotencyKey: "sdk-real-environment-create",
       }),
-    ).rejects.toThrow("cloud worker environments are not configured");
+    ).rejects.toThrow("unknown method: environments.create");
     await expect(oc.environments.destroy("worker-sdk-missing")).rejects.toThrow(
-      "unknown environmentId",
+      "unknown method: environments.destroy",
     );
   } finally {
     try {

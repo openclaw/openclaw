@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { on, once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { HeapProfiler, Profiler } from "node:inspector";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it, onTestFinished } from "vitest";
 import {
   controlGatewayProfile,
@@ -218,6 +218,50 @@ it("preserves native trace-flag inheritance and explicit worker baseline preload
     { ...common, inheritedTrace: true, sentinel: "inherited" },
     { ...common, inheritedTrace: false, sentinel: "explicit" },
   ]);
+});
+
+it("links pinned history readers and current display readers through the baseline preload", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "transcript-baseline-link-"));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const preloadDirectory = path.join(directory, "scripts", "perf");
+  const ownerDirectory = path.join(directory, "src", "config", "sessions");
+  await mkdir(preloadDirectory, { recursive: true });
+  await mkdir(ownerDirectory, { recursive: true });
+  const preload = path.join(preloadDirectory, "transcript-worker-memory-preload.ts");
+  await writeFile(
+    preload,
+    await readFile(
+      new URL("../../scripts/perf/transcript-worker-memory-preload.ts", import.meta.url),
+    ),
+  );
+  const currentOwner = new URL(
+    "../../src/config/sessions/session-accessor.sqlite-raw-delta-read.ts",
+    import.meta.url,
+  ).href;
+  await writeFile(
+    path.join(ownerDirectory, "session-accessor.sqlite-history-query.baseline.ts"),
+    `import { readTranscriptRawDeltaFromProjection } from ${JSON.stringify(currentOwner)};
+     export const linked = typeof readTranscriptRawDeltaFromProjection;`,
+  );
+  const { closed, stdout, stderr } = spawnFixture(
+    [
+      "--import",
+      new URL("../../scripts/tsx.mjs", import.meta.url).href,
+      "--import",
+      pathToFileURL(preload).href,
+      "--input-type=module",
+      "-e",
+      `const pinned = await import(${JSON.stringify(pathToFileURL(path.join(ownerDirectory, "session-accessor.sqlite-history-query.ts")).href)});
+       const current = await import(${JSON.stringify(currentOwner)});
+       console.log(pinned.linked, typeof current.readTranscriptDisplayDeltaFromProjection);`,
+    ],
+    undefined,
+    false,
+    { ...process.env, OPENCLAW_BENCH_TRANSCRIPT_BASELINE_OWNERS: "1" },
+  );
+  expect(await closed, stderr()).toEqual([0, null]);
+  expect(stdout()).toBe("function function\n");
+  expect(stderr()).toContain("BASELINE_OWNER 0 session-accessor.sqlite-history-query");
 });
 
 it("attributes worker receipts without retaining labels or treating unsized messages as empty", async () => {

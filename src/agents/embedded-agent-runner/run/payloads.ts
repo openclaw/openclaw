@@ -50,8 +50,8 @@ import {
   extractAssistantThinking,
   extractAssistantVisibleText,
 } from "../../embedded-agent-utils.js";
-import { classifySpecificProviderAccessFailure } from "../../failover/assistant-request-failure-copy.js";
 import { isTimeoutErrorMessage } from "../../failover/classify.js";
+import { classifySpecificProviderAccessFailure } from "../../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { renderRateLimitRetryExhaustion } from "../../failover/user-copy.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
