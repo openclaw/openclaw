@@ -246,8 +246,7 @@ export function buildChatItems(
       ? undefined
       : { before: formatCompactTokenCount(lastPrompt), after: formatCompactTokenCount(after) };
   };
-  const handoffLabel = (idle: boolean, reply: Record<string, unknown>) => {
-    const sizes = handoffSizes(reply);
+  const handoffLabel = (idle: boolean, sizes: ReturnType<typeof handoffSizes>) => {
     if (!sizes) {
       return t(idle ? "chat.systemNotice.idleCompacted" : "chat.systemNotice.contextHandoffDone");
     }
@@ -274,15 +273,15 @@ export function buildChatItems(
           key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label: handoffLabel(true, record!),
+          label: handoffLabel(true, handoffSizes(record!)),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
         const sizes = handoffSizes(record!);
         handoffs.set(handoff.route, {
           ...handoff,
-          detail: handoffLabel(false, record!),
-          ...(sizes ? { metric: t("chat.systemNotice.contextHandoffSent", sizes) } : {}),
+          detail: handoffLabel(false, sizes),
+          ...(sizes ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) } : {}),
         });
         const to = handoff.route;
         if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {

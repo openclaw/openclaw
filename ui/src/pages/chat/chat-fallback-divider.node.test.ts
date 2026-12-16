@@ -276,7 +276,26 @@ describe("model fallback transcript dividers", () => {
         expect.objectContaining({
           label: "Context handoff fixture/a → fixture/b",
           handoffDetail: "Context handoff done · 182.4k → 24.1k tokens",
-          handoffMetric: "sent 24.1k of 182.4k tokens",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+    });
+
+    it("compares the prompt sizes without implying a share when the prompt grows", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      // A bounded view after a short chat plus a long new request can be larger than before.
+      const items = transitions([
+        prompt(reply("a", 1000), 20_000),
+        switchTo("b", "a", 2000),
+        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 2 }), 30_000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          handoffDetail: "Context handoff done · 20k → 30k tokens",
+          handoffMetric: "20k → 30k tokens",
         }),
       ]);
     });
