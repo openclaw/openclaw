@@ -210,8 +210,12 @@ export function createSessionRowProvenance() {
       }
       const held = previous && observations.get(previous);
       const confirmed = fields.includes("childSessions");
-      const children = confirmed ? observation.facts : (held?.children ?? observation.children);
-      observations.set(row, { ...observation, cleared, children });
+      const facts =
+        held && !fields.includes("snapshotAt")
+          ? { ...observation.facts, snapshotAt: held.facts.snapshotAt }
+          : observation.facts;
+      const children = confirmed ? facts : (held?.children ?? observation.children);
+      observations.set(row, { ...observation, facts, cleared, children });
       if (
         confirmed &&
         previous &&

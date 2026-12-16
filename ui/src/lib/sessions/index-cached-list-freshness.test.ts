@@ -258,7 +258,10 @@ it("does not publish timestamp-only roster reads or accept a delayed rename", as
   const original = current();
   const notify = vi.fn();
   const stop = sessions.subscribe(notify);
-  await read(parent(300, all), true);
+  for (let i = 0; i < 5; i++) {
+    await read(parent(300 + i, all), true);
+    expect(current()).toBe(original);
+  }
   await read(parent(200, all, "Stale"), true);
   stop();
   expect(current()).toBe(original);
@@ -389,4 +392,14 @@ it("shares new history links with All without changing Active", async () => {
   expect(rosterRow().childSessions).toEqual(added);
   history(parent(250, all));
   expect(rosterRow().childSessions).toEqual(added);
+});
+
+it("applies an unclocked rename after a quiet roster read but rejects stale titles", async () => {
+  const { read, current, event } = await sidebar();
+  await read(parent(300, all), true);
+  const patch = { reason: "patch", sessionKey: background.key, sessionId: background.sessionId };
+  event({ ...patch, label: "Fresh" });
+  expect(current().label).toBe("Fresh");
+  event({ ...patch, label: "Stale", snapshotAt: 200 });
+  expect(current().label).toBe("Fresh");
 });
