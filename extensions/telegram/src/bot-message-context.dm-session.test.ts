@@ -412,6 +412,32 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
+  it("keeps a quoted explicit placeholder on a first message without a session", async () => {
+    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+    const label = vi
+      .spyOn(replyRuntime, "generateConversationLabel")
+      .mockResolvedValue("Invoice review");
+    onTestFinished(() => label.mockRestore());
+    const bot = await createBot(false, true, cfg, true);
+    expect(entry(privateTopicKey)).toBeUndefined();
+    for (const text of ["Review an invoice", "Read the total"]) {
+      await receive(bot, {
+        ...commandMessage(text),
+        chat,
+        message_thread_id: 77,
+        is_topic_message: true,
+        reply_to_message: { ...topicReply("New Thread", 77), chat },
+      });
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("New Thread");
+      expect(entry(privateTopicKey)).toMatchObject({
+        topicName: "New Thread",
+        topicNameSource: "quoted",
+      });
+    }
+    expect(label).not.toHaveBeenCalled();
+    expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
+  });
+
   it.each([
     { implicit: true, initialName: "Review an i...", expected: "Invoice review" },
     { implicit: false, initialName: "My accounts", expected: "My accounts" },
