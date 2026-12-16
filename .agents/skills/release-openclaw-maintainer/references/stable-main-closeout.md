@@ -64,6 +64,14 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    Keep measured values generator-owned; never adjust them by hand. Native job
    walls include setup; full-release planning targets 12 minutes per measured
    shard to leave headroom for the 20-minute objective.
+   Reconcile `docs/reference/database-schemas/agent-schema-history.md` and
+   `docs/reference/database-schemas/state-schema-history.md` on `main` against
+   published tags. For each schema version, use the `openclaw.schemaVersions`
+   values in tagged `package.json` files to identify the first stable tag that
+   includes it, or the first beta tag when no stable tag does. Promote beta
+   attributions when a stable tag first includes that version, and reserve
+   `Unreleased` for versions absent from all published stable and beta tags.
+   Include the reconciled pages in the stable-main closeout.
 4. Do not add `YYYY.M.PATCH+1`, a beta version, or an empty future changelog
    section to `main` until the operator explicitly starts that release train.
 5. Run `pnpm release:generated:check`, `pnpm deps:npm-lock:check`, and
