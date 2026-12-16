@@ -1104,6 +1104,59 @@ describe("Talk settings page revamp", () => {
     },
   );
 
+  it("shows the Gateway-resolved Talk provider when its alias is also a provider ID", async () => {
+    const config = {
+      talk: { realtime: { mode: "stt-tts" }, transcription: { provider: "shared-transcription" } },
+    };
+    const snapshot = { hash: "collision", config };
+    const { page, runtimeConfig } = await readyTalk({
+      configSnapshot: snapshot,
+      schema: {
+        properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+      },
+      catalogRequest: (_, catalog) => ({
+        ...catalog,
+        transcription: {
+          source: "talk",
+          activeProvider: "transcription-alias",
+          ready: true,
+          providers: [
+            { id: "shared-transcription", label: "Direct", configured: false, local: false },
+            {
+              id: "transcription-alias",
+              aliases: ["shared-transcription"],
+              label: "Alias",
+              configured: true,
+              local: true,
+            },
+          ],
+        },
+      }),
+    });
+    page.configObject = config;
+    flush();
+    const picker = () =>
+      [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((row) =>
+        row.params.options.some((item) => item.value === "media-understanding"),
+      );
+    await waitForSolid(() =>
+      expect(picker()?.params.options[0]).toMatchObject({
+        value: "transcription-alias",
+        badgeText: t("talkPage.revamp.groupLocal"),
+        description: t("talkPage.status.ready"),
+      }),
+    );
+    page.configObject = {
+      talk: { ...config.talk, transcription: { provider: "media-understanding" } },
+    };
+    flush();
+    picker()?.params.onChange("transcription-alias");
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "transcription", "provider"],
+      "shared-transcription",
+    );
+  });
+
   it("offers the Talk transcription provider only when the Gateway schema has the key", async () => {
     const stt = (page: HTMLElement) =>
       [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((picker) =>

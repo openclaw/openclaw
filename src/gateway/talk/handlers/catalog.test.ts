@@ -140,6 +140,28 @@ describe("talk.catalog handler", () => {
     });
   });
 
+  it("reflects plugin disable and re-enable on the first catalog read", async () => {
+    const talk = { transcription: { provider: "deepgram" } };
+    let config: OpenClawConfig = { talk };
+    const context = { getRuntimeConfig: () => config };
+    const provider = {
+      id: "deepgram",
+      label: "Deepgram",
+      isConfigured: () => true,
+      createSession: () => {
+        throw new Error("unexpected session");
+      },
+    };
+    for (const enabled of [true, false, true]) {
+      config = { talk, plugins: { entries: { deepgram: { enabled } } } };
+      mocks.listRealtimeTranscriptionProviders.mockReturnValue(enabled ? [provider] : []);
+      const result = await invokeTalkHandler("talk.catalog", { config, context });
+      expect(mockCallArg(result, 0, 1)).toMatchObject({
+        transcription: { ready: enabled, providers: enabled ? [{ id: "deepgram" }] : [] },
+      });
+    }
+  });
+
   it("tracks xAI auth aliases and expires a token without a store write", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const config = voiceCallConfig({ streaming: { provider: "xai" } });

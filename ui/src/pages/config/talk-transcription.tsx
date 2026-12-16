@@ -82,12 +82,23 @@ type TranscriptionOption = {
   ready?: boolean;
 };
 
-function canonicalChoice(catalog: TalkTranscriptionCatalog | undefined, id: string) {
+function canonicalChoice(
+  catalog: TalkTranscriptionCatalog | undefined,
+  id: string,
+  committed?: string,
+) {
   const providers =
     catalog?.source === MEDIA_UNDERSTANDING ? catalog.streamingProviders : catalog?.providers;
   const normalized = id.toLowerCase();
   if (!normalized || normalized === MEDIA_UNDERSTANDING) {
     return id;
+  }
+  // Only the saved Talk route has been resolved by the Gateway. A draft may differ.
+  if (id === committed && catalog?.source === "talk" && catalog.activeProvider) {
+    const active = providers?.find((item) => item.id === catalog.activeProvider);
+    if (active?.aliases?.some((alias) => alias.trim().toLowerCase() === normalized)) {
+      return active.id;
+    }
   }
   return (
     providers?.find((item) => item.id.trim().toLowerCase() === normalized)?.id ??
@@ -103,12 +114,12 @@ function transcriptionOptions(
   saved: string,
   modelCapabilities: ModelAuthStatusResult["providerCapabilities"],
   setupFailed: boolean,
-  clearedOverride: boolean,
+  committed: string,
 ): TranscriptionOption[] {
   const hasKeyOwner = Boolean(catalog?.keyOwnerAgentId);
   const media = catalog?.source === MEDIA_UNDERSTANDING;
   const providers = media ? catalog.streamingProviders : catalog?.providers;
-  const selected = canonicalChoice(catalog, saved);
+  const selected = canonicalChoice(catalog, saved, committed);
   // The catalog describes the saved route, not edits in the voice notes form.
   const voiceNotesDescription =
     !media || catalog.ready === undefined
@@ -190,9 +201,9 @@ function transcriptionOptions(
     }
     choices.push(option);
   }
-  if (!selected && !clearedOverride && media) {
+  if (!selected && !committed && media) {
     automatic.description = voiceNotesDescription;
-  } else if (!selected && !clearedOverride && catalog?.source && catalog.source !== "talk") {
+  } else if (!selected && !committed && catalog?.source && catalog.source !== "talk") {
     const active = choices.find((choice) => choice.value === catalog.activeProvider);
     if (catalog.ready === false) {
       automatic.description = catalog.activeProvider
@@ -240,7 +251,7 @@ function TalkProviderPicker(props: {
       providerId(props.configObject),
       props.modelCapabilities,
       Boolean(props.retrySetup),
-      Boolean(committed()),
+      committed(),
     ),
   );
   const selected = () => options()[0]!;
@@ -254,7 +265,7 @@ function TalkProviderPicker(props: {
       const evaluated = options().find((option) => option.value === next)?.selectionId;
       context.runtimeConfig.patchForm(
         ["talk", "transcription", "provider"],
-        canonicalChoice(loaded(), original) === next
+        canonicalChoice(loaded(), original, original) === next
           ? original
           : evaluated && canonicalChoice(loaded(), evaluated) === next
             ? evaluated

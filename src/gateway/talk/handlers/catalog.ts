@@ -263,6 +263,12 @@ function readTalkCatalog(
   const owners = entry?.ownerConfig === config ? entry.owners : dictationOwners(config, agentId);
   const route = [
     owners,
+    config.plugins?.enabled,
+    config.plugins?.allow,
+    config.plugins?.deny,
+    Object.entries(config.plugins?.entries ?? {})
+      .filter(([, plugin]) => plugin?.enabled !== undefined)
+      .map(([id, plugin]) => [id, plugin?.enabled]),
     config.talk?.transcription?.provider,
     config.plugins?.entries?.["voice-call"]?.config?.streaming,
     config.agents?.defaults?.voiceModel,
