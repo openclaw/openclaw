@@ -132,7 +132,7 @@ openclaw gateway call models.probe --params '{"agentId":"main","provider":"anthr
 
 This checks the configured model once, even before a temporary rate limit expires. A successful reply restores only that account and model. A failed check leaves the cooldown in place. Known shared limits, billing blocks, and disabled accounts are not retried early. A provider-wide check does not request early recovery.
 
-`--probe-timeout` requires a positive number; `--probe-concurrency` and `--probe-max-tokens` require positive integers. Omit `--probe-timeout` and `--probe-concurrency` to use their defaults (`8000` and `2`). Omit `--probe-max-tokens` to send no cap: reasoning models can spend a small cap on thinking and return no visible reply, which the check reports as `format`. Explicitly empty values are rejected.
+`--probe-timeout` requires a positive number; `--probe-concurrency` and `--probe-max-tokens` require positive integers. Omit `--probe-timeout` and `--probe-concurrency` to use their defaults (`8000` and `2`). Omit `--probe-max-tokens` to send no cap: reasoning models can spend a small cap on thinking and return no visible reply, which the check reports as `format`. Explicitly empty values are rejected. An empty `--probe-provider` or `--probe-profile` is rejected too, before any check runs; omit the flag to check every provider or profile.
 
 Check rows can come from auth profiles, env credentials, or `models.json`. Check status buckets: `ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`.
 
