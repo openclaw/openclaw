@@ -10,9 +10,12 @@ import type { SessionTranscriptWriteScope } from "../../../config/sessions/sessi
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.types.js";
 import { runWithSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { readSessionTranscriptAnchorsAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
+import { isNextSessionTranscriptWatermark } from "../../../config/sessions/session-transcript-context-version.js";
+import type { SessionTranscriptWatermark } from "../../../config/sessions/session-transcript-context-version.types.js";
 import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { resolveSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../../../config/sessions/session-transcript-read-source.js";
+import { isContextExcludedForeignFailureReceipt } from "../../../config/sessions/session-transcript-report-policy.js";
 import {
   sameTranscriptEntryAnchor,
   type TranscriptEntryAnchor,
@@ -33,7 +36,6 @@ import {
 } from "../../../config/sessions/work-start-error.js";
 import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-environments/workspace-conflicts.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
-import { readSessionTranscriptFailureRunId } from "../../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../../shared/model-fallback-notice.js";
@@ -75,18 +77,11 @@ function isInterruptedTurnEntry(
   allowForeignFailureReceipt = false,
 ): boolean {
   if (entry.type === "custom_message") {
-    if (entry.customType === "openclaw:turn-aborted") {
-      return true;
-    }
-    if (entry.excludeFromContext !== true) {
-      return false;
-    }
-    const failedRunId = allowForeignFailureReceipt
-      ? readSessionTranscriptFailureRunId(entry)
-      : undefined;
     return (
-      entry.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE ||
-      (failedRunId !== undefined && failedRunId !== runId)
+      entry.customType === "openclaw:turn-aborted" ||
+      (entry.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE &&
+        entry.excludeFromContext === true) ||
+      (allowForeignFailureReceipt && isContextExcludedForeignFailureReceipt(entry, runId))
     );
   }
   if (entry.type !== "message") {
@@ -353,7 +348,7 @@ export async function preparePersistedCurrentUserTurn(params: {
     signal: AbortSignal | undefined,
     consume: (prepared: CurrentTurnReplayWitness | undefined) => void,
     initial?: TranscriptEntryAnchor,
-    replayStart?: ReturnType<SessionManager[typeof sessionManagerReadTranscriptStart]>,
+    replayStart?: SessionTranscriptWatermark | null,
   ) => {
     let selection: { entryId: string; generation: string | null } | undefined = initial;
     let consumed = false;
@@ -424,10 +419,7 @@ export async function preparePersistedCurrentUserTurn(params: {
         const reloaded =
           refresh && replayStart ? sessionManager[sessionManagerReadTranscriptStart]() : undefined;
         // The checked read may cross one foreign failure receipt, not a new turn or branch change.
-        const allowForeignFailureReceipt =
-          replayStart?.maxSeq != null &&
-          reloaded?.generation === replayStart.generation &&
-          reloaded.maxSeq === replayStart.maxSeq + 1;
+        const allowForeignFailureReceipt = isNextSessionTranscriptWatermark(replayStart, reloaded);
         const prepared = await sessionManager[sessionManagerPrepareCurrentTurnReplay](
           (entry) => isInterruptedTurnEntry(entry, runId, allowForeignFailureReceipt),
           matchesUser,
