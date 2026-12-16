@@ -44,21 +44,46 @@ function isSetupCodeMobileBootstrapClient(
   return false;
 }
 
-function isSetupCodeVoiceNodeBootstrapClient(
-  client: Parameters<typeof isSetupCodeHandoffBootstrapClient>[0]["client"],
-): boolean {
-  const platform = normalizeDeviceMetadataForAuth(client.platform);
-  const deviceFamily = normalizeDeviceMetadataForAuth(client.deviceFamily);
+/**
+ * Ohr v7 Android voice client. The explicit Ohr app marker plus the signed
+ * Android platform/family and node-host id distinguish it from other Android
+ * node hosts, so `--voice-node` does not become a blanket Android allowance.
+ * These fields are only an eligibility check: the roles and scopes still come
+ * from the host-issued, device-bound `voice-node` bootstrap profile.
+ */
+function isSetupCodeOhrAndroidVoiceNodeBootstrapClient(params: {
+  client: Parameters<typeof isSetupCodeHandoffBootstrapClient>[0]["client"];
+  userAgent?: string;
+}): boolean {
+  const platform = normalizeDeviceMetadataForAuth(params.client.platform);
+  const deviceFamily = normalizeDeviceMetadataForAuth(params.client.deviceFamily);
+  const userAgent = normalizeDeviceMetadataForAuth(params.userAgent);
   return (
-    client.id === GATEWAY_CLIENT_IDS.NODE_HOST &&
-    /^esp32(?:\s|$)/u.test(platform) &&
-    deviceFamily === "esp32"
+    params.client.id === GATEWAY_CLIENT_IDS.NODE_HOST &&
+    /^android(?:\s|$)/u.test(platform) &&
+    deviceFamily === "android" &&
+    /^ohr-talk\/\S+$/u.test(userAgent)
+  );
+}
+
+function isSetupCodeVoiceNodeBootstrapClient(params: {
+  client: Parameters<typeof isSetupCodeHandoffBootstrapClient>[0]["client"];
+  userAgent?: string;
+}): boolean {
+  const platform = normalizeDeviceMetadataForAuth(params.client.platform);
+  const deviceFamily = normalizeDeviceMetadataForAuth(params.client.deviceFamily);
+  return (
+    (params.client.id === GATEWAY_CLIENT_IDS.NODE_HOST &&
+      /^esp32(?:\s|$)/u.test(platform) &&
+      deviceFamily === "esp32") ||
+    isSetupCodeOhrAndroidVoiceNodeBootstrapClient(params)
   );
 }
 
 export function isSetupCodeHandoffBootstrapClient(params: {
   profile: DeviceBootstrapProfile;
   client: { id?: string; platform?: string; deviceFamily?: string };
+  userAgent?: string;
 }): boolean {
   return (
     (isMobilePairingSetupBootstrapProfile(params.profile) &&
@@ -69,7 +94,10 @@ export function isSetupCodeHandoffBootstrapClient(params: {
           deviceBootstrapProfilesEqual(params.profile, NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE) &&
           isSetupCodeMobileBootstrapClient(params.client)))) ||
     (isVoiceNodePairingSetupBootstrapProfile(params.profile) &&
-      isSetupCodeVoiceNodeBootstrapClient(params.client))
+      isSetupCodeVoiceNodeBootstrapClient({
+        client: params.client,
+        userAgent: params.userAgent,
+      }))
   );
 }
 

@@ -133,6 +133,7 @@ export async function authorizeExistingGatewayDevice(params: {
     isSetupCodeHandoffBootstrapClient({
       profile: retryBootstrapHandoffProfile,
       client: connectParams.client,
+      userAgent: connectParams.userAgent,
     })
   ) {
     const retryBootstrapOperatorScopes = resolveBootstrapProfileScopesForRole(

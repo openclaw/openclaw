@@ -312,6 +312,7 @@ export async function resolvePairingApprovalPlan(
     isSetupCodeHandoffBootstrapClient({
       profile: boundBootstrapProfile,
       client: connectParams.client,
+      userAgent: connectParams.userAgent,
     });
   const setupCodeHandoffBootstrapProfile = allowSetupCodeHandoffBootstrapPairing
     ? boundBootstrapProfile

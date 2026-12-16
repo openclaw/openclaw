@@ -40,4 +40,5 @@ export type ConnectReqOptions = {
   browserOrigin?: string;
   timeoutMs?: number;
   traceparent?: string;
+  userAgent?: string;
 };

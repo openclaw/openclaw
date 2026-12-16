@@ -139,6 +139,15 @@ export function registerControlUiMobileBootstrapSuite(): void {
     mode: "node",
     deviceFamily: "Apple Watch",
   } satisfies ConnectParams["client"];
+  const ohrAndroidVoiceClient = {
+    id: "node-host",
+    version: "0.7.0",
+    platform: "android",
+    mode: "node",
+    deviceFamily: "Android",
+    displayName: "Ohr (Echtzeit-Begleiter)",
+  } satisfies ConnectParams["client"];
+  const OHR_VOICE_USER_AGENT = "ohr-talk/0.7.0";
 
   const issueNodeSetup = async () => {
     const { decodePairingSetupCode } = await import("../pairing/setup-code.js");
@@ -358,6 +367,15 @@ export function registerControlUiMobileBootstrapSuite(): void {
       watchHttp: false,
       client: embeddedVoiceClient,
       operatorClient: embeddedVoiceClient,
+      userAgent: undefined as string | undefined,
+      allowed: true,
+    },
+    {
+      name: "Ohr v7 Android voice client",
+      watchHttp: false,
+      client: ohrAndroidVoiceClient,
+      operatorClient: ohrAndroidVoiceClient,
+      userAgent: OHR_VOICE_USER_AGENT,
       allowed: true,
     },
     {
@@ -365,6 +383,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       watchHttp: true,
       client: watchVoiceClient,
       operatorClient: { ...watchVoiceClient, platform: "watchOS 11.6.0" },
+      userAgent: undefined as string | undefined,
       allowed: true,
     },
     {
@@ -372,6 +391,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       watchHttp: true,
       client: watchVoiceClient,
       operatorClient: { ...watchVoiceClient, platform: "iOS 26.4.0" },
+      userAgent: undefined as string | undefined,
       allowed: false,
     },
     {
@@ -379,11 +399,12 @@ export function registerControlUiMobileBootstrapSuite(): void {
       watchHttp: true,
       client: watchVoiceClient,
       operatorClient: { ...watchVoiceClient, deviceFamily: "iPhone" },
+      userAgent: undefined as string | undefined,
       allowed: false,
     },
   ])(
     "voice-node $name enforces reconnect metadata and Talk access",
-    async ({ watchHttp, client, operatorClient, allowed }, { signal }) => {
+    async ({ watchHttp, client, operatorClient, userAgent, allowed }, { signal }) => {
       const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
       const { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } =
         await import("../shared/device-bootstrap-profile.js");
@@ -446,6 +467,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
             role: "node",
             scopes: [],
             client,
+            userAgent,
             deviceIdentityPath: identityPath,
           });
           if (!initial.ok) {
@@ -495,6 +517,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
           role: "node",
           scopes: [],
           client,
+          userAgent,
           ...(watchHttp
             ? {
                 commands: ["device.info", "device.status", "system.notify"],
@@ -515,6 +538,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
           role: "operator",
           scopes: ["operator.read", "operator.talk"],
           client: operatorClient,
+          userAgent,
           deviceIdentityPath: identityPath,
         });
         if (!allowed) {
@@ -550,6 +574,173 @@ export function registerControlUiMobileBootstrapSuite(): void {
       }
     },
   );
+
+  test.each([
+    {
+      label: "Android node-host without the Ohr app marker",
+      client: ohrAndroidVoiceClient,
+      userAgent: undefined,
+    },
+    {
+      label: "Android node-host with a foreign app marker",
+      client: ohrAndroidVoiceClient,
+      userAgent: "node-host/0.7.0",
+    },
+    {
+      label: "official Android app with the Ohr app marker",
+      client: { ...ohrAndroidVoiceClient, id: "openclaw-android" },
+      userAgent: OHR_VOICE_USER_AGENT,
+    },
+    {
+      label: "iOS node-host with the Ohr app marker",
+      client: { ...ohrAndroidVoiceClient, platform: "ios", deviceFamily: "iPhone" },
+      userAgent: OHR_VOICE_USER_AGENT,
+    },
+  ])("voice-node setup rejects a foreign client: $label", async ({ client, userAgent }) => {
+    const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
+    const { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } =
+      await import("../shared/device-bootstrap-profile.js");
+    const { getPairedDevice } = await import("../infra/device-pairing.js");
+    const { identityPath, identity } =
+      await createOperatorIdentityFixture("openclaw-voice-foreign-");
+    const issued = await issueDeviceBootstrapToken({
+      profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+    });
+    const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    try {
+      const result = await connectReq(ws, {
+        skipDefaultAuth: true,
+        bootstrapToken: issued.token,
+        role: "node",
+        scopes: [],
+        client,
+        userAgent,
+        deviceIdentityPath: identityPath,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.error?.details).toMatchObject({
+        code: ConnectErrorDetailCodes.PAIRING_REQUIRED,
+      });
+      expect(await getPairedDevice(identity.deviceId)).toBeNull();
+    } finally {
+      ws.close();
+    }
+  });
+
+  test("Ohr setup needs the voice-node profile: node-only setup grants no operator token", async () => {
+    const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
+    const { NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } =
+      await import("../shared/device-bootstrap-profile.js");
+    const { getPairedDevice } = await import("../infra/device-pairing.js");
+    const { identityPath, identity } = await createOperatorIdentityFixture(
+      "openclaw-voice-ohr-node-profile-",
+    );
+    const issued = await issueDeviceBootstrapToken({
+      profile: NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+    });
+    const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    try {
+      const initial = await connectReq(ws, {
+        skipDefaultAuth: true,
+        bootstrapToken: issued.token,
+        role: "node",
+        scopes: [],
+        client: ohrAndroidVoiceClient,
+        userAgent: OHR_VOICE_USER_AGENT,
+        deviceIdentityPath: identityPath,
+      });
+      expect(initial.ok).toBe(true);
+      if (!isRecord(initial.payload) || !isRecord(initial.payload.auth)) {
+        throw new Error("expected Ohr node-only hello payload");
+      }
+      expect(initial.payload.auth).toMatchObject({ role: "node", scopes: [] });
+      expect(initial.payload.auth.deviceTokens).toBeUndefined();
+      const paired = await getPairedDevice(identity.deviceId);
+      expect(paired?.roles).toEqual(["node"]);
+      expect(paired?.tokens?.operator).toBeUndefined();
+    } finally {
+      ws.close();
+    }
+  });
+
+  test.each([
+    { label: "limited mobile", key: "PAIRING_SETUP_BOOTSTRAP_PROFILE" as const },
+    { label: "full mobile", key: "FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE" as const },
+  ])("Ohr setup is rejected under the wrong $label profile", async ({ label, key }) => {
+    const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
+    const profiles = await import("../shared/device-bootstrap-profile.js");
+    const { getPairedDevice } = await import("../infra/device-pairing.js");
+    const { identityPath, identity } = await createOperatorIdentityFixture(
+      `openclaw-voice-ohr-wrong-profile-${label.replaceAll(" ", "-")}-`,
+    );
+    const issued = await issueDeviceBootstrapToken({ profile: profiles[key] });
+    const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    try {
+      const initial = await connectReq(ws, {
+        skipDefaultAuth: true,
+        bootstrapToken: issued.token,
+        role: "node",
+        scopes: [],
+        client: ohrAndroidVoiceClient,
+        userAgent: OHR_VOICE_USER_AGENT,
+        deviceIdentityPath: identityPath,
+      });
+      expect(initial.ok).toBe(false);
+      expect(initial.error?.details).toMatchObject({
+        code: ConnectErrorDetailCodes.PAIRING_REQUIRED,
+      });
+      expect(await getPairedDevice(identity.deviceId)).toBeNull();
+    } finally {
+      ws.close();
+    }
+  });
+
+  test("Ohr voice-node setup credential is single-use on replay", async () => {
+    const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
+    const { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } =
+      await import("../shared/device-bootstrap-profile.js");
+    const { getPairedDevice } = await import("../infra/device-pairing.js");
+    const first = await createOperatorIdentityFixture("openclaw-voice-ohr-replay-first-");
+    const second = await createOperatorIdentityFixture("openclaw-voice-ohr-replay-second-");
+    const issued = await issueDeviceBootstrapToken({
+      profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+    });
+    const firstWs = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    try {
+      const paired = await connectReq(firstWs, {
+        skipDefaultAuth: true,
+        bootstrapToken: issued.token,
+        role: "node",
+        scopes: [],
+        client: ohrAndroidVoiceClient,
+        userAgent: OHR_VOICE_USER_AGENT,
+        deviceIdentityPath: first.identityPath,
+      });
+      expect(paired.ok).toBe(true);
+      expect((await getPairedDevice(first.identity.deviceId))?.roles).toEqual(["node", "operator"]);
+    } finally {
+      firstWs.close();
+    }
+    const replayWs = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    try {
+      const replayed = await connectReq(replayWs, {
+        skipDefaultAuth: true,
+        bootstrapToken: issued.token,
+        role: "node",
+        scopes: [],
+        client: ohrAndroidVoiceClient,
+        userAgent: OHR_VOICE_USER_AGENT,
+        deviceIdentityPath: second.identityPath,
+      });
+      expect(replayed.ok).toBe(false);
+      expect(replayed.error?.details).toMatchObject({
+        code: ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID,
+      });
+      expect(await getPairedDevice(second.identity.deviceId)).toBeNull();
+    } finally {
+      replayWs.close();
+    }
+  });
 
   test.each([
     { name: "Watch HTTP voice", watchHttp: true, client: watchVoiceClient, voice: true },
