@@ -949,6 +949,29 @@ it.each([
   await expect(generateAudio({ base }, [source])).rejects.toThrow();
 });
 
+it("only projects a format without a voice when the provider opts out of a default voice", async () => {
+  const formats = { ...sources[0][2], outputFormats: ["mp3", "wav"] } as const;
+  const formatOnly = [
+    "SPEECH",
+    speechSource,
+    { ...formats, voice: false },
+  ] as const satisfies ProfileSource;
+  const speech = { spec: speechSpec({ outputFormat: "wav" }) };
+  const outputs = await generateAudio({ speech }, [formatOnly]);
+  expect(projectedDefaults(outputs, formatOnly)).toEqual({ outputFormat: "wav" });
+  await expect(generateAudio({ speech }, [["SPEECH", speechSource, formats]])).rejects.toThrow(
+    "Unsupported audio defaults",
+  );
+  const withVoice = { spec: speechSpec({ ...synthesis, outputFormat: "wav" }) };
+  await expect(generateAudio({ speech: withVoice }, [formatOnly])).rejects.toThrow(
+    "Unsupported audio defaults",
+  );
+  const base = { spec: { ...baseSpec, ...speechSpec({ outputFormat: "mp3" }) } };
+  await expect(
+    generateAudio({ base, speech: { spec: speechSpec({}) } }, [formatOnly]),
+  ).rejects.toThrow("non-leaf origin");
+});
+
 it("validates language and provider formats alongside bounded speech speed", async () => {
   const source = [
     "SPEECH",

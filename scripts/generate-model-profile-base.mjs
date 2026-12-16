@@ -671,6 +671,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "TTS_LOCAL_CLI_SPEECH",
+    "extensions/tts-local-cli/model-profiles/speech.yml",
+    {
+      provider: "tts-local-cli",
+      task: "speech-synthesis",
+      voice: false,
+      outputFormats: ["mp3", "opus", "wav"],
+    },
+  ],
+  [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
     { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
@@ -739,7 +749,7 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
     }
     const defaults = {
-      voice,
+      ...(association.voice === false ? {} : { voice }),
       ...(association.language ? { language } : {}),
       ...(association.outputFormats ? { outputFormat } : {}),
     };
