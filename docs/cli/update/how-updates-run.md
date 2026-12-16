@@ -1618,13 +1618,11 @@ the sentinel.
 
   </Step>
   <Step title="Sync plugins">
-    Syncs plugins to the active channel. On a normal update this runs from the new release after the restarted Gateway is ready, so it never delays the core update. Changed plugins reload without another restart when possible; otherwise the run records a plugin warning with its recovery command.
+    Syncs plugins to the active channel: on a normal update from the new release after the restarted Gateway is ready, reloading changed plugins without a restart when possible; on a schema-compatible downgrade from the prepared release before the restart; and when `already-current` from the serving release, restarting if plugins changed unless `--no-restart` is set.
 
-    A schema-compatible downgrade syncs plugins from the prepared release before the restart. An `already-current` update syncs them from the serving release and restarts the Gateway when plugins changed, unless `--no-restart` is set.
+    Dev uses bundled plugins; stable and beta use npm or ClawHub and keep recorded source choices. Fresh Doctor repairs run only when this update changed the plugin snapshot, left a plugin data/settings upgrade pending, or deferred a model retirement.
 
-    Dev uses bundled plugins; stable and beta use npm or ClawHub while preserving recorded source choices. A changed plugin snapshot, pending plugin data/settings upgrade, or deferred model retirement recorded by this update runs fresh Doctor repairs. Unchanged plugins with no pending repair do not run another full Doctor pass.
-
-    If plugin data/settings upgrades remain pending after Doctor, the update records a warning naming each plugin and its recovery command, such as `openclaw doctor --fix`. Doctor-only and after-session repairs keep their existing offline ownership requirements; pending work does not by itself fail the core update. Skipped plugin updates also print the plugin name and skip reason alongside the summary counts.
+    Plugin data/settings upgrades still pending after Doctor record a warning naming each plugin and its recovery command, such as `openclaw doctor --fix`, without failing the core update. Doctor-only and after-session repairs keep their offline ownership requirements. Skipped plugin updates print the plugin name and skip reason with the summary counts.
 
     The updater performing plugin convergence owns this deferred-repair decision. Package updates that delegate this work to the new version can use its repair immediately. If an older updater leaves model retirement deferred, run the newly installed `openclaw doctor --fix` once to finish it. Later updates use their own run history to complete the follow-up; they do not use another update's pending marker.
 
@@ -1834,7 +1832,7 @@ the failure on the run's `plugins` step and keeps the core result. Invalid
 state, ownership errors, failed required Doctor or readiness checks also remain
 errors. Disabled plugins are skipped unless their records are trusted official
 sync targets. A changed plugin snapshot attempts fresh Doctor, then reloads or
-restarts as described in the **Sync plugins** step.
+restarts per **Sync plugins**.
 
 Post-plugin Doctor execution failures retain their exit reason and available
 plugin diagnostics as warnings in the run record and `openclaw update status`.
