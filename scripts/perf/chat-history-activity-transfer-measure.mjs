@@ -8,6 +8,7 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 function fixture(count, offset) {
   const messages = Array.from({ length: count }, (_, index) => {
@@ -188,12 +189,7 @@ if (!isMainThread) {
             observer.observe({ entryTypes: ["gc"] });
             const inspector = values.allocation ? new Session() : undefined;
             if (inspector) {
-              inspector.connect();
-              await inspector.post("HeapProfiler.startSampling", {
-                samplingInterval: 32768,
-                includeObjectsCollectedByMajorGC: true,
-                includeObjectsCollectedByMinorGC: true,
-              });
+              await startCollectedHeapSampling(inspector, 32768);
             }
             await request(workers[arm], { measure: "start" });
             const cpuStart = process.threadCpuUsage();

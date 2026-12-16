@@ -8,6 +8,7 @@ import { performance, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { isProxy } from "node:util/types";
 import { compileFunction } from "node:vm";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [file, mode] = process.argv.slice(2);
 assert(file && ["timing", "allocation"].includes(mode));
@@ -55,12 +56,7 @@ const observer = new PerformanceObserver((list) => {
 observer.observe({ entryTypes: ["gc"] });
 const session = mode === "allocation" ? new Session() : undefined;
 if (session) {
-  session.connect();
-  await session.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(session, 32768);
 }
 const hostLoadBefore = loadavg();
 const cpuStart = process.threadCpuUsage();

@@ -7,6 +7,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -116,12 +117,7 @@ try {
   await nextTurn();
   const profiler = values.mode === "allocation" ? new Session() : undefined;
   if (profiler) {
-    profiler.connect();
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16_384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(profiler, 16_384);
   }
   const pauses = [];
   const observer = new PerformanceObserver((list) => pauses.push(...list.getEntries()));

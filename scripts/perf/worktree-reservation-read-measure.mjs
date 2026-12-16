@@ -13,6 +13,7 @@ import { parseArgs } from "node:util";
 import { compileFunction } from "node:vm";
 import { hasNodeErrorCode as hasErrnoCode } from "@openclaw/fs-safe/path";
 import pMap from "p-map";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -63,12 +64,7 @@ if (values.worker) {
   global.gc();
   const inspector = values.mode === "allocation" ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   const hostLoad = loadavg();
   const started = performance.now();
