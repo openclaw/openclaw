@@ -103,6 +103,7 @@ const resource = "Could not get resource 'https://private/example-1.jar'.";
 const status = "Received status code 408 from server: Request Timeout";
 const distribution = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
 const progress = `Downloading ${distribution}`;
+const refused = "java.net.ConnectException: Connection refused";
 const missing = "java.io.FileNotFoundException: https://private/asset?token=private";
 const httpError = "Server returned HTTP response code: 408 for URL:";
 
@@ -147,6 +148,13 @@ it.each([
 it.each([
   ["", `java.io.FileNotFoundException: ${distribution}`, "distribution", undefined],
   [progress, missing, "distribution", undefined],
+  [
+    progress,
+    `${refused}\n at org.gradle.wrapper.Download.downloadInternal(Download.java:1)`,
+    "distribution",
+    undefined,
+  ],
+  [progress, `${refused}\n at other.Client.connect(Client.java:1)`, undefined, undefined],
   [progress, `${httpError} https://private/asset`, "distribution", "408"],
   ["", missing, undefined, undefined],
   [progress, "", undefined, undefined],
@@ -156,6 +164,9 @@ it.each([
   expect(facts.buildResolutionStage).toBe(stage);
   expect(facts.buildFailure).toBe(stage ? "dependency-resolution" : "unknown");
   expect(facts.buildHttpStatus).toBe(code);
+  if (stderr.startsWith(refused)) {
+    expect(facts.buildResolutionCause).toBe("connection-refused");
+  }
   expect(JSON.stringify(facts)).not.toMatch(/private|https|token/u);
 });
 

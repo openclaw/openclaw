@@ -57,8 +57,12 @@ export function androidReleaseCommandFacts(
   const gradle = args.includes("scripts/run-android-gradle.mts");
   let output = `${stdout}\n\n${stderr}`;
   if (gradle) {
-    const wrapper = args.includes("--version") || /org\.gradle\.wrapper\./u.test(output);
+    const failedDownload = /\bat org\.gradle\.wrapper\.Download\.downloadInternal\(/u.test(output);
+    const wrapper = args.includes("--version") || failedDownload;
     const download = wrapper && /Downloading (?:from )?(https?:\/\/\S+)/iu.exec(output)?.[1];
+    if (failedDownload && download && distributionUrl.test(download)) {
+      output += `\nCould not download ${download}`;
+    }
     output = output.replace(
       /(FileNotFoundException: |Server returned HTTP response code: \d{3} for URL: )(https?:\/\/\S+)/gu,
       (failure, reason: string, url: string) => {
