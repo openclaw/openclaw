@@ -42,6 +42,7 @@ function selectionRefs(value: SessionEntrySelection | SessionListFilteredEntries
     selectionEntryRefs(value) +
     value.ownerFacet.length +
     (value.unreadAgentIds?.length ?? 0) +
+    (value.agentActivity?.length ?? 0) +
     (value.ownerSessionCounts?.length ?? 0) +
     (value.ownerSessionProfiles?.size ?? 0) +
     (value.people?.length ?? 0) +
@@ -202,6 +203,7 @@ export type SessionListView = {
   selection?: SessionEntrySelection;
   activityFacetRevision?: object;
   rowKeys?: Set<string>;
+  rosterFactsRevision?: number;
   selectedAt?: number;
   activityExpiresAt?: number;
   invited?: boolean;
