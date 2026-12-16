@@ -298,10 +298,13 @@ export function scheduleSidebarChildSessions(
 
 export function applySidebarChildSessionSnapshot(
   params: {
-    owner: Parameters<typeof retireStaleChildSessionRows>[0];
+    owner: Parameters<typeof retireStaleChildSessionRows>[0] & {
+      involvedChildRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>>;
+    };
     sessions: SessionCapability;
     parentKey: string;
     query: SidebarChildSessionQuery;
+    involvingMe: true | undefined;
     retry: boolean;
     isCurrent: () => boolean;
     captureChildRead: () => SidebarChildSessionRead;
@@ -353,6 +356,17 @@ export function applySidebarChildSessionSnapshot(
         owner.requestSessionDataUpdate();
       }
     }
+    const involved = params.involvingMe && owner.involvedChildRowsByParent[parentKey];
+    if (involved) {
+      const current = sessions.projectRows(involved);
+      if (current.some((row, index) => row !== involved[index])) {
+        owner.involvedChildRowsByParent = {
+          ...owner.involvedChildRowsByParent,
+          [parentKey]: current,
+        };
+        owner.requestSessionDataUpdate();
+      }
+    }
     return;
   }
   query.result = initialResult;
@@ -367,6 +381,7 @@ export function applySidebarChildSessionSnapshot(
       const rows = await fetchChildSessionRows({
         sessions,
         parentKey,
+        involvingMe: params.involvingMe,
         pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
         isCurrent,
         initialResult,
@@ -381,12 +396,19 @@ export function applySidebarChildSessionSnapshot(
       if (!isCurrent()) {
         return;
       }
+      const projectedRows = sessions.projectRows(accepted);
       owner.childSessionRowsByParent = mergeRefreshedChildSessionRows(
         selectedKey(),
         owner.childSessionRowsByParent,
         parentKey,
-        sessions.projectRows(accepted),
+        projectedRows,
       );
+      if (params.involvingMe) {
+        owner.involvedChildRowsByParent = {
+          ...owner.involvedChildRowsByParent,
+          [parentKey]: projectedRows,
+        };
+      }
       owner.loadedChildSessionKeys = new Set([...owner.loadedChildSessionKeys, parentKey]);
       const errors = new Map(owner.childSessionErrorsByParent);
       errors.delete(parentKey);

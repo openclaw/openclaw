@@ -711,10 +711,12 @@ impl GatewayClient {
     }
 
     pub fn configure(&self, app: &AppHandle, config: GatewayWsConfig) {
-        self.set_configuration(app, Some(config));
+        if !self.resume_if_configured(&config) {
+            self.set_configuration(app, Some(config));
+        }
     }
 
-    pub fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
+    fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
         let unchanged = self
             .inner
             .config
@@ -3038,7 +3040,7 @@ pub(crate) mod tests {
                 "chat must be queued before replacement"
             );
             match case {
-                "unchanged" => {}
+                "unchanged" => client.configure(app, config.clone()),
                 "replacement" | "roundtrip" => {
                     client.configure(
                         app,

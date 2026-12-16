@@ -243,7 +243,7 @@ export function keywordExpression(input: SearchInput, mode = input.mode): string
     if (!content.length) {
       return '""';
     }
-    if (mode === "any") {
+    if (mode === "any" || mode === "all") {
       tokens = content;
     }
   }
@@ -389,6 +389,10 @@ function reconcileKeywordIndex(
   return { table: tables[0].table, historyTable: tables[1].table, snapshot, indexedAt };
 }
 
+function completeMatchOrder(corpus: string, allTerms?: string): string {
+  return allTerms ? `rowid IN (SELECT rowid FROM ${corpus} WHERE ${corpus} MATCH ?) DESC,` : "";
+}
+
 function followReplacements(
   db: DatabaseSync,
   corpus: string,
@@ -396,10 +400,13 @@ function followReplacements(
   history: Map<string, LoadedRecord>,
   targets: Map<string, LoadedRecord>,
   direct: () => Set<string>,
+  allTerms?: string,
 ) {
   const matched = db
-    .prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY bm25(${corpus},0,8,6,1),id`)
-    .all(expression)
+    .prepare(
+      `SELECT id FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY ${completeMatchOrder(corpus, allTerms)}bm25(${corpus},0,8,6,1),id`,
+    )
+    .all(expression, ...(allTerms ? [allTerms] : []))
     .map((row) => String(row.id));
   if (!matched.length) {
     return [];
@@ -499,6 +506,7 @@ export function keywordSearch(
   binding: string,
   generation: string,
   withdrawn = new Set<string>(),
+  minScore?: number,
 ): SearchOutput {
   const strictExpression = keywordExpression(input),
     offset = input.offset ?? 0,
@@ -551,9 +559,11 @@ export function keywordSearch(
           input,
           input.mode === "phrase" ? "phrase" : "any",
         );
-        const count = db.prepare(`SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`);
+        const matched = `FROM ${corpus} WHERE ${corpus} MATCH ?`;
+        const count = db.prepare(`SELECT count(*) AS n ${matched}`);
         let expression = strictExpression;
         let total = Number(count.get(expression)!.n);
+        let preferAllTerms: string | undefined;
         if (
           input.mode === undefined &&
           total === 0 &&
@@ -568,14 +578,35 @@ export function keywordSearch(
           expression = fieldExpression;
           base.queryMode = "any";
           total = Number(count.get(expression)!.n);
+          const allTerms = keywordExpression(input, "all");
+          if (allTerms !== strictExpression && allTerms !== expression) {
+            preferAllTerms = allTerms;
+          }
+        }
+        // Public scores negate SQLite's BM25. Filter before slicing so a lower-scoring
+        // complete match cannot hide an eligible partial match on the next page.
+        const score = `bm25(${corpus},0,8,6,1)`;
+        const eligibleRows = minScore === undefined ? matched : `${matched} AND ${score} <= ?`;
+        const bindings = minScore === undefined ? [expression] : [expression, -minScore];
+        if (minScore !== undefined) {
+          total = Number(db.prepare(`SELECT count(*) AS n ${eligibleRows}`).get(...bindings)!.n);
         }
         const rows = db
-          .prepare(`SELECT id,bm25(${corpus},0,8,6,1) AS score,
+          .prepare(`SELECT id,${score} AS score,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},2,?,'') END AS aliases,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,'') END AS body
-      FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY score,id LIMIT ? OFFSET ?`)
-          .all(marker, marker, marker, expression, limit, offset);
+      ${eligibleRows}
+      ORDER BY ${completeMatchOrder(corpus, preferAllTerms)}score,id LIMIT ? OFFSET ?`)
+          .all(
+            marker,
+            marker,
+            marker,
+            ...bindings,
+            ...(preferAllTerms ? [preferAllTerms] : []),
+            limit,
+            offset,
+          );
         const byId = new Map(selected.map((r) => [r.id, r]));
         const columnMatch = db.prepare(
           `SELECT 1 FROM ${corpus} WHERE id=? AND ${corpus} MATCH ? LIMIT 1`,
@@ -602,19 +633,21 @@ export function keywordSearch(
             -Number(row.score),
           );
         });
-        const followed = ranked.length
-          ? followReplacements(
-              db,
-              historyCorpus,
-              expression,
-              new Map(ranked.map((r) => [r.id, r])),
-              targets,
-              () => {
-                const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
-                return new Set(ids.all(expression).map((r) => String(r.id)));
-              },
-            )
-          : [];
+        const followed =
+          ranked.length && minScore === undefined
+            ? followReplacements(
+                db,
+                historyCorpus,
+                expression,
+                new Map(ranked.map((r) => [r.id, r])),
+                targets,
+                () => {
+                  const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
+                  return new Set(ids.all(expression).map((r) => String(r.id)));
+                },
+                preferAllTerms,
+              )
+            : [];
         const from = Math.max(0, offset - total);
         for (const { record, via } of followed.slice(from, from + limit - hits.length)) {
           const result = hit(record, "body", 0, ["superseded"], null);
@@ -641,7 +674,7 @@ export function keywordSearch(
             lag: false,
             snapshot,
             message:
-              "Indexed from the current reconciled scope. Higher BM25 scores rank first; compare scores only within this query and snapshot.",
+              "Indexed from the current reconciled scope. Relaxed searches prefer matches on all non-stopwords, then rank by BM25. Compare scores only within this query and snapshot.",
           },
         };
       },

@@ -194,6 +194,7 @@ export async function resolveWorkerToolAuthority(params: {
         location,
       }));
       return {
+        modelProfile,
         capabilityProfile,
         policy: Object.keys(execDefaults).length ? { ...corePolicy, execDefaults } : corePolicy,
         exec,
