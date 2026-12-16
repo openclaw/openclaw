@@ -144,6 +144,7 @@ async function runIsolatedCompletionOwned(
 ): Promise<IsolatedCompletionResult> {
   const input = {
     ...params,
+    authProfileId: params.requiredAuthProfileId ?? params.authProfileId,
     streamParams: params.streamParams && { ...params.streamParams },
   };
   const { accountProbe } = input;

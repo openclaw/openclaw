@@ -364,6 +364,9 @@ export async function handleCompactCommand(
             model: params.model,
             authProfileId: expectedSession.authProfileOverride,
             authProfileIdSource: resolveCollapsedSessionAuthPinSource(expectedSession),
+            requiredAuthProfileId: expectedSession.authProfileOverrideRequired
+              ? expectedSession.authProfileOverride
+              : undefined,
             contextTokenBudget,
             currentTokenCount: runtime.resolveFreshSessionTotalTokens(prepared.entry),
             ...runTarget,

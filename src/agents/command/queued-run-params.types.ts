@@ -45,6 +45,7 @@ export type QueuedAgentRunParams = {
   toolOverrides?: SessionToolOverrides;
   skillsSnapshot?: SkillSnapshot;
   authProfileId?: string;
+  authProfileRequired?: true;
   thinkLevel?: ThinkLevel;
   thinkingExplicit?: boolean;
   cyberAccessProgram?: SessionEntry["cyberAccessProgram"];

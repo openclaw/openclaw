@@ -119,9 +119,13 @@ export async function clearRemovedSessionAuthProfiles(params: {
                       target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
                     },
                     (current) => {
-                      const clearCurrent = current.authProfileOverride === profileId;
+                      const clearCurrent =
+                        current.authProfileOverride === profileId &&
+                        !current.authProfileOverrideRequired;
                       const fallback = current.modelFallback;
-                      const clearPrevious = fallback?.prevAuthProfileOverride === profileId;
+                      const clearPrevious =
+                        fallback?.prevAuthProfileOverride === profileId &&
+                        !fallback.prevAuthProfileOverrideRequired;
                       if (!clearCurrent && !clearPrevious) {
                         return null;
                       }
@@ -131,6 +135,7 @@ export async function clearRemovedSessionAuthProfiles(params: {
                               authProfileOverride: undefined,
                               authProfileOverrideSource: undefined,
                               authProfileOverrideCompactionCount: undefined,
+                              authProfileOverrideRequired: undefined,
                             }
                           : {}),
                         ...(clearPrevious
@@ -140,6 +145,7 @@ export async function clearRemovedSessionAuthProfiles(params: {
                                 prevAuthProfileOverride: undefined,
                                 prevAuthProfileOverrideSource: undefined,
                                 prevAuthProfileOverrideCompactionCount: undefined,
+                                prevAuthProfileOverrideRequired: undefined,
                               },
                             }
                           : {}),

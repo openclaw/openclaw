@@ -195,6 +195,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
       const pluginPolicy = resolvePluginLlmPolicy(cfg, pluginPolicyId);
       const authorityPolicy = resolveAuthorityModelPolicy(authority);
       const preferredProfile = normalizeOptionalString(authority?.preferredProfile);
+      const requiredAuthProfileId = normalizeOptionalString(authority?.requiredAuthProfileId);
       const audit = {
         caller,
         ...(params.purpose ? { purpose: params.purpose } : {}),
@@ -220,6 +221,16 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
       const requestedModelProfile = requestedModel
         ? normalizeOptionalString(splitTrailingAuthProfile(requestedModel).profile)
         : undefined;
+      if (
+        requiredAuthProfileId &&
+        requestedModelProfile &&
+        requestedModelProfile !== requiredAuthProfileId
+      ) {
+        throw completionError(
+          "LLM_COMPLETION_NOT_AUTHORIZED",
+          "Plugin LLM completion cannot replace the session authentication profile.",
+        );
+      }
       const isolatedRequest = isIsolatedAgentRuntimeRequest(params);
       const assertCompletionModelAllowed = (selection: { provider: string; modelId: string }) => {
         const normalizedSelection = normalizeModelRef(selection.provider, selection.modelId);
@@ -245,7 +256,9 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         const selection = resolveSimpleCompletionSelectionForAgent({
           cfg,
           agentId,
-          modelRef: requestedModel,
+          modelRef:
+            requestedModel ??
+            (useUtilityModel ? undefined : normalizeOptionalString(authority?.defaultModel)),
           useUtilityModel,
         });
         if (!selection) {
@@ -270,6 +283,16 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
             "Isolated completion received conflicting auth profiles in model and execution.authProfileId.",
           );
         }
+        if (
+          requiredAuthProfileId &&
+          executionProfile &&
+          executionProfile !== requiredAuthProfileId
+        ) {
+          throw completionError(
+            "LLM_COMPLETION_NOT_AUTHORIZED",
+            "Plugin LLM completion cannot replace the session authentication profile.",
+          );
+        }
         assertAllowedAuthProfileOverride({
           authProfileId: executionProfile ?? requestedModelProfile,
           authorityPolicy,
@@ -284,10 +307,12 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           assertFallbackAllowed:
             requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
           authProfileId:
+            requiredAuthProfileId ??
             executionProfile ??
             requestedModelProfile ??
             preferredProfile ??
             normalizeOptionalString(selection.profileId),
+          requiredAuthProfileId: requiredAuthProfileId ?? executionProfile ?? requestedModelProfile,
           operatorAuthority,
           assertCurrent,
         });
@@ -306,9 +331,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           },
         });
       }
-      if (!useUtilityModel) {
-        resolveAuthorizedSelection();
-      }
+      const directSelection = useUtilityModel ? undefined : resolveAuthorizedSelection();
 
       const callerResult = createDeferredCore<LlmCompleteResult>();
       const reject = (error: unknown, assertAuthorized: () => void) => {
@@ -328,10 +351,14 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         const preparationParams: Parameters<typeof acquireSimpleCompletionModelForAgent>[0] = {
           cfg,
           agentId,
-          modelRef: params.model,
+          modelRef: !directSelection
+            ? params.model
+            : requiredAuthProfileId
+              ? `${modelKey(directSelection.provider, directSelection.modelId)}@${requiredAuthProfileId}`
+              : (params.model ?? normalizeOptionalString(authority?.defaultModel)),
           preferredProfile,
-          profileFailover: true,
-          ...(requestedModelProfile ? { bindAuthOwner: true } : {}),
+          profileFailover: !requiredAuthProfileId,
+          ...(requiredAuthProfileId || requestedModelProfile ? { bindAuthOwner: true } : {}),
           allowBundledStaticCatalogFallback: true,
           allowMissingApiKeyModes: ["aws-sdk"],
           skipAgentDiscovery: true,
@@ -399,7 +426,8 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                       "Plugin LLM completion selected a credential with the wrong authentication mode.",
                     );
                   }
-                  if (requestedModelProfile && current.auth.profileId !== requestedModelProfile) {
+                  const exactProfile = requiredAuthProfileId ?? requestedModelProfile;
+                  if (exactProfile && current.auth.profileId !== exactProfile) {
                     throw completionError(
                       "LLM_COMPLETION_NOT_AUTHORIZED",
                       "Plugin LLM completion selected a different authentication profile.",

@@ -53,6 +53,7 @@ export async function prepareSideForkRuntimeAuth(params: {
   workspaceDir?: string;
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
+  requiredAuthProfileId?: string;
   harnessId?: string;
   harnessAuthBootstrap?: AgentHarness["authBootstrap"];
   inheritedAuthDir?: string;
@@ -84,6 +85,8 @@ export async function prepareSideForkRuntimeAuth(params: {
     authProfileStore: store,
     sessionAuthProfileId: preferredProfileId,
     sessionAuthProfileSource: params.authProfileIdSource,
+    requiredAuthProfileId: params.requiredAuthProfileId,
+    ...(params.requiredAuthProfileId ? { allowAuthProfileFallback: false } : {}),
     harnessId: params.harnessId,
     harnessRuntime: params.harnessId,
     harnessAuthBootstrap: params.harnessAuthBootstrap,
@@ -184,6 +187,7 @@ export async function resolveRuntimeModel(params: {
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
 }): Promise<{
   model: Model;
+  requiredAuthProfileId?: string;
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
   authProfileStore: AuthProfileStore;
@@ -248,6 +252,9 @@ export async function resolveRuntimeModel(params: {
     sessionKey: params.sessionKey,
     isNewSession: params.isNewSession,
   });
+  const requiredAuthProfileId = params.sessionEntry?.authProfileOverrideRequired
+    ? params.sessionEntry.authProfileOverride
+    : undefined;
   const { store: authProfileStore, preparation: runtimeAuthPreparation } =
     await prepareSideForkRuntimeAuth({
       cfg,
@@ -255,6 +262,7 @@ export async function resolveRuntimeModel(params: {
       agentId: params.agentId,
       agentDir,
       workspaceDir,
+      requiredAuthProfileId,
       authProfileId: authSelection?.profileId,
       authProfileIdSource: authSelection?.source,
       harnessId: params.harnessId,
@@ -273,6 +281,7 @@ export async function resolveRuntimeModel(params: {
   });
   return {
     model,
+    requiredAuthProfileId,
     authProfileId: runtimeAuthPreparation.plan.forwardedAuthProfileId,
     authProfileIdSource: runtimeAuthPreparation.plan.forwardedAuthProfileSource,
     authProfileStore,

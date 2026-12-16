@@ -14,6 +14,7 @@ export type RunIsolatedCompletionParams = {
   provider: string;
   model: string;
   authProfileId?: string;
+  requiredAuthProfileId?: string;
   accountProbe?: ReturnType<typeof prepareAuthProfileModelProbe> & { api: ModelApi };
   agentId?: string;
   agentDir?: string;

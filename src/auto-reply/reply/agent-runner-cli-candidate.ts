@@ -1,4 +1,5 @@
 import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -243,6 +244,17 @@ export async function runCliFallbackCandidate(
           : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {
               config: params.runtimeConfig,
             }).authProfileId;
+        if (
+          params.candidateRun.authProfileRequired &&
+          params.candidateRun.authProfileId &&
+          (!allowCliAuthProfileForwarding || authProfileId !== params.candidateRun.authProfileId)
+        ) {
+          throw createSelectedAuthProfileUnavailableError({
+            profileId: params.candidateRun.authProfileId,
+            provider: params.provider,
+            modelId: params.model,
+          });
+        }
         const diagnosticOwner = params.deferredLifecycle.handoffToCli();
         const forkCliSessionOnResume = cliSessionBinding?.forkNextResume === true;
         const forkRunParams =

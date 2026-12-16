@@ -121,7 +121,7 @@ export function clearRemovedQueuedAuthProfiles(params: {
       return;
     }
     run.config = params.rewriteConfig(run.config);
-    if (run.authProfileId && removed.has(run.authProfileId)) {
+    if (run.authProfileId && removed.has(run.authProfileId) && !run.authProfileRequired) {
       delete run.authProfileId;
       delete run.authProfileIdSource;
     }
@@ -152,6 +152,7 @@ export function refreshQueuedFollowupSession(params: {
   nextModelOverrideSource?: "auto" | "user";
   nextAuthProfileId?: string;
   nextAuthProfileIdSource?: "auto" | "user";
+  nextAuthProfileRequired?: true;
   nextCyberAccessProgram?: FollowupRun["run"]["cyberAccessProgram"] | null;
   nextThinking?: {
     level?: string;
@@ -221,6 +222,7 @@ export function refreshQueuedFollowupSession(params: {
       }
       if (Object.hasOwn(params, "nextAuthProfileId")) {
         run.authProfileId = normalizeOptionalString(params.nextAuthProfileId);
+        run.authProfileRequired = run.authProfileId ? params.nextAuthProfileRequired : undefined;
       }
       if (Object.hasOwn(params, "nextAuthProfileIdSource")) {
         run.authProfileIdSource = run.authProfileId ? params.nextAuthProfileIdSource : undefined;

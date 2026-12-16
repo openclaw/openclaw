@@ -108,6 +108,7 @@ type SessionForkModel = {
   model: string;
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
+  requiredAuthProfileId?: string;
 };
 
 type SessionForkRunParams = SessionForkTurnInput & {
@@ -212,7 +213,8 @@ export function resolveSessionForkModel(params: {
       ? resolveRuntimeCliBackends("metadata").find((backend) => backend.id === turnModel.provider)
       : undefined;
   const sessionProfile =
-    turnModel && sessionModel && turnModel.provider === sessionModel.provider
+    params.entry.authProfileOverrideRequired ||
+    (turnModel && sessionModel && turnModel.provider === sessionModel.provider)
       ? params.entry.authProfileOverride?.trim()
       : sessionModel &&
           pinnedCliBackend?.subscriptionAuthDispatch &&
@@ -224,7 +226,14 @@ export function resolveSessionForkModel(params: {
     turnModel,
     model: turnModel && {
       ...turnModel,
-      ...(sessionProfile ? { authProfileId: sessionProfile } : {}),
+      ...(sessionProfile
+        ? {
+            authProfileId: sessionProfile,
+            ...(params.entry.authProfileOverrideRequired
+              ? { requiredAuthProfileId: sessionProfile }
+              : {}),
+          }
+        : {}),
     },
   };
 }
@@ -787,6 +796,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       ...(params.blockReplyBreak ? { blockReplyBreak: params.blockReplyBreak } : {}),
       provider: params.model.provider,
       model: params.model.model,
+      requiredAuthProfileId: params.model.requiredAuthProfileId,
       ...(params.model.authProfileId
         ? {
             authProfileId: params.model.authProfileId,
@@ -943,7 +953,14 @@ export async function forkSessionLatestTurn<T>(
     ? {
         provider: expectDefined(input.override?.provider, "override provider"),
         model: override.model,
-        ...(override.profile ? { authProfileId: override.profile } : {}),
+        ...(override.profile
+          ? {
+              authProfileId: override.profile,
+              ...(override.profile === sessionForkModel?.requiredAuthProfileId
+                ? { requiredAuthProfileId: override.profile }
+                : {}),
+            }
+          : {}),
       }
     : input.currentModel?.auth && sessionForkModel
       ? {
@@ -955,6 +972,9 @@ export async function forkSessionLatestTurn<T>(
                 authProfileIdSource: input.currentModel.auth.source ?? ("user" as const),
               }
             : {}),
+          ...(sessionForkModel.requiredAuthProfileId
+            ? { requiredAuthProfileId: sessionForkModel.requiredAuthProfileId }
+            : {}),
         }
       : sessionForkModel;
   if (!model) {
@@ -965,6 +985,10 @@ export async function forkSessionLatestTurn<T>(
     [turnModel, sessionModel].some(
       (own) => own !== undefined && own.provider === model.provider && own.model === model.model,
     );
+  if (override && ownModel && sessionForkModel?.authProfileId) {
+    model.authProfileId = sessionForkModel.authProfileId;
+    model.requiredAuthProfileId = sessionForkModel.requiredAuthProfileId;
+  }
   if (override && !ownModel) {
     expectDefined(input.authorizeModelOverride, "model override authorization")(
       model,
