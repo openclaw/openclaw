@@ -3514,7 +3514,7 @@ describe("runReplyAgent typing", () => {
         expect(payload?.isError).toBe(true);
         expect(payload?.text).toContain(
           testCase.overloaded
-            ? "The provider reported that lmstudio/gemma-4-e4b-it was overloaded."
+            ? "The provider reported that lmstudio/gemma-4-e4b-it was too busy to respond."
             : "a usable reply from lmstudio/gemma-4-e4b-it",
         );
         expect(payload?.text).toContain("The backup model openai/gpt-5.5");

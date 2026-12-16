@@ -76,7 +76,7 @@ const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 export function renderOverloadCause(modelRef?: string): string {
   return modelRef
-    ? `The provider reported that ${modelRef} was overloaded.`
+    ? `The provider reported that ${modelRef} was too busy to respond.`
     : "The AI service is temporarily overloaded.";
 }
 const OVERLOADED_ERROR_USER_MESSAGE = `${renderOverloadCause()} Please try again in a moment.`;

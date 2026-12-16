@@ -142,7 +142,7 @@ it.each([
   {
     label: "confirmed overload",
     attempts: [overload],
-    summary: "The provider reported that openai/primary-model was overloaded.",
+    summary: "The provider reported that openai/primary-model was too busy to respond.",
   },
   { label: "skipped model", attempts: [skipped], summary: unconfirmed },
   {
