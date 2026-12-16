@@ -2,7 +2,7 @@
 
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { i18n, t } from "../../i18n/index.ts";
+import { i18n } from "../../i18n/index.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { resolveDefaultModelPresentation, type ModelProviderCard } from "./data.ts";
@@ -31,19 +31,15 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
-  it("keeps the focused catalog search when a configured provider appears", () => {
+  it("keeps the focused Add provider action when a configured provider appears", () => {
     const initial = props({ cards: [], providerQuery: "openai" });
     const container = mount(initial);
-    const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
-    search.focus();
-    search.value = "Anthropic";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-
+    const add = container.querySelector<HTMLButtonElement>("[data-models-add-provider]")!;
+    add.focus();
     mount({ ...initial, cards: [card()] }, container);
-
-    const current = container.querySelector<HTMLInputElement>("[data-models-catalog-search]");
-    expect(current?.value).toBe("Anthropic");
-    expect(document.activeElement).toBe(current);
+    expect(container.querySelector("[data-models-add-provider]")).toBe(add);
+    expect(document.activeElement).toBe(add);
+    expect(container.querySelector("[data-models-catalog]")).toBeNull();
   });
 
   it("keeps the request summary separate from supplied error detail", () => {
@@ -644,15 +640,8 @@ describe("renderModelProviders", () => {
     expect(text(provider)).not.toContain("9145");
   });
 
-  it("leads a new user with the provider catalog and holds defaults until a model exists", () => {
-    const onCatalogConnect = vi.fn();
-    const openai = {
-      id: "openai",
-      label: "OpenAI",
-      choices: [],
-      authProviders: ["openai"],
-      apiKeyProviders: ["openai"],
-    };
+  it("offers Add provider to new users and holds defaults until a model exists", () => {
+    const onDiscover = vi.fn();
     const container = mount(
       props({
         cards: [],
@@ -660,21 +649,16 @@ describe("renderModelProviders", () => {
         defaultModels: { primary: "", fallbacks: [], utilityModel: null },
         thinkingOverridden: false,
         fastModeOverridden: false,
-        catalogProviders: [openai],
-        onCatalogConnect,
+        onDiscover,
       }),
     );
-    const catalog = container.querySelector("[data-models-catalog]");
-    expect(text(catalog)).toContain(t("modelProviders.catalog.firstTitle"));
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
-    button(catalog!, "Connect")?.click();
-    expect(onCatalogConnect).toHaveBeenCalledWith("openai");
-    mount(props({ catalogProviders: [openai] }), container);
+    expect(container.querySelector("[data-models-catalog]")).toBeNull();
+    button(container, "+ Add provider")?.click();
+    expect(onDiscover).toHaveBeenCalledOnce();
+    mount(props(), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
-    const later = container.querySelector("[data-models-catalog]");
-    expect(text(later)).toContain(t("modelProviders.catalog.title"));
-    const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
-    expect(text(openaiRow ?? null)).toContain("Connected");
+    expect(container.querySelector("[data-models-add-provider]")).not.toBeNull();
   });
 
   it.each([true])(
@@ -1026,27 +1010,18 @@ describe("renderModelProviders", () => {
   });
 });
 
-it("filters provider access without hiding global defaults and exposes an empty result", () => {
-  const viewProps = props({
-    cards: [
-      card(),
-      card({ id: "anthropic", displayName: "A\u0308", credentialProviderIds: ["anthropic"] }),
-    ],
-    providerQuery: " Ä ",
-  });
-  const container = mount(viewProps);
-  expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(1);
+it("keeps all provider rows visible without a page filter or hiding defaults", () => {
+  const container = mount(
+    props({
+      cards: [
+        card(),
+        card({ id: "anthropic", displayName: "A\u0308", credentialProviderIds: ["anthropic"] }),
+      ],
+      providerQuery: " Ä ",
+    }),
+  );
+  expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(2);
   expect(container.querySelector('[data-provider-id="anthropic"]')).not.toBeNull();
   expect(container.querySelector("#settings-model-behavior")).not.toBeNull();
-  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
-  document.body.append(container);
-  search.focus();
-  search.value = "missing";
-  search.dispatchEvent(new Event("input", { bubbles: true }));
-  flush();
-  expect(container.querySelector('input[type="search"]')).toBe(search);
-  expect(document.activeElement).toBe(search);
-  expect(text(container)).toContain("No providers match your search.");
-  expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(0);
-  expect(container.querySelector("#settings-model-behavior")).not.toBeNull();
+  expect(container.querySelector('input[type="search"]')).toBeNull();
 });

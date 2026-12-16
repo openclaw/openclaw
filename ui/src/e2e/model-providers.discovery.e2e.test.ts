@@ -1,4 +1,7 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -40,7 +43,7 @@ suite.define(() => {
             },
           });
           await openModelSetup(page, suite.server.baseUrl);
-          await page.locator('[data-prepare-choice="ollama"] button').click();
+          await page.locator('button[data-prepare-choice="ollama"]').click();
           await gateway.waitForRequest(rpc.prepare);
           await gateway.setMethodResponse(rpc.detect, {
             ...initial,
@@ -51,9 +54,11 @@ suite.define(() => {
             status: "done",
             ...(preparedRef ? { preparedModelRef: local } : {}),
           });
-          const use = page
-            .locator(`[data-candidate-kind="${kind}"]`)
-            .getByRole("button", { name: "Test & use for this agent" });
+          const use = page.locator(`button[data-candidate-kind="${kind}"]`);
+          expect(await use.getAttribute("aria-label")).toBe("Install Ollama");
+          expect(
+            await page.locator('[data-models-catalog-provider^="candidate:"]').textContent(),
+          ).toContain("Test & use for this agent");
           await use.waitFor();
           expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
 
@@ -76,13 +81,13 @@ suite.define(() => {
         controlUiE2eBuiltModuleRequest("ui/src/pages/model-setup/model-setup-page.tsx"),
       );
       await installMockGateway(page);
-      await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
-      const discover = page.locator("[data-models-login-discover]");
-      expect((await discover.textContent())?.trim()).toBe("Find local models");
+      await page.goto(`${suite.server.baseUrl}settings/model-providers`);
+      const discover = page.locator("[data-models-add-provider]");
+      expect((await discover.textContent())?.trim()).toBe("+ Add provider");
       await discover.click();
       await held.request;
       await expect
-        .poll(() => page.getByRole("dialog", { name: "Available models", exact: true }).isVisible())
+        .poll(() => page.getByRole("dialog", { name: "Add a provider", exact: true }).isVisible())
         .toBe(true);
     });
   });
@@ -93,17 +98,31 @@ suite.define(() => {
         "ui/src/pages/model-setup/model-setup-page.tsx",
       );
       await page.route(module, (route) => route.abort("failed"));
-      const gateway = await installMockGateway(page);
-      await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
-      const discover = page.locator("[data-models-login-discover]");
+      const gateway = await installSetupGateway(page, {
+        featureMethods: [rpc.detect],
+        methodResponses: { [rpc.detect]: setup.makeDetection({ setupComplete: true }) },
+      });
+      await page.goto(suite.server.baseUrl + "settings/model-providers");
+      const discover = page.locator("[data-models-add-provider]");
       await discover.click();
       const error = /Couldn’t complete the request/u;
       const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
       await expect.poll(() => toast.count()).toBe(1);
       expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
-      expect(await page.getByRole("dialog", { name: "Available models" }).count()).toBe(0);
+      expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(0);
       expect(await discover.isEnabled()).toBe(true);
       expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
+      const failed = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
+        animations: "disabled",
+      });
+      await writeFile(path.join(suite.artifactDir, "recovery-module-error.png"), failed.png);
+      await page.unroute(module);
+      await discover.click();
+      await page.locator("[data-models-catalog-search]").waitFor();
+      await gateway.waitForRequest(rpc.detect);
+      expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
+      expect(await page.getByRole("dialog").count()).toBe(1);
+      expect(await toast.count()).toBe(1);
     });
   });
 
@@ -135,10 +154,10 @@ suite.define(() => {
             "wizard.status": { status: "cancelled" },
           },
         });
-        await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
-        await page.locator("[data-models-login-discover]").click();
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        await page.locator("[data-models-add-provider]").click();
         const choice = kind === "auth" ? "setup-only" : "ollama";
-        await page.locator(`[data-${kind}-choice="${choice}"] button`).click();
+        await page.locator(`button[data-${kind}-choice="${choice}"]`).click();
         const started = await gateway.waitForRequest(startMethod);
         const input = page.locator('input[name="wizard-text"]');
         await input.fill("Draft account");

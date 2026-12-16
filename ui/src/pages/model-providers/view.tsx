@@ -1,12 +1,10 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import { pathForRoute } from "../../app-route-paths.ts";
+import { createMemo, For, Show } from "solid-js";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   LearnMoreLink,
-  SettingsEmpty,
   SettingsGroup,
   SettingsLoadingSkeleton,
   SettingsPage,
@@ -25,34 +23,51 @@ import {
 } from "../../lib/reactive/provider-presentation.tsx";
 import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
 import type { JSX } from "../../types/solid-elements.js";
-import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
+import "../../styles/model-providers.css";
+import { ModelDialog } from "../model-setup/model-dialog.tsx";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import { DefaultModels } from "./default-models-view.tsx";
-import { ProviderCatalog } from "./provider-catalog.tsx";
-import {
-  ApiKeyInput,
-  configMutationDisabled,
-  ProviderRow,
-  UnconnectedProviderRow,
-} from "./provider-row.tsx";
+import { ApiKeyInput, ProviderRow, UnconnectedProviderRow } from "./provider-row.tsx";
 import { hasVerifiedProvider, isProviderUsable, renderMutationMessage } from "./view-status.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 registerRouteSubtitlesEnglish();
 
-function AddProvider(props: ModelProvidersViewProps) {
+export function AddProvider(
+  props: Pick<
+    ModelProvidersViewProps,
+    | "addProviderOpen"
+    | "busy"
+    | "unconfiguredProviders"
+    | "addProviderId"
+    | "addProviderKey"
+    | "addStartChat"
+    | "credentialAgentLabel"
+    | "onAddProviderToggle"
+    | "onAddProviderKeyChange"
+    | "messages"
+    | "onAddProvider"
+    | "modelRequired"
+    | "onAddStartChat"
+    | "canMutate"
+    | "configBusy"
+    | "connected"
+  >,
+) {
+  let keyInput: HTMLInputElement | undefined;
   const displayLabel = useProviderDisplayLabel();
   const busy = () => Boolean(props.busy.add);
-  const disabled = () => configMutationDisabled(props) || busy();
+  const disabled = () => !props.canMutate || props.configBusy || busy();
   const provider = () =>
     props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
   return (
     <Show when={props.addProviderOpen}>
-      <openclaw-modal-dialog
+      <ModelDialog
         label={t("modelProviders.add.title")}
-        onModal-cancel={(event: Event) => {
+        initialFocus={() => keyInput ?? null}
+        onCancel={(event: Event) => {
           event.preventDefault();
           if (!busy()) {
             props.onAddProviderToggle();
@@ -84,6 +99,9 @@ function AddProvider(props: ModelProvidersViewProps) {
                 value={props.addProviderKey}
                 disabled={disabled()}
                 labelOnly
+                inputRef={(element) => {
+                  keyInput = element;
+                }}
                 onInput={props.onAddProviderKeyChange}
               />
             </Show>
@@ -121,7 +139,7 @@ function AddProvider(props: ModelProvidersViewProps) {
             </Show>
           </openclaw-modal-actions>
         </div>
-      </openclaw-modal-dialog>
+      </ModelDialog>
     </Show>
   );
 }
@@ -194,40 +212,12 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
-  const catalog = () => (
-    <ProviderCatalog
-      providers={props.catalogProviders}
-      connected={connected()}
-      first={first() === true}
-      agentLabel={props.credentialAgentLabel}
-      disabled={
-        configMutationDisabled(props) ||
-        props.loginBusy ||
-        props.addProviderOpen ||
-        props.firstRunUnresolved === true
-      }
-      loading={props.loading}
-      providerQuery={props.providerQuery}
-      searchRef={props.catalogSearchRef}
-      onConnect={props.onCatalogConnect}
-      onDiscover={props.onDiscover}
-      discoverDisabled={props.discoverDisabled}
-    />
-  );
   const providerDetails = () => (
     <>
       <Show when={props.loading && first() === false}>
         <SettingsLoadingSkeleton rows={2} />
       </Show>
-      <Show
-        when={
-          !props.loading &&
-          (props.cards.length > 0 ||
-            props.error ||
-            props.providerUsageFailed ||
-            props.providerUsageStalled)
-        }
-      >
+      <Show when={!props.loading}>
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
           <ProviderAccess {...props} />
         </div>
@@ -256,9 +246,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             </div>
           }
         >
-          <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
-            {(renderSection) => renderSection()}
-          </For>
+          {providerDetails()}
           {props.providerUsageStalled ? (
             <InlineAlert tone="warning" role="status">
               {t("usage.providerUsage.stalled")}
@@ -266,25 +254,14 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           ) : undefined}
         </Show>
       </SettingsPage>
-      <AddProvider {...props} />
     </>
   );
 }
 
 function ProviderAccess(props: ModelProvidersViewProps) {
   const targetId = createSettingsTargetId();
-  const routeQuery = createMemo(() => props.providerQuery ?? "");
-  const [search, setSearch] = createSignal(() => routeQuery());
-  const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
-  const matchingCards = createMemo(() =>
-    props.cards.filter((card) =>
-      [card.id, card.displayName, ...card.credentialProviderIds].some((value) =>
-        value.toLocaleLowerCase().normalize("NFC").includes(query()),
-      ),
-    ),
-  );
   const groups = createMemo(() => {
-    const ranked = matchingCards().toSorted((a, b) => a.displayName.localeCompare(b.displayName));
+    const ranked = props.cards.toSorted((a, b) => a.displayName.localeCompare(b.displayName));
     return {
       connected: ranked.filter(isProviderUsable),
       unconnected: ranked.filter((card) => !isProviderUsable(card)),
@@ -298,9 +275,6 @@ function ProviderAccess(props: ModelProvidersViewProps) {
           time: formatTimeMs(props.updatedAt, { hour: "numeric", minute: "2-digit" }),
         })
       : undefined;
-  const filterable = createMemo<boolean>(
-    (shown) => shown === true || props.cards.length > 6 || Boolean(search()),
-  );
   return (
     <SettingsSection
       carapace
@@ -308,13 +282,6 @@ function ProviderAccess(props: ModelProvidersViewProps) {
       description={t("modelProviders.accessDescription", { agent: props.credentialAgentLabel })}
       actions={
         <>
-          <a
-            class="btn btn--sm btn--ghost"
-            href={pathForRoute("usage", props.basePath)}
-            data-app-route=""
-          >
-            {t("modelProviders.viewUsage")}
-          </a>
           <RefreshButton
             class="model-providers__refresh-button"
             label={t("common.refresh")}
@@ -322,20 +289,18 @@ function ProviderAccess(props: ModelProvidersViewProps) {
             disabled={props.refreshing}
             onClick={() => props.onRefresh()}
           />
+          <button
+            type="button"
+            class="btn btn--sm primary"
+            data-models-add-provider
+            disabled={props.discoverDisabled}
+            onClick={() => props.onDiscover()}
+          >
+            {t("modelProviders.catalog.add")}
+          </button>
         </>
       }
     >
-      <Show when={filterable()}>
-        <label class="field model-providers__search">
-          <input
-            type="search"
-            aria-label={t("modelProviders.searchConnected")}
-            placeholder={t("modelProviders.searchConnected")}
-            value={search()}
-            onInput={(event) => setSearch(event.currentTarget.value)}
-          />
-        </label>
-      </Show>
       <div class="model-providers__provider-list">
         <Show when={props.error}>
           {(error) => (
@@ -384,9 +349,6 @@ function ProviderAccess(props: ModelProvidersViewProps) {
             </SettingsGroup>
           </section>
         </Show>
-        {props.cards.length > 0 && matchingCards().length === 0 ? (
-          <SettingsEmpty message={t("modelProviders.noMatches")} />
-        ) : undefined}
       </div>
     </SettingsSection>
   );

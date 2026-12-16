@@ -7,6 +7,7 @@ import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { ModelDialogHost } from "./model-dialog.tsx";
 import type { ModelSetupWizardState } from "./state.ts";
 import { ModelSetupWizard } from "./wizard-view-solid.tsx";
 
@@ -151,6 +152,45 @@ it("shows live sign-in activity and focuses the primary action as each step chan
   expect([primary.disabled, primary.getAttribute("aria-busy")]).toEqual([true, "true"]);
   expect(primary.querySelector(".btn__spinner")).not.toBeNull();
 });
+
+it.each(["error", "cancelled"] as const)(
+  "distinguishes retained %s feedback dismissal from closing the provider flow",
+  async (phase) => {
+    const [state, setState] = createSignal<ModelSetupWizardState>({
+      phase,
+      message: "Synthetic terminal result",
+    });
+    const [open, setOpen] = createSignal(true);
+    const dismiss = vi.fn(() => setState({ phase: "idle" }));
+    const close = vi.fn(() => setOpen(false));
+    const { container } = mountSolid(() => (
+      <ModelDialogHost open={open()} onClose={close}>
+        <ModelSetupWizard {...wizardDefaults} state={state()} value={undefined} onClose={dismiss} />
+      </ModelDialogHost>
+    ));
+    flush();
+    await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+    const dialog = container.querySelector("openclaw-modal-dialog");
+    const feedbackClose = container.querySelector<HTMLButtonElement>(
+      "openclaw-modal-actions button",
+    );
+    expect(feedbackClose?.textContent?.trim()).toBe("Close");
+    feedbackClose!.click();
+    flush();
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(container.querySelector("openclaw-modal-dialog")).toBe(dialog);
+    setState({ phase, message: "Synthetic terminal result" });
+    flush();
+    await waitForFast(() =>
+      expect(container.querySelector(".model-provider-flow__close")).not.toBeNull(),
+    );
+    container.querySelector<HTMLButtonElement>(".model-provider-flow__close")!.click();
+    flush();
+    await waitForFast(() => expect(close).toHaveBeenCalledOnce());
+    expect(dismiss).toHaveBeenCalledTimes(2);
+  },
+);
 
 const redirectStep = {
   id: "oauth",

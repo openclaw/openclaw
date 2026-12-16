@@ -215,6 +215,10 @@ export function createModelProviderLogin(options: {
     if (!options.canStart() || busy()) {
       return;
     }
+    if (!providers && !pluginId && !select && options.onDiscover) {
+      options.onDiscover();
+      return;
+    }
     const scope = options.getScope();
     const { client } = scope.context.gateway.snapshot;
     if (!client || !scope.agentId) {
@@ -432,7 +436,12 @@ export function createModelProviderLogin(options: {
         options.onDiscover?.();
       },
       onBack: () => {
-        if (!canSelect()) {
+        if (currentPicker !== picker || !picker.isCurrent()) {
+          return;
+        }
+        if (options.onDiscover) {
+          reset();
+          options.onDiscover();
           return;
         }
         picker.providers = undefined;

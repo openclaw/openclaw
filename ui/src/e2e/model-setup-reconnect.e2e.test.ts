@@ -74,8 +74,8 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-      await page.locator("[data-models-login-discover]").click();
-      await page.locator('[data-auth-choice="custom-api-key"] button').click();
+      await page.locator("[data-models-add-provider]").click();
+      await page.locator('button[data-auth-choice="custom-api-key"]').click();
       await page.getByLabel("API Base URL").waitFor();
       await gateway.setMethodResponse(rpc.detect, {
         ...initialDetection,
@@ -131,7 +131,8 @@ suite.define(() => {
         );
         const firstConnect = connectParams((await gateway.waitForRequest("connect")).params);
         expect(firstConnect.auth).toMatchObject({ bootstrapToken: "e2e-first-grant" });
-        await page.locator("[data-models-login-discover]").click();
+        await page.locator("[data-models-add-provider]").click();
+        await page.locator('[data-models-catalog-provider="manual:openai"] button').click();
         await page.locator(".model-setup-provider-select__trigger").click();
         await page.locator('[data-manual-provider="openai"]').click();
         const apiKey = page.locator('.model-setup__manual input[type="password"]');
@@ -258,7 +259,7 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
         await page.locator("[data-models-catalog]").waitFor();
         if (entry !== "clicked candidate") {
-          await page.locator("[data-models-login-discover]").click();
+          await page.locator("[data-models-add-provider]").click();
         }
         let refreshes = (await gateway.getRequests("config.get")).length;
         if (entry === "prepared model") {
@@ -271,7 +272,7 @@ suite.define(() => {
         } else if (entry === "prepared model") {
           await page.getByRole("button", { name: "Prepare model" }).click();
         } else {
-          await page.locator('[data-auth-choice="provider-login"] button').click();
+          await page.locator('button[data-auth-choice="provider-login"]').click();
         }
         if (entry === "prepared model") {
           await gateway.waitForRequest(rpc.activate);

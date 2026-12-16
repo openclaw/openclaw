@@ -10,6 +10,129 @@
   flex-basis: 100%;
 }
 
+.model-provider-flow {
+  --openclaw-modal-width: 760px;
+  --model-provider-flow-height: min(800px, calc(100dvh - 48px));
+  --openclaw-modal-height-limit: var(--model-provider-flow-height);
+}
+
+.model-provider-flow__navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-inline-end: var(--space-4);
+}
+
+.model-provider-flow--step .oc-dialog__close,
+.model-provider-flow--step .model-setup-wizard__close {
+  display: none;
+}
+
+.model-provider-flow__breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) 0;
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+}
+
+.model-provider-catalog__tabs {
+  margin-block: 4px;
+}
+
+.model-provider-catalog__popular,
+.model-provider-catalog__remaining {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.model-provider-flow > .oc-modal-dialog {
+  height: var(--model-provider-flow-height);
+}
+
+.model-provider-flow > .oc-modal-dialog > .oc-modal-dialog__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.model-provider-flow .oc-dialog {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  max-height: none;
+}
+
+.model-provider-flow .model-provider-login__wizard {
+  display: contents;
+}
+
+.model-provider-catalog__option.plugin-catalog-card {
+  min-width: 0;
+}
+
+.model-provider-catalog__option .plugin-catalog-row__main {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.model-provider-catalog__option .plugin-catalog-row__text {
+  flex: 1 1 80px;
+  gap: var(--space-1);
+}
+
+.model-provider-catalog__option .plugin-card-title-row h3 {
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  font-size: var(--control-ui-text-sm);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.model-provider-catalog__option .plugin-catalog-card__action {
+  margin-inline-start: auto;
+}
+
+.model-provider-catalog__option .model-provider-login__copy > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.model-provider-catalog__action {
+  color: var(--accent);
+}
+
+.model-provider-catalog__art {
+  display: grid;
+  flex: 0 0 34px;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+}
+
+.model-provider-catalog__refresh {
+  position: absolute;
+  inset-block-start: var(--space-4);
+  inset-inline-end: calc(var(--space-4) + 36px);
+}
+
+.model-provider-catalog h3 {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--control-ui-text-sm);
+}
+
+.model-provider-catalog[hidden] {
+  display: none;
+}
+
 .model-providers__installed-agent .settings-row__desc {
   min-block-size: 2.6em;
 }
@@ -717,4 +840,176 @@ button.provider-row__summary:hover {
   .provider-row__summary > .provider-row__footer {
     grid-column: 1 / -1;
   }
+}
+
+.model-providers__icon[data-provider-icon],
+.model-provider-flow .provider-brand-icon[data-provider-icon] {
+  position: relative;
+  mask: none;
+  border-radius: var(--radius-sm);
+  background:
+    var(--model-provider-art, none) center / contain no-repeat,
+    color-mix(in srgb, var(--accent) 14%, var(--card));
+}
+
+.model-providers__icon[data-provider-icon]::before,
+.model-provider-flow .provider-brand-icon[data-provider-icon]::before {
+  content: "";
+  position: absolute;
+  inset: 12%;
+  background: var(--model-provider-ink, currentColor);
+  mask: var(--model-provider-mask, var(--provider-icon-url)) center / contain no-repeat;
+}
+
+.model-providers__icon.provider-brand-icon--fallback,
+.model-provider-flow .provider-brand-icon.provider-brand-icon--fallback {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+}
+
+.model-providers__icon[data-provider-icon="alibaba"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="alibaba"] {
+  --model-provider-art: url("../../../extensions/alibaba/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="cloudflare"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="cloudflare"] {
+  --model-provider-art: url("../../../extensions/cloudflare/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="deepgram"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="deepgram"] {
+  --model-provider-art: url("../../../extensions/deepgram/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="deepseek"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="deepseek"] {
+  --model-provider-art: url("../../../extensions/deepseek/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="groq"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="groq"] {
+  --model-provider-art: url("../../../extensions/groq/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="huggingface"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="huggingface"] {
+  --model-provider-art: url("../../../extensions/huggingface/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="kimi"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="kimi"] {
+  --model-provider-art: url("../../../extensions/moonshot/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="llamacpp"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="llamacpp"] {
+  --model-provider-art: url("../../../extensions/llama-cpp/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="longcat"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="longcat"] {
+  --model-provider-art: url("../../../extensions/longcat/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="meta"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="meta"] {
+  --model-provider-art: url("../../../extensions/meta/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="microsoft"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="microsoft"] {
+  --model-provider-art: url("../../../extensions/microsoft/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="minimax"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="minimax"] {
+  --model-provider-art: url("../../../extensions/minimax/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="mistral"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="mistral"] {
+  --model-provider-art: url("../../../extensions/mistral/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="nvidia"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="nvidia"] {
+  --model-provider-art: url("../../../extensions/nvidia/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="openrouter"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="openrouter"] {
+  --model-provider-art: url("../../../extensions/openrouter/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="perplexity"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="perplexity"] {
+  --model-provider-art: url("../../../extensions/perplexity/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="qianfan"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="qianfan"] {
+  --model-provider-art: url("../../../extensions/qianfan/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="requesty"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="requesty"] {
+  --model-provider-art: url("../../../extensions/requesty/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="tencent"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="tencent"] {
+  --model-provider-art: url("../../../extensions/tencent/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="mimo"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="mimo"] {
+  --model-provider-art: url("../../../extensions/xiaomi/assets/icon.png");
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
+}
+
+.model-providers__icon[data-provider-icon="llmman"],
+.model-provider-flow .provider-brand-icon[data-provider-icon="llmman"] {
+  --model-provider-art: var(--provider-icon-url);
+  --model-provider-ink: transparent;
+  --model-provider-mask: none;
 }

@@ -117,13 +117,11 @@ describe("ModelProvidersPage agent scope", () => {
     page.loaderPending = true;
     mountPage(page);
     await page.updateComplete;
-    expect(page.querySelector("[data-models-login-discover]")).toBeNull();
+    expect(page.querySelector("[data-models-catalog]")).toBeNull();
 
     page.loaderPending = false;
 
-    await waitForSolid(() =>
-      expect(page.querySelector("[data-models-login-discover]")).not.toBeNull(),
-    );
+    await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
   });
 
   it("does not readopt an old route snapshot when only loader pending changes", async () => {
@@ -195,7 +193,7 @@ describe("ModelProvidersPage agent scope", () => {
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await page.updateComplete;
     const provider = page.querySelector<HTMLButtonElement>(
-      '[data-models-catalog-provider="anthropic"] button',
+      '[data-models-catalog-provider="account:anthropic"] button',
     )!;
     expect(provider.disabled).toBe(true);
     const reads = request.mock.calls.length;
@@ -1213,6 +1211,8 @@ it("applies provider navigation without replacing an edited search during revali
   const page = appendPage(context);
   const routeData = { ...createEmptyModelProvidersRouteData(context), provider: "openai" };
   page.routeData = routeData;
+  await waitForProviders(page);
+  page.view.props.onDiscover();
   const search = () => page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
   await waitForSolid(() => expect(search()?.value).toBe("openai"));
 

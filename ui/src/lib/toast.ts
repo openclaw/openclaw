@@ -111,6 +111,7 @@ class ToastOwner {
   private stopPlacementSync: (() => void) | undefined;
   private stopModalWatch: (() => void) | undefined;
   private stopModalHandoff: (() => void) | undefined;
+  private modalPresentation = false;
   private releaseCutouts: (() => void) | undefined;
 
   laneElement(lane: ToastLane, element: HTMLElement | undefined) {
@@ -239,9 +240,13 @@ class ToastOwner {
     connectedHosts.delete(this.host);
     this.releaseCutouts?.();
     this.releaseCutouts = undefined;
-    if (this.host.closest("openclaw-modal-dialog") && this.restorePresentationLayer()) {
+    if (
+      (this.modalPresentation || this.host.closest("openclaw-modal-dialog")) &&
+      this.restorePresentationLayer()
+    ) {
       return;
     }
+    this.modalPresentation = false;
     this.homeLayer = undefined;
     this.hovered.clear();
     this.focused.clear();
@@ -260,6 +265,9 @@ class ToastOwner {
     if (!target) {
       return false;
     }
+    this.modalPresentation = false;
+    this.stopModalHandoff?.();
+    this.stopModalHandoff = undefined;
     target.append(this.host);
     return true;
   }
@@ -269,6 +277,7 @@ class ToastOwner {
     if (!modal) {
       return false;
     }
+    this.modalPresentation = true;
     if (this.host.parentElement !== modal.container) {
       this.stopModalHandoff?.();
       this.stopModalHandoff = listen(modal.owner, "overlay-after-hide", (event) => {

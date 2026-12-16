@@ -1,0 +1,143 @@
+import type { JSX } from "@solidjs/web";
+import { createContext, createSignal, onSettled, Show, useContext } from "solid-js";
+import { ModalDialog, type OpenClawModalDialog } from "../../components/modal-dialog.tsx";
+import { IconButton } from "../../components/solid/icon-button.tsx";
+import { t } from "../../lib/reactive/i18n.ts";
+
+type Surface = {
+  label: string;
+  description?: string;
+  initialFocus?: () => HTMLElement | null;
+  dismissLabel?: string;
+  onDismissRef?: (element: HTMLElement) => void;
+  onDialogRef?: (element: OpenClawModalDialog) => void;
+  onCancel: (event: Event) => void;
+  onBack?: () => void;
+  onAfterShow?: (event: Event) => void;
+  children: JSX.Element;
+};
+const ModelDialogContext = createContext<{
+  register: (surface: Surface) => () => void;
+} | null>(null);
+
+export function ModelDialog(props: Surface) {
+  const context = useContext(ModelDialogContext);
+  onSettled(() => context?.register(props));
+  return (
+    <>
+      {context ? (
+        <>
+          {props.children}
+          <Show when={props.dismissLabel}>
+            {(label) => (
+              <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
+                <button
+                  ref={(element) => props.onDismissRef?.(element)}
+                  type="button"
+                  class="btn"
+                  autofocus
+                  onClick={(event) => props.onCancel(event)}
+                >
+                  {label()}
+                </button>
+              </openclaw-modal-actions>
+            )}
+          </Show>
+        </>
+      ) : (
+        <ModalDialog
+          label={props.label}
+          description={props.description}
+          initialFocus={props.initialFocus}
+          ref={(element) => props.onDialogRef?.(element)}
+          onModal-cancel={(event: Event) => props.onCancel(event)}
+          onOverlay-after-show={(event: Event) => props.onAfterShow?.(event)}
+        >
+          {props.children}
+        </ModalDialog>
+      )}
+    </>
+  );
+}
+
+export function ModelDialogHost(props: {
+  open: boolean;
+  onClose: () => void;
+  children: JSX.Element;
+}) {
+  const [surface, setSurface] = createSignal<Surface | null>(null);
+  let closing = false;
+  const context = {
+    register: (next: Surface) => {
+      setSurface(next);
+      next.initialFocus?.()?.focus({ preventScroll: true });
+      return () => {
+        setSurface((current) => (current === next ? null : current));
+        if (closing) {
+          closing = false;
+          props.onClose();
+        }
+      };
+    },
+  };
+  const cancel = (event: Event) => {
+    event.preventDefault();
+    const current = surface();
+    if (current) {
+      current.onCancel(event);
+    } else {
+      props.onClose();
+    }
+  };
+  const close = (event: Event) => {
+    closing = surface() !== null;
+    cancel(event);
+  };
+  const back = (event: Event) => {
+    closing = false;
+    const current = surface();
+    if (current?.onBack) {
+      event.preventDefault();
+      current.onBack();
+    } else {
+      cancel(event);
+    }
+  };
+  return (
+    <ModelDialogContext value={context}>
+      <Show when={props.open}>
+        <ModalDialog
+          class={["model-provider-flow", { "model-provider-flow--step": surface() !== null }]}
+          label={surface()?.label ?? t("modelProviders.catalog.title")}
+          initialFocus={() => surface()?.initialFocus?.() ?? null}
+          onModal-cancel={close}
+        >
+          <Show when={surface()}>
+            {(current) => (
+              <div class="model-provider-flow__navigation">
+                <nav
+                  class="model-provider-flow__breadcrumbs"
+                  aria-label={t("modelProviders.catalog.navigation")}
+                >
+                  <button type="button" class="btn btn--sm btn--ghost" onClick={back}>
+                    {t("modelProviders.catalog.title")}
+                  </button>
+                  <span aria-hidden="true">/</span>
+                  <span aria-current="page">{current().label}</span>
+                </nav>
+                <IconButton
+                  icon="x"
+                  label={t("modelProviders.catalog.close")}
+                  tooltip={false}
+                  class="model-provider-flow__close"
+                  onClick={close}
+                />
+              </div>
+            )}
+          </Show>
+          {props.children}
+        </ModalDialog>
+      </Show>
+    </ModelDialogContext>
+  );
+}

@@ -1,14 +1,19 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
-import { useApplication } from "../../lib/reactive/context.ts";
+import { ApplicationProvider, useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { ModelDialogHost } from "../model-setup/model-dialog.tsx";
+import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
 import { modelCatalogRef } from "./data.ts";
 import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
+import { ProviderCatalog } from "./provider-catalog.tsx";
 import type { ModelProvidersRouteData } from "./route.ts";
 import {
+  AddProvider,
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
 } from "./view.tsx";
@@ -41,14 +46,35 @@ export function ModelProvidersContent(props: {
     cards().flatMap((card) => card.configKeys.concat(card.id)),
   );
   const catalogDiscovering = createMemo(() => current().props.catalogDiscovering);
-  const discoveryData = createMemo(() => current().discovery);
+  const discoveryData = createMemo(() => ({
+    ...current().discovery,
+    firstRun: props.firstRun === true,
+  }));
   const InstalledAgents = () =>
     props.controller.installedAgents.render(
       cards,
       props.controller.retryCatalog,
       catalogDiscovering,
     );
-  const Discovery = () => props.controller.discovery.render(discoveryData);
+  const Catalog = (data: { setup: ModelSetupViewProps }) => (
+    <ProviderCatalog
+      providers={catalogProviders()}
+      setup={data.setup}
+      active={!props.controller.login.busy && !current().props.addProviderOpen}
+      disabled={!current().props.canMutate || firstRunState().unresolved}
+      providerQuery={current().props.providerQuery}
+      searchRef={current().props.catalogSearchRef}
+      onClose={() => props.controller.discovery.close()}
+      onConnect={(group) => {
+        const { login } = props.controller;
+        if (current().props.canMutate && !login.busy && !login.enter(group)) {
+          void login.open(group.authProviders, { select: group.id });
+        }
+      }}
+    />
+  );
+  const Discovery = () =>
+    props.controller.discovery.render(discoveryData, (setup) => <Catalog setup={setup()} />);
   const installedAgents = <InstalledAgents />;
   const modelPull = (
     <props.controller.ModelPullSection
@@ -56,7 +82,6 @@ export function ModelProvidersContent(props: {
       configuredProviders={configuredProviders()}
     />
   );
-  const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
   const [firstRunState, setFirstRunState] = createSignal({ unresolved: false, detected: false });
   const resultsBelow = createMemo<boolean | undefined>((placed) => {
     if (placed !== undefined) {
@@ -65,23 +90,6 @@ export function ModelProvidersContent(props: {
     const view = current().props;
     return showProviderDetails() && !view.loading ? !firstRunState().detected : undefined;
   });
-  const firstRunSetup = (
-    <Show when={props.firstRun}>
-      <Loading>
-        <FirstRunModelSetup
-          discoveryOpen={firstRunDiscovery()}
-          agentLabel={discoveryData().agentLabel}
-          credentialChoices={discoveryData().credentialChoices}
-          onFirstRunState={setFirstRunState}
-          resultsBelow={resultsBelow() === true}
-          onClose={() => {
-            setFirstRunDiscovery(false);
-            current().props.onRefresh();
-          }}
-        />
-      </Loading>
-    </Show>
-  );
   const agentFailuresOnly = createMemo(() => {
     const failures = current().cards.filter((card) => card.catalogStatus === "unavailable");
     return (
@@ -110,7 +118,11 @@ export function ModelProvidersContent(props: {
       model: name ?? model,
     });
   });
-  return (
+  const Content = (page: {
+    setup?: () => ModelSetupViewProps;
+    summary?: JSX.Element;
+    dialogs?: () => JSX.Element;
+  }) => (
     <ModelProvidersPageShell
       body={
         <ModelProviders
@@ -121,53 +133,79 @@ export function ModelProvidersContent(props: {
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
           accountRecovery={<Recovery />}
-          firstRunSetup={firstRunSetup}
+          firstRunSetup={page.summary}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
           modelPull={modelPull}
           agentModel={agentModel()}
           catalogReceipt={agentFailuresOnly() ? undefined : current().props.catalogReceipt}
           catalogDiscoveryError={agentFailuresOnly() ? null : current().props.catalogDiscoveryError}
-          catalogProviders={catalogProviders()}
           canConnect={(card) => {
             const providers = connectableProviders();
             return (
               providers.has(card.id) || card.credentialProviderIds.some((id) => providers.has(id))
             );
           }}
-          onCatalogConnect={(providerId) => {
-            const { login } = props.controller;
-            const group = catalogProviders().find((entry) => entry.id === providerId);
-            if (
-              group &&
-              current().props.canMutate &&
-              !login.busy &&
-              !firstRunState().unresolved &&
-              !login.enter(group)
-            ) {
-              void login.open(group.authProviders, { select: group.id });
-            }
-          }}
-          onDiscover={() =>
-            props.firstRun ? setFirstRunDiscovery(true) : current().props.onDiscover()
-          }
-          discoverDisabled={
-            !current().props.canMutate ||
-            props.controller.discovery.busy ||
-            firstRunDiscovery() ||
-            current().props.loginBusy ||
-            current().props.addProviderOpen
-          }
+          onDiscover={() => current().props.onDiscover()}
+          discoverDisabled={!current().props.canMutate}
         />
       }
       loginMessage={current().loginMessage}
       login={
-        <>
+        <ModelDialogHost
+          open={
+            props.controller.discovery.busy ||
+            props.controller.login.busy ||
+            current().props.addProviderOpen ||
+            Boolean(
+              page.setup &&
+              (page.setup().wizard.phase !== "idle" || page.setup().activation.phase === "success"),
+            )
+          }
+          onClose={() => {
+            if (props.controller.discovery.busy) {
+              props.controller.discovery.close();
+            }
+          }}
+        >
           <Login />
-          <Discovery />
-        </>
+          <Show when={page.setup} fallback={<Discovery />}>
+            {(setup) => (
+              <>
+                <Show when={props.controller.discovery.busy}>
+                  <Catalog setup={setup()()} />
+                </Show>
+                {page.dialogs?.()}
+              </>
+            )}
+          </Show>
+          <AddProvider {...current().props} />
+        </ModelDialogHost>
       }
     />
+  );
+  return (
+    <Show when={props.firstRun} fallback={<Content />}>
+      <Loading>
+        <FirstRunModelSetup
+          discoveryOpen={props.controller.discovery.busy}
+          agentLabel={discoveryData().agentLabel}
+          credentialChoices={discoveryData().credentialChoices}
+          onFirstRunState={setFirstRunState}
+          resultsBelow={resultsBelow() === true}
+          onClose={() => {
+            if (props.controller.discovery.busy) {
+              props.controller.discovery.close();
+            } else {
+              current().props.onRefresh();
+            }
+          }}
+          renderContent={(setup, Summary, Dialogs) => (
+            <Content setup={setup} summary={<Summary />} dialogs={Dialogs} />
+          )}
+        />
+      </Loading>
+    </Show>
   );
 }
 
@@ -187,7 +225,11 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
     settingsAgentSelection: { value: context.agentSelection },
   });
   const controller = createModelProviders(firstRunContext, props);
-  return <ModelProvidersContent controller={controller} firstRun />;
+  return (
+    <ApplicationProvider value={firstRunContext}>
+      <ModelProvidersContent controller={controller} firstRun />
+    </ApplicationProvider>
+  );
 }
 
 export function ModelProvidersPageBody(props: ModelProvidersPageProps) {

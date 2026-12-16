@@ -1232,6 +1232,14 @@ const enSettings = {
     search: "Search providers…",
     searchConnected: "Filter providers…",
     catalog: {
+      add: "+ Add provider",
+      close: "Close provider setup",
+      install: "Install",
+      installNamed: "Install {provider}",
+      navigation: "Provider setup",
+      localModels: "Local models",
+      popular: "Popular providers",
+      allProviders: "All providers",
       firstTitle: "Connect a provider",
       firstDescription:
         "Sign in with your account or add an API key. Your agents use its models right away.",

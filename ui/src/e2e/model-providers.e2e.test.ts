@@ -24,6 +24,7 @@ import {
 } from "./model-catalog-fixtures.test-support.ts";
 import {
   requestRaw,
+  installProviderFromCatalog,
   resolveConfigMutation,
   providerConfig,
   expandProvider,
@@ -150,7 +151,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       ).toHaveLength(0);
       expect(await gateway.getRequests("models.list")).toHaveLength(2);
 
-      await page.locator('[data-models-catalog-provider="openai"] button').click();
+      await installProviderFromCatalog(page, "openai");
       await page.locator(".model-provider-login").waitFor();
       expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
     } finally {
@@ -539,7 +540,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       expect(await modelPickerValue(primary)).toBe("anthropic/claude-sonnet-4-5");
       expect(await page.locator(".model-providers__defaults .callout.success").count()).toBe(0);
 
-      await page.locator('[data-models-catalog-provider="google"] button').click();
+      await installProviderFromCatalog(page, "google");
       const addSection = page.locator("[data-models-key-dialog]");
       await addSection.getByLabel("API key").fill(googleInputValue);
       const savedConfig = {

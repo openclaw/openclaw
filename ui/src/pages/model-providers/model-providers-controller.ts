@@ -345,6 +345,7 @@ export function createModelProviders(
         login,
         catalogSearch,
         state.data?.authStatus,
+        () => discovery.open(inputs.routeData?.firstRun === true),
       );
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
@@ -708,7 +709,7 @@ export function createModelProviders(
       onCatalogRetry: () => retryCatalog(),
       onDiscover: () => {
         setMessage("connection", null);
-        discovery.open();
+        discovery.open(inputs.routeData?.firstRun === true);
       },
       catalogSearchRef: (element: HTMLInputElement) => {
         catalogSearch = element;

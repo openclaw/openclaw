@@ -3,6 +3,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { ModelDialog } from "../model-setup/model-dialog.tsx";
 
 registerEnglishCatalog(registerModelSetupEnglish);
 
@@ -45,7 +46,7 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
     }
   }
 
-  function open() {
+  function open(preloaded = false) {
     if (!options.canOpen() || owner) {
       return;
     }
@@ -54,11 +55,14 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
       return;
     }
     owner = nextOwner;
-    loading = true;
+    loading = !preloaded;
     setOpened(nextOwner);
   }
 
-  function render(getData: () => { agentLabel: string; credentialChoices: readonly string[] }) {
+  function render(
+    getData: () => { agentLabel: string; credentialChoices: readonly string[]; firstRun?: boolean },
+    renderCatalog?: import("../model-setup/model-setup-owner.ts").ModelSetupPageProps["renderCatalog"],
+  ) {
     const close = (refresh = false) => {
       reset();
       if (refresh) {
@@ -93,13 +97,21 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
             >
               <Loading
                 fallback={
-                  <openclaw-modal-dialog
-                    label={t("modelSetup.discovery.title")}
-                    onModal-cancel={() => close()}
+                  <ModelDialog
+                    label={t(
+                      renderCatalog ? "modelProviders.catalog.title" : "modelSetup.discovery.title",
+                    )}
+                    onCancel={() => close()}
                   >
                     <div class="oc-dialog model-setup-wizard">
                       <div class="oc-dialog__header">
-                        <h2 class="oc-dialog__title">{t("modelSetup.discovery.title")}</h2>
+                        <h2 class="oc-dialog__title">
+                          {t(
+                            renderCatalog
+                              ? "modelProviders.catalog.title"
+                              : "modelSetup.discovery.title",
+                          )}
+                        </h2>
                         <IconButton
                           size={28}
                           class="oc-dialog__close"
@@ -113,11 +125,12 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
                         {t("common.loading")}
                       </div>
                     </div>
-                  </openclaw-modal-dialog>
+                  </ModelDialog>
                 }
               >
                 <ModelSetup
-                  routeData={{ firstRun: false }}
+                  routeData={{ firstRun: getData().firstRun === true }}
+                  renderCatalog={renderCatalog}
                   credentialChoices={getData().credentialChoices}
                   agentLabel={getData().agentLabel}
                   onClose={() => close(true)}
@@ -133,6 +146,10 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
   return {
     get busy() {
       return opened() !== null;
+    },
+    close: () => {
+      reset();
+      options.onClose();
     },
     cancelLoading,
     synchronize,

@@ -36,6 +36,14 @@ import {
 import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizard-runner.ts";
 
 export type ModelSetupPageProps = {
+  renderContent?: (
+    view: () => import("./view-types.ts").ModelSetupViewProps,
+    Summary: () => import("@solidjs/web").JSX.Element,
+    Dialogs: () => import("@solidjs/web").JSX.Element,
+  ) => import("@solidjs/web").JSX.Element;
+  renderCatalog?: (
+    view: () => import("./view-types.ts").ModelSetupViewProps,
+  ) => import("@solidjs/web").JSX.Element;
   routeData?: ModelSetupRouteData;
   discoveryOpen?: boolean;
   agentLabel?: string;
@@ -638,6 +646,21 @@ export function createModelSetup(
       onWizardAnswer: (value: unknown, includeValue?: boolean): void =>
         void runWizardMutation(() => wizard.answer(value, includeValue)),
       onWizardCancel: (): void => void cancelWizard(),
+      onWizardBack: (): void => {
+        if (state.wizardState.phase === "starting" || state.wizardState.phase === "step") {
+          const target = observedConnection;
+          void cancelWizard().then(() => {
+            if (target === observedConnection && state.wizardState.phase === "idle") {
+              selectManualProvider("");
+              notify();
+            }
+          });
+        } else {
+          closeWizard();
+          selectManualProvider("");
+          notify();
+        }
+      },
       onWizardClose: closeWizard,
     };
   };

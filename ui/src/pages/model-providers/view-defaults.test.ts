@@ -257,24 +257,11 @@ it("keeps the global decision model reachable for a new user without a chat mode
       defaultModels: { primary: "", fallbacks: [], utilityModel: null },
       thinkingOverridden: false,
       fastModeOverridden: false,
-      catalogProviders: [
-        {
-          id: "openai",
-          label: "OpenAI",
-          choices: [],
-          authProviders: ["openai"],
-          apiKeyProviders: [],
-        },
-      ],
     }),
   );
-  const sections = [
-    ...container.querySelectorAll("[data-models-catalog], .model-providers__defaults"),
-  ];
-  expect(sections.map((section) => section.matches("[data-models-catalog]"))).toEqual([
-    true,
-    false,
-  ]);
+  expect(container.querySelector("[data-models-add-provider]")).not.toBeNull();
+  expect(container.querySelectorAll(".model-providers__defaults")).toHaveLength(1);
+  expect(container.querySelector("[data-models-catalog]")).toBeNull();
   openMoreSettings(container);
   expect(trigger(container, "decision")).not.toBeNull();
 });

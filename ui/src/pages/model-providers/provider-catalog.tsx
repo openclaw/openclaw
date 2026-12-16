@@ -1,188 +1,470 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createDeferred } from "@solidjs/signals";
+import { createMemo, createSignal, Errored, For, isPending, Loading, Show } from "solid-js";
+import "../../styles/plugins.css";
+import "../../styles/hub-tabs.css";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
-import {
-  SettingsEmpty,
-  SettingsLoadingSkeleton,
-  SettingsSectionHeader,
-} from "../../components/solid/settings-ui.tsx";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { SettingsEmpty } from "../../components/solid/settings-ui.tsx";
+import { Tabs } from "../../components/solid/tabs.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
-import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
-import type { LoginProvider } from "./login-providers.ts";
-import "../../styles/plugins.css";
+import { ModelDialog } from "../model-setup/model-dialog.tsx";
+import { renderProviderIcon } from "../model-setup/model-setup-icon-loader.tsx";
+import { formatModelSetupError } from "../model-setup/model-setup-task-result.ts";
+import { listModelSetupPrepareOptions } from "../model-setup/prepare-options.ts";
+import { manualProviderName } from "../model-setup/provider-picker.tsx";
+import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
+import { ActivationNotices, ManualModelProvider } from "../model-setup/view.tsx";
+import { filterLoginProviders, type LoginProvider } from "./login-providers.ts";
+import {
+  isLocalProviderCategory,
+  localAccountProviders,
+  matchesProviderSearch,
+} from "./provider-catalog-options.ts";
 
-const POPULAR_FALLBACK_SIZE = 8;
+type CatalogEntry = {
+  id: string;
+  label: string;
+  hint?: string;
+  brandId?: string;
+  action: string;
+  featured?: boolean;
+  select: () => void;
+  disabled: boolean;
+  icon?: string;
+  authChoice?: string;
+  prepareChoice?: string;
+  candidateKind?: string;
+  custom?: boolean;
+};
 
-function waysIn(provider: LoginProvider, connected: boolean): string {
-  const ways = new Set(connected ? [t("modelProviders.catalog.connected")] : []);
-  for (const choice of provider.choices) {
-    ways.add(
-      t(
-        choice.kind === "secret"
-          ? "modelProviders.catalog.token"
-          : "modelProviders.catalog.browserSignIn",
-      ),
-    );
+function optionLabel(entry: CatalogEntry): string {
+  if (entry.custom) {
+    return entry.label;
   }
-  if (provider.apiKeyProviders.length) {
-    ways.add(t("modelProviders.status.apiKey"));
-  }
-  return [...ways].join(" · ");
+  const brand =
+    entry.brandId && !entry.id.startsWith("account:")
+      ? providerDisplayLabel(entry.brandId)
+      : undefined;
+  return brand && brand !== entry.label ? `${brand} · ${entry.label}` : entry.label;
 }
 
 export function ProviderCatalog(props: {
   providers: LoginProvider[];
-  connected: ReadonlySet<string>;
-  first: boolean;
-  agentLabel: string;
-  loading: boolean;
   disabled: boolean;
   providerQuery?: string;
   searchRef: (element: HTMLInputElement) => void;
-  onConnect: (providerId: string) => void;
-  onDiscover: () => void;
-  discoverDisabled: boolean;
+  onConnect: (provider: LoginProvider) => void;
+  onClose: () => void;
+  setup: ModelSetupViewProps;
+  active: boolean;
 }) {
+  let catalogElement: HTMLDivElement | undefined;
+  let searchInput: HTMLInputElement | undefined;
+  let manualInput: HTMLInputElement | undefined;
+  let manualElement: HTMLDivElement | undefined;
   const routeQuery = createMemo(() => props.providerQuery ?? "");
-  const [draft, setDraft] = createSignal<string | undefined>(() => {
-    routeQuery();
-    return undefined;
+  const [query, setQuery] = createSignal(() => routeQuery());
+  const [localOnly, setLocalOnly] = createSignal(false);
+  const result = () => (props.setup.page.phase === "ready" ? props.setup.page.result : undefined);
+  const detectionIdentity = createMemo(() => props.setup.detectionIdentity());
+  const detection: () => null = createDeferred(
+    () =>
+      detectionIdentity()?.completion.then((outcome) => {
+        if (outcome && "error" in outcome) {
+          throw outcome.error;
+        }
+        return null;
+      }) ?? null,
+  );
+  const entries = createMemo<CatalogEntry[]>(() => {
+    const setup = props.setup;
+    const disabled = props.disabled || setup.actionsDisabled || setup.activationUnresolved === true;
+    const accounts = localOnly() ? localAccountProviders(props.providers) : props.providers;
+    const rows: CatalogEntry[] = filterLoginProviders(accounts, query()).map((provider) => ({
+      id: `account:${provider.id}`,
+      label: provider.label,
+      brandId: provider.id,
+      hint: [
+        ...provider.choices.map((choice) => choice.label),
+        ...(provider.apiKeyProviders.length ? [t("modelProviders.status.apiKey")] : []),
+      ].join(" · "),
+      action: t("modelProviders.catalog.connect"),
+      featured: provider.featured,
+      disabled,
+      select: () => props.onConnect(provider),
+    }));
+    const detected = result();
+    if (!detected) {
+      return rows;
+    }
+    const include = (entry: {
+      id: string;
+      label: string;
+      brandId?: string;
+      hint?: string;
+      groupLabel?: string;
+    }) =>
+      (!localOnly() || isLocalProviderCategory(entry.brandId)) &&
+      matchesProviderSearch(query(), entry);
+    for (const option of detected.authOptions ?? []) {
+      if (setup.credentialChoices?.includes(option.id) || !include(option)) {
+        continue;
+      }
+      rows.push({
+        ...option,
+        id: `auth:${option.id}`,
+        authChoice: option.id,
+        custom: option.kind === "custom",
+        action:
+          option.actionLabel ??
+          t(
+            option.kind === "install"
+              ? "modelSetup.signIn.install"
+              : option.kind === "custom"
+                ? "modelSetup.signIn.custom"
+                : "modelSetup.signIn.verify",
+          ),
+        disabled,
+        select: () => setup.onStartAuth(option),
+      });
+    }
+    for (const option of listModelSetupPrepareOptions(detected)) {
+      if (!setup.canPrepare || !include(option)) {
+        continue;
+      }
+      rows.push({
+        ...option,
+        id: `prepare:${option.id}`,
+        prepareChoice: option.id,
+        action: option.actionLabel ?? option.label,
+        disabled: disabled || setup.detecting === true,
+        select: () => setup.onStartPrepare(option),
+      });
+    }
+    for (const option of detected.manualProviders) {
+      if (setup.credentialChoices?.includes(option.id) || !include(option)) {
+        continue;
+      }
+      rows.push({
+        ...option,
+        id: `manual:${option.id}`,
+        action: t("modelProviders.status.apiKey"),
+        disabled,
+        select: () => setup.onManualProviderChange(option.id),
+      });
+    }
+    for (const candidate of detected.candidates) {
+      if (!include({ ...candidate, id: candidate.kind, hint: candidate.modelRef })) {
+        continue;
+      }
+      rows.push({
+        ...candidate,
+        id: `candidate:${candidate.kind}:${candidate.modelRef}`,
+        candidateKind: candidate.kind,
+        hint: candidate.modelRef,
+        action: t("modelSetup.discovery.useForAgent"),
+        disabled: disabled || setup.detecting === true,
+        select: () => setup.onActivateCandidate(candidate),
+      });
+    }
+    return rows;
   });
-  const query = () => draft() ?? (props.first ? routeQuery() : "");
-  const [showAll, setShowAll] = createSignal(false);
   const popular = createMemo(() => {
-    const featured = props.providers.filter((provider) => provider.featured);
-    return featured.length ? featured : props.providers.slice(0, POPULAR_FALLBACK_SIZE);
+    if (query().trim() || localOnly()) {
+      return [];
+    }
+    const rows = entries();
+    const promoted: CatalogEntry[] = [];
+    const preferred = [
+      ["account:openai"],
+      ["account:anthropic"],
+      ["account:google", "account:gemini"],
+      ["account:openrouter"],
+      ["account:github-copilot", "account:copilot"],
+      ["prepare:ollama"],
+      ["account:xai"],
+      ["account:deepseek"],
+    ];
+    for (const ids of preferred) {
+      const match = rows.find((entry) => ids.includes(entry.id));
+      if (match) {
+        promoted.push(match);
+      }
+    }
+    for (const entry of [...rows.filter((option) => option.featured), ...rows]) {
+      if (promoted.length === 8) {
+        break;
+      }
+      if (!promoted.includes(entry) && !entry.custom) {
+        promoted.push(entry);
+      }
+    }
+    return promoted;
   });
-  const needle = () => query().trim().toLocaleLowerCase().normalize("NFC");
-  const shown = createMemo(() =>
-    needle()
-      ? props.providers.filter((provider) =>
-          [
-            provider.id,
-            provider.label,
-            ...provider.authProviders.flatMap((id) => [id, providerDisplayLabel(id)]),
-            ...provider.choices.map((choice) => choice.label),
-          ].some((text) => text.toLocaleLowerCase().normalize("NFC").includes(needle())),
-        )
-      : showAll()
-        ? props.providers
-        : popular(),
+  const remaining = createMemo(() => {
+    const promoted = new Set(popular().map((entry) => entry.id));
+    return entries()
+      .filter((entry) => !promoted.has(entry.id))
+      .toSorted(
+        (left, right) =>
+          Number(left.custom === true) - Number(right.custom === true) ||
+          optionLabel(left).localeCompare(optionLabel(right)) ||
+          left.id.localeCompare(right.id),
+      );
+  });
+  const manual = () =>
+    result()?.manualProviders.find((entry) => entry.id === props.setup.manualProviderId);
+  const row = (entry: () => CatalogEntry) => (
+    <article
+      class="plugin-catalog-card plugin-catalog-row model-provider-catalog__option"
+      data-models-catalog-provider={entry().id}
+    >
+      <div class="plugin-catalog-card__content">
+        <div class="plugin-catalog-row__main">
+          <span class="plugin-catalog-card__art model-provider-catalog__art">
+            {entry().id.startsWith("account:") && entry().brandId ? (
+              <ModelProviderIcon provider={entry().brandId!} class="model-providers__icon" />
+            ) : (
+              renderProviderIcon(props.setup, entry())
+            )}
+          </span>
+          <div class="plugin-catalog-row__text model-provider-login__copy">
+            <div class="plugin-card-title-row">
+              <h3 title={optionLabel(entry())}>{optionLabel(entry())}</h3>
+            </div>
+            <span>{entry().hint}</span>
+            <span class="model-provider-catalog__action">{entry().action}</span>
+          </div>
+          <div class="plugin-catalog-card__action">
+            <button
+              type="button"
+              class="btn btn--sm plugin-catalog-card__install oc-action oc-action-secondary"
+              data-auth-choice={entry().authChoice}
+              data-prepare-choice={entry().prepareChoice}
+              data-candidate-kind={entry().candidateKind}
+              aria-label={t("modelProviders.catalog.installNamed", {
+                provider: optionLabel(entry()),
+              })}
+              disabled={entry().disabled}
+              onClick={() => entry().select()}
+            >
+              {t("modelProviders.catalog.install")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+  const wizardOpen = () =>
+    props.setup.wizard.phase !== "idle" || props.setup.activation.phase === "success";
+  createPendingFocus(
+    () => ({
+      visible: props.active && !wizardOpen(),
+      manual: Boolean(manual()),
+      onShown: props.setup.onDiscoveryShown,
+    }),
+    {
+      requested: (next, previous) =>
+        next.visible && (!previous?.visible || next.manual !== previous.manual),
+      ready: () => searchInput?.isConnected === true,
+      focus: (next) => {
+        next.onShown?.();
+        const input = next.manual ? manualInput : searchInput;
+        const pane = next.manual ? manualElement : catalogElement;
+        if (!pane?.contains(input?.ownerDocument.activeElement ?? null)) {
+          input?.focus({ preventScroll: true });
+        }
+      },
+    },
   );
   return (
-    <section class="settings-section model-providers__catalog" data-models-catalog>
-      <SettingsSectionHeader
-        title={t(
-          props.first ? "modelProviders.catalog.firstTitle" : "modelProviders.catalog.title",
-        )}
-        description={
-          props.first
-            ? t("modelProviders.catalog.firstDescription")
-            : t("modelProviders.catalog.description", { agent: props.agentLabel })
-        }
-        actions={
-          <button
-            type="button"
-            class="btn btn--sm btn--ghost"
-            data-models-login-discover
-            disabled={props.discoverDisabled}
-            onClick={() => props.onDiscover()}
-          >
-            {t("modelProviders.catalog.discover")}
-          </button>
-        }
-      />
-      <div class="plugin-catalog-results plugin-catalog-results--rows">
-        <CatalogDiscoverySearch>
-          <input
-            ref={(element) => props.searchRef(element)}
-            type="search"
-            class="settings-input"
-            data-models-catalog-search
-            autocomplete="off"
-            aria-label={t("modelProviders.search")}
-            placeholder={t("modelProviders.search")}
-            value={query()}
-            onInput={(event) => setDraft(event.currentTarget.value)}
+    <>
+      <div
+        ref={(element) => {
+          catalogElement = element;
+        }}
+        class="oc-dialog model-setup-wizard model-provider-catalog plugin-catalog-results--rows"
+        hidden={!props.active || wizardOpen() || Boolean(manual())}
+        data-models-catalog
+      >
+        <div class="oc-dialog__header">
+          <h2 class="oc-dialog__title">{t("modelProviders.catalog.title")}</h2>
+          <IconButton
+            size={28}
+            icon="refresh"
+            label={t("modelSetup.checkAgain")}
+            tooltip={false}
+            class="model-provider-catalog__refresh"
+            disabled={
+              props.disabled ||
+              props.setup.actionsDisabled ||
+              props.setup.detecting === true ||
+              !props.setup.canAdmin ||
+              props.setup.gatewayTooOld
+            }
+            onClick={() => props.setup.onDetect()}
           />
-        </CatalogDiscoverySearch>
-        <Show
-          when={shown().length > 0}
-          fallback={
-            props.loading ? (
-              <SettingsLoadingSkeleton rows={2} />
-            ) : (
-              <SettingsEmpty
-                message={t(
-                  needle() ? "modelProviders.noMatches" : "modelProviders.login.noProviders",
-                )}
-              />
-            )
-          }
-        >
-          <PluginCatalogGrid items={shown()}>
-            {(provider, contentRef) => {
-              const summary = createMemo(() =>
-                waysIn(
-                  provider(),
-                  [provider().id, ...provider().authProviders].some((id) =>
-                    props.connected.has(canonicalModelAuthProviderId(id)),
-                  ),
-                ),
-              );
-              return (
-                <article
-                  class="plugin-catalog-card plugin-catalog-row"
-                  data-models-catalog-provider={provider().id}
-                >
-                  <div class="plugin-catalog-card__content" ref={contentRef}>
-                    <div class="plugin-catalog-row__main">
-                      <span class="plugin-catalog-card__art plugin-catalog-card__art--fallback">
-                        <ModelProviderIcon provider={provider().id} class="model-providers__icon" />
-                      </span>
-                      <div class="plugin-catalog-row__text">
-                        <div class="plugin-card-title-row">
-                          <h3>{provider().label}</h3>
-                        </div>
-                        <p class="installed-plugins-card__summary">{summary()}</p>
-                      </div>
-                      {}
-                      <div class="plugin-catalog-card__action">
-                        <button
-                          type="button"
-                          class="btn btn--sm plugin-catalog-card__install oc-action oc-action-secondary"
-                          disabled={props.disabled}
-                          aria-label={t("modelProviders.actionNamed", {
-                            action: t("modelProviders.catalog.connect"),
-                            name: provider().label,
-                          })}
-                          onClick={() => props.onConnect(provider().id)}
-                        >
-                          {t("modelProviders.catalog.connect")}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              );
+          <IconButton
+            size={28}
+            class="oc-dialog__close"
+            icon="x"
+            label={t("modelProviders.catalog.close")}
+            tooltip={false}
+            onClick={() => props.onClose()}
+          />
+        </div>
+        <div class="oc-dialog__body model-setup-wizard__body">
+          <CatalogDiscoverySearch>
+            <input
+              ref={(element) => {
+                searchInput = element;
+                props.searchRef(element);
+              }}
+              class="input"
+              type="search"
+              autofocus
+              data-models-catalog-search
+              autocomplete="off"
+              aria-label={t("modelProviders.search")}
+              placeholder={t("modelProviders.search")}
+              value={query()}
+              onInput={(event) => setQuery(event.currentTarget.value)}
+            />
+          </CatalogDiscoverySearch>
+          <Tabs
+            class={["hub-tabs", "hub-tabs--sub", "model-provider-catalog__tabs"]}
+            ariaLabel={t("modelProviders.catalog.navigation")}
+            active={localOnly() ? "local" : "all"}
+            items={[
+              {
+                value: "all",
+                label: t("modelProviders.catalog.allProviders"),
+                className: "hub-tab",
+              },
+              {
+                value: "local",
+                label: t("modelProviders.catalog.localModels"),
+                className: "hub-tab",
+              },
+            ]}
+            onSelect={(value) => {
+              setLocalOnly(value === "local");
             }}
-          </PluginCatalogGrid>
-        </Show>
-        <Show when={!needle() && props.providers.length > popular().length}>
-          <button
-            type="button"
-            class="btn btn--sm btn--ghost model-providers__catalog-more"
-            aria-expanded={showAll() ? "true" : "false"}
-            onClick={() => setShowAll(!showAll())}
+          />
+          <ActivationNotices {...props.setup} />
+          <Show when={popular().length}>
+            <h3>
+              {t("modelProviders.catalog.popular")} ({popular().length})
+            </h3>
+            <div class="model-provider-catalog__popular">
+              <For each={popular()} keyed={(entry) => entry.id}>
+                {row}
+              </For>
+            </div>
+          </Show>
+          <Show when={remaining().length}>
+            <h3>
+              {t(
+                localOnly()
+                  ? "modelProviders.catalog.localModels"
+                  : "modelProviders.catalog.allProviders",
+              )}{" "}
+              ({remaining().length})
+            </h3>
+            <div class="model-provider-catalog__remaining">
+              <For each={remaining()} keyed={(entry) => entry.id}>
+                {row}
+              </For>
+            </div>
+          </Show>
+          <Show
+            when={!props.setup.canAdmin || props.setup.gatewayTooOld}
+            fallback={
+              <Loading
+                on={detectionIdentity()}
+                fallback={<p role="status">{t("common.loading")}</p>}
+              >
+                <Errored
+                  fallback={(error, reset) => (
+                    <InlineAlert tone="warning" role="alert">
+                      <p>{formatModelSetupError(error())}</p>
+                      <button
+                        type="button"
+                        class="btn btn--sm"
+                        onClick={() => {
+                          props.setup.onDetect();
+                          reset();
+                        }}
+                      >
+                        {t("common.retry")}
+                      </button>
+                    </InlineAlert>
+                  )}
+                >
+                  <Show when={isPending(detection)} fallback={detection()}>
+                    <p role="status">{t("common.loading")}</p>
+                  </Show>
+                  <Show
+                    when={
+                      !entries().length &&
+                      props.setup.page.phase === "ready" &&
+                      !props.setup.detecting
+                    }
+                  >
+                    <SettingsEmpty message={t("modelProviders.noMatches")} />
+                  </Show>
+                </Errored>
+              </Loading>
+            }
           >
-            {showAll()
-              ? t("modelProviders.catalog.showPopular")
-              : t("modelProviders.catalog.showAll", { count: String(props.providers.length) })}
-          </button>
-        </Show>
+            <InlineAlert tone="warning" role="note">
+              {t(
+                props.setup.canAdmin
+                  ? "modelSetup.access.gatewayTooOld"
+                  : "modelSetup.access.adminRequired",
+              )}
+            </InlineAlert>
+          </Show>
+        </div>
       </div>
-    </section>
+      <Show when={props.active && !wizardOpen() && manual()} keyed>
+        {(provider) => (
+          <ModelDialog
+            label={manualProviderName(provider)}
+            initialFocus={() => manualInput ?? null}
+            onCancel={() => props.setup.onManualProviderChange("")}
+          >
+            <div
+              class="oc-dialog model-setup-wizard"
+              ref={(element) => {
+                manualElement = element;
+              }}
+            >
+              <div class="oc-dialog__header">
+                <h2 class="oc-dialog__title">{manualProviderName(provider)}</h2>
+              </div>
+              <div class="oc-dialog__body model-setup-wizard__body">
+                <ManualModelProvider
+                  {...props.setup}
+                  actionsDisabled={
+                    props.disabled ||
+                    props.setup.actionsDisabled ||
+                    props.setup.activationUnresolved === true
+                  }
+                  detected={result()!}
+                  inputRef={(element) => {
+                    manualInput = element;
+                  }}
+                />
+              </div>
+            </div>
+          </ModelDialog>
+        )}
+      </Show>
+    </>
   );
 }

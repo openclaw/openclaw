@@ -55,18 +55,14 @@ suite.define(() => {
           },
         });
         await openModelSetup(page, suite.server.baseUrl);
-        await button(
-          page.locator('[data-auth-choice="provider-login"]'),
-          "Provider account",
-        ).click();
+        await page.locator('button[data-auth-choice="provider-login"]').click();
         if (controls) {
           try {
             await controls.request;
             await page.getByRole("status").filter({ hasText: "Loading" }).waitFor();
-            const wizard = page.locator(".model-setup-wizard");
-            await wizard.locator(".oc-dialog__close").click();
+            const wizard = page.getByRole("dialog");
+            await wizard.locator(".model-provider-flow__close").click();
             await gateway.waitForRequest(rpc.cancel);
-            await wizard.getByRole("button", { name: "Close", exact: true }).click();
             await expectCount(wizard, 0);
           } finally {
             controls.release();
@@ -80,10 +76,7 @@ suite.define(() => {
           await expectText(alert, "Couldn’t load this step. Select Reload.");
           await Promise.all([page.waitForEvent("load"), reload.click()]);
           await openModelSetup(page);
-          await button(
-            page.locator('[data-auth-choice="provider-login"]'),
-            "Provider account",
-          ).click();
+          await page.locator('button[data-auth-choice="provider-login"]').click();
           await page.getByLabel("Complete provider sign-in").waitFor();
           expect(await gateway.getRequests(rpc.auth)).toHaveLength(1);
         }
@@ -239,10 +232,13 @@ suite.define(() => {
         await openModelSetup(page, suite.server.baseUrl);
         await page.locator("[data-prepare-choice]").first().waitFor();
         const colors = await page
-          .locator("[data-prepare-choice] [data-provider-icon]")
-          .evaluateAll((icons) => icons.map((icon) => getComputedStyle(icon).color));
+          .locator('[data-models-catalog-provider^="prepare:"] [data-provider-icon]')
+          .evaluateAll((icons) => icons.map((icon) => getComputedStyle(icon).backgroundColor));
         expect(colors).toHaveLength(3);
-        expect(new Set(colors).size).toBe(1);
+        expect(
+          colors.every((color) => color !== "rgba(0, 0, 0, 0)" && color !== "transparent"),
+        ).toBe(true);
+        await page.locator('[data-models-catalog-provider="manual:qwen-cn"] button').click();
 
         const providerPicker = page.locator(".model-setup-provider-select");
         const providerTrigger = providerPicker.locator(".model-setup-provider-select__trigger");
@@ -359,7 +355,7 @@ suite.define(() => {
 
         const detectCountBeforeDismiss = (await gateway.getRequests(rpc.detect)).length;
         await page.getByRole("button", { name: "Back to Models" }).click();
-        await page.locator("[data-models-login-discover]").click();
+        await page.locator("[data-models-add-provider]").click();
         await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
         await openProviderMenu();
         await selectProvider("gemini-api-key");
@@ -385,7 +381,7 @@ suite.define(() => {
         },
       });
       await openModelSetup(page, suite.server.baseUrl);
-      const panel = page.locator(".model-setup-discovery");
+      const panel = page.locator("[data-models-catalog]");
       const close = button(panel, "Close");
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });

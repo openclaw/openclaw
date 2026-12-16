@@ -5,9 +5,26 @@ import { expect } from "vitest";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { MockGatewayControls, MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 
+export async function installProviderFromCatalog(page: Page, provider: string) {
+  const catalog = page.locator("[data-models-catalog]");
+  const add = page.locator("[data-models-add-provider]");
+  await expect
+    .poll(
+      async () =>
+        (await catalog.isVisible()) || ((await add.count()) > 0 && (await add.isEnabled())),
+    )
+    .toBe(true);
+  if (!(await catalog.isVisible())) {
+    await add.click();
+  }
+  await catalog.waitFor();
+  await catalog.locator(`[data-models-catalog-provider="account:${provider}"] button`).click();
+}
+
 export async function openTencentTokenHubKeyForm(page: Page) {
+  await page.getByRole("button", { name: "+ Add provider", exact: true }).click();
   await page.locator("[data-models-catalog-search]").fill("tencent-tokenhub");
-  await page.getByRole("button", { name: "Connect: Tencent Cloud", exact: true }).click();
+  await page.getByRole("button", { name: "Install Tencent Cloud", exact: true }).click();
   await page.getByRole("button", { name: /^Tencent TokenHub API key\b/ }).click();
   return page.getByRole("dialog", { name: "Add provider" });
 }
