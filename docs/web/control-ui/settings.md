@@ -75,7 +75,11 @@ To set one agent's utility model, open **Settings → Agents → Overview → Mo
 
 **Models → More settings → Subagent model** sets `agents.defaults.subagents.model`, the model for subagents and for sessions that agents start. **Not set** clears it: a child of the same agent then keeps the model of the session that started it, and a child started under another agent uses that agent's own model. To set it for one agent, open **Settings → Agents → Overview → More settings → Subagent model**. That choice applies to children that run as that agent, and **Inherit default** removes it. A saved fallback chain is kept as written for every choice. A model named in the request still takes priority, and ACP runtime spawns follow their own rule; see [sub-agent defaults](/tools/subagents/tool-reference).
 
-Account alerts in **Notifications** distinguish **Sign in** from **Update API key**. Accounts without a known recovery method show **Review account**. These actions open **Models** so you can repair the saved account.
+When a sign-in expires or a provider permanently rejects a model account, **Notifications** shows one alert per account. Select the alert to sign in again or replace a saved API key. Your personal default opens in **Profile**. Administrators can reconnect shared accounts in **Models**. If you manage a key elsewhere, the alert opens the provider’s settings. Replace the key where you manage it.
+
+Dismiss hides only that alert in this browser. A retry deadline does not bring it back. A new failure after a successful connection can trigger another alert. Automatic renewals and temporary errors stay quiet.
+
+Other account alerts offer **Sign in**, **Update API key**, or **Review account** in **Models**.
 
 Open panels share provider sign-in status. Configuration edits keep that status until the Gateway publishes updated authentication information; credential changes, reconnects, and expiry deadlines still refresh it.
 

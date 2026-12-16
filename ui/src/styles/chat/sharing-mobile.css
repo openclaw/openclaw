@@ -137,7 +137,8 @@
 .chat-sharing-mobile__mode:focus-visible,
 .chat-sharing-mobile__permission:focus-visible,
 .chat-sharing-mobile__copy:focus-visible,
-.chat-sharing-mobile__search-toggle:focus-visible {
+.chat-sharing-mobile__search-toggle:focus-visible,
+.chat-sharing-mobile__search input:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
@@ -278,11 +279,6 @@
   background: var(--bg-hover);
   color: var(--text);
   font: 400 16px/20px var(--font-body);
-}
-
-.chat-sharing-mobile__search input:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
 }
 
 .chat-sharing-mobile__person {

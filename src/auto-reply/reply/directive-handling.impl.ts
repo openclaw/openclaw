@@ -24,6 +24,7 @@ import {
   isModelSelectionLocked,
   MODEL_SELECTION_LOCKED_MESSAGE,
 } from "../../sessions/model-overrides.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
@@ -524,11 +525,15 @@ export async function handleDirectiveOnly(
       });
     }
     if (
-      sessionKey &&
+      sessionKey?.trim() &&
       ((modelSelection && modelSelectionUpdated) || touchedSessionFields.includes("thinkingLevel"))
     ) {
       refreshQueuedFollowupSession({
-        key: sessionKey,
+        target: resolveFollowupSessionTarget(
+          sessionKey,
+          { config: params.cfg, agentId: activeAgentId },
+          storePath,
+        ),
         ...(modelSelection && modelSelectionUpdated
           ? {
               nextProvider: modelSelection.provider,

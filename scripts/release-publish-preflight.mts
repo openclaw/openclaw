@@ -475,6 +475,7 @@ export async function runReleasePublishPreflight(
         rows.push(
           ...evaluateReleasePublishGates({
             manifest,
+            authenticatedEvidence: authenticated?.evidence,
             fastTrack: authenticated?.evidence.fastTrack,
             readWorkflowSource: (sha, path) => client.getWorkflowSource(sha, path),
             consumer: consumer as "publisher" | "core-npm" | "stable-closeout",

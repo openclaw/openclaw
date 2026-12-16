@@ -182,6 +182,7 @@ import {
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
+import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
 import {
   captureCliRunStartTime,
   type CliReusableSession,
@@ -367,7 +368,12 @@ async function prepareCliRunContextWithinReadFence(
       ...params,
       cliToolAvailability: {
         native: params.cliToolAvailability.native,
-        openClaw: params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
+        openClaw: runtimeToolsAllowPolicy
+          ? applyEmbeddedAttemptToolsAllow(
+              [{ name: "skill_library" }],
+              runtimeToolsAllowPolicy,
+            ).map(({ name }) => name)
+          : params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
       },
     };
   }
@@ -789,7 +795,7 @@ async function prepareCliRunContextWithinReadFence(
     ? await mcp.prepareCliMcpToolProjection(params, {
         agentId: workspaceResolution.agentId,
         context: mcpContextBase,
-        runtimeToolsAllowPolicy,
+        runtimeToolsAllowPolicy: nodeClaudePlacement ? undefined : runtimeToolsAllowPolicy,
         defaultMediatedToolNames: hostOwnedTools,
         resources: callerToolAuthorityResources,
         policySessionKey,
@@ -911,6 +917,12 @@ async function prepareCliRunContextWithinReadFence(
   const promptToolNames = bundleMcpEnabled
     ? projectedToolNames
     : promptTools.map((tool) => tool.name);
+  const nativeFileTools = hasBootstrapFileAccess
+    ? (params.cliToolAvailability?.native ?? ["read", "write"])
+        .filter((name) => isCliNativeToolCallable(params, name, backendResolved))
+        .map(normalizeCliToolName)
+        .filter((name) => ["read", "write", "edit", "apply_patch"].includes(name))
+    : [];
   const cliMcpSchemaHash =
     bundleMcpEnabled &&
     !nodeExec &&
@@ -1456,6 +1468,7 @@ async function prepareCliRunContextWithinReadFence(
             sourcePath: openClawReferences.sourcePath ?? undefined,
             skillsPrompt: preparedSkills.prompt,
             tools: promptTools,
+            capabilityToolNames: [...promptToolNames, ...nativeFileTools],
             contextFiles,
             bootstrap: bootstrapRouting,
             bootstrapTruncationNotice,
