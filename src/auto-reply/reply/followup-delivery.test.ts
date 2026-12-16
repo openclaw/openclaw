@@ -748,6 +748,34 @@ describe("deliverFollowupDecision", () => {
     });
   });
 
+  it.each([true, false])(
+    "tags queued tool progress for its source owner without rewriting it (owns completion: %s)",
+    async (ownsCompletion) => {
+      const source = Object.assign(
+        vi.fn(async () => {}),
+        { ownsCompletion: () => ownsCompletion },
+      );
+      const turn = createTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = "webchat";
+      turn.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source };
+      const payloads = [{ text: "run_command (completed): ok" }];
+      await deliverDecision({
+        turn,
+        defaults: createDefaults(vi.fn()),
+        runId: "queued-run",
+        kind: "tool",
+        decision: { kind: "deliver", payloads },
+      });
+      expect(source).toHaveBeenCalledExactlyOnceWith({
+        kind: "queued-followup",
+        runId: "queued-run",
+        originatingChannel: "webchat",
+        payloads,
+        completion: { kind: "progress", toolResult: true },
+      });
+    },
+  );
+
   it("retains the event source delivery owner through progress and final settlement", async () => {
     const source = vi.fn(async () => {});
     const laterDispatcher = vi.fn(async () => {});

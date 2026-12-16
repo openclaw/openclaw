@@ -1,4 +1,5 @@
 import type { CachePointBlock } from "@aws-sdk/client-bedrock-runtime";
+import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/claude-model-runtime";
 import type {
   CacheRetention,
   Model,
@@ -6,22 +7,66 @@ import type {
   StreamOptions,
   ThinkingBudgets,
 } from "openclaw/plugin-sdk/llm";
-import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/provider-model-shared";
+import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
+import { AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION } from "./model-profiles/claude.generated.js";
 
 export type BedrockPromptCachePolicy = "nova" | "claude" | "claude-short";
 
+function isCacheableClaudeVersion(id: string): boolean {
+  return (
+    /^claude-[a-z]+-\d+(?:[.-]\d)?(?:-\d{8})?(?:-v\d+(?::\d+)?)?$/i.test(id) &&
+    resolveBedrockClaudeCachePolicy(id) === "claude"
+  );
+}
+
+function isNamedBedrockCacheModel(id: string, canonicalModelId?: unknown): boolean {
+  const name = /^(?:(?:us|us-gov|eu|ap|apac|au|jp|global)\.)?anthropic\.(.+)$/i.exec(
+    id.trim(),
+  )?.[1];
+  return (
+    name !== undefined &&
+    isCacheableClaudeVersion(name) &&
+    (typeof canonicalModelId !== "string" ||
+      isCacheableClaudeVersion(resolveClaudeModelIdentity({ id: canonicalModelId })))
+  );
+}
+
+export function resolveModelProfileClasses(
+  ctx: ProviderModelProfileClassesContext,
+): readonly string[] | undefined {
+  if (
+    ctx.provider !== "amazon-bedrock" ||
+    ctx.runtime !== "embedded" ||
+    ctx.classes.includes("openclaw:gpt-5-prompt") ||
+    !isNamedBedrockCacheModel(ctx.modelId, ctx.catalogCanonicalModelId)
+  ) {
+    return undefined;
+  }
+  const classId = "openclaw:amazon-bedrock-claude-cache";
+  return ctx.classes.includes(classId) ? ctx.classes : [...ctx.classes, classId];
+}
+
 export function resolveBedrockCacheRetention(
   policy: BedrockPromptCachePolicy | undefined,
-  cacheRetention?: CacheRetention,
+  options: Pick<StreamOptions, "cacheRetention" | "cacheRetentionDefault">,
+  nativeModel?: Pick<Model, "provider" | "api" | "id" | "params">,
 ): CacheRetention {
-  if (cacheRetention) {
-    return cacheRetention;
+  if (options.cacheRetention) {
+    return options.cacheRetention;
   }
   if (policy === "nova") {
     return "none";
   }
   if (typeof process !== "undefined" && process.env.OPENCLAW_CACHE_RETENTION === "long") {
     return "long";
+  }
+  if (
+    policy === "claude" &&
+    nativeModel?.provider === "amazon-bedrock" &&
+    nativeModel.api === "bedrock-converse-stream" &&
+    isNamedBedrockCacheModel(nativeModel.id, nativeModel.params?.canonicalModelId)
+  ) {
+    return options.cacheRetentionDefault ?? AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION;
   }
   return "short";
 }

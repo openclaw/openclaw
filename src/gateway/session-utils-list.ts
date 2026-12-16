@@ -49,6 +49,7 @@ import { bindSessionListRowRead } from "./session-list-read-result.js";
 import {
   mergeSessionListOwnerCounts,
   retainCurrentSessionListPartitions,
+  type SessionListPartitionStore,
 } from "./session-list-view-cache.js";
 import { projectSessionOwnerRunningCounts } from "./session-owner-running-counts.js";
 import {
@@ -118,7 +119,7 @@ export function selectSessionEntries(
     yieldProfileFacets?: boolean;
     invited?: boolean;
     partitions?: ReturnType<ReturnType<typeof createSessionRowSelection>["read"]>["partitions"];
-    retained?: Map<object, SessionListFilteredEntries>;
+    retained?: SessionListPartitionStore;
   },
 ): SessionEntrySelection {
   const facetDeadline = params.yieldProfileFacets
@@ -136,14 +137,16 @@ export function selectSessionEntries(
     limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
   const profile =
     params.opts.involvingProfileId && params.profileIndex && !params.opts.activeOnly
-      ? {
-          id: resolveIndexedSessionListProfile(
-            params,
-            params.opts.involvingProfileId,
-            params.profileIndex,
-          ),
-          index: params.profileIndex,
-        }
+      ? { reference: params.opts.involvingProfileId, index: params.profileIndex }
+      : undefined;
+  const incremental =
+    params.partitions &&
+    params.retained &&
+    !params.opts.activityPulseBoundaries &&
+    (profile || !params.opts.involvingProfileId);
+  const people =
+    params.opts.includePeople && (profile || incremental)
+      ? new Map<string, NonNullable<SessionsListResult["people"]>[number]>()
       : undefined;
   const facetParams: SessionListFilterParams = profile
     ? {
@@ -151,20 +154,17 @@ export function selectSessionEntries(
         opts: { ...params.opts, involvingProfileId: undefined },
         profilePass: { kind: "facets" },
       }
-    : params;
-  const incremental =
-    params.partitions &&
-    params.retained &&
-    (profile || (!params.opts.includePeople && !params.opts.involvingProfileId));
+    : people
+      ? {
+          ...params,
+          collectPeopleCandidates: true,
+        }
+      : params;
   const rank =
     (params.opts.sortBy ?? "updatedAt") === "updatedAt"
       ? (params.personalPinRank ?? params.sharedPinRank)
       : undefined;
   let filteredResult: SessionListFilteredEntries;
-  const people =
-    profile && params.opts.includePeople
-      ? new Map<string, NonNullable<SessionsListResult["people"]>[number]>()
-      : undefined;
   let peopleSessionCount = 0;
   let peopleIncomplete = false;
   const mergePeople = (part: SessionListFilteredEntries) => {
@@ -176,6 +176,9 @@ export function selectSessionEntries(
     for (const [id, person] of part.peopleCandidates) {
       const previous = people.get(id);
       if (previous) {
+        previous.identity = person.identity;
+        previous.label = person.label;
+        previous.avatarUrl = person.avatarUrl;
         previous.sessionCount += person.sessionCount;
       } else {
         people.set(id, { ...person });
@@ -237,9 +240,8 @@ export function selectSessionEntries(
       } else {
         hits++;
       }
-      if (profile) {
-        mergePeople(part);
-      } else {
+      mergePeople(part);
+      if (!profile) {
         countParts?.push(part);
         pages.push(part.entries);
         ownerPages.push(part.ownerEntries);
@@ -251,12 +253,20 @@ export function selectSessionEntries(
       }
     }
     recordSessionRowPartitionCache(hits, misses, getMainThreadTaskName());
+    const facet = !profile && people ? projectSessionPeopleFacet(people, undefined) : undefined;
     filteredResult = {
       entries: mergeSessionEntryPages(pages, pageEnd, params.opts.sortBy, rank),
       ownerEntries: mergeSessionEntryPages(ownerPages, ownerLimit, params.opts.sortBy, rank),
       totalCount,
       ownerFacet: sortSessionOwnerFacet(owners),
       ...(countParts ? mergeSessionListOwnerCounts(countParts) : {}),
+      ...(facet
+        ? {
+            people: facet.people,
+            peopleIncomplete: peopleIncomplete || facet.overflow,
+            peopleSessionCount,
+          }
+        : {}),
       ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
     };
   } else {
@@ -269,7 +279,8 @@ export function selectSessionEntries(
     }
   }
   if (profile) {
-    const { id, index } = profile;
+    const { reference, index } = profile;
+    const id = resolveIndexedSessionListProfile(params, reference, index);
     const listed = filterSessionEntries({
       ...params,
       *entries(archived) {
@@ -789,7 +800,7 @@ export async function listProjectedSessions(params: {
           },
         );
         diagnostics?.mark("filterSetup");
-        const select = (retained?: Map<object, SessionListFilteredEntries>, invited?: boolean) =>
+        const select = (retained?: SessionListPartitionStore, invited?: boolean) =>
           withAgentRosterFactsBatch(prepared.cfg, () =>
             selectSessionEntries({
               ...filters,
@@ -802,7 +813,7 @@ export async function listProjectedSessions(params: {
             }),
           );
         const selection =
-          exactKey === undefined
+          exactKey === undefined && !pageOnly
             ? presentation.select(
                 opts,
                 select,

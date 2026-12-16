@@ -35,8 +35,6 @@ it.each([
         exports: { "./plugin-sdk/cron-store-runtime": "./cron-store-runtime.mjs" },
       }),
     );
-    // The package operation is substituted, but the real phase sequence must resolve
-    // its installed SDK and seed SQLite before the historical no-restart update.
     writeFileSync(
       path.join(packageRoot, "cron-store-runtime.mjs"),
       `
@@ -229,7 +227,6 @@ if (args[0] === "config") {
     const phaseStart = source.indexOf("phase storage-preflight");
     const updatePhase = "phase update-candidate update_candidate";
     const phaseEnd = source.indexOf(updatePhase, phaseStart) + updatePhase.length;
-    // Run the actual phase sequence; substitute external model, package, and service operations.
     writeFileSync(
       runnerPath,
       `${source.slice(0, phaseStart)}

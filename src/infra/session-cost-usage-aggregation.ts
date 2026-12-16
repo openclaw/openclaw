@@ -1,3 +1,4 @@
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -10,6 +11,12 @@ import type { UsageCostPendingFile } from "./session-cost-usage-worker.types.js"
 
 export const USAGE_COST_REFRESH_BATCH_SIZE = 50;
 
+export class MissingUsageTranscriptsError extends WorkerTaskError {
+  constructor(readonly sessionFiles: string[]) {
+    super("Chat history for the requested usage is unavailable", "unavailable");
+  }
+}
+
 const logger = createSubsystemLogger("usage-cost-cache");
 const reportedUnreadableFiles = new Set<string>();
 
@@ -21,7 +28,8 @@ export async function refreshCostUsageCacheForAgent(params: {
   databasePath?: string;
   background?: true;
   maxFiles?: number;
-  onMissingTranscripts?: () => void;
+  onMissingTranscripts?: (files: string[]) => void;
+  onBusyContinuation?: (sessionFiles: string[] | undefined) => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
   forkRecount?: string[];
   onForkRecount?: (forks: string[] | undefined) => void;
@@ -35,6 +43,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   const prepared = prepareUsageCostWorker(params);
   const agentId = normalizeAgentId(params.agentId);
   try {
+    const missing: string[] = [];
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
     let forkRecount = params.forkRecount;
@@ -53,6 +62,14 @@ export async function refreshCostUsageCacheForAgent(params: {
       } satisfies Parameters<typeof runUsageCostWorker>[1];
       const result = await runUsageCostWorker(prepared, operation, params.waitForRefresh);
       if (result.kind === "busy") {
+        if (params.maxFiles === undefined && operation.sessionFiles?.length) {
+          params.onBusyContinuation?.(
+            forkRecount?.length ? undefined : [...operation.sessionFiles, ...(sessionFiles ?? [])],
+          );
+        }
+        if (missing.length > 0) {
+          break;
+        }
         return "busy";
       }
       if (result.kind !== "refresh") {
@@ -62,7 +79,7 @@ export async function refreshCostUsageCacheForAgent(params: {
         publishSessionCostUsageUpdated(agentId);
       }
       if (result.missingTranscripts) {
-        params.onMissingTranscripts?.();
+        params.onMissingTranscripts?.(result.missingTranscripts);
       }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {
@@ -72,17 +89,23 @@ export async function refreshCostUsageCacheForAgent(params: {
           });
         }
       }
+      if (result.disappearedDuringScan?.length) {
+        missing.push(...result.disappearedDuringScan);
+      }
       forkRecount = result.forkRecount;
       if (params.maxFiles !== undefined) {
         params.onForkRecount?.(forkRecount);
         if (result.remainingFiles?.length) {
           params.onRemaining?.(result.remainingFiles);
         }
-        return "refreshed";
+        break;
       }
       sessionFiles ??= [];
       sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);
+    if (missing.length > 0) {
+      throw new MissingUsageTranscriptsError(missing);
+    }
     return "refreshed";
   } catch (error) {
     if (!getAsyncWorkSignal()?.aborted) {

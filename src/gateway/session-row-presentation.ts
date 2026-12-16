@@ -20,10 +20,11 @@ import {
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
 import { retainSessionListBaseMiss } from "./session-list-diagnostics.js";
-import type { SessionEntrySelection, SessionListFilteredEntries } from "./session-list-filters.js";
+import type { SessionEntrySelection } from "./session-list-filters.js";
 import {
   shareSessionRowFacts,
   sessionRowFactEncodingBytes,
+  type SessionListPartitionStore,
   type SessionListView,
 } from "./session-list-view-cache.js";
 import { presentSessionPin, usesLegacySessionPins } from "./session-pin-compatibility.js";
@@ -395,15 +396,18 @@ export function prepareProjectedSessionPresentation(
   };
   const listView = (
     opts: SessionsListParams,
-    selection = false,
+    kind: "rows" | "selection" | "activity-facets",
     personalPins?: PersonalPinOrder,
   ): SessionListView => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
-    if (selection) {
+    if (kind !== "rows") {
       delete query.rowMode;
       delete query.includeDerivedTitles;
       delete query.includeLastMessage;
       delete query.includeActivitySummary;
+    }
+    if (kind === "activity-facets") {
+      delete query.involvingProfileId;
     }
     const key = JSON.stringify([
       client === undefined,
@@ -412,6 +416,7 @@ export function prepareProjectedSessionPresentation(
       presentFastMode("ultrafast"),
       // oxlint-disable-next-line unicorn/no-array-sort -- Object.entries creates a private array.
       Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
+      ...(kind === "activity-facets" ? [kind] : []),
     ]);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
@@ -775,52 +780,60 @@ export function prepareProjectedSessionPresentation(
     },
     select(
       opts: SessionsListParams,
-      select: (
-        retained?: Map<object, SessionListFilteredEntries>,
-        invited?: boolean,
-      ) => SessionEntrySelection,
+      select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
     ) {
-      if (opts.search || opts.spawnedBy || opts.activeOnly || opts.activityPulseBoundaries) {
+      if (
+        (opts.search && !opts.searchTitlesOnly) ||
+        opts.spawnedBy ||
+        opts.activeOnly ||
+        opts.activityPulseBoundaries
+      ) {
         return select();
       }
-      const view = listView(opts, true, personalPins);
+      const view = listView(opts, "selection", personalPins);
       if (
         view.selectedAt !== undefined &&
         (now < view.selectedAt || now > (view.activityExpiresAt ?? Infinity))
       ) {
         view.selection = undefined;
-        if (now < view.selectedAt) {
-          view.partitions = undefined;
-        }
       }
       if (!view.selection || view.activityFacetRevision !== activityFacetRevision) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
-        view.selectedAt = now;
-        let result: SessionEntrySelection;
-        try {
-          result = select(publicationState?.lists.partitions(view), view.invited);
-        } catch (error) {
-          publicationState?.lists.update(view);
-          throw error;
+        const partitionView = activityFacetRevision
+          ? listView(opts, "activity-facets", personalPins)
+          : view;
+        if (partitionView.selectedAt !== undefined && now < partitionView.selectedAt) {
+          partitionView.partitions = undefined;
         }
-        const { entries, ownerSessionProfiles, ...facets } = result;
-        Object.freeze(entries);
-        view.selection = Object.freeze({
-          ...freezeTrustedJsonSnapshot(facets),
-          ownerSessionProfiles,
-          entries,
-        });
-        view.activityFacetRevision = activityFacetRevision;
-        view.activityExpiresAt = view.selection.activityExpiresAt;
-        publicationState?.lists.update(view);
+        partitionView.selectedAt = now;
+        view.selectedAt = now;
+        try {
+          const { entries, ownerSessionProfiles, ...facets } = select(
+            publicationState?.lists.partitions(partitionView),
+            view.invited,
+          );
+          Object.freeze(entries);
+          view.selection = Object.freeze({
+            ...freezeTrustedJsonSnapshot(facets),
+            ownerSessionProfiles,
+            entries,
+          });
+          view.activityFacetRevision = activityFacetRevision;
+          view.activityExpiresAt = view.selection.activityExpiresAt;
+        } finally {
+          if (partitionView !== view) {
+            publicationState?.lists.update(partitionView);
+          }
+          publicationState?.lists.update(view);
+        }
       }
       return view.selection;
     },
     list(rows: GatewaySessionRow[], opts: SessionsListParams, personalPins?: PersonalPinOrder) {
-      const view = listView(opts, false, personalPins);
+      const view = listView(opts, "rows", personalPins);
       const conditional =
         view.conditional === true ||
         opts.rowMode === "sidebar" ||

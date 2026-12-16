@@ -46,6 +46,7 @@ jobs:
         with:
           cache-mode: read-write
           dependency-cache: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND != 'boat' && 'true' || 'false' }}
+          probe-exact-store-cache: ${{ matrix.platform == 'macos' && 'true' || 'false' }}
           install-bun: "false"
           install-deps: "false"
 
@@ -79,6 +80,13 @@ jobs:
           fi
 
       - name: Install publisher dependencies
+        if: >-
+          ${{ !(steps.setup-node-env.outputs.cache-mode == 'read-write' &&
+                steps.setup-node-env.outputs.dependency-cache-key == '' &&
+                steps.setup-node-env.outputs.pnpm-store-cache-key != '' &&
+                steps.setup-node-env.outputs.pnpm-store-cache-hit == 'true' &&
+                ((matrix.platform == 'macos' && runner.os == 'macOS') ||
+                 (matrix.platform == 'linux' && runner.os == 'Linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat'))) }}
         env:
           CI: "true"
           DEPENDENCY_CACHE: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND != 'boat' && 'true' || 'false' }}
@@ -116,6 +124,7 @@ jobs:
 
       - name: Warm Playwright Chromium
         if: runner.os == 'Linux' && !(matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat')
+        timeout-minutes: 15
         uses: ./.github/actions/setup-playwright-chromium
         with:
           cache-mode: read-write

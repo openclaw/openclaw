@@ -1,5 +1,8 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { CurrentInboundPromptContext } from "../agents/internal-runtime-context.js";
+import type {
+  CurrentInboundPromptContext,
+  SteeringInboundContext,
+} from "../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -61,7 +64,11 @@ export type ReplyBackendQueueMessageOptions = {
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };
 
-export type ReplyMessageInjectionOptions = ReplyBackendQueueMessageOptions & {
+type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
+  currentInboundContext?: SteeringInboundContext;
+};
+
+export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
@@ -191,6 +198,7 @@ export type ReplyToolAuthorityPreparation = {
 
 export type ReplyBackendMessageInjectionV2 = {
   readonly version: 2;
+  readonly supportsDeferredContext?: true;
   isAvailable(): boolean;
   steerNow?: {
     read(queueIdentity: string, queuedFollowup?: boolean): ReplySteerNowState | undefined;
@@ -199,26 +207,26 @@ export type ReplyBackendMessageInjectionV2 = {
   /** @deprecated Use queueMessageAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   queueMessage(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
   queueMessageAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
   /** @deprecated Use claimPendingUserInputAnswerAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   claimPendingUserInputAnswer?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
   claimPendingUserInputAnswerAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;

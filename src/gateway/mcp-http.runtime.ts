@@ -8,6 +8,7 @@ import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
+  isInertAgentToolGate,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
@@ -31,7 +32,6 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
-import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import { filterToolEntries } from "../agents/tool-operation-policy.js";
 import {
@@ -78,6 +78,8 @@ export type McpLoopbackScopedTools = {
 type McpLoopbackScopeParams = {
   admittedRunContext?: AdmittedRunContext;
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
+  sessionEventSteerEligible?: true;
+  sessionEventSteerNarrowed?: true;
   context: Omit<McpLoopbackRequestContext, "senderIsOwner"> & { senderIsOwner?: boolean };
   cfg: OpenClawConfig;
   authProfileStore?: AuthProfileStore;
@@ -382,6 +384,8 @@ async function constructMcpLoopbackTools(
     surface: "loopback",
     admittedRunContext: params.admittedRunContext,
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    sessionEventSteerEligible: params.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
@@ -402,13 +406,12 @@ async function constructMcpLoopbackTools(
           if (allowed) {
             return allowed;
           }
-          const refused =
-            readToolExecutionRefusal(tool.execute)?.pureGate === true
-              ? copyAgentToolMetadata(tool, { ...tool })
-              : gateAgentToolExecution(
-                  tool,
-                  `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
-                );
+          const refused = isInertAgentToolGate(tool)
+            ? copyAgentToolMetadata(tool, { ...tool })
+            : gateAgentToolExecution(
+                tool,
+                `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+              );
           return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];

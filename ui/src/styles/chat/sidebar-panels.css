@@ -484,7 +484,8 @@ button.sidebar-image-view__image {
   fill: none;
 }
 
-.sidebar-markdown-shell__hint {
+.sidebar-markdown-shell__hint,
+.sidebar-markdown-empty {
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
@@ -494,10 +495,7 @@ button.sidebar-image-view__image {
   padding: 18px;
   border: 1px dashed var(--border);
   border-radius: var(--radius-lg);
-  color: var(--muted);
   background: color-mix(in srgb, var(--secondary) 34%, transparent);
-  font-size: var(--control-ui-text-sm);
-  line-height: 1.45;
 }
 
 .session-diff {
@@ -686,21 +684,22 @@ button.sidebar-image-view__image {
   color: var(--warn);
 }
 
-.session-diff__path {
+.session-diff__path,
+.session-diff__old-path {
   display: flex;
   align-items: baseline;
+  min-width: 0;
+}
+
+.session-diff__path {
   gap: 6px;
   flex: 1;
-  min-width: 0;
   font-family: var(--mono);
   white-space: nowrap;
 }
 
 .session-diff__old-path {
-  display: flex;
-  align-items: baseline;
   gap: 4px;
-  min-width: 0;
   max-width: 110px;
   flex-shrink: 1;
   text-overflow: clip;
@@ -798,14 +797,13 @@ button.sidebar-image-view__image {
   align-items: center;
 }
 
-.session-diff__file .chat-diff__row--skip .chat-diff__text {
+.session-diff__file .chat-diff__row--skip .chat-diff__text,
+.session-diff__gap-controls {
   display: inline-flex;
   align-items: center;
 }
 
 .session-diff__gap-controls {
-  display: inline-flex;
-  align-items: center;
   gap: 3px;
 }
 
@@ -1526,81 +1524,79 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   }
 }
 
-.session-diff--desktop .session-diff__file {
-  flex: none;
-  overflow: visible;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-}
+:is(.session-diff--desktop) {
+  .session-diff__file {
+    flex: none;
+    overflow: visible;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+  }
 
-.session-diff--desktop .session-diff__file-header {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  min-height: 38px;
-  background: var(--panel);
-}
+  .session-diff__file-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 38px;
+    background: var(--panel);
+  }
 
-.session-diff--desktop .session-diff__file.is-selected > .session-diff__file-header,
-.session-diff--desktop .session-diff__file-header:hover {
-  background: var(--bg-hover);
-}
+  .session-diff__file.is-selected > .session-diff__file-header,
+  .session-diff__file-header:hover {
+    background: var(--bg-hover);
+  }
 
-.session-diff--desktop .session-diff__file-toggle {
-  align-self: stretch;
-  padding: 8px 4px 8px 12px;
-  gap: 8px;
-}
+  .session-diff__file-toggle {
+    align-self: stretch;
+    padding: 8px 4px 8px 12px;
+    gap: 8px;
+  }
 
-.session-diff--desktop .session-diff__path {
-  align-items: center;
-  gap: 0;
-  font-family: var(--font-body);
-}
+  .session-diff__path {
+    align-items: center;
+    gap: 0;
+    font-family: var(--font-body);
+  }
 
-.session-diff--desktop .session-diff__path > .session-diff__chevron {
-  margin-inline-start: 8px;
-  opacity: 0;
-}
+  .session-diff__path > .session-diff__chevron {
+    margin-inline-start: 8px;
+    opacity: 0;
+  }
 
-.session-diff--desktop .session-diff__file-header:hover .session-diff__chevron,
-.session-diff--desktop .session-diff__file-toggle:focus-visible .session-diff__chevron,
-.session-diff--desktop .session-diff__path > .session-diff__chevron--open {
-  opacity: 1;
-}
+  .session-diff__file-header:hover .session-diff__chevron,
+  .session-diff__file-toggle:focus-visible .session-diff__chevron,
+  .session-diff__path > .session-diff__chevron--open {
+    opacity: 1;
+  }
 
-.session-diff--desktop .session-diff__filename {
-  flex-shrink: 1;
-  max-width: none;
-}
+  .session-diff__filename {
+    flex-shrink: 1;
+    max-width: none;
+  }
 
-.session-diff--desktop .session-diff__directory {
-  flex-shrink: 2;
-  font-size: inherit;
-}
+  .session-diff__directory {
+    flex-shrink: 2;
+    font-size: inherit;
+  }
 
-.session-diff--desktop
-  .session-diff__file-header
-  :is(.session-diff__open-file, .session-diff__file-menu) {
-  width: 26px;
-  height: 26px;
-  min-height: 26px;
-  padding: 4px;
-  color: var(--muted);
-}
+  .session-diff__file-header .session-diff__open-file,
+  .session-diff__file-header .session-diff__file-menu {
+    width: 26px;
+    height: 26px;
+    min-height: 26px;
+    padding: 4px;
+    color: var(--muted);
+  }
 
-.session-diff--desktop
-  .session-diff__file-header
-  :is(.session-diff__open-file, .session-diff__file-menu)
-  svg {
-  width: 16px;
-  height: 16px;
-}
+  .session-diff__file-header :is(.session-diff__open-file, .session-diff__file-menu) svg {
+    width: 16px;
+    height: 16px;
+  }
 
-.session-diff--desktop .session-diff__file-menu {
-  flex: none;
-  opacity: 1;
+  .session-diff__file-menu {
+    flex: none;
+    opacity: 1;
+  }
 }
 
 .session-diff__context-toggle,

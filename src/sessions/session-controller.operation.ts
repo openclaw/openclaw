@@ -9,6 +9,7 @@ import {
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { registerTurnObjectOwner, settleTurnObjectOwner } from "../infra/turn-object-census.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
@@ -22,6 +23,7 @@ import {
   type ReplyOperationEvent,
   type ReplyOperationResult,
 } from "./reply-operation-state.js";
+import { noteReplyOperationSourceReply } from "./reply-operation-steered-input.js";
 import {
   flushReplyOperationAfterClear,
   registerFollowupAdmissionBarrier,
@@ -53,6 +55,7 @@ import {
   clearReplyRunState,
   evictReplyOperationByOperation,
   getAttachedBackend,
+  getOperationBackendRunIds,
   hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
@@ -519,6 +522,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       sourceReply = startReplyInput(sourceReply);
     },
     markSourceReplyDelivered() {
+      noteReplyOperationSourceReply(operation);
       if (!sourceReply.delivered) {
         sourceReply.delivered = true;
         sourceReplyListeners.forEach((listener) => listener());
@@ -695,6 +699,12 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       const stop = watchdog.describeStop();
       staleExpiryReason ??= stop.staleReason;
       apply({ type: "freeze" });
+      for (const runId of getOperationBackendRunIds(operation) ?? []) {
+        const owned = getAgentRunContext(runId);
+        if (owned) {
+          owned.watchdogStopped = true;
+        }
+      }
       setResult({ kind: "failed", code: "run_stalled" });
       detachUpstreamAbort();
       abortInternally(stop.error);

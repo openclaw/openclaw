@@ -1,4 +1,4 @@
-import type { proto } from "baileys";
+import { proto } from "baileys";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -17,7 +17,7 @@ import {
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
-import { lookupInboundMessageMeta } from "./quoted-message.js";
+import { lookupInboundMessageMeta, lookupInboundMessageMetaForTarget } from "./quoted-message.js";
 
 installWebMonitorInboxUnitTestHooks();
 
@@ -31,11 +31,165 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
   }).messages[0]!;
 }
 
+function revoke(id: string, target: string, group: string, n: number, sender = "111") {
+  return {
+    ...groupMessage(id, "", n, sender, group),
+    message: { protocolMessage: { type: 0, key: { id: target } } },
+  };
+}
+
+it("preserves buffered DM edits and withdrawals across a failed callback and restart", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+  const options = { debounceMs: 500, durableInboundQueue: queue };
+  const onMessage = vi.fn<InboxOnMessage>(async () => {}).mockRejectedValueOnce(new Error("retry"));
+  const { listener, sock } = await startInboxMonitor(onMessage, options);
+  const direct = (id: string, n: number, message: proto.IMessage) => ({
+    key: { remoteJid: "999@s.whatsapp.net", fromMe: false, id },
+    messageTimestamp: 1_700_000_000 + n,
+    message: proto.Message.fromObject(message),
+  });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        direct("a", 0, { conversation: "old answer" }),
+        direct("b", 1, { conversation: "withdrawn" }),
+        direct("revision", 2, {
+          editedMessage: {
+            message: {
+              protocolMessage: {
+                type: 14,
+                key: { id: "a" },
+                editedMessage: { conversation: "corrected" },
+              },
+            },
+          },
+        }),
+        direct("withdraw", 3, { protocolMessage: { type: 0, key: { id: "b" } } }),
+        direct("c", 4, { conversation: "survivor" }),
+      ],
+    });
+    await waitForInboundWorkDrained();
+  } finally {
+    await listener.close();
+  }
+  expect(onMessage).toHaveBeenCalledTimes(1);
+  expect(sock.readMessages).not.toHaveBeenCalled();
+  expect(await queue.listPending({ limit: "all" })).toHaveLength(5);
+
+  vi.setSystemTime(Date.now() + 3_000);
+  const retry = await startInboxMonitor(onMessage, options);
+  try {
+    await waitForInboundWorkDrained();
+  } finally {
+    await retry.listener.close();
+  }
+  expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual([
+    "corrected\nsurvivor",
+    "corrected\nsurvivor",
+  ]);
+  expect(retry.sock.readMessages).toHaveBeenCalledTimes(5);
+  expect(await queue.listPending({ limit: "all" })).toEqual([]);
+  expect(await queue.listClaims()).toEqual([]);
+});
+
+it.each([
+  ["555@lid", "999@s.whatsapp.net"],
+  ["999@s.whatsapp.net", "555@lid"],
+])("updates buffered DM quotes from %s when revisions arrive on %s", async (original, revision) => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const { listener, sock } = await startInboxMonitor(onMessage, { debounceMs: 500 });
+  sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue("999@s.whatsapp.net");
+  const direct = (remoteJid: string, id: string, message: proto.IMessage) => ({
+    key: { remoteJid, fromMe: false, id },
+    message: proto.Message.fromObject(message),
+  });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        direct(original, "edit-me", { conversation: "old" }),
+        direct(original, "drop-me", { conversation: "withdrawn" }),
+        direct("888@s.whatsapp.net", "other", {
+          protocolMessage: { type: 0, key: { id: "edit-me" } },
+        }),
+        direct(revision, "edit", {
+          protocolMessage: {
+            type: 14,
+            key: { id: "edit-me" },
+            editedMessage: { conversation: "corrected" },
+          },
+        }),
+        direct(revision, "drop", { protocolMessage: { type: 0, key: { id: "drop-me" } } }),
+      ],
+    });
+    await waitForInboundWorkDrained();
+  } finally {
+    await listener.close();
+  }
+  expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual(["corrected"]);
+  const quote = (id: string) =>
+    lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", id);
+  expect([quote("edit-me")?.remoteJid, quote("edit-me")?.body, quote("drop-me")]).toEqual([
+    original,
+    "corrected",
+    undefined,
+  ]);
+});
+
 function tagged(text: string): proto.IMessage {
   return {
     extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
   };
 }
+
+it.each([undefined, true])(
+  "preserves group edit IDs and gates withdrawals (receiveGroupRevokes: %s)",
+  async (receiveGroupRevokes) => {
+    const onMessage = vi.fn<InboxOnMessage>(async () => {});
+    const { sock, listener } = await startInboxMonitor(onMessage, {
+      debounceMs: 0,
+      receiveGroupRevokes,
+    });
+    try {
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          groupMessage("original", "draft", 0),
+          {
+            ...groupMessage("edit-event", "", 1),
+            message: {
+              protocolMessage: {
+                type: 14,
+                key: { id: "original" },
+                editedMessage: tagged("updated @123"),
+              },
+            },
+          },
+          groupMessage("newer", "keep this detail", 2),
+          revoke("withdraw-event", "original", "123", 3),
+        ],
+      });
+      await waitForInboundWorkDrained();
+    } finally {
+      await listener.close();
+    }
+    expect(
+      onMessage.mock.calls.map(([{ event, payload }]) => [
+        event.id,
+        event.isEdit,
+        payload.body,
+        event.revision,
+      ]),
+    ).toEqual([
+      ["original", undefined, "draft", undefined],
+      ["original", true, "updated @123", "edit"],
+      ["newer", undefined, "keep this detail", undefined],
+      ...(receiveGroupRevokes ? [["original", undefined, "", "revoke"]] : []),
+    ]);
+  },
+);
 
 it("uses the latest text and native mention for edits to buffered group messages", async () => {
   const cfg: OpenClawConfig = {
@@ -76,12 +230,16 @@ it("uses the latest text and native mention for edits to buffered group messages
       },
       1,
     );
-  const { sock, listener } = await startInboxMonitor(handler, { cfg });
+  const onMessage = vi.fn(handler);
+  const { sock, listener } = await startInboxMonitor(onMessage, { cfg });
   try {
     sock.ev.emit("messages.upsert", {
       type: "notify",
       messages: [
         message("control", "401", tagged("control @123"), 0),
+        message("withdraw", "404", tagged("withdrawn @123"), 0),
+        revoke("withdraw-event", "withdraw", "404", 1),
+        revoke("other-author", "control", "401", 1, "222"),
         message("remove", "402", tagged("old @123"), 0),
         edit("remove-edit", "402", "remove", { conversation: "corrected without a tag" }),
         message("keep", "403", tagged("old @123"), 0),
@@ -93,6 +251,8 @@ it("uses the latest text and native mention for edits to buffered group messages
     await listener.close();
     await Promise.allSettled(backgroundTasks);
   }
+  expect(onMessage.mock.calls.some(([msg]) => msg.event.revision === "revoke")).toBe(false);
+  expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "404@g.us", "withdraw")).toBeUndefined();
   expect(turns.toSorted(([left], [right]) => (left ?? "").localeCompare(right ?? ""))).toEqual([
     ["control", "control @123"],
     ["keep", "corrected @123"],
@@ -129,6 +289,7 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
     },
   });
   const { sock, listener } = await startInboxMonitor(handler, {
+    receiveGroupRevokes: true,
     cfg,
     debounceMs: 60_000,
     shouldDebounce: (msg) => msg.event.id !== "control",
@@ -149,8 +310,10 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
         groupMessage("original", "quiet draft", 0),
         groupMessage("sibling", "keep this detail", 1),
         edit("quiet-edit", 2, "sibling", { conversation: "bring the @123 file" }),
+        groupMessage("withdrawn", "obsolete", 2),
         groupMessage("next-sibling", "and this one", 3),
         edit("unmatched-edit", 4, "missing", editedMessage),
+        revoke("withdraw-event", "withdrawn", "123", 5),
         edit("stored-edit", 5, "next-sibling", { conversation: "and the revised note" }),
         edit("edit", 6, "original", editedMessage),
         edit("later-edit", 7, "original", editedMessage),
@@ -168,7 +331,7 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
   ]);
 });
 
-it("keeps linked-number and participant edits current without admitting outbound echoes", async () => {
+it.each([false, true])("handles queued edits (withdraw: %s)", async (withdraw) => {
   const cfg: OpenClawConfig = {
     channels: {
       whatsapp: {
@@ -181,6 +344,7 @@ it("keeps linked-number and participant edits current without admitting outbound
   let current = cfg;
   const until = new AbortController();
   let read = () => "";
+  let readId: () => string | undefined = () => undefined;
   const turns: Array<[string | undefined, string[]]> = [];
   const backgroundTasks = new Set<Promise<unknown>>();
   const handler = createWebOnMessageHandler({
@@ -204,6 +368,7 @@ it("keeps linked-number and participant edits current without admitting outbound
           until.signal,
         );
         read = () => readBody(entries[0]!);
+        readId = () => entries[0]!.messageId;
       }
       turns.push([ctx.MessageSid, ctx.InboundHistory?.map((entry) => entry.body) ?? []]);
       return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
@@ -231,7 +396,7 @@ it("keeps linked-number and participant edits current without admitting outbound
         current = cfg;
       }
     },
-    { cfg, loadConfig: () => current, debounceMs: 0 },
+    { cfg, loadConfig: () => current, debounceMs: 0, receiveGroupRevokes: true },
   );
   try {
     for (const [sender, group] of [
@@ -306,10 +471,20 @@ it("keeps linked-number and participant edits current without admitting outbound
         expect(read()).toBe("Saturday");
         await edit("Monday @123");
         expect(read()).toBe("Monday @123");
+        if (withdraw) {
+          expect(readId()).toBe("original");
+          sock.ev.emit("messages.upsert", {
+            type: "notify",
+            messages: [revoke("queued-revoke", "original", "502", 10)],
+          });
+          await waitForInboundWorkDrained();
+          expect(read()).toBe("");
+          expect(readId()).toBeUndefined();
+        }
         until.abort();
         await edit("Sunday");
         expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body).toBe(
-          "Monday @123",
+          withdraw ? undefined : "Monday @123",
         );
       }
     }

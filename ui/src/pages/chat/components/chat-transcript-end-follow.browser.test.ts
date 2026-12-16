@@ -188,6 +188,22 @@ it("releases a completed Latest target when the reader takes over without moving
   expect(thread.scrollTop).toBe(offset);
 });
 
+it("keeps an explicit jump to the start when an earlier result arrives", async () => {
+  const { host, thread } = await mountEndFollowFixture(0);
+  host.followEnabled = false;
+  await settleFrames();
+  const match = document.createElement("div");
+  match.style.height = "180px";
+  match.textContent = "Earlier result";
+  host.olderRows = [{ kind: "content", key: "match", content: match }];
+  await new Promise<void>((resolve) => {
+    host.transcript.scrollToOffset(0, () => resolve());
+  });
+  await expect.poll(() => match.offsetHeight).toBe(180);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(0);
+});
+
 it("keeps the cached tail mounted when full history replaces the boot window", async () => {
   await page.viewport(1200, 900);
   saveChatSessionScrollPosition("end-follow-browser", "agent:main:end-follow", {

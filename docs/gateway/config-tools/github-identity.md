@@ -231,6 +231,12 @@ whether this conversation had already published the PR before its first binding
 and preserves that fact through refresh and recovery. Existing bindings retain
 their continuation behavior.
 
+For a source update that must go to a specific PR, pass `pullRequestUrl` to
+`github_publish` from the same publishing checkout (with `workspacePath` when
+needed) or the prepared PR workspace. The URL checks the existing destination;
+it does not select an arbitrary branch or grant write access. An unmatched or
+closed PR does not trigger a replacement.
+
 To import your own existing PR into a local conversation, use `github_publish` with
 `action: "prepare_pr"` and `pullRequestUrl`. This action is offered only in
 sessions with a writable managed sandbox or an ordinary local Docker or Podman

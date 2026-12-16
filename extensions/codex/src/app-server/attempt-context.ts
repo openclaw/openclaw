@@ -397,9 +397,11 @@ function buildCodexBootstrapInjectionStats(
       baseName === CODEX_MEMORY_CONTEXT_BASENAME &&
       context.memoryToolRouted === true &&
       memoryToolRoutedPaths.has(normalizeCodexContextFilePath(pathValue));
+    const projectedPath = context.projectPath?.(pathValue) ?? pathValue;
     const injected = memoryToolRoutedFile
       ? undefined
-      : (readInjected(pathValue, fileName) ?? readDeveloperInstruction(pathValue, fileName));
+      : (readInjected(projectedPath, fileName) ??
+        readDeveloperInstruction(projectedPath, fileName));
     if (
       !file.missing &&
       injected === undefined &&
@@ -446,7 +448,7 @@ function buildCodexBootstrapInjectionStats(
     const omitted =
       (!params.parentLocalEgress && file.personalUser === true) ||
       memoryToolRoutedFile ||
-      (params.omitWorkspaceReferences && readInjected(pathValue, fileName) !== undefined);
+      (params.omitWorkspaceReferences && readInjected(projectedPath, fileName) !== undefined);
     const injectedChars = omitted ? 0 : (injected?.length ?? 0);
     const truncated = omitted ? false : !file.missing && injectedChars < rawChars;
     return {
@@ -479,6 +481,9 @@ function indexCodexContextFileContent(files: EmbeddedContextFile[]) {
   }
   return (pathValue: string, fileName: string | undefined): string | undefined => {
     const baseName = getCodexContextFileBasename(fileName ?? pathValue);
+    if (CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)) {
+      return byPath.get(pathValue);
+    }
     return (
       byPath.get(pathValue) ??
       (fileName ? byPath.get(fileName) : undefined) ??

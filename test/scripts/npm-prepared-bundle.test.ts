@@ -9,7 +9,6 @@ import { validatePreflightManifest } from "../../scripts/release-candidate-check
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureGit } from "./release-publish.test-support.js";
 
-// Only the default root pack reaches pnpm; git and tar fixtures keep the real binaries.
 const pnpmPack = vi.hoisted(() => ({
   calls: [] as Array<{ args: string[]; cwd?: string; env: NodeJS.ProcessEnv }>,
   impl: undefined as ((directory: string, destination: string) => unknown) | undefined,
@@ -224,7 +223,7 @@ function githubFixture(
   return { runGh, fetchImpl };
 }
 
-async function bundleFixture(callerWorkflowPath = workflowPath) {
+async function bundleFixture(callerWorkflowPath = workflowPath, npmDistTag = "beta") {
   const producer = packageProducer(callerWorkflowPath);
   const tarball = Buffer.from("exact publishable root archive");
   const aiTarball = Buffer.from("exact publishable AI archive");
@@ -240,7 +239,7 @@ async function bundleFixture(callerWorkflowPath = workflowPath) {
     producer,
     releaseTag: "v2026.8.1",
     releaseSha: sourceSha,
-    npmDistTag: "beta",
+    npmDistTag,
     ...packageEntry("openclaw", "openclaw-2026.8.1.tgz", tarball),
     corePackageTarballs: [corePackage],
     dependencyTarballs: [corePackage],
@@ -425,7 +424,6 @@ function laterAttemptRequests(
             },
           ];
       const input = JSON.stringify({ total_count: entries.length, jobs: entries });
-      // Preserve the real --jq projection in the carried-forward job regression.
       return project
         ? execFileSync("jq", ["-c", args[args.indexOf("--jq") + 1]!], { input, encoding: "utf8" })
         : input;
@@ -457,7 +455,7 @@ function downloadFixture(
     toolingSha,
     outputDir,
     token: "test-token",
-    npmDistTag: "beta",
+    npmDistTag: fixture.manifest.npmDistTag,
     ...options,
   });
 }
@@ -584,8 +582,6 @@ it.each([false, true])(
   "checks packed legacy runtime dependencies before sealing (complete=%s)",
   (complete) => {
     const fixture = packageSourceFixture("2026.7.33", undefined, { "runtime-fixture": "1.0.0" });
-    // Use a non-workspace runtime: coverage must protect every declared dependency,
-    // not just the AI package whose omission broke 2026.7.33.
     fixture.write(
       "npm-shrinkwrap.json",
       complete ? runtimeLock("runtime-fixture", "1.0.0") : { packages: { "": {} } },
@@ -768,6 +764,70 @@ it.each([
   },
 );
 
+it.each([
+  ["latest", "valid"],
+  ["beta", "valid"],
+  ["latest", "missing"],
+  ["beta", "missing"],
+  ["latest", "wrong source"],
+] as const)("handles %s build-only npm locks: %s", async (npmDistTag, scenario) => {
+  const fixture = await bundleFixture(workflowPath, npmDistTag);
+  const directory = tempDirs.make("npm-bundle-");
+  const inputDir = join(directory, "prepared");
+  const outputDir = join(directory, "sealed");
+  await downloadFixture(fixture, inputDir);
+  const report = {
+    schemaVersion: 1,
+    lockfileVersion: 3,
+    generatedAt: "2026-08-01T00:00:00Z",
+    sourceSha: scenario === "wrong source" ? "f".repeat(40) : sourceSha,
+    packageVersion: fixture.manifest.packageVersion,
+    packages: [{ name: "@openclaw/acpx", version: fixture.manifest.packageVersion }],
+  };
+  const proof = await qualificationFixture(
+    fixture.descriptor,
+    {},
+    {
+      "npm-package-locks.json": report,
+    },
+  );
+  const { descriptor } = fixture;
+  const seal = npm.qualifyNpmPackageBundle({
+    descriptor,
+    inputDir,
+    outputDir,
+    producer: { ...descriptor.producer, jobId: "50", jobName: "Qualify prepared npm package" },
+    validationMode: "build-only",
+    dependencyProof: scenario === "missing" ? undefined : { ...proof.dependencyProof, npmDistTag },
+    runGh: proof.runGh,
+    fetchImpl: proof.fetchImpl,
+    token: proof.token,
+  });
+  if (scenario !== "valid") {
+    await expect(seal).rejects.toThrow(
+      scenario === "missing" ? "qualification proof" : "lock report",
+    );
+    expect(existsSync(outputDir)).toBe(false);
+    return;
+  }
+  const manifest = await seal;
+  expect(npm.isBuildOnlyNpmPreflight(manifest)).toBe(true);
+  const dir = join(outputDir, "dependency-evidence");
+  expect(JSON.parse(readFileSync(join(dir, "npm-package-locks.json"), "utf8"))).toEqual(report);
+  expect(
+    JSON.parse(readFileSync(join(dir, "dependency-evidence-manifest.json"), "utf8")),
+  ).toMatchObject({
+    releaseTag: fixture.manifest.releaseTag,
+    releaseSha: sourceSha,
+    mode: "locks-only",
+  });
+  const verify = () =>
+    npm.verifyBuildOnlyNpmLocks(outputDir, manifest, fixture.manifest.releaseTag, sourceSha);
+  verify();
+  writeFileSync(join(dir, "npm-package-locks.json"), "{}");
+  expect(verify).toThrow("Invalid build-only npm lock evidence");
+});
+
 it("qualifies exact package bytes with large SDK and npm lock evidence", async () => {
   const fixture = await bundleFixture();
   const directory = tempDirs.make("npm-bundle-");
@@ -786,7 +846,6 @@ it("qualifies exact package bytes with large SDK and npm lock evidence", async (
     fixture.descriptor,
     {
       baseline: "published",
-      // Extended-stable comparisons can exceed 16 MiB across declaration history.
       diff: { exports: [{ before: "export type Previous = unknown;\n".repeat(575_000) }] },
     },
     dependencyReports,

@@ -60,6 +60,7 @@ import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
+import { holdParticipationTool } from "./participation-access-hold.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
@@ -204,6 +205,7 @@ export function* assembleOpenClawCodingTools(
   const includePluginTools = toolConstructionPlan.includePluginTools;
   const fsPolicy = {
     workspaceOnly: coreToolPolicy.workspaceOnly,
+    readOnly: coreToolPolicy.readOnly,
     ...(sessionPermissionPolicy ? { root: sessionPermissionPolicy.root } : {}),
     ...(attachmentReadRoot ? { readOnlyRoots: [attachmentReadRoot] } : {}),
   };
@@ -255,7 +257,6 @@ export function* assembleOpenClawCodingTools(
               preparedRunEnvironment: options?.exec?.preparedRunEnvironment,
               reviewer: options?.exec?.reviewer ?? execConfig.reviewer,
               participation: participationCeiling !== undefined,
-              reviewTranscript: options?.exec?.reviewTranscript,
               trigger: options?.trigger,
               node: options?.exec?.node ?? execConfig.node,
               pathPrepend: mergeGatewayAgentCliPath(
@@ -295,6 +296,7 @@ export function* assembleOpenClawCodingTools(
                 options?.swarmCollector ||
                 readSessionForkSource(options?.inputProvenance) !== undefined,
               backgroundMs: options?.exec?.backgroundMs ?? execConfig.backgroundMs,
+              runWaitsForJobs: options?.runWaitsForJobs,
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,
@@ -637,16 +639,25 @@ export function* assembleOpenClawCodingTools(
       (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
     sessionTools:
-      !participationCeiling && (handoff || fixedListing)
+      participationCeiling || handoff || fixedListing
         ? completeTurnTools(
             messageInvocationPolicy.filter(
               capabilityProfile,
               undefined,
               handoff ? "session" : "turn",
               fixedListing,
+              participationCeiling === undefined,
             ),
           )
         : undefined,
+    participation: participationCeiling
+      ? {
+          toolsBeforeParticipation: completeTurnTools(
+            messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
+          ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
+          gate: (tool, admitted) => holdParticipationTool(tool, participationCeiling, admitted),
+        }
+      : undefined,
     outsideTurnReason: handoff
       ? undefined
       : (name) =>
@@ -736,6 +747,7 @@ export function* assembleOpenClawCodingTools(
       sessionKey: executionSessionKey,
       accountId: gatewayCaller.accountId,
       capabilityProfile,
+      readOnly: coreToolPolicy.readOnly,
       tools: finalizedTools,
       sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
         toolsAllow: [
