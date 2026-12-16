@@ -660,6 +660,60 @@ describe("ManagedWorktreeService garbage collection", () => {
     await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
   });
 
+  it("drains later retirements while ordinary orphan removal is paced", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    await fs.mkdir(path.join(parent, "orphan"), { recursive: true });
+    for (const suffix of ["a", "b"]) {
+      const retired = path.join(
+        parent,
+        `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`,
+      );
+      await fs.mkdir(retired);
+
+      const result = await service.collectArtifacts({
+        admitOrphanRemoval: (alreadyRetired) => alreadyRetired,
+      });
+
+      expect(result).toMatchObject({ orphansDeleted: 1, deferredCount: 1, failedCount: 0 });
+      expect(await fs.readdir(parent)).toEqual(["orphan"]);
+    }
+  });
+
+  it("resumes beyond a protected checkout when the preceding sweep ran out of time", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    const names = ["a", "b"].map(
+      (suffix) => `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`,
+    );
+    await Promise.all(names.map((name) => fs.mkdir(path.join(parent, name), { recursive: true })));
+    await fs.writeFile(path.join(parent, names[0]!, ".git"), "protected");
+    let admitted = 0;
+
+    const first = await service.collectArtifacts({ admitOrphanRemoval: () => admitted++ === 0 });
+
+    expect(first.orphansDeleted).toBe(0);
+    admitted = 0;
+    const queued = await service.collectArtifacts({ admitOrphanRemoval: () => admitted++ === 0 });
+    expect(queued).toMatchObject({ orphansDeleted: 0, failedCount: 0 });
+    expect(queued.retiredCheckoutPaths).toHaveLength(1);
+    expect((await fs.stat(queued.retiredCheckoutPaths[0]!)).isDirectory()).toBe(true);
+    admitted = 0;
+    const next = await service.collectArtifacts({ admitOrphanRemoval: () => admitted++ < 2 });
+    expect(next.orphansDeleted).toBe(1);
+    expect(await fs.readdir(parent)).toEqual([names[0]]);
+  });
+
+  it("defers physical deletion when the budget closes after claiming an ordinary orphan", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    await fs.mkdir(path.join(parent, "orphan"), { recursive: true });
+    const first = await service.collectArtifacts({ admitOrphanRemoval: (retired) => !retired });
+
+    expect(first).toMatchObject({ orphansDeleted: 0, failedCount: 0 });
+    expect(await fs.readdir(parent)).toEqual([path.basename(first.retiredCheckoutPaths[0]!)]);
+    const next = await service.collectArtifacts({ admitOrphanRemoval: (retired) => retired });
+    expect(next.orphansDeleted).toBe(1);
+    expect(await fs.readdir(parent)).toEqual([]);
+  });
+
   const layouts = ["ancestor", "nested", "symlink"];
   if (process.platform !== "win32") {
     layouts.push("unavailable");

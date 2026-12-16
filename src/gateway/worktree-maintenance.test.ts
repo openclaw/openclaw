@@ -339,7 +339,36 @@ beforeEach(() => {
   vi.mocked(prepareScratchMaintenanceTargets).mockReset();
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
   vi.spyOn(managedWorktrees, "gc").mockResolvedValue(completedResult());
+  vi.spyOn(managedWorktrees, "collectArtifacts").mockResolvedValue(completedResult());
   vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue();
+});
+
+it("starts physical retirement while startup logical cleanup waits for I/O pressure", async () => {
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => true);
+  await using fixture = maintenanceFixture();
+  const logical = createDeferred();
+  const physical = createDeferred();
+  const gc = vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    expect(params.deferArtifacts).toBe(true);
+    logical.resolve();
+    await params.beforeRemoval!(cleanupRecord);
+    throw new Error("Logical cleanup passed its pressure gate");
+  });
+  vi.spyOn(managedWorktrees, "collectArtifacts").mockImplementation(async (params) => {
+    await logical.promise;
+    expect(await params.admitOrphanRemoval!(false)).toBe(false);
+    expect(await params.admitOrphanRemoval!(true)).toBe(true);
+    fixture.clock.setTime(fixture.scheduler.now() + 4 * 60_000);
+    expect(await params.admitOrphanRemoval!(true)).toBe(false);
+    physical.resolve();
+    return completedResult();
+  });
+  fixture.start();
+  void fixture.run();
+  void fixture.run();
+  await vi.waitFor(() => expect(gc).toHaveBeenCalledOnce());
+  await physical.promise;
+  expect(fixture.onError).not.toHaveBeenCalled();
 });
 
 it("maintains Git while a cleanup sweep is still waiting under load", async () => {
