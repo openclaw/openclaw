@@ -95,7 +95,7 @@ export async function readOwnerLinkStatus(params: {
               : undefined;
           const codeMode =
             definition.sessions.maxInvitedAccess === "send" && codeModeReadiness
-              ? codeModeReadiness(cfg, definition.agents)
+              ? await codeModeReadiness(cfg, definition.agents)
               : undefined;
           const role: {
             name: string;

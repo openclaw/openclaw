@@ -375,6 +375,21 @@ it.each([
   expect(await guestCodeMode(config)).toEqual(expected);
 });
 
+it("names blocked agents by their configured name and omits the generic default", async () => {
+  expect(
+    await guestCodeMode({
+      tools: { codeMode: { enabled: true } },
+      agents: { entries: { main: {}, ops: { name: "Ops Desk" } } },
+    }),
+  ).toEqual({
+    ready: false,
+    agents: [
+      { agentId: "main", reason: "node_executor" },
+      { agentId: "ops", agentName: "Ops Desk", reason: "node_executor" },
+    ],
+  });
+});
+
 it("reports a configured QuickJS executor that cannot load, with the reason", async () => {
   expect(
     await guestCodeMode({

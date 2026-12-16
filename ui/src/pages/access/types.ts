@@ -85,9 +85,10 @@ type RoleSandboxReadiness =
       doctorBuilds: boolean;
     };
 
-export type GuestCodeModeAgent =
-  | { agentId: string; reason: "node_executor"; quickjsUnavailable?: string }
-  | { agentId: string; reason: "quickjs_unavailable"; detail: string };
+export type GuestCodeModeAgent = { agentId: string; agentName?: string } & (
+  | { reason: "node_executor"; quickjsUnavailable?: string }
+  | { reason: "quickjs_unavailable"; detail: string }
+);
 
 type RoleCodeModeReadiness = { ready: true } | { ready: false; agents: GuestCodeModeAgent[] };
 
