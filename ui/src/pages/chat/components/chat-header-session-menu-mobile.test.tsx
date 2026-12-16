@@ -356,3 +356,36 @@ it("retains session actions while pane activity changes and applies current acti
   menu.querySelector<HTMLButtonElement>('[value="quick:example"]')!.click();
   expect(onActivate).toHaveBeenCalledOnce();
 });
+
+it("retains noncompact menu graphics on unrelated updates with Speech bubbles enabled", async () => {
+  const { menu } = await menuFixture(false);
+  menu.compact = false;
+  menu.bubbleModeEnabled = true;
+  menu.session = { ...menu.session, target: { key: "agent:main:testing" } };
+  await menu.updateComplete;
+  flush();
+  const panel = menu.querySelector(".chat-header-session-menu__panel")!;
+  const graphics = [...panel.querySelectorAll("svg")];
+  expect(graphics.length).toBeGreaterThan(0);
+  const observed: MutationRecord[] = [];
+  const observer = new MutationObserver((records) => observed.push(...records));
+  observer.observe(panel, { childList: true, subtree: true });
+  const onSettingsChange = vi.fn();
+  menu.onSettingsChange = onSettingsChange;
+  await menu.updateComplete;
+  flush();
+  const records = [...observed, ...observer.takeRecords()];
+  observer.disconnect();
+  expect(records).toHaveLength(0);
+  const current = [...panel.querySelectorAll("svg")];
+  expect(current.length).toBe(graphics.length);
+  for (const [index, graphic] of current.entries()) {
+    expect(graphic).toBe(graphics[index]);
+  }
+  const view = await openSubmenu(panel, "View");
+  view.querySelector<HTMLButtonElement>('[value="view:speech-bubbles"]')!.click();
+  expect(onSettingsChange).toHaveBeenCalledExactlyOnceWith({
+    chatBubbleSessionKeys: ["agent:main:testing"],
+    chatBubbleDisabledSessionKeys: undefined,
+  });
+});

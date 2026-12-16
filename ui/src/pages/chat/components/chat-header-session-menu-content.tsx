@@ -181,6 +181,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     null,
     { key: "id" },
   );
+  const bubbleTargetKey = createMemo(
+    () => inputs.menuProps.session.target?.key ?? props.session.target?.key,
+  );
   const controls = inputs.controls;
   const presented = () => inputs.presented;
   const onAction = (action: HeaderMenuAction) => {
@@ -345,12 +348,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
             class: "session-menu__item",
             labelClass: "session-menu__text",
             type: "checkbox" as const,
-            checked: isChatBubbleMode(
-              props.settings,
-              inputs.menuProps.session.target?.key ?? props.session.target?.key ?? "",
-              true,
-              props.mainKey,
-            ),
+            checked: isChatBubbleMode(props.settings, bubbleTargetKey() ?? "", true, props.mainKey),
             disabled: props.onboarding,
             attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
             closeOnSelect: false,
@@ -657,7 +655,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         return;
       }
       const setting = value.slice("view:".length);
-      const targetKey = inputs.menuProps.session.target?.key ?? props.session.target?.key;
+      const targetKey = bubbleTargetKey();
       const option = VIEW_SETTINGS.find(([id]) => id === setting);
       if (option) {
         props.onSettingsChange({ [option[1]]: !(props.settings[option[1]] ?? option[4]) });
