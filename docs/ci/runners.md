@@ -459,6 +459,11 @@ runner registration; a registration failure still uploads any validated runner
 receipt it produced. Download receipts from the original attempt when recovery
 needs its allocation identity. An interrupted or failed upload can leave no
 artifact, so artifact absence does not prove that no resource was created.
+Full workflow reruns remove the preceding attempt's artifacts. The provisioner
+also writes each authenticated receipt as a bounded machine-readable entry in
+its job log. Recovery reads that original job's log when an artifact is absent;
+it verifies the same signature and allocation identity before cleanup. If both
+VM receipt copies are missing or unavailable, recovery stops for manual reconciliation.
 The hosted provisioner authenticates each artifact receipt with an HMAC using
 the existing Boat API key and source SHA. Recovery verifies it before resource
 cleanup because other jobs in the run can upload artifacts. A missing or invalid

@@ -33,6 +33,7 @@ import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./qwen-token-plan-deepseek-v4-pro.generated.js";
+import { QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE } from "./qwen-token-plan-glm-5-1.generated.js";
 import { QWEN_TOKEN_PLAN_GLM_5_2_MODEL_PROFILE } from "./qwen-token-plan-glm-5-2.generated.js";
 import { QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE } from "./qwen-token-plan-glm-5.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-token-plan-qwen-3-8-flash.generated.js";
@@ -61,6 +62,7 @@ const hostBindings: readonly HostBinding[] = [
   [QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
   [VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE, { canonicalModelId: "nemotron-3-super" }],
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
+  [QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],
   [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
   [QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE, { canonicalModelId: "glm-5" }],
   [QWEN_TOKEN_PLAN_GLM_5_2_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],

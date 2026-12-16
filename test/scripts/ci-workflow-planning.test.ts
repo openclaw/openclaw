@@ -690,6 +690,7 @@ function runRunnerProfileFixture(options: {
   ciShape?: "default" | "main";
   qualificationDispatch?: boolean;
   boatLimits?: unknown;
+  forceColor?: string;
   targetSupportsRunson?: boolean;
   targetSupportsContract: boolean;
 }) {
@@ -752,6 +753,7 @@ function runRunnerProfileFixture(options: {
                 `globalThis.fetch = async () => ({ ok: true, json: async () => (${JSON.stringify(options.boatLimits)}) });`,
               )}`,
             }),
+        ...(options.forceColor === undefined ? {} : { FORCE_COLOR: options.forceColor }),
       },
     });
     const outputs = Object.fromEntries(
@@ -5824,6 +5826,39 @@ describe("ci workflow guards", () => {
     if (scenario.admitted && !fullBoat) {
       expect(result.outputs.boat_node_job_limit).toBe("0");
     }
+  });
+
+  it.each([
+    { expected: "0", boatLimits: undefined },
+    {
+      expected: "20",
+      boatLimits: {
+        teamId: "fixture-org",
+        canStart: true,
+        starts: {
+          day: { limit: 2400, used: 0, remaining: 2400 },
+          hour: { limit: 600, used: 0, remaining: 600 },
+          minute: { limit: 90, used: 0, remaining: 90 },
+        },
+      },
+    },
+  ])("writes a plain Boat job budget under forced color: $expected", ({ boatLimits, expected }) => {
+    const result = runRunnerProfileFixture({
+      configuredProfile: "boat",
+      eventName: "pull_request",
+      targetSupportsContract: true,
+      boatLimits,
+      forceColor: "1",
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs).toMatchObject({
+      runner_profile: "github",
+      node_runner_backend: "github",
+      effective_runner_backend: "github",
+      placement_runner_backend: "github",
+      boat_node_job_limit: expected,
+    });
+    expect(result.output).toContain(`Boat admission: up to ${expected} Node jobs;`);
   });
 
   it("routes retained Boat plans and retries without pilot exceptions", () => {
