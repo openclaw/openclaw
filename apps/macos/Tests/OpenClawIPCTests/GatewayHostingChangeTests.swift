@@ -336,6 +336,20 @@ struct GatewayHostingChangeTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func `a failed retained service cannot fall through to deferred startup`(superseded: Bool) {
+        let manager = GatewayProcessManager()
+        manager.desiredActive = true
+        let generation = manager.gatewayStartGeneration
+        if superseded { manager.gatewayStartGeneration &+= 1 }
+
+        manager.finishHostingRecoveryActivation(
+            nil, generation: generation, healthy: false, failure: "Resume failed", recovery: .resumeService)
+
+        #expect(manager.desiredActive == superseded)
+        #expect(manager.lastFailureReason == (superseded ? nil : "Resume failed"))
+    }
+
     @Test func `recovery reloads only a running service left unchanged by removal`() {
         typealias Service = ManagedNodeGatewayMigration.ServiceCustody
         let original = Service(

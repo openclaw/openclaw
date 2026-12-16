@@ -73,8 +73,8 @@ extension GatewayProcessManager {
     {
         guard previous == .service, current == original, current.definition.plist != nil,
               current.runtimePin?.status != .migrationPending else { return .restore }
-        // A second uninstall would hit the same locked plist. Restart enables the job, so
-        // only reload a predecessor we observed running, never a disabled or unverified one.
+        // A second uninstall would hit the same locked plist. A running job can be
+        // disabled at login, so only the observed process tells us whether to resume it.
         return wasRunning ? .resumeService : .leaveStopped
     }
 
@@ -112,10 +112,22 @@ extension GatewayProcessManager {
             expectedServiceAuthority: change.expectedService.serviceAuthority(),
             checkCurrent: { try await self.checkHostingChange(change, requiresActive: true) })
         { throw GatewayHostingError(message: error) }
-        self.hostingChangeInProgress = false
-        self.startIfNeeded()
+        // The daemon already activated this definition. Normal startup would try to
+        // migrate its runtime before attaching, even when the plist cannot be replaced.
+        try await self.checkHostingChange(change, requiresActive: true)
+        self.gatewayStartGeneration &+= 1
         change.generation = self.gatewayStartGeneration
-        self.hostingChangeInProgress = true
+        self.clearLastFailure()
+        self.status = .starting
+    }
+
+    private func finishHostingChange(_ change: HostingChange) {
+        self.finishHostingRecoveryActivation(
+            change.recoveryActivation,
+            generation: change.generation,
+            healthy: change.recoveryHealthy,
+            failure: change.recoveryFailure,
+            recovery: change.recovery)
     }
 
     func setKeepGatewayRunning(
@@ -164,13 +176,7 @@ extension GatewayProcessManager {
         guard service.runtimePin?.status != .migrationPending else { return }
         guard isAuthorized() else { throw CancellationError() }
         let change = HostingChange(manager: self, service: service)
-        defer {
-            self.finishHostingRecoveryActivation(
-                change.recoveryActivation,
-                generation: change.generation,
-                healthy: change.recoveryHealthy,
-                failure: change.recoveryFailure)
-        }
+        defer { self.finishHostingChange(change) }
         if hosting == .app { try self.requireDurableAppHostingEnvironment(change.previousCLI) }
         do {
             try await Self.changeHosting(operations: .init(
@@ -205,10 +211,7 @@ extension GatewayProcessManager {
                     return true
                 },
                 recover: { try await self.recoverHostingChange(change, restorePreference: true) },
-                verifyHealth: {
-                    try await self.verifyHostingChange(change)
-                    if change.recoveryActivation != nil { change.recoveryHealthy = true }
-                }))
+                verifyHealth: { try await self.verifyHostingChange(change) }))
         } catch {
             change.recoveryFailure = error.localizedDescription
             if error.localizedDescription.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) {
@@ -232,13 +235,7 @@ extension GatewayProcessManager {
             runtime: runtime,
             hosting: change.previous,
             capturedServiceEnvironment: change.previous == .service ? change.previousCLI?.environment ?? [:] : [:])
-        defer {
-            self.finishHostingRecoveryActivation(
-                change.recoveryActivation,
-                generation: change.generation,
-                healthy: change.recoveryHealthy,
-                failure: change.recoveryFailure)
-        }
+        defer { self.finishHostingChange(change) }
         do {
             try await Self.changeHosting(operations: .init(
                 prepare: { try await self.checkHostingChange(change, requiresActive: true) },
@@ -263,10 +260,7 @@ extension GatewayProcessManager {
                     return true
                 },
                 recover: { try await self.recoverHostingChange(change, restorePreference: false) },
-                verifyHealth: {
-                    try await self.verifyHostingChange(change)
-                    if change.recoveryActivation != nil { change.recoveryHealthy = true }
-                }))
+                verifyHealth: { try await self.verifyHostingChange(change) }))
         } catch {
             change.recoveryFailure = error.localizedDescription
             if error is CLIInstaller.DoctorProcessesUnsettled {
@@ -431,5 +425,6 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: self.lastFailureReason ?? "The Gateway did not become ready.")
         }
         try await self.checkHostingChange(change, requiresActive: true)
+        change.recoveryHealthy = true
     }
 }

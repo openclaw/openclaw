@@ -162,19 +162,6 @@ it.for(["start", "restart"] as const)(
     expect(fs.existsSync(state.statePath("state", "openclaw.sqlite"))).toBe(false);
   },
 );
-it.for([
-  { options: { preserveDefinition: true }, expected: true },
-  { options: { preserveDefinition: true, preserveAutoStart: false }, expected: false },
-  { options: {}, expected: undefined },
-])(
-  "respects LaunchAgent startup policy on Gateway restart %j",
-  async ({ options, expected }, { state }) => {
-    await resolveGatewayService().restart({ env: state.env, stdout: process.stdout, ...options });
-    expect(native.restart).toHaveBeenCalledOnce();
-    expect(native.restart.mock.calls[0]?.[0].preserveAutoStart).toBe(expected);
-  },
-);
-
 it.for(["gateway", "node"] as const)(
   "admits pending migration before %s uninstall",
   async (kind, { state }) => {

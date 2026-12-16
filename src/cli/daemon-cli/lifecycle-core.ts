@@ -471,6 +471,7 @@ export async function runServiceRestart(params: {
     command: GatewayServiceState["command"] | undefined;
   };
   expectedPort?: number;
+  preserveAutoStart?: boolean;
   beforeServiceMutation?: () => void | Promise<void>;
   repairLoadedService?: (
     ctx: ServiceStartRepairContext,
@@ -676,6 +677,7 @@ export async function runServiceRestart(params: {
         restartResult = await params.service.restart({
           prepareRestart: params.opts?.preserveDefinition ? prepareGatewayRestartIntent : undefined,
           preserveDefinition: configIssue ? true : params.opts?.preserveDefinition,
+          preserveAutoStart: params.preserveAutoStart,
           env: process.env,
           stdout,
           warn,
