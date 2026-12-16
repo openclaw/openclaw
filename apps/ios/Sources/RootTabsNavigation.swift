@@ -118,24 +118,9 @@ extension RootTabs {
         case chat, sessions, files, desktop, terminal, automations, usage
     }
 
-    static func notificationSettingsPath(servingEnabled: Bool, disclosureAccepted: Bool) -> String {
-        servingEnabled && disclosureAccepted
-            ? DashboardRouteMap.devicePermissionsSettingsPath
-            : DashboardRouteMap.deviceSettingsPath
-    }
-
     enum SidebarLayoutMode: Equatable {
         case drawer
         case split
-    }
-
-    enum SidebarSessionPresentation: Equatable {
-        case chat
-        case dashboard
-    }
-
-    static func sidebarPresentation(for session: OpenClawChatSessionEntry) -> SidebarSessionPresentation {
-        session.boardFace == "dashboard" ? .dashboard : .chat
     }
 
     /// The sidebar needs regular space in both axes and enough usable detail width.

@@ -34,6 +34,7 @@ import {
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { subscribePluginSessionsChanged } from "../plugins/services.test-support.js";
+import { internalTurnRunProjection } from "../sessions/input-provenance.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
 
 const persistGatewaySessionLifecycleEventMock = vi.fn();
@@ -1487,6 +1488,71 @@ describe("agent event handler", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a failure terminal behind transcript publication after persistence settles (owned=%s)",
+    async (owned) => {
+      const runId = "run-held-transcript-failure";
+      const sessionKey = "session-held-transcript-failure";
+      const lifecycleGeneration = getAgentEventLifecycleGeneration();
+      const claimId = owned ? claimOwnedRun(runId, { sessionKey, lifecycleGeneration }) : undefined;
+      const persistence = createDeferred();
+      const publication = createDeferred<boolean>();
+      persistGatewaySessionLifecycleEventMock.mockReturnValueOnce(persistence.promise);
+      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
+      h.clearAgentRunContext.mockImplementation(clearRegisteredAgentRunContext);
+      h.register(runId, sessionKey, runId, { chatSend: true, senderConnId: "sender" });
+      h.handler.retireTranscript(
+        {
+          sessionKey,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Saved partial reply" }],
+            __openclaw: { runId, idempotencyKey: "saved-partial" },
+            idempotencyKey: "saved-partial",
+          },
+        },
+        publication.promise,
+      );
+      const event = {
+        runId,
+        sessionKey,
+        lifecycleGeneration,
+        ...(claimId ? { contextClaimId: claimId } : {}),
+        seq: 1,
+        ts: Date.now(),
+        stream: "lifecycle" as const,
+        data: { phase: "error", error: "Synthetic settled failure", executionSettled: true },
+      };
+      try {
+        await h.handler(event);
+        persistence.resolve();
+        await waitForFast(() => expect(h.clearAgentRunContext).toHaveBeenCalled());
+        expect(h.chat()).toEqual([]);
+        expect(h.targetedChat()).toEqual([]);
+        expect(h.targetedAgent()).toHaveLength(owned ? 0 : 1);
+        if (!owned) {
+          expect(h.targetedAgent()[0]?.[1]).toMatchObject({
+            stream: "notice",
+            data: { phase: "chat_error", message: "Synthetic settled failure" },
+          });
+        }
+        publication.resolve(true);
+        await h.handler.dispose();
+        await waitForFast(() => expect(h.chat()).toHaveLength(1));
+        expect(h.chat()[0]?.[1]).toMatchObject({ runId, state: "error" });
+        expect(h.chat()[0]?.[2]).not.toHaveProperty("excludeConnIds");
+        expect(h.targetedChat()).toEqual([]);
+      } finally {
+        persistence.resolve();
+        publication.resolve(true);
+        await h.handler.dispose();
+        if (claimId) {
+          releaseAgentRunContext(runId, claimId);
+        }
+      }
+    },
+  );
+
   it("broadcasts a terminal fallback snapshot when persistence fails", async () => {
     vi.mocked(loadGatewaySessionRow).mockReturnValue({
       key: "session-failed-write",
@@ -1981,6 +2047,43 @@ describe("agent event handler", () => {
     }
   });
 
+  it("publishes the settled rewrite without the original error preview", async () => {
+    const runId = "plugin-rewrite";
+    const sessionKey = "agent:main:rewrite";
+    const notice = createDeferred<string>();
+    const h = createHarness({
+      lifecycleErrorRetryGraceMs: 0,
+      delegateChatError: () => notice.promise,
+    });
+    onTestFinished(() => h.handler.dispose());
+    h.register(runId, sessionKey, runId);
+    await h.emit(runId, "lifecycle", {
+      phase: "error",
+      error: "Fixture private error",
+      errorObservation: {
+        provider: "openai",
+        failoverReason: "server_error",
+        providerErrorMessagePreview: "Fixture private error",
+      },
+    });
+    const errors = () => h.chat().filter(([, payload]) => payload.state === "error");
+    expect(errors()).toHaveLength(0);
+    const title = "Please try this request again later.";
+    notice.resolve(title);
+    await expect.poll(errors).toEqual([
+      expect.arrayContaining([
+        "chat",
+        expect.objectContaining({
+          runId,
+          state: "error",
+          errorMessage: title,
+          errorDetail: { provider: "openai", failoverReason: "server_error" },
+        }),
+      ]),
+    ]);
+    expect(JSON.stringify(errors())).not.toContain("Fixture private error");
+  });
+
   it.each([false, true])(
     "projects active chat.send errors only with a chat link (linked=%s)",
     async (linked) => {
@@ -2072,6 +2175,7 @@ describe("agent event handler", () => {
     const pairing = createDeferred();
     let delayed = false;
     const runtime = createGatewayNodeSessionRuntime({
+      captureNodeSessionRead: () => () => true,
       broadcast: vi.fn(),
       resolveCurrentPairingState: async () => {
         if (delayed) {
@@ -2487,6 +2591,38 @@ describe("agent event handler", () => {
       }
     },
   );
+
+  it("shows only the permission notice from an internal plugin turn in chat", async () => {
+    const h = createHarness();
+    const sessionKey = "agent:main:shipping";
+    const runId = "plugin-check";
+    registerAgentRunContext(runId, {
+      sessionKey,
+      ...internalTurnRunProjection({
+        kind: "internal_system",
+        sourceTool: "plugin",
+        internalPluginId: "fixture",
+      }),
+    });
+    h.sessionMessageSubscribers.subscribe("conn-selected", sessionKey);
+    const permissionMissing = {
+      nodeId: "paired-node",
+      command: "screen.capture",
+      capabilities: ["screenRecording"],
+      state: "denied",
+    };
+    await h.emitMany(runId, [
+      ["notice", { phase: "warning", message: "Background check" }],
+      ["notice", { phase: "warning", kind: "permission_missing", permissionMissing }],
+      ["assistant", { text: "Checked." }],
+    ]);
+    await h.handler.dispose();
+    expect(h.agent().map(([, event]) => event)).toMatchObject([
+      { sessionKey, stream: "notice", data: { permissionMissing } },
+    ]);
+    expect(h.chat()).toHaveLength(0);
+    expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+  });
 
   it("does not project maintenance child events onto its selected parent session", async () => {
     const runId = "run-maintenance-child";

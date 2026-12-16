@@ -15,6 +15,7 @@ export type ExecApprovalRequestPayload = {
   streamProposal?: StreamApprovalProposal;
   scope?: ApprovalScope | null;
   cwd?: string | null;
+  envKeys?: readonly string[];
   host?: string | null;
   nodeId?: string | null;
   security?: string | null;
@@ -49,6 +50,7 @@ export type ExecApprovalRequest = {
   pluginTitle?: string;
   pluginDescription?: string | null;
   pluginDetail?: string | null;
+  pluginHasReviewEvidence?: boolean;
   pluginSeverity?: string | null;
   pluginId?: string | null;
   pluginActions?: unknown;
@@ -206,6 +208,7 @@ function parseApprovalRequested(
             warningText: readStringValue(request.warningText) ?? null,
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
+            envKeys: isStringArray(request.envKeys) ? request.envKeys : undefined,
             host: readStringValue(request.host) ?? null,
             nodeId: readStringValue(request.nodeId) ?? null,
             security: readStringValue(request.security) ?? null,
@@ -234,6 +237,7 @@ function parseApprovalRequested(
       pluginTitle: title,
       pluginDescription: readStringValue(request.description) ?? null,
       pluginDetail: readStringValue(request.detail) ?? null,
+      pluginHasReviewEvidence: request.hasReviewEvidence === true,
       pluginSeverity: readStringValue(request.severity) ?? null,
       pluginId: readStringValue(request.pluginId) ?? null,
       pluginActions: request.actions,

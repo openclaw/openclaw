@@ -121,13 +121,15 @@ describe("plugin authoring commands", () => {
       id: "old-id",
       name: "Old name",
       uiHints: { apiKey: { secret: true } },
+      mcpServers: { notebook: { command: "node", args: ["server.js"] } },
       contracts: {
         tools: ["stale_tool"],
         agentToolResultMiddleware: ["existing-middleware"],
       },
       toolMetadata: {
         demo_optional_echo: structuredClone(signals),
-        stale_tool: { optional: true },
+        stale_tool: { optional: true, loading: "always" },
+        search: { loading: "always" },
       },
     };
 
@@ -147,6 +149,7 @@ describe("plugin authoring commands", () => {
       },
       toolMetadata: {
         demo_optional_echo: { optional: true, ...signals },
+        search: { loading: "always" },
       },
     });
     expect((manifest.toolMetadata as Record<string, unknown>).stale_tool).toBeUndefined();

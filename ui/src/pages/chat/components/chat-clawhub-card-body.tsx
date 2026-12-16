@@ -1,6 +1,13 @@
 import { createDeferred } from "@solidjs/signals";
-import { createMemo, createSignal, isPending, Loading, onSettled, Show } from "solid-js";
-import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
+import {
+  createMemo,
+  createSignal,
+  isPending,
+  Loading,
+  onSettled,
+  Show,
+  useContext,
+} from "solid-js";
 import { pathForPluginSettings } from "../../../app-route-paths.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../../app/operator-access.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -25,29 +32,14 @@ import { installRequestForDiscoveryDetail } from "../../plugins/plugins-page-mod
 import { resolvePluginCatalogIconUrl } from "../../plugins/presentation.tsx";
 import { installPluginFromChatCard } from "./chat-clawhub-card-install.ts";
 import { ChatClawHubCardRow } from "./chat-clawhub-card-row.tsx";
-import { subscribeClawHubCardUpdates } from "./chat-clawhub-card-updates.ts";
+import type { CardPresentation, CardStatus } from "./chat-clawhub-card-status.ts";
+import { subscribeClawHubCardUpdates, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-type CardPresentation = Pick<
-  ClawHubRecommendation,
-  "id" | "kind" | "name" | "description" | "iconUrl"
-> & {
-  registry?: string;
-  pluginId?: string;
-  author?: string;
-  official: boolean;
-  inspection?: PluginsInspectResult;
-};
-type CardStatus = CardPresentation & {
-  installed: boolean;
-  canInstall: boolean;
-  install?: PluginInstallRequest;
-  restricted: boolean;
-  disabled: boolean;
-  connection?: "connected" | "sign-in";
-};
+const selectedCards = new WeakMap<object, Set<string>>();
+
 type StatusRead =
   | { status: "empty" }
   | { status: "ready"; result: CardStatus }
@@ -57,17 +49,20 @@ export function ChatClawHubCardBody(
   props: ChatClawHubCardProps & { onOpenListing: (install?: boolean) => void },
 ) {
   const context = useApplication();
+  const cards = useContext(TranscriptPluginCards);
   let active = true;
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const notify = () => active && setRevision((value) => value + 1);
-  const [statusRequest, setStatusRequest] = createSignal<Promise<StatusRead>>();
+  const [statusRequest, setStatusRequest] = createSignal<StatusRead | Promise<StatusRead>>();
   const status = createDeferred<StatusRead>(() => statusRequest() ?? { status: "empty" });
-  const statusPending = () => status().status === "empty" || isPending(() => status());
+  const [retained, setRetained] = createSignal<CardStatus>();
+  const pending = () => status().status === "empty" || isPending(() => status());
+  const statusPending = () => pending() && !retained();
   const readyStatus = () => {
     const current = status();
-    return !statusPending() && current.status === "ready" ? current.result : undefined;
+    return pending() ? retained() : current.status === "ready" ? current.result : undefined;
   };
-  const readFailed = () => !statusPending() && status().status === "failed";
+  const readFailed = () => !pending() && status().status === "failed";
   const state: {
     iconUrls: Record<string, string>;
     pluginIconUrls: Record<string, string>;
@@ -85,9 +80,13 @@ export function ChatClawHubCardBody(
     revision();
     return state;
   };
+  let admittedStatus: CardStatus | undefined;
   let generation = 0;
   let controller: AbortController | undefined;
   let previousArgs: unknown[] = [];
+  let selection:
+    | { id: string; sessionKey?: string; agentId?: string; intent?: "install" | "manage" }
+    | undefined;
   const connection = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
   const installations = pluginInstallOperations(context.gateway);
   const mcpLogin = createPluginMcpLogin(
@@ -158,31 +157,86 @@ export function ChatClawHubCardBody(
   function load(force = false) {
     const snapshot = context.gateway.snapshot;
     if (connection.transition(snapshot)) {
+      if (selection) {
+        selection.intent = undefined;
+      }
       mcpLogin.reset();
       resetIcons();
     }
     const card = props.recommendation;
     const agentId = props.agentId;
+    const sessionKey = props.sessionKey;
     const scope = connection.capture();
+    if (
+      selection &&
+      (selection.id !== card?.id ||
+        selection.sessionKey !== sessionKey ||
+        selection.agentId !== agentId)
+    ) {
+      selection = undefined;
+    }
+    const lazy = card?.kind === "plugin" && card.loadOn === "interaction";
+    if (
+      lazy &&
+      !selection &&
+      cards &&
+      selectedCards.get(cards)?.has(JSON.stringify([sessionKey, agentId, card.id]))
+    ) {
+      selection = { id: card.id, sessionKey, agentId };
+    }
+    const preview = lazy && !selection;
     const args = [
       scope?.client,
       agentId,
+      sessionKey,
+      snapshot.hello,
+      preview ? card : undefined,
       connection.epoch,
-      card?.kind === "plugin" ? snapshot.pluginCapabilities?.generation : undefined,
+      card?.kind === "plugin" && !preview ? snapshot.pluginCapabilities?.generation : undefined,
       card?.id,
       card?.kind,
       card?.kind === "skill" ? card.registry : undefined,
     ];
-    if (!force && args.every((arg, index) => arg === previousArgs[index])) {
+    if ((!force || preview) && args.every((arg, index) => arg === previousArgs[index])) {
       return;
     }
     previousArgs = args;
+    admittedStatus = undefined;
+    setRetained(undefined);
     controller?.abort();
     const requestGeneration = ++generation;
     if (!scope || !card) {
       setStatusRequest(undefined);
       notify();
       return;
+    }
+    if (preview) {
+      if (state.presentation) {
+        mcpLogin.reset();
+        resetIcons();
+      }
+      const admin = hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
+      const result: CardStatus = {
+        ...card,
+        preview: true,
+        canInstall: !card.installed && admin,
+        restricted: !admin,
+        disabled: false,
+      };
+      admittedStatus = result;
+      setStatusRequest({ status: "ready", result });
+      notify();
+      return;
+    }
+    const canRead = hasOperatorReadAccess(snapshot.hello?.auth ?? null);
+    const entry =
+      card.kind === "plugin" && sessionKey && agentId && canRead
+        ? cards?.admit(card.id, sessionKey, agentId, force || requestGeneration !== 1)
+        : undefined;
+    if (entry?.status) {
+      admittedStatus = entry.status;
+      presentCard(entry.status);
+      setRetained(entry.status);
     }
     const client = scope.client;
     controller = new AbortController();
@@ -203,7 +257,7 @@ export function ChatClawHubCardBody(
         try {
           const result = await (async (): Promise<CardStatus> => {
             if (card.kind === "plugin") {
-              if (!hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
+              if (!canRead) {
                 return {
                   ...card,
                   installed: false,
@@ -290,9 +344,32 @@ export function ChatClawHubCardBody(
           if (result.iconUrl && !state.iconUrls[result.iconUrl]) {
             catalogIcons.invalidate(result.iconUrl);
           }
+          if (entry) {
+            entry.status =
+              result.installed && !result.connection
+                ? { ...result, install: undefined, inspection: undefined }
+                : undefined;
+          }
+          admittedStatus = result;
           presentCard(result);
+          const intent = selection?.intent;
+          if (selection && intent) {
+            selection.intent = undefined;
+            if (
+              (intent === "install" && result.canInstall) ||
+              (intent === "manage" && result.installed)
+            ) {
+              runPrimary(result);
+            }
+          }
           return { status: "ready", result };
         } catch (error) {
+          if (entry && current()) {
+            entry.status = undefined;
+          }
+          if (current() && selection) {
+            selection.intent = undefined;
+          }
           return current() ? { status: "failed", error } : { status: "empty" };
         }
       })(),
@@ -311,6 +388,9 @@ export function ChatClawHubCardBody(
     }
   }
   onSettled(() => {
+    if (props.recommendation?.kind === "plugin") {
+      cards?.watch(installations);
+    }
     const stop = subscribeClawHubCardUpdates(context.gateway, document, load);
     const stopInstallations = installations.subscribe(onInstallProgress);
     return () => {
@@ -353,8 +433,7 @@ export function ChatClawHubCardBody(
   const installing = () =>
     Boolean(installProgress() && installProgress()?.finishedAt === undefined);
   const authState = () => mcpLogin.dialog.state();
-  const signedInPluginId = () => {
-    const result = readyStatus();
+  const signedInPluginId = (result = readyStatus()) => {
     return result?.connection === "connected" && !result.disabled ? result.pluginId : undefined;
   };
   const authorizing = () => authState().phase === "starting" || authState().phase === "step";
@@ -468,6 +547,9 @@ export function ChatClawHubCardBody(
       return t("common.retry");
     }
     const result = readyStatus();
+    if (result?.preview && result.installed) {
+      return t("common.continue");
+    }
     if (signedInPluginId()) {
       return t("pluginsPage.detailSettings");
     }
@@ -481,8 +563,8 @@ export function ChatClawHubCardBody(
         ? t("pluginsPage.install")
         : undefined;
   };
-  const runPrimary = () => {
-    if (installing()) {
+  const runPrimary = (result = readyStatus()) => {
+    if (!active || installing() || (result && result !== admittedStatus)) {
       return;
     }
     if (authorizing()) {
@@ -494,7 +576,23 @@ export function ChatClawHubCardBody(
       return;
     }
     const progress = installProgress();
-    const result = readyStatus();
+    if (result?.preview && online() && (!progress?.failure || progress.retry?.kind === "install")) {
+      if (!selection) {
+        selection = {
+          id: result.id,
+          sessionKey: props.sessionKey,
+          agentId: props.agentId,
+          intent: result.installed ? "manage" : "install",
+        };
+        if (cards) {
+          const selected = selectedCards.get(cards) ?? new Set();
+          selectedCards.set(cards, selected);
+          selected.add(JSON.stringify([props.sessionKey, props.agentId, result.id]));
+        }
+        load(true);
+      }
+      return;
+    }
     const retryInstall = progress?.retry?.kind === "install";
     if (result?.install && online() && (!progress || retryInstall)) {
       void install(result.install);
@@ -511,7 +609,7 @@ export function ChatClawHubCardBody(
       load(true);
       return;
     }
-    const pluginId = signedInPluginId();
+    const pluginId = signedInPluginId(result);
     if (pluginId) {
       context.navigate("plugin-settings", {
         pathname: pathForPluginSettings(pluginId, context.basePath),
@@ -539,7 +637,7 @@ export function ChatClawHubCardBody(
   );
   return (
     <>
-      <Show when={[props.recommendation, props.agentId]} keyed>
+      <Show when={[props.recommendation, props.agentId, props.sessionKey]} keyed>
         {(_input) => {
           onSettled(() => {
             load();
@@ -696,7 +794,7 @@ export function ChatClawHubCardBody(
                         },
                       ]}
                       disabled={installing() || (authorizing() && mcpLogin.dialog.cancelling)}
-                      onClick={runPrimary}
+                      onClick={() => runPrimary()}
                     >
                       {label()}
                     </button>

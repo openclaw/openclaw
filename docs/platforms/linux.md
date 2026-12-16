@@ -265,6 +265,10 @@ setup automatically and opens custodian onboarding in the Control UI. The
 custodian prepares available AI access and explains the selection and alternatives.
 **Use a different Gateway** opens Manage Gateways, **Review permissions** opens
 this computer's permissions, and **Open AI setup** opens Models.
+When you finish setup and open chat with a new single agent, **Welcome to
+OpenClaw** opens with a greeting from Molty. The agent has the lobster avatar
+unless you supplied your own name during setup.
+
 The card labels the local Gateway **This computer** and saved remote Gateways
 by name; its native actions retain the selected Gateway's base path.
 
@@ -901,7 +905,8 @@ cat /proc/<child-pid>/oom_score_adj
 
 When the write succeeds, the expected value for covered children is `1000`.
 If `/proc` is unavailable or unwritable, the child still runs without the OOM
-bias. The Gateway process itself keeps its normal score (usually `0`).
+bias, and the shim discards the error from the failed write. The Gateway
+process itself keeps its normal score (usually `0`).
 
 The systemd unit's `OOMPolicy=continue` keeps the Gateway service alive when
 a transient child is selected by the OOM killer instead of marking the whole

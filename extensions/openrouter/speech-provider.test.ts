@@ -1,3 +1,4 @@
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { requireFirstPostJsonRecordRequest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildOpenRouterSpeechProvider } from "./speech-provider.js";
@@ -74,6 +75,66 @@ describe("openrouter speech provider", () => {
     });
     const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "speech request");
     expect(body).toHaveProperty("speed", expected);
+  });
+
+  it("uses the generated voice for catalog discovery and synthesis", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
+      OPENROUTER_SPEECH_DEFAULTS: { voice: "af_bella" },
+    }));
+    try {
+      const { default: catalog } = await import("./capability-catalog.js");
+      const provider = expectDefined(catalog.speechProviders[0], "OpenRouter speech provider");
+      expect(provider.voices).toEqual(["af_bella"]);
+      expect(await provider.listVoices?.({})).toEqual([{ id: "af_bella", name: "af_bella" }]);
+      const providerConfig = expectDefined(
+        provider.resolveConfig?.({
+          cfg: {},
+          rawConfig: { providers: { openrouter: { apiKey: "sk-test" } } },
+          timeoutMs: 1_000,
+        }),
+        "OpenRouter speech config",
+      );
+      expect(providerConfig.voice).toBe("af_bella");
+      mockAudioResponse();
+      const result = await provider.synthesize({
+        text: "hello",
+        cfg: {},
+        providerConfig,
+        target: "voice-note",
+        timeoutMs: 1_000,
+      });
+      const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "speech request");
+      expect(body).toEqual({
+        model: "hexgrad/kokoro-82m",
+        input: "hello",
+        voice: "af_bella",
+        response_format: "mp3",
+      });
+      expect(result).toMatchObject({ fileExtension: ".mp3", voiceCompatible: true });
+    } finally {
+      vi.doUnmock("./model-profiles/speech.generated.js");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    [" ", "af_heart"],
+    [" af_sky ", "af_sky"],
+  ])("resolves voice override %j before PCM delivery", async (voiceId, expected) => {
+    mockAudioResponse();
+    const result = await buildOpenRouterSpeechProvider().synthesize({
+      text: "hello",
+      cfg: {},
+      providerConfig: { apiKey: "sk-test", speakerVoice: "af_heart", responseFormat: "pcm" },
+      providerOverrides: { voiceId },
+      target: "audio-file",
+      timeoutMs: 1_000,
+    });
+    const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "speech request");
+    expect(body).toMatchObject({ voice: expected, response_format: "pcm" });
+    expect(result).toMatchObject({ fileExtension: ".pcm", voiceCompatible: false });
   });
 
   it("advertises the documented ElevenLabs route", () => {
@@ -156,6 +217,7 @@ describe("openrouter speech provider", () => {
   it("defaults to a live-proven OpenRouter TTS model", () => {
     const provider = buildOpenRouterSpeechProvider();
     expect(provider.defaultTimeoutMs).toBe(120_000);
+    expect(provider.voices).toEqual(["af_alloy"]);
 
     expect(
       provider.resolveConfig?.({ cfg: {} as never, rawConfig: {}, timeoutMs: 30_000 }),

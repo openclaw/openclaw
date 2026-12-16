@@ -1,4 +1,3 @@
-// Root-owned integration: core's message-action runner in front of the public Telegram plugin.
 import { createServer } from "node:http";
 import {
   createEmptyPluginRegistry,
@@ -30,7 +29,6 @@ const presentation = (value: string) => ({
       type: "buttons",
       buttons: [
         { label: "Typed", action: { type: "callback", value } },
-        // Legacy values keep their 64-byte budget minus the 2-byte mark.
         { label: "Legacy", value: "x".repeat(62) },
       ],
     },
@@ -65,7 +63,6 @@ it("sends message-action callbacks with the agent mark on the send and edit path
       channels: { telegram: { botToken: "123456:agent-controls", apiRoot: botApi.url } },
     } satisfies OpenClawConfig;
     await withStateDirEnv("openclaw-telegram-agent-controls-", async () => {
-      // Core-forced delivery (the queue-persistence path) skips Telegram's prepareSendPayload hook.
       await runMessageAction({
         cfg,
         action: "send",

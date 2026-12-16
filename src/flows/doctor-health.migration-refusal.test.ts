@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as doctorMaintenance from "../commands/doctor-maintenance.js";
+import { createDoctorMaintenanceFixture } from "../commands/doctor-maintenance.test-support.js";
 import * as retainedRuntime from "../commands/doctor-retained-runtime.js";
 import * as nocow from "../commands/doctor-sqlite-nocow.js";
 import { readConfigFileSnapshot } from "../config/config.js";
@@ -60,19 +61,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFile: snapshotProcesses.execFile };
 });
 
-const maintenance = vi.hoisted(() => ({
-  signal: new AbortController().signal,
-  serviceUpdateVerdict: undefined,
-  warnings: [],
-  failureFacts: [],
-  databaseWrites: undefined,
-  run: <T>(operation: () => T): T => operation(),
-  finish: vi.fn(),
-  releaseState: vi.fn(),
-  repairSqliteNoCow: vi.fn(),
-  enableSqliteReclamation: vi.fn(),
-  release: vi.fn(),
-}));
+const maintenance = vi.mocked(createDoctorMaintenanceFixture(), true);
 const resultWriter = await vi.importActual<typeof import("../infra/update-doctor-result.js")>(
   "../infra/update-doctor-result.js",
 );
@@ -269,7 +258,9 @@ describe("Doctor refused-migration maintenance outcome", () => {
           });
           const first = await readConfigFileSnapshot();
           maintenance.finish.mockImplementationOnce(async (_cfg, writeConfig) => {
-            expect(writeConfig).toBeTypeOf("function");
+            if (typeof writeConfig !== "function") {
+              throw new Error("Maintenance must supply the config writer");
+            }
             if (outcome === "conflict") {
               fs.appendFileSync(state.configPath, "\n// operator-only raw drift\n");
             } else if (outcome === "missing-receipt") {

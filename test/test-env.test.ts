@@ -1,4 +1,3 @@
-// Test environment tests validate shared env setup helpers.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -72,7 +71,6 @@ function expectEnvAbsent(keys: string[]) {
   expect(keys.filter((key) => process.env[key] !== undefined)).toEqual([]);
 }
 
-// Compare every key without printing ambient credentials in assertion failures.
 function changedEnvKeys(expected: NodeJS.ProcessEnv): string[] {
   return [...new Set([...Object.keys(expected), ...Object.keys(process.env)])].filter(
     (key) => expected[key] !== process.env[key],

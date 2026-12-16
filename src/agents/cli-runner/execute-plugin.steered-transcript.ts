@@ -2,6 +2,7 @@ import {
   MessageInjectionAcceptedUnconfirmedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
@@ -13,7 +14,6 @@ import type {
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type {
   ReplyBackendMessageInjectionV2,
-  ReplyBackendQueueMessageOptions,
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
@@ -35,8 +35,8 @@ export function createSteeredCliMessageInjection(params: {
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   const queueMessage = async (
-    text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    originalText: string,
+    options: Parameters<ReplyBackendMessageInjectionV2["queueMessage"]>[1],
     assertInjectionCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
   ): Promise<ReplyBackendQueueMessageResult | undefined> => {
@@ -50,7 +50,12 @@ export function createSteeredCliMessageInjection(params: {
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
-      const message = await recorder?.resolveMessage();
+      const inboundContext: QueuedSteeringContext | undefined = options?.currentInboundContext;
+      const edit = inboundContext?.refreshQueuedMessage
+        ? await inboundContext.refreshQueuedMessage(originalText)
+        : undefined;
+      const text = edit?.prompt ?? originalText;
+      const message = edit?.message ?? (await recorder?.resolveMessage());
       const images = hasPromptImageInput(options)
         ? await loadCliPromptImages({
             prompt: text,
@@ -63,25 +68,37 @@ export function createSteeredCliMessageInjection(params: {
             userTurnTranscriptRecorder: recorder,
           })
         : [];
-      const context = options?.currentInboundContext;
-      let steeredText = text;
-      let promptContext: CliBackendPromptContext | undefined = context
-        ? {
-            prependContext: labelRuntimeContextText(
-              projectRuntimeContextFragments(
-                context.fragments ?? [{ kind: "conversation-data", text: context.text }],
-              ),
+      const buildPromptContext = (): CliBackendPromptContext | undefined => {
+        const context = inboundContext?.consumeForSubmission?.() ?? inboundContext;
+        if (!context) {
+          return undefined;
+        }
+        return {
+          prependContext: labelRuntimeContextText(
+            projectRuntimeContextFragments(
+              context.fragments ?? [{ kind: "conversation-data", text: context.text }],
             ),
-          }
-        : undefined;
+          ),
+        };
+      };
+      const deferred = Boolean(inboundContext?.consumeForSubmission);
+      let promptContext = deferred ? undefined : buildPromptContext();
+      let steeredText = text;
       if (gate) {
+        if (deferred) {
+          await prepareCurrent?.();
+          assertInjectionCurrent();
+          promptContext = buildPromptContext();
+        }
         const request = await gate(
-          toCliModelRequestPayload(steeredText, promptContext),
+          toCliModelRequestPayload(text, promptContext),
           message ?? { role: "user", content: text },
         );
         steeredText = request.prompt;
         promptContext = readCliPromptContext(request);
       }
+      const readPromptContext = () =>
+        deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -89,6 +106,7 @@ export function createSteeredCliMessageInjection(params: {
           try {
             await withMessageInjectionAdmission(prepareCurrent, () => {
               assertInjectionCurrent();
+              readPromptContext();
               submit();
               submitted = true;
               params.onInputSubmitted?.(
@@ -106,7 +124,9 @@ export function createSteeredCliMessageInjection(params: {
           ...(isHostGeneratedInputProvenance(message?.provenance)
             ? { promptOrigin: "host" as const }
             : {}),
-          ...(promptContext ? { promptContext } : {}),
+          get promptContext() {
+            return readPromptContext();
+          },
           ...(images.length > 0 ? { images } : {}),
         },
       );
@@ -154,6 +174,7 @@ export function createSteeredCliMessageInjection(params: {
   };
   return {
     version: 2,
+    supportsDeferredContext: true,
     isAvailable: () => !params.signal.aborted && params.getInjection()?.isAvailable() === true,
     queueMessage: (text, options, assertInjectionCurrent) =>
       queueMessage(text, options, assertInjectionCurrent),

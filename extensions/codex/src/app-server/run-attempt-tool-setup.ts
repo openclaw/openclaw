@@ -641,13 +641,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         { nativeToolSurfaceEnabled },
       );
       if (
-        !authenticatedScheduledMode &&
-        bundleMcpThreadConfig.staticServerNames.length > 0 &&
-        !canResolveScheduledConfiguredMcpCreatorAuthority
+        requiresScheduledCodexAppAuthority ||
+        (!authenticatedScheduledMode && bundleMcpThreadConfig.staticServerNames.length > 0)
       ) {
-        delete cronCreatorToolAllowlistCaptureRef.value;
-      }
-      if (requiresScheduledCodexAppAuthority) {
         delete cronCreatorToolAllowlistCaptureRef.value;
       }
     };

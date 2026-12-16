@@ -15,6 +15,7 @@ import type { SqliteWorkerStateContext } from "./sqlite-worker-state-context.js"
 import type { SqliteWorkerTransferHandle } from "./sqlite-worker-transfer.js";
 
 export {
+  SqliteWorkerAdmissionTimeoutError,
   SqliteWorkerError,
   wrapSqliteWorkerError,
   retainSqliteWorkerErrorCode,
@@ -190,6 +191,7 @@ export type SqliteWorkerReply = {
     }
 );
 
+export const SQLITE_WORKER_ADMISSION_DEADLINE_MS = 1_000;
 export const SQLITE_WORKER_MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 export const SQLITE_WORKER_MAX_RESULT_BYTES = 64 * 1024 * 1024;
 
@@ -200,19 +202,6 @@ export const SqliteWorkerOpenRefusedError = resolveGlobalSingleton(
       constructor(readonly originalError: unknown) {
         super("SQLite worker admission was refused before agent open", { cause: originalError });
         this.name = "SqliteWorkerOpenRefusedError";
-      }
-    },
-);
-
-export const SqliteWorkerAdmissionTimeoutError = resolveGlobalSingleton(
-  Symbol.for("openclaw.sqliteWorkerAdmissionTimeoutError"),
-  () =>
-    class AdmissionTimeoutError extends Error {
-      readonly code = "admission-timeout";
-
-      constructor() {
-        super("SQLite host admission timed out; retry after transaction rollback");
-        this.name = "SqliteWorkerAdmissionTimeoutError";
       }
     },
 );

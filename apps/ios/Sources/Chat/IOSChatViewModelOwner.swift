@@ -159,6 +159,10 @@ final class IOSChatViewModelOwner {
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
             activeAgentId: appModel.chatDeliveryAgentId,
             sessionRoutingContract: appModel.chatSessionRoutingContract,
+            displayProfileID: { [weak appModel] in
+                guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
+                return appModel.sidebarProfileID
+            },
             attachmentOwnerIsActive: { [weak voiceNoteRecorder] in
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
@@ -173,6 +177,7 @@ final class IOSChatViewModelOwner {
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         viewModel.statusStrip.toasts = appModel.toasts
+        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

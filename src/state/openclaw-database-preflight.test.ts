@@ -809,6 +809,7 @@ it("keeps every same-version additive column bare and canonical", () => {
     throw new Error("Canonical channel authorization index is missing");
   }
   database.exec("DROP INDEX idx_user_profile_identities_authorization;");
+  database.exec("DROP INDEX idx_subagent_runs_maintenance_protected;");
   for (const { columnName, dataType, tableName } of CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS) {
     expectBareColumn(database, tableName, columnName, dataType);
     database.exec(`ALTER TABLE "${tableName}" DROP COLUMN "${columnName}";`);

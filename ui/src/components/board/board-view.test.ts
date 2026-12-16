@@ -736,17 +736,24 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved Beta chart"));
   });
 
-  it("previews a native report in both tabs and restores it on refusal", async () => {
-    const save = deferred();
-    const applyOps = vi.fn(() => save.promise);
+  function reportSnapshot(overrides: Parameters<typeof boardWidget>[0]) {
     const initial = snapshot();
     const report = boardWidget({
       contentKind: "plugin",
       pluginKind: "session:report",
+      ...overrides,
+    });
+    initial.widgets[0] = report;
+    return { initial, report };
+  }
+
+  it("previews a native report in both tabs and restores it on refusal", async () => {
+    const save = deferred();
+    const applyOps = vi.fn(() => save.promise);
+    const { initial, report } = reportSnapshot({
       instanceId: "report-instance",
       props: { blocks: [{ type: "text", text: "Schedule ready" }] },
     });
-    initial.widgets[0] = report;
     const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
     const [cell, sibling] = cellsOf(view);
     await openBoardMenu(cell!);
@@ -790,13 +797,7 @@ describe("openclaw-board-view", () => {
     async (replyFirst) => {
       const save = deferred();
       const applyOps = vi.fn(() => save.promise);
-      const initial = snapshot();
-      const report = boardWidget({
-        contentKind: "plugin",
-        pluginKind: "session:report",
-        instanceId: "original-report",
-      });
-      initial.widgets[0] = report;
+      const { initial, report } = reportSnapshot({ instanceId: "original-report" });
       const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
       await openBoardMenu(cellsOf(view)[0]!);
       view.querySelector<HTMLButtonElement>('[data-value="move:ops"]')!.click();
@@ -833,13 +834,7 @@ describe("openclaw-board-view", () => {
       .mockReturnValueOnce(move.promise)
       .mockReturnValueOnce(resize.promise)
       .mockReturnValueOnce(nudge.promise);
-    const initial = snapshot();
-    const report = boardWidget({
-      contentKind: "plugin",
-      pluginKind: "session:report",
-      instanceId: "report-instance",
-    });
-    initial.widgets[0] = report;
+    const { initial, report } = reportSnapshot({ instanceId: "report-instance" });
     initial.widgets.push(boardWidget({ name: "third", position: 2 }));
     const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
     const [cell, sibling] = cellsOf(view);

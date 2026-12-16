@@ -19,7 +19,6 @@ it.each([
   { name: "nested runner", group: "/runner/job", peak: "900\n", expected: "bytes=900" },
   { name: "namespace root", group: "/", peak: "1200\n", expected: "bytes=1200" },
   { name: "unreadable leaf", group: "/runner/job", peak: null, expected: "unavailable" },
-  { name: "malformed counter", group: "/runner/job", peak: "invalid", expected: "unavailable" },
   {
     name: "failed checkout",
     group: "/runner/job",

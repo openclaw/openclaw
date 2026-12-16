@@ -62,14 +62,17 @@ export async function runColdMutation(
             plan.databaseOptions,
             async () => {
               const sweep = await execution.runExisting(admitted, (worker) =>
-                worker.execute({
-                  type: "session.cold.sweep",
-                  input: {
-                    sessionId: plan.sessionId,
-                    afterSeq: plan.afterSeq,
-                    maxRows: plan.maxRows,
+                worker.execute(
+                  {
+                    type: "session.cold.sweep",
+                    input: {
+                      sessionId: plan.sessionId,
+                      afterSeq: plan.afterSeq,
+                      maxRows: plan.maxRows,
+                    },
                   },
-                }),
+                  { signal },
+                ),
               );
               if (!sweep) {
                 throw new Error("Cold transcript cleanup lost its database");
@@ -160,7 +163,6 @@ export async function runColdMutation(
           (authorize) =>
             runSqliteTranscriptArchiveWorkerOperation<{
               result: SessionColdMutationResult;
-              cleanupIncomplete?: boolean;
             }>({
               diagnostics,
               signal,
@@ -204,7 +206,7 @@ export async function runColdMutation(
               } satisfies SessionColdWorkerData,
             }),
         );
-        if (!completed || completed.cleanupIncomplete) {
+        if (!completed) {
           throw new Error(
             "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
           );
@@ -229,6 +231,7 @@ export async function runColdMutation(
               }),
             assertAllowed,
             source,
+            signal,
           );
         } else if (
           completed.result.restored &&
