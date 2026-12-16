@@ -651,6 +651,7 @@ export function finalizeAutomationChecks(
     checks?: AutomationChecks;
     triggerChecks?: AutomationChecks;
     scheduled: boolean;
+    terminalOneShot?: boolean;
     runAtMs: number;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -688,7 +689,7 @@ export function finalizeAutomationChecks(
     }
     failures.set(id, failure);
     failure.reports++;
-    if (!alertConfig || failure.reports < alertConfig.after) {
+    if (!alertConfig || (!params.terminalOneShot && failure.reports < alertConfig.after)) {
       continue;
     }
     const notice = failure.notice;
@@ -716,6 +717,7 @@ export function finalizeAutomationChecks(
       alertConfig,
       status: "error",
       checks: due,
+      terminalOneShot: params.terminalOneShot,
       previousAlertNotDelivered: due === retry,
       error: due.map(({ id }) => `${id}: ${broken.get(id)}`).join("\n"),
       consecutiveCount: Math.min(...due.map((check) => check.reports)),

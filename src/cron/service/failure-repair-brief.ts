@@ -31,10 +31,10 @@ export function buildCronFailureRepairBrief(params: {
   );
   return [
     `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
-    params.checkIds
-      ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. Preserve checkpoints and completed work. Test script fixes first. Immediately before saving, use automations get and include the latest compatible state.triggerState in the update or the checkpoints reset. Have the next scheduled run verify the same checks.`
-      : params.terminal
-        ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). No separate alert was sent.`
+    params.terminal
+      ? `A one-time automation (id ${job.id}), created in this conversation, ${params.checkIds ? "completed with broken checks" : "failed"} and will not run again (now disabled). No separate alert was sent.`
+      : params.checkIds
+        ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. Preserve checkpoints and completed work. Test script fixes first. Immediately before saving, use automations get and include the latest compatible state.triggerState in the update or the checkpoints reset. Have the next scheduled run verify the same checks.`
         : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. No separate alert was sent.`,
     wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
     wrapPromptDataBlock({

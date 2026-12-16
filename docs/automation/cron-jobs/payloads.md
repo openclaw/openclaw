@@ -430,9 +430,11 @@ If the fix changes the script, read the job and include its current
 After catching up from the saved checkpoint, report
 `checks: [{ id: "replies", verified: true }]` on a scheduled run. A quiet trigger
 can verify recovery with `fire: false`. A manual run, an omitted check, or a
-successful read from another source leaves the incident open. The schedule
-continues if repair fails. A repeated report after repair alerts you instead
-of starting another repair turn.
+successful read from another source leaves the incident open. Recurring jobs
+keep running if repair fails. A repeated report after repair alerts you
+instead of starting another repair turn. When a watcher fires once and
+stops, its repair request asks the creating conversation to handle the
+missing work without waiting for another run.
 
 With `payload.skipIfScratchEmpty: true` (`--skip-if-scratch-empty`), blank text,
 comments, headings, fence markers, and empty checklist stubs count as an empty

@@ -282,6 +282,25 @@ describe("CronService failure repair", () => {
     }),
   );
 
+  it("requests terminal repair when a watcher fires once with a broken check", () => {
+    const { job, deferredNotifications } = applyError(
+      { trigger: { script: "fire", once: true }, failureAlert: { after: 3 } },
+      {
+        status: "ok",
+        delivered: true,
+        triggerEval: {
+          fired: true,
+          stateChanged: false,
+          checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+        },
+      },
+    );
+    expect(job.enabled).toBe(false);
+    expect(deferredNotifications).toMatchObject([
+      { kind: "failure-repair", text: expect.stringContaining("will not run again") },
+    ]);
+  });
+
   it("rearms only the check verified by a scheduled run", () => {
     const failed = { id: "replies", requestRepair: "Reader stopped" };
     const run = (job: Partial<CronJob>, checks: Parameters<typeof applyJobResult>[2]["checks"]) =>
