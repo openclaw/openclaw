@@ -6,12 +6,7 @@ import type {
   NativeDeviceSettingsSnapshot,
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
-import {
-  persistDictationAudio,
-  setDictationAudioEnabled,
-  loadSettings,
-  patchSettings,
-} from "../../app/settings.ts";
+import { setDictationAudioEnabled, loadSettings, patchSettings } from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -724,11 +719,15 @@ export function Talk(props: TalkViewProps) {
                   <RetryAction
                     type="button"
                     label={t("talkPage.dictationAudioRetry")}
-                    onRetry={() => setChimes(persistDictationAudio())}
+                    onRetry={() =>
+                      setChimes(
+                        setDictationAudioEnabled(chimes().dictationAudioEnableFailed === true),
+                      )
+                    }
                   />
                 }
               >
-                {chimes().dictationAudioEnabled
+                {chimes().dictationAudioEnableFailed
                   ? t("talkPage.dictationAudioEnableFailed")
                   : t("talkPage.dictationAudioDisableFailed")}
               </InlineAlert>

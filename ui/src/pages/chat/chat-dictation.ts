@@ -4,7 +4,7 @@ import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { setChatError } from "./chat-history-state.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 
-export type DictationAudio = { wavBase64: string };
+export type DictationAudio = { wavBase64: string; consent: AbortSignal };
 
 export async function supportsDictationAudio(host: ChatHost, sessionKey: string, agentId?: string) {
   const consent = dictationAudioConsent();

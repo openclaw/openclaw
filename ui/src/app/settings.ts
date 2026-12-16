@@ -84,6 +84,7 @@ type PersistedUiSettings = Omit<
   | "sidebarEntries"
   | "dictationAudioEnabled"
   | "dictationAudioSavePending"
+  | "dictationAudioEnableFailed"
   | "background"
 > &
   Partial<ProfileNavigation> & {
@@ -442,7 +443,10 @@ export function loadUiPreferences(
       catalogOpenTarget: normalizeCatalogOpenTarget(parsed.catalogOpenTarget),
       realtimeTalkInputDeviceId: normalizeOptionalString(parsed.realtimeTalkInputDeviceId),
       realtimeTalkVideoDeviceId: normalizeOptionalString(parsed.realtimeTalkVideoDeviceId),
-      ...dictationPreference(gatewayUrl, parsed.dictationAudioProfiles),
+      ...dictationPreference(
+        gatewayUrl,
+        source.available ? parsed.dictationAudioProfiles : undefined,
+      ),
       talkChimeStart: parsed.talkChimeStart !== false,
       talkChimeEnd: parsed.talkChimeEnd !== false,
       talkChimeReply: parsed.talkChimeReply !== false,
@@ -514,9 +518,27 @@ function dictationPreference(gatewayUrl: string, profiles?: string[]) {
     ? pendingDictationAudio.get(gatewayOriginScope(gatewayUrl))?.get(profile)
     : undefined;
   return {
-    dictationAudioEnabled: pending ?? normalizeUniqueTrimmedStringList(profiles).includes(profile),
+    dictationAudioEnabled:
+      pending === undefined && normalizeUniqueTrimmedStringList(profiles).includes(profile),
+    dictationAudioEnableFailed: pending === true,
     dictationAudioSavePending: pending !== undefined,
   };
+}
+
+export function reconcileStoredDictationChoice(gatewayUrl: string) {
+  const scope = gatewayOriginScope(gatewayUrl);
+  const changes = pendingDictationAudio.get(scope);
+  if (!changes) {
+    return;
+  }
+  for (const [profile, enabled] of changes) {
+    if (enabled) {
+      changes.delete(profile);
+    }
+  }
+  if (!changes.size) {
+    pendingDictationAudio.delete(scope);
+  }
 }
 
 export function revokeDictationConsent() {
@@ -547,11 +569,7 @@ export function setDictationAudioEnabled(enabled: boolean) {
   const changes = pendingDictationAudio.get(scope) ?? new Map<string, boolean>();
   changes.set(dictationAudioProfile(settings.gatewayUrl), enabled);
   pendingDictationAudio.set(scope, changes);
-  return persistDictationAudio(settings);
-}
-
-export function persistDictationAudio(settings = loadSettings()) {
-  saveSettings(settings, { writeShortcuts: false });
+  saveSettings(settings, { writeShortcuts: false, enableDictationAudio: enabled });
   return loadSettings();
 }
 
@@ -587,6 +605,7 @@ export function saveSettings(
   options: {
     selectGateway?: boolean;
     writeShortcuts?: boolean;
+    enableDictationAudio?: boolean;
   } = {},
 ) {
   const storage = getSafeLocalStorage();
@@ -637,10 +656,10 @@ export function saveSettings(
   );
   const profiles = new Set(normalizeUniqueTrimmedStringList(source?.parsed.dictationAudioProfiles));
   for (const [profile, enabled] of pendingDictationAudio.get(scope) ?? []) {
-    if (enabled) {
-      profiles.add(profile);
-    } else {
+    if (!enabled) {
       profiles.delete(profile);
+    } else if (options.enableDictationAudio && profile === dictationAudioProfile(next.gatewayUrl)) {
+      profiles.add(profile);
     }
   }
   const persisted: PersistedUiSettings = {

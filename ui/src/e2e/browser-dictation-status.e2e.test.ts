@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Locator, Page } from "playwright";
+import type { Locator, Page, Route } from "playwright";
 import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -310,7 +310,66 @@ async function exercisePhoneRecording(
   expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
 }
 
+function blockSettingsWrites(page: Page) {
+  return page.evaluateHandle(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === localStorage && key.startsWith("openclaw.control.settings.v1:")) {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      write.call(this, key, value);
+    };
+    return () => {
+      Storage.prototype.setItem = write;
+    };
+  });
+}
+
+async function openAudioSettings(page: Page) {
+  await page.goto(`${suite.server.baseUrl}settings/talk`);
+  await page.locator(".talk-page").getByText("Advanced", { exact: true }).click();
+  const toggle = page.locator('[id="local.dictationAudio"] input');
+  await toggle.waitFor();
+  return toggle;
+}
+
 suite.define(() => {
+  it("does not restore a failed enable after another tab opts out", () =>
+    suite.withPage({}, async ({ page }) => {
+      const other = await page.context().newPage();
+      await installMockGateway(page);
+      await installMockGateway(other);
+      const toggle = await openAudioSettings(page);
+      const otherToggle = await openAudioSettings(other);
+      const restoreStorage = await blockSettingsWrites(page);
+      await toggle.press("Space");
+      await button(page, "Retry saving audio preference").waitFor();
+      expect(await toggle.isChecked()).toBe(false);
+      await page
+        .locator(".settings-section")
+        .filter({ has: toggle })
+        .last()
+        .screenshot({
+          path: `${suite.artifactDir}/failed-enable.png`,
+          animations: "disabled",
+        });
+      await otherToggle.press("Space");
+      await expect.poll(() => otherToggle.isChecked()).toBe(true);
+      await expect.poll(() => toggle.isChecked()).toBe(true);
+      await otherToggle.press("Space");
+      await expect.poll(() => otherToggle.isChecked()).toBe(false);
+      await expect.poll(() => toggle.isChecked()).toBe(false);
+      await restoreStorage.evaluate((restore) => restore());
+      const chime = page.locator('[id="local.talkChimeStart"] input');
+      const initial = await chime.isChecked();
+      await chime.press("Space");
+      await expect.poll(() => chime.isChecked()).toBe(!initial);
+      await page.reload();
+      await page.locator(".talk-page").getByText("Advanced", { exact: true }).click();
+      expect(await chime.isChecked()).toBe(!initial);
+      expect(await toggle.isChecked()).toBe(false);
+    }));
+
   it("finds and remembers the local audio preference without config access", () =>
     suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -328,18 +387,7 @@ suite.define(() => {
       await page.reload();
       await toggle.waitFor();
       expect(await toggle.isChecked()).toBe(true);
-      const restoreStorage = await page.evaluateHandle(() => {
-        const write = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (key, value) {
-          if (this === localStorage && key.startsWith("openclaw.control.settings.v1:")) {
-            throw new DOMException("Storage full", "QuotaExceededError");
-          }
-          write.call(this, key, value);
-        };
-        return () => {
-          Storage.prototype.setItem = write;
-        };
-      });
+      const restoreStorage = await blockSettingsWrites(page);
       await toggle.focus();
       await page.keyboard.press("Space");
       await expect.poll(() => toggle.isChecked()).toBe(false);
@@ -408,6 +456,7 @@ suite.define(() => {
 
   it.each([
     "unchanged",
+    "revoked-after-support",
     "direct",
     "identical",
     "undo",
@@ -435,10 +484,9 @@ suite.define(() => {
       });
       const words = "That’s exactly what I wanted.";
       if (mode !== "off") {
-        await page.goto(`${suite.server.baseUrl}settings/talk`);
-        const talk = page.locator(".talk-page");
-        await talk.getByText("Advanced", { exact: true }).click();
-        await talk.getByText("Transcript + audio", { exact: true }).click();
+        const toggle = await openAudioSettings(page);
+        await toggle.press("Space");
+        await expect.poll(() => toggle.isChecked()).toBe(true);
         await page.goto(`${suite.server.baseUrl}chat`);
       }
       if (mode === "typed") {
@@ -483,7 +531,26 @@ suite.define(() => {
           }
         }
         await textarea.blur();
-        await textarea.press("Enter");
+        if (mode === "revoked-after-support") {
+          const other = await page.context().newPage();
+          await installMockGateway(other);
+          const toggle = await openAudioSettings(other);
+          expect(await toggle.isChecked()).toBe(true);
+          const delivery = controlUiE2eBuiltModuleRequest(
+            "ui/src/pages/chat/chat-send-delivery.runtime.ts",
+          );
+          const held = Promise.withResolvers<Route>();
+          await page.route(delivery, (route) => held.resolve(route), { times: 1 });
+          await textarea.press("Enter");
+          await gateway.waitForRequest("chat.dictationSupport");
+          const route = await held.promise;
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await toggle.press("Space");
+          await expect.poll(() => toggle.isChecked()).toBe(false);
+          await route.continue();
+        } else {
+          await textarea.press("Enter");
+        }
       }
       await gateway.waitForRequest("chat.send");
       const sent = asOptionalRecord((await gateway.getRequests("chat.send"))[0]?.params);

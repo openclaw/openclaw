@@ -5,6 +5,7 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { dictationAudioConsent } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -121,7 +122,11 @@ export async function requestChatSend(
         ...(sessionId ? { sessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
-        ...(params.dictationAudio ? { dictationAudio: params.dictationAudio } : {}),
+        ...(params.dictationAudio &&
+        !params.dictationAudio.consent.aborted &&
+        params.dictationAudio.consent === dictationAudioConsent()
+          ? { dictationAudio: { wavBase64: params.dictationAudio.wavBase64 } }
+          : {}),
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),

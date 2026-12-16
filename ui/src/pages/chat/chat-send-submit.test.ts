@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import { setDictationAudioEnabled } from "../../app/settings.ts";
+import { dictationAudioConsent, setDictationAudioEnabled } from "../../app/settings.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
@@ -13,6 +13,7 @@ import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import * as toast from "../../lib/toast.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
   createDeliveryAttachmentBatch,
@@ -62,6 +63,7 @@ it.each(["app", "work", "resume"])(
   "sends dictated text once with %s context instead of audio",
   async (kind) => {
     vi.stubGlobal("location", new URL("https://example.test/chat"));
+    vi.stubGlobal("localStorage", createStorageMock());
     setDictationAudioEnabled(true);
     onTestFinished(() => {
       setDictationAudioEnabled(false);
@@ -82,7 +84,12 @@ it.each(["app", "work", "resume"])(
     if (kind === "resume") {
       host.reconnectResumeSessionId = "session-a";
     }
-    await handleSendChat(host, undefined, { dictationAudio: { wavBase64: "clip" } });
+    await handleSendChat(host, undefined, {
+      dictationAudio: {
+        wavBase64: "clip",
+        consent: expectDefined(dictationAudioConsent(), "consent"),
+      },
+    });
     expectRequestCounts(host.request, { "chat.send": 1, "chat.dictationSupport": 0 });
     const payload = findChatSendPayload(host);
     expect(payload.message).toBe("Keep these words");
@@ -102,6 +109,7 @@ it.each(["app", "work", "resume"])(
 
 async function holdDictationPreflight() {
   vi.stubGlobal("location", new URL("https://example.test/chat"));
+  vi.stubGlobal("localStorage", createStorageMock());
   setDictationAudioEnabled(true);
   onTestFinished(() => {
     setDictationAudioEnabled(false);
@@ -121,7 +129,10 @@ async function holdDictationPreflight() {
       "chat.send": send,
     },
   });
-  const dictationAudio = { wavBase64: "clip" };
+  const dictationAudio = {
+    wavBase64: "clip",
+    consent: expectDefined(dictationAudioConsent(), "consent"),
+  };
   const submitting = handleSendChat(host, undefined, { dictationAudio });
   await vi.waitFor(() => expectRequestCounts(host.request, { "chat.dictationSupport": 1 }));
   await resumeStoredChatOutboxes(host, {
@@ -151,7 +162,7 @@ it.each(["supported", "unsupported", "quota"])(
     await release(mode === "supported");
     expect(send).toHaveBeenCalledTimes(1);
     expect(findChatSendPayload(host).dictationAudio).toEqual(
-      mode === "supported" ? dictationAudio : undefined,
+      mode === "supported" ? { wavBase64: dictationAudio.wavBase64 } : undefined,
     );
     await resumeStoredChatOutboxes(host);
     expect(send).toHaveBeenCalledTimes(1);
@@ -208,6 +219,7 @@ it.each(["rejected", "uncertain", "provider"])(
   "keeps %s dictation out of the outbox and retries only as text",
   async (failure) => {
     vi.stubGlobal("location", new URL("https://example.test/chat"));
+    vi.stubGlobal("localStorage", createStorageMock());
     setDictationAudioEnabled(true);
     onTestFinished(() => {
       setDictationAudioEnabled(false);
@@ -228,7 +240,12 @@ it.each(["rejected", "uncertain", "provider"])(
       chatMessage: "Keep these words",
       requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
     });
-    await handleSendChat(host, undefined, { dictationAudio: { wavBase64: "clip" } });
+    await handleSendChat(host, undefined, {
+      dictationAudio: {
+        wavBase64: "clip",
+        consent: expectDefined(dictationAudioConsent(), "consent"),
+      },
+    });
     expect(send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ dictationAudio: { wavBase64: "clip" } }),
     );

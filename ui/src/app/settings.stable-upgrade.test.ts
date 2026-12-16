@@ -107,6 +107,36 @@ it("scopes microphone audio opt-in to one Gateway and profile and revokes old cl
   });
 });
 
+it("never grants or persists a failed opt-in through an unrelated save", () => {
+  rememberProfileAppearanceIdentity(scope, "first");
+  const write = localStorage.setItem.bind(localStorage);
+  const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === settingsKey) {
+      throw new Error("Storage full");
+    }
+    write(key, value);
+  });
+  try {
+    expect(setDictationAudioEnabled(true)).toMatchObject({
+      dictationAudioEnabled: false,
+      dictationAudioEnableFailed: true,
+    });
+    expect(dictationAudioConsent()).toBeUndefined();
+  } finally {
+    blocked.mockRestore();
+  }
+  write(
+    settingsKey,
+    JSON.stringify({ ...stableSettings, dictationAudioProfiles: ["profile:first"] }),
+  );
+  write(settingsKey, JSON.stringify(stableSettings));
+  patchSettings({ navWidth: 340 });
+  expect(dictationAudioConsent()).toBeUndefined();
+  expect(JSON.parse(localStorage.getItem(settingsKey)!)).not.toHaveProperty(
+    "dictationAudioProfiles",
+  );
+});
+
 it("honors another tab's audio opt-out after an unrelated save fails", () => {
   rememberProfileAppearanceIdentity(scope, "first");
   setDictationAudioEnabled(true);

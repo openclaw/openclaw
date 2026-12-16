@@ -15,6 +15,7 @@ import {
   loadUiPreferences,
   patchSettings,
   revokeDictationConsent,
+  reconcileStoredDictationChoice,
   settingsKeyForGateway,
   type UiPreferences,
   type UiSettings,
@@ -244,11 +245,11 @@ export function createApplicationTheme(
     refresh,
   });
   const onStorage = (event: StorageEvent) => {
-    if (
-      event.key === null ||
-      event.key === settingsKeyForGateway(gateway.connection.gatewayUrl) ||
-      event.key === backgroundPreferenceStorageKey(gateway.connection.gatewayUrl)
-    ) {
+    const url = gateway.connection.gatewayUrl;
+    if (event.key === null || event.key === settingsKeyForGateway(url)) {
+      reconcileStoredDictationChoice(url);
+      refresh();
+    } else if (event.key === backgroundPreferenceStorageKey(url)) {
       refresh();
     }
   };

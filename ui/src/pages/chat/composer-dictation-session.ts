@@ -34,7 +34,7 @@ export class DictationClip {
   private length = 0;
   private readonly stopListening: () => void;
 
-  constructor(consent: AbortSignal) {
+  constructor(private readonly consent: AbortSignal) {
     this.stopListening = listen(consent, "abort", this.discard, { once: true });
   }
 
@@ -65,7 +65,7 @@ export class DictationClip {
     const wav = new Uint8Array(header.length + this.length);
     wav.set(header);
     wav.set(pcm.subarray(0, this.length), header.length);
-    return { wavBase64: bytesToBase64(wav) };
+    return { wavBase64: bytesToBase64(wav), consent: this.consent };
   }
 }
 
