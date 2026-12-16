@@ -105,26 +105,39 @@ internal class ReleaseValidationUi(
     device.waitForIdle(500)
   }
 
+  private var lastReplyMarker: String? = null
+
   fun reveal(
     selector: BySelector,
     label: String,
     attempts: Int = 36,
+    reacquire: Boolean = false,
   ): UiObject2 {
-    repeat(attempts) { index ->
+    fun visibleTarget(): UiObject2? =
       try {
-        device.findObject(selector)?.let { node ->
-          if (node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8) return node
+        device.findObject(selector)?.takeIf { node ->
+          node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8
         }
       } catch (_: StaleObjectException) {
         // Read-only viewport observations can disappear during Compose layout.
+        null
       }
+
+    // Wear rechecks the same reply after stream settlement. Let Compose replace the
+    // row before swiping away from it, borrowing from the final lookup budget.
+    val reacquireMillis = if (reacquire) 2_000L else 0L
+    if (reacquire) {
+      device.wait(Condition<UiDevice, UiObject2?> { visibleTarget() }, reacquireMillis)?.let { return it }
+    }
+    repeat(attempts) { index ->
+      visibleTarget()?.let { return it }
       if (index == 0 && jumpToLatestIfAvailable()) {
         device.waitForIdle(500)
       } else {
         swipe(forward = index < 6 || index >= 22)
       }
     }
-    return requireObject(selector, label, 5_000)
+    return requireObject(selector, label, 5_000L - reacquireMillis)
   }
 
   private fun jumpToLatestIfAvailable(): Boolean {
@@ -156,7 +169,12 @@ internal class ReleaseValidationUi(
     assertTrue("$label: native click was rejected", nativeClick(selector, label))
   }
 
-  fun reply(marker: String): UiObject2 = reveal(By.pkg(candidatePackage).text(marker), "Candidate assistant reply was not visible: $marker")
+  fun reply(marker: String): UiObject2 =
+    reveal(
+      By.pkg(candidatePackage).text(marker),
+      "Candidate assistant reply was not visible: $marker",
+      reacquire = lastReplyMarker == marker,
+    ).also { lastReplyMarker = marker }
 
   fun capture(name: String) {
     val directory = File(checkNotNull(context.getExternalFilesDir(null)), "release-validation").apply { mkdirs() }
