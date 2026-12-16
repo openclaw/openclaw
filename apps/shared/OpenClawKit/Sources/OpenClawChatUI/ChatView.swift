@@ -1162,7 +1162,9 @@ extension OpenClawChatView {
                 showsActions: showsActions)
         }
         #if os(iOS)
-        if ChatHistoricalTextRowInputs.accepts(shown) {
+        if let conflict = ChatWorkspaceConflict(msg) {
+            ChatWorkspaceConflictRow(conflict: conflict)
+        } else if ChatHistoricalTextRowInputs.accepts(shown) {
             let key = ChatHistoricalTextRowInputs(
                 scope: self.inlineWidgetScope,
                 message: shown,

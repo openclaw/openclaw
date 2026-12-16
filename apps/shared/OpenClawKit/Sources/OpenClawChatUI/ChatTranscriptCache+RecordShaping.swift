@@ -13,7 +13,11 @@ extension OpenClawChatSQLiteTranscriptCache {
     static func cacheableMessage(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
         var cached = message.retiringPrivateCommandDisplay
         cached.activity = nil
-        cached.details = self.cacheableDetails(message.details)
+        if let conflict = ChatWorkspaceConflict(message) {
+            cached.details = conflict.cacheDetails
+        } else {
+            cached.details = self.cacheableDetails(message.details)
+        }
         #if os(iOS)
         if message.isToolResult {
             cached.details = ChatCreatedAutomations.cachedReceipt(
