@@ -70,7 +70,9 @@ async function readSqliteDatabaseFiles(
 ): Promise<SessionsDirFileStat[]> {
   const files: SessionsDirFileStat[] = [];
   for (const databasePath of databasePaths) {
-    for (const log of await readSessionsDirFiles(databasePath + ".trajectories")) {
+    for (const log of await readSessionsDirFiles(
+      canonicalizePathForComparison(databasePath) + ".trajectories",
+    )) {
       files.push(log);
     }
     for (const filePath of [databasePath, `${databasePath}-wal`]) {

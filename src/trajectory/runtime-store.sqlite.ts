@@ -20,6 +20,7 @@ import { withSqliteDatabaseWriteScope } from "../infra/sqlite-database-admission
 import { assertSqliteJsonlReadBudget } from "../infra/sqlite-jsonl-budget.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -289,7 +290,10 @@ export function loadSqliteTrajectoryRuntimeEventRowsSync(
     (database) => {
       const db = getTrajectoryKysely(database.db);
       if (!isPostgresSqlConnection(database.db)) {
-        const logged = readTrajectoryLogRows(database.path, scope);
+        const logged = readTrajectoryLogRows(
+          readOpenClawAgentDatabaseIdentity(database).canonicalPath,
+          scope,
+        );
         if (logged) {
           const owner = executeSqliteQueryTakeFirstSync(
             database.db,

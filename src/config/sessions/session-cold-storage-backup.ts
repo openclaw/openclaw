@@ -2,20 +2,22 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { ignoreMissingPath } from "../../infra/errno.js";
+import { resolveDatabasePathKeyAsync } from "../../infra/sqlite-worker-identity.js";
 import { trajectoryLogFiles } from "../../trajectory/runtime-log.js";
 import type { SqliteArchiveOneShotWorkerData } from "./session-accessor.sqlite-archive-types.js";
 
 export async function prepareSessionArchiveSnapshot(sourceStorePath: string) {
+  const logStore = await resolveDatabasePathKeyAsync(sourceStorePath);
   const revision = async () => {
     const digest = createHash("sha256");
-    const directory = await stat(sourceStorePath + ".trajectories", { bigint: true }).catch(
+    const directory = await stat(logStore + ".trajectories", { bigint: true }).catch(
       ignoreMissingPath,
     );
     if (!directory) {
       return undefined;
     }
     digest.update([directory.dev, directory.ino, directory.mtimeNs].join(":"));
-    for (const file of (await trajectoryLogFiles(sourceStorePath)).toSorted()) {
+    for (const file of (await trajectoryLogFiles(logStore)).toSorted()) {
       const entry = await stat(file, { bigint: true });
       digest.update([file, entry.dev, entry.ino, entry.size, entry.mtimeNs].join(":"));
     }

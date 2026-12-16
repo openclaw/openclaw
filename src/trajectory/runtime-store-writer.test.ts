@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanupEmbeddedAttemptSessionPhase } from "../agents/embedded-agent-runner/run/attempt-session-settle.js";
 import { createEmbeddedAttemptDeferredLifecycleOwner } from "../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
@@ -147,13 +148,31 @@ it("preserves legacy text and compressed events across two recorders and retires
     expect((await loadSqliteTrajectoryRuntimeEvents(target)).slice(0, 2)).toEqual(events);
     const file = fs.statSync(logs.trajectoryLogPath(target.storePath, target.sessionId));
     expect(file.size).toBeLessThanOrEqual(stored + pageSize);
+    let nextTarget = target;
     if (process.platform !== "win32") {
       expect(file.mode & 0o077).toBe(0);
+      nextTarget = { ...target, storePath: target.storePath + ".alias.sqlite" };
+      fs.symlinkSync(target.storePath, nextTarget.storePath);
+      expect(
+        loadSqliteTrajectoryRuntimeEventRowsSync(nextTarget).map((row) => row.event.type),
+      ).toEqual(["old", "old", "new"]);
     }
-    const next = await createRecorder(target);
+    const next = await createRecorder(nextTarget);
     next.recordEvent("again");
     await next.flush();
     expect(await eventTypes(target)).toEqual(["old", "old", "new", "again"]);
+    if (nextTarget !== target) {
+      const marked = await createTrajectoryRuntimeRecorder({
+        sessionId: target.sessionId,
+        sessionKey: target.sessionKey,
+        sessionFile: formatSqliteSessionFileMarker(nextTarget),
+      });
+      assert(marked);
+      marked.recordEvent("marker");
+      await marked.flush();
+      expect(await eventTypes(target)).toEqual(["old", "old", "new", "again", "marker"]);
+      expect(await eventTypes(nextTarget)).toEqual(await eventTypes(target));
+    }
   });
 });
 

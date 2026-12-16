@@ -75,7 +75,7 @@ function readSqliteSessionGenerationRows(
   const db = getSessionKysely(database.db);
   const log = isPostgresSqlConnection(database.db)
     ? undefined
-    : readTrajectoryLogSync(database.path, sessionId);
+    : readTrajectoryLogSync(readOpenClawAgentDatabaseIdentity(database).canonicalPath, sessionId);
   const trajectoryEvents = iterateSqliteQuerySync(
     database.db,
     db
@@ -427,12 +427,12 @@ export function copySqliteSessionGenerationRows(params: {
       .where("session_id", "=", params.sessionId),
   );
   if (owner) {
+    const store = readOpenClawAgentDatabaseIdentity(params.destination).canonicalPath;
     if (
       log &&
       !stageSqliteTransactionState(params.destination.db, {
-        stage: () => copyTrajectoryLogForRepair(params.destination.path, log),
+        stage: () => copyTrajectoryLogForRepair(store, log),
         prepareCommit: () => {
-          const store = params.destination.path;
           requireDirectorySync(
             syncDirectorySync(store + ".trajectories"),
             "Repaired trajectory log",
@@ -442,7 +442,7 @@ export function copySqliteSessionGenerationRows(params: {
             "Repaired trajectory log parent",
           );
         },
-        rollback: () => removeTrajectoryLog(params.destination.path, params.sessionId),
+        rollback: () => removeTrajectoryLog(store, params.sessionId),
         commit() {},
       })
     ) {

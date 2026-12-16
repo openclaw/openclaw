@@ -8,6 +8,7 @@ import {
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteTextEncoding } from "../infra/sqlite-schema-admission.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { resolveDatabasePathKeyAsync } from "../infra/sqlite-worker-identity.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   readTrajectoryArchiveStatusInDatabase,
@@ -122,7 +123,7 @@ export function retireTrajectoryLogSource(
 }
 
 export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sourcePath: string) {
-  const files = await trajectoryLogFiles(sourcePath);
+  const files = await trajectoryLogFiles(await resolveDatabasePathKeyAsync(sourcePath));
   if (!files.length) {
     return;
   }

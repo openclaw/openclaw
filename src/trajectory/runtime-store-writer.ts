@@ -24,6 +24,7 @@ import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/ses
 import { resolveStateDir } from "../config/state-dir.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import { resolveDatabasePathKey } from "../infra/sqlite-worker-identity.js";
 import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerOperationAdmission,
@@ -210,6 +211,9 @@ function buildSqliteTrajectoryRuntimeSink(
   const databaseOptions =
     preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope({ ...marker, env }));
   const postgres = getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres";
+  if (!postgres && !preparedDatabase) {
+    databaseOptions.path = resolveDatabasePathKey(resolveOpenClawAgentSqlitePath(databaseOptions));
+  }
   const sharedStore = resolveUnsuffixedSqliteTargetFromSessionStorePath(marker.storePath).shared;
   const readRetentionPolicy = (): TrajectoryRuntimeRetentionPolicy => {
     const policy = params.readRetentionPolicy?.() ?? {};

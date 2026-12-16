@@ -21,6 +21,7 @@ import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js
 import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
+import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import {
   readTrajectoryPayload,
   shouldStoreCompressedTrajectory,
@@ -314,7 +315,8 @@ export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessi
   if (isPostgresSqlConnection(database.db)) {
     return;
   }
-  const file = trajectoryLogPath(database.path, sessionId);
+  const { canonicalPath } = readOpenClawAgentDatabaseIdentity(database);
+  const file = trajectoryLogPath(canonicalPath, sessionId);
   if (
     statSync(file, { throwIfNoEntry: false }) ||
     statSync(file + ".tmp", { throwIfNoEntry: false })
@@ -322,7 +324,7 @@ export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessi
     accessSync(path.dirname(file), constants.W_OK | constants.X_OK);
   }
   deferSqlitePostCommitPublication(database.db, () =>
-    removeTrajectoryLog(database.path, sessionId),
+    removeTrajectoryLog(canonicalPath, sessionId),
   );
 }
 
