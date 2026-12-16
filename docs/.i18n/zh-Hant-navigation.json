@@ -1471,7 +1471,6 @@
                 {
                   "group": "更新",
                   "pages": [
-                    "zh-TW/cli/update/status-and-history",
                     "zh-TW/cli/update/repair-and-recovery",
                     "zh-TW/cli/update/how-updates-run"
                   ]

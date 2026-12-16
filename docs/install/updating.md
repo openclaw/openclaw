@@ -2348,7 +2348,7 @@ Continue to use the installation owner's update procedure above.
 ## Stale update history
 
 Untouched, identityless legacy admissions older than 24 hours can
-[expire automatically](/cli/update/status-and-history#run-history-and-reports)
+[expire automatically](/cli/update#run-history-and-reports)
 during Gateway startup or a status check. The row is retained as `failed` with
 reason `legacy-driver-expired` and retry advice; no explicit repair is needed
 for that shape.

@@ -145,7 +145,7 @@ measurements; this design does not claim one.
 The CLI entry is `src/cli/update-cli.ts` and `src/cli/update-cli/*`, rather than a
 `src/commands/update*` implementation. The maintained user references are
 [Update](/cli/update), [How updates run](/cli/update/how-updates-run),
-[Status and history](/cli/update/status-and-history), and
+[Status and history](/cli/update#update-status), and
 [Update and plugin testing](/help/testing-updates-plugins). There is no matching
 `docs/help/update*` family at this revision.
 

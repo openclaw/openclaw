@@ -667,7 +667,7 @@ Collect the following without posting credentials, raw config, or unredacted pro
 
 - [Updating](/install/updating)
 - [`openclaw update`](/cli/update)
-- [Update status and history](/cli/update/status-and-history)
+- [Update status and history](/cli/update#update-status)
 - [How updates run](/cli/update/how-updates-run)
 - [Triage](/cli/triage)
 - [Backup](/cli/backup)
