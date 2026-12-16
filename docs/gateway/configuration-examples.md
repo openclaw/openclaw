@@ -101,7 +101,7 @@ This example leaves `agents.defaults.timeoutSeconds` unset, so each model attemp
   // Logging
   logging: {
     level: "info",
-    file: "/tmp/openclaw/openclaw.log",
+    file: "~/.openclaw/logs/openclaw.log",
     consoleLevel: "info",
     consoleStyle: "pretty",
   },

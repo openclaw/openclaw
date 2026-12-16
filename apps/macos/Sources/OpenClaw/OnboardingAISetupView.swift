@@ -506,7 +506,7 @@ struct OnboardingAISetupView: View {
         case .claude: Text("Claude")
         case .gemini: Text("Gemini")
         case .apiKey: Text("API key")
-        case .localModel: Text("A model on your own computer")
+        case .localModel: Text("Run a local model on your own computer")
         case .found: Text(verbatim: row.candidate?.label ?? "")
         }
     }
@@ -536,7 +536,7 @@ struct OnboardingAISetupView: View {
             } else {
                 Text("OpenAI, Anthropic, OpenRouter and more")
             }
-        case .localModel: Text("Ollama, LM Studio and Llama")
+        case .localModel: Text("Using Llama, LM Studio and Ollama")
         case .found: Text(verbatim: row.candidate?.detail ?? "")
         }
     }
@@ -546,8 +546,7 @@ struct OnboardingAISetupView: View {
         case .chatGPT: ["openai"]
         case .claude: ["anthropic"]
         case .gemini: ["google"]
-        case .apiKey: []
-        case .localModel: ["ollama"]
+        case .apiKey, .localModel: []
         case let .found(kind): [row.candidate?.brandId, kind]
         }
     }

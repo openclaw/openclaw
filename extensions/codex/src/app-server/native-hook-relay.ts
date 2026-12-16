@@ -66,6 +66,7 @@ export type CodexNativePreToolUseFailure = {
 };
 
 export type CodexNativeHookRelay = ReturnType<typeof registerNativeHookRelayForBundledRuntime> & {
+  childRouteSignal: AbortSignal;
   authorizeRetentionAfterSuccessfulYield: () => void;
   hasClaimedDirectChild: () => boolean;
   claimDirectChild: (threadId: string) => () => void;
@@ -215,6 +216,7 @@ export function createCodexNativeHookRelay(params: {
     "multi_agent_v1send_input",
   ];
   const directChildClaims = new Map<string, symbol>();
+  const childRoutes = new AbortController();
   const pendingDirectChildAdmissions = new Map<
     string,
     ReturnType<typeof createDeferred<symbol>> & { waiters: number }
@@ -415,6 +417,7 @@ export function createCodexNativeHookRelay(params: {
           });
       },
       onDispose: () => {
+        childRoutes.abort();
         foregroundClosed = true;
         rejectPendingAdmissions("native hook relay registration closed");
         processAdmissionDisposed = true;
@@ -465,6 +468,7 @@ export function createCodexNativeHookRelay(params: {
   }
   return {
     ...relay,
+    childRouteSignal: childRoutes.signal,
     unregister: () => {
       foregroundClosed = true;
       rejectPendingAdmissions("native hook relay foreground closed");

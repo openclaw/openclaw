@@ -7,6 +7,7 @@ import {
   approvalReviewPath,
   compactApprovalCommand,
   formatApprovalDecisionShortcut,
+  grantsForSession,
   summarizeApprovalScopeLabel,
 } from "../app/approval-presentation.ts";
 import {
@@ -133,6 +134,9 @@ function approvalDecisionLabel(decision: ExecApprovalDecision, approval: ExecApp
     }
   }
   const scope = approval.request.scope;
+  if (decision === "allow-always" && grantsForSession(scope)) {
+    return t("execApproval.allowForSession");
+  }
   if (
     decision === "allow-always" &&
     approval.kind === "exec" &&

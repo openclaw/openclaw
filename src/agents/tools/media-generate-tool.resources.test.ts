@@ -585,11 +585,7 @@ describe.each(["image", "music", "video"] as const)(
             expect(result.value).toBeUndefined();
             expect(createTask).not.toHaveBeenCalled();
             if (pause !== "reference loading") {
-              if (kind === "image") {
-                expect(reference).toHaveBeenCalledOnce();
-              } else {
-                expect(reference).not.toHaveBeenCalled();
-              }
+              expect(reference).toHaveBeenCalledOnce();
               expect(lookups).toBe(1);
             }
             expect(fixture.connections[0]!.generated).toBe(0);

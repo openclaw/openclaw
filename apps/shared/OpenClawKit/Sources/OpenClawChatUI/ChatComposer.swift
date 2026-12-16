@@ -98,7 +98,9 @@ struct OpenClawChatComposer: View {
 
     @State private var isSlashPopoverPresented = false
     @State private var suppressNextSlashPopoverUpdate = false
+    #if !os(iOS)
     @State private var slashPanelHeight: CGFloat = 0
+    #endif
     @State private var slashRowsHeight: CGFloat = 0
     @Environment(ChatTranscriptRoom.self) private var transcriptRoom: ChatTranscriptRoom?
     @State private var slashHighlightIndex = 0
@@ -656,27 +658,31 @@ struct OpenClawChatComposer: View {
 
     private var editor: some View {
         ChatComposerSection { self.editorContent }
-            .overlay(alignment: .top) {
-                if self.isSlashPopoverPresented {
-                    self.slashCommandPanel
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: SlashPanelHeightKey.self,
-                                    value: geo.size.height)
-                            })
-                        .offset(y: -(self.slashPanelHeight + 8))
-                        .transition(.opacity)
-                }
-            }
-            .onPreferenceChange(SlashPanelHeightKey.self) { newHeight in
-                self.slashPanelHeight = newHeight
-            }
             #if os(iOS)
-            .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
-                self.postSlashCommandsStatus(unavailable: unavailable)
-            }
-            .onDisappear { self.postSlashCommandsStatus(unavailable: false) }
+                .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
+                    self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil
+                }
+                .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
+                    self.postSlashCommandsStatus(unavailable: unavailable)
+                }
+                .onDisappear { self.postSlashCommandsStatus(unavailable: false) }
+            #else
+                .overlay(alignment: .top) {
+                    if self.isSlashPopoverPresented {
+                        self.slashCommandPanel
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: SlashPanelHeightKey.self,
+                                        value: geo.size.height)
+                                })
+                            .offset(y: -(self.slashPanelHeight + 8))
+                            .transition(.opacity)
+                    }
+                }
+                .onPreferenceChange(SlashPanelHeightKey.self) { newHeight in
+                    self.slashPanelHeight = newHeight
+                }
             #endif
     }
 
@@ -1107,7 +1113,7 @@ extension OpenClawChatComposer {
             let room = self.transcriptRoom?.height ?? 0
             let rowsLimit = room > 0 ? max(room - 16, 60) : 340
             if !matches.isEmpty {
-                ScrollView {
+                let list = ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(matches) { command in
                             Button {
@@ -1121,6 +1127,7 @@ extension OpenClawChatComposer {
                     }
                     .padding(.vertical, 6)
                 }
+                .scrollDismissesKeyboard(.never)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
                     self.slashRowsHeight = height
                 }
@@ -1129,7 +1136,7 @@ extension OpenClawChatComposer {
                     ZStack(alignment: .leading) {
                         ForEach(matches) { command in
                             Text(verbatim: command.displayInvocation)
-                                .font(Self.phoneSlashCommandFont)
+                                .font(OpenClawChatTypography.phoneSlashCommand)
                                 .fixedSize()
                         }
                     }
@@ -1142,19 +1149,19 @@ extension OpenClawChatComposer {
                     cornerRadius: CleanChatComposerMetrics.expandedCornerRadius,
                     style: .continuous))
                 .modifier(CleanChatComposerSurface(cornerRadius: CleanChatComposerMetrics.expandedCornerRadius))
+                if #available(iOS 26, *) {
+                    list.scrollEdgeEffectHidden()
+                } else {
+                    list
+                }
             }
         }
     }
 
-    private static let phoneSlashCommandFont = OpenClawChatTypography.mono(
-        size: 14,
-        weight: .medium,
-        relativeTo: .subheadline)
-
     private func phoneSlashCommandRow(_ command: OpenClawChatCommandChoice, query: String) -> some View {
         HStack(spacing: 12) {
             Self.phoneSlashInvocation(command.displayInvocation, typed: query)
-                .font(Self.phoneSlashCommandFont)
+                .font(OpenClawChatTypography.phoneSlashCommand)
                 .lineLimit(1)
                 .frame(minWidth: self.slashCommandColumnWidth, alignment: .leading)
             ChatSlashCommandDescription(
