@@ -81,6 +81,8 @@ it(
       typingIntervalSeconds: 3,
       blockStreamingDefault: "on",
       blockStreamingBreak: "message_end",
+      blockStreamingChunk: { minChars: 100, maxChars: 800, breakPreference: "sentence" },
+      blockStreamingCoalesce: { minChars: 200, maxChars: 600, idleMs: 500 },
       humanDelay: { mode: "natural" },
       toolProgressDetail: "raw",
     };
@@ -99,10 +101,22 @@ it(
     expect(getRuntimeConfig().agents?.entries?.main).toMatchObject(main);
     expect(lookups.mock.calls.length).toBe(0);
     await patchAgents({
-      defaults: { typingIntervalSeconds: null },
+      defaults: {
+        typingIntervalSeconds: null,
+        blockStreamingChunk: { minChars: null, maxChars: 900, breakPreference: "newline" },
+        blockStreamingCoalesce: { minChars: 150, maxChars: null, idleMs: 0 },
+      },
       entries: { main: { typingMode: null, humanDelay: { minMs: null, maxMs: 300 } } },
     });
     expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
+    expect(getRuntimeConfig().agents?.defaults?.blockStreamingChunk).toEqual({
+      maxChars: 900,
+      breakPreference: "newline",
+    });
+    expect(getRuntimeConfig().agents?.defaults?.blockStreamingCoalesce).toEqual({
+      minChars: 150,
+      idleMs: 0,
+    });
     expect(getRuntimeConfig().agents?.entries?.main?.typingMode).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.humanDelay).toEqual({
       mode: "custom",

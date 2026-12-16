@@ -69,7 +69,15 @@ export function isDefaultResponsePreference(key: string): boolean {
     isAgentResponsePreference(key) ||
     key === "typingIntervalSeconds" ||
     key === "blockStreamingDefault" ||
-    key === "blockStreamingBreak"
+    key === "blockStreamingBreak" ||
+    key === "blockStreamingChunk" ||
+    key === "blockStreamingChunk.minChars" ||
+    key === "blockStreamingChunk.maxChars" ||
+    key === "blockStreamingChunk.breakPreference" ||
+    key === "blockStreamingCoalesce" ||
+    key === "blockStreamingCoalesce.minChars" ||
+    key === "blockStreamingCoalesce.maxChars" ||
+    key === "blockStreamingCoalesce.idleMs"
   );
 }
 
