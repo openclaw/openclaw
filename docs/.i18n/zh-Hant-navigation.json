@@ -757,16 +757,11 @@
                     "zh-TW/tools/browser/configuration",
                     "zh-TW/tools/browser/remote",
                     "zh-TW/tools/browser/lightweight",
-                    "zh-TW/tools/browser/security",
-                    "zh-TW/tools/browser/isolation",
                     "zh-TW/tools/browser/agent-tools",
                     "zh-TW/tools/browser/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/browser-control",
-                "zh-TW/tools/browser-linux-troubleshooting",
-                "zh-TW/tools/browser-login",
-                "zh-TW/tools/browser-wsl2-windows-remote-cdp-troubleshooting",
                 "zh-TW/tools/chrome-extension",
                 "zh-TW/tools/firecrawl",
                 "zh-TW/tools/web-fetch"

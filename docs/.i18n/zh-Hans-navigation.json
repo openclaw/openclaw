@@ -195,9 +195,7 @@
         {
           "group": "浏览器",
           "pages": [
-            "zh-CN/tools/browser",
-            "zh-CN/tools/browser-login",
-            "zh-CN/tools/browser-linux-troubleshooting"
+            "zh-CN/tools/browser"
           ]
         },
         {

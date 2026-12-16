@@ -234,7 +234,7 @@ main model can read the screenshot directly.
 - Gateway/provider `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables do not automatically proxy the OpenClaw-managed browser. Managed Chrome launches direct by default so provider proxy settings do not weaken browser SSRF checks.
 - OpenClaw-managed local CDP readiness checks and DevTools WebSocket connections bypass the managed network proxy for the exact launched loopback endpoint, so `openclaw browser start` still works when an operator proxy blocks loopback egress.
 - To proxy the managed browser itself, pass explicit Chrome proxy flags through `browser.extraArgs`, such as `--proxy-server=...` or `--proxy-pac-url=...`. Strict SSRF mode blocks explicit browser proxy routing unless private-network browser access is intentionally enabled.
-- When `browser.ssrfPolicy` is absent, unrestricted same-host agents may open any loopback port in OpenClaw-owned local Chrome. Any explicit policy, including `{}`, disables this automatic exception. See [Local preview access](/tools/browser/security#local-preview-access).
+- When `browser.ssrfPolicy` is absent, unrestricted same-host agents may open any loopback port in OpenClaw-owned local Chrome. Any explicit policy, including `{}`, disables this automatic exception. See [Local preview access](/gateway/security/browser-control#local-preview-access).
 - Leave `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset (the default) to allow public hostname URLs while blocking direct navigation to private destinations, apart from the local preview exception above. **Default-mode redirect limitation:** Chrome MCP and raw CDP fallback do not inspect intermediate redirects. A permitted public URL can redirect to a private destination before the final-URL check rejects the result; rejection cannot undo a request already sent.
 - Setting `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: false` explicitly enables stricter checks: `http(s)` navigation requires an IP address in the URL unless the hostname is listed in `allowedHostnames`. Destination checks still apply. Strict mode also requires redirect-hop inspection, which `existing-session` (Chrome MCP) profiles cannot provide, so those profiles refuse `http(s)` navigation and tab opens before dispatch in this mode. The raw CDP fallback likewise refuses network tab creation before dispatch. Use the managed browser with driver `openclaw` for strict navigation.
 - Set `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: true` only when private-network browser access is intentionally trusted.
@@ -300,7 +300,7 @@ main model can read the screenshot directly.
   or grant sandbox browser device access.
 - Headless Chromium cannot show Chrome's passkey dialog, so OpenClaw answers
   passkey requests in headless browsers as dismissed and the page stays usable.
-  See [Passkeys in headless browsers](/tools/browser-login#passkeys-in-headless-browsers).
+  See [Passkeys in headless browsers](/tools/browser/profiles#passkeys-in-headless-browsers).
 - `executablePath` can be set globally or per local managed profile. Per-profile values override `browser.executablePath`, so different managed profiles can launch different Chromium-based browsers. Both forms accept `~` for your OS home directory.
 - Default profile is `openclaw` (managed standalone). Use `defaultProfile: "user"` to opt into the signed-in user browser.
 - Auto-detect order: system default browser if Chromium-based; otherwise Chrome, Brave, Edge, Chromium, Chrome Canary.
@@ -355,6 +355,21 @@ Or set it in config, per platform:
 ```
   </Tab>
 </Tabs>
+
+<a id="browser-selection" />
+Without `executablePath`, OpenClaw checks these locations:
+
+- macOS: `/Applications` and `~/Applications`.
+- Linux: common Chrome/Brave/Edge/Chromium locations under `/usr/bin`,
+  `/snap/bin`, `/opt/google`, `/opt/brave.com`, `/usr/lib/chromium`, and
+  `/usr/lib/chromium-browser`, plus Playwright-managed Chromium under
+  `PLAYWRIGHT_BROWSERS_PATH` or `$XDG_CACHE_HOME/ms-playwright` (defaults to
+  `~/.cache/ms-playwright` when `XDG_CACHE_HOME` is unset or empty). Cache paths
+  follow Playwright's environment precedence, including npm configuration
+  aliases; relative paths resolve from `INIT_CWD` or the current working
+  directory. `PLAYWRIGHT_BROWSERS_PATH=0` selects the installed Playwright
+  package's `.local-browsers` directory.
+- Windows: common install locations.
 
 Per-profile `executablePath` only affects local managed profiles that OpenClaw
 launches. `existing-session` profiles attach to an already-running browser

@@ -500,7 +500,27 @@
     },
     {
       "source": "/browser-linux-troubleshooting",
-      "destination": "/tools/browser-linux-troubleshooting"
+      "destination": "/tools/browser/troubleshooting#linux"
+    },
+    {
+      "source": "/tools/browser-linux-troubleshooting",
+      "destination": "/tools/browser/troubleshooting#linux"
+    },
+    {
+      "source": "/tools/browser-wsl2-windows-remote-cdp-troubleshooting",
+      "destination": "/tools/browser/troubleshooting#wsl2-gateway-with-windows-chrome"
+    },
+    {
+      "source": "/tools/browser-login",
+      "destination": "/tools/browser/profiles#sign-in-to-sites"
+    },
+    {
+      "source": "/tools/browser/security",
+      "destination": "/gateway/security/browser-control"
+    },
+    {
+      "source": "/tools/browser/isolation",
+      "destination": "/tools/browser/profiles#isolation-guarantees"
     },
     {
       "source": "/bun",
@@ -2104,16 +2124,11 @@
                           "tools/browser/configuration",
                           "tools/browser/remote",
                           "tools/browser/lightweight",
-                          "tools/browser/security",
-                          "tools/browser/isolation",
                           "tools/browser/agent-tools",
                           "tools/browser/troubleshooting"
                         ]
                       },
                       "tools/browser-control",
-                      "tools/browser-linux-troubleshooting",
-                      "tools/browser-login",
-                      "tools/browser-wsl2-windows-remote-cdp-troubleshooting",
                       "tools/chrome-extension",
                       "tools/firecrawl",
                       "tools/web-fetch"

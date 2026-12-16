@@ -6250,7 +6250,7 @@ surfaces:
             coverageIds: [wsl.layered-diagnostics]
             description: Layered diagnostics for auth/origin/CDP failures
         docs:
-          - docs/tools/browser-wsl2-windows-remote-cdp-troubleshooting.md
+          - docs/tools/browser/troubleshooting.md
           - docs/tools/browser.md
           - docs/web/control-ui.md
         search_anchors:

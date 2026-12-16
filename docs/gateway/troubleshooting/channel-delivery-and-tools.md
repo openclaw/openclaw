@@ -174,4 +174,4 @@ Look for:
 Related:
 
 - [Browser (OpenClaw-managed)](/tools/browser)
-- [Browser troubleshooting](/tools/browser-linux-troubleshooting)
+- [Browser troubleshooting](/tools/browser/troubleshooting#linux)

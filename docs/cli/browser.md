@@ -30,6 +30,9 @@ With `--json`, local action-input, state, and viewport validation refusals write
 stdout (`ok: false`, `error.type: "cli_error"`) and exit with status 1. Without
 `--json`, the diagnostic remains on stderr.
 
+Role snapshots in JSON include `refs` plus a `stats` block (lines, chars, refs,
+interactive) so tools can reason about payload size.
+
 Malformed request timeouts, invalid tab indexes, and Gateway request rejections
 also use this JSON failure envelope, including navigation, resize, and cookie requests.
 
@@ -77,7 +80,7 @@ openclaw browser doctor --deep
 openclaw browser start
 openclaw browser start --headless
 openclaw browser stop
-openclaw browser --browser-profile openclaw reset-profile
+openclaw browser --browser-profile openclaw reset-profile   # moves the profile's browser data to Trash
 ```
 
 - `doctor --deep` adds a live snapshot check: useful when basic CDP readiness is green but you want proof the current tab can be inspected.
@@ -275,6 +278,7 @@ retries alone cannot recover that existing process.
 
 ```bash
 openclaw browser tabs
+openclaw browser tab             # current tab
 openclaw browser tab new --label docs
 openclaw browser tab label t1 docs
 openclaw browser tab select 2
@@ -307,7 +311,16 @@ Snapshot:
 ```bash
 openclaw browser snapshot
 openclaw browser snapshot --urls
+openclaw browser snapshot --format aria --limit 200
+openclaw browser snapshot --interactive --compact --depth 6
+openclaw browser snapshot --efficient
+openclaw browser snapshot --labels
+openclaw browser snapshot --selector "#main" --interactive
+openclaw browser snapshot --frame "iframe#main" --interactive
+openclaw browser snapshot --out snapshot.txt
 ```
+
+Snapshot formats, flags, and ref behavior: [Snapshots and refs](/tools/browser-control#snapshots-and-refs).
 
 Page-text extraction through the browser API counts its character budget in UTF-16
 code units. If a limit falls inside a surrogate pair, extraction omits the whole
@@ -333,6 +346,7 @@ Navigate/click/type (ref-based UI automation):
 ```bash
 openclaw browser navigate https://example.com
 openclaw browser click <ref>
+openclaw browser click <ref> --double
 openclaw browser click-coords 120 340
 openclaw browser type <ref> "hello"
 openclaw browser press Enter
@@ -342,10 +356,17 @@ openclaw browser drag <startRef> <endRef>
 openclaw browser select <ref> OptionA OptionB
 openclaw browser fill --fields '[{"ref":"1","value":"Ada"}]'
 openclaw browser wait --text "Done"
+openclaw browser wait "#main" --url "**/dash" --load networkidle --fn "window.ready===true"
 openclaw browser evaluate --fn '(el) => el.textContent' --ref <ref>
 openclaw browser evaluate --fn 'const title = document.title; return title;'
 openclaw browser evaluate --timeout-ms 30000 --fn 'async () => { await window.ready; return true; }'
 ```
+
+`click`, `type`, and other actions take a `ref` from `snapshot`, such as a
+Playwright ref `f1e12`, role ref `e12`, or ARIA ref `ax12`. Copy the ref
+unchanged, including any frame prefix. CSS selectors are not supported for
+actions. Use `click-coords` when the visible viewport position is the only
+reliable target. Wait options: [Wait power-ups](/tools/browser-control#wait-power-ups).
 
 `press` accepts named keys and shortcuts such as `Escape`, `Control+Shift+T`, and `Control++`. Common `Esc`, `Return`, `Del`, `Ctrl`, and `Cmd` aliases are normalized.
 
@@ -359,6 +380,7 @@ File + dialog helpers:
 
 ```bash
 openclaw browser upload /tmp/openclaw/uploads/file.pdf --ref <ref>
+openclaw browser upload job-a/report.pdf --ref <ref>
 openclaw browser upload media://inbound/file.pdf --ref <ref>
 openclaw browser waitfordownload
 openclaw browser download <ref> report.pdf
@@ -366,7 +388,20 @@ openclaw browser dialog --accept
 openclaw browser dialog --dismiss --dialog-id d1
 ```
 
-Managed Chrome profiles save ordinary click-triggered downloads into the OpenClaw downloads directory (`/tmp/openclaw/downloads` by default, or the configured temp root). Use `waitfordownload` or `download` when the agent needs to wait for a specific file and return its path. Those explicit waiters own the next download. Uploads accept files from the OpenClaw temp uploads root and OpenClaw-managed inbound media, including `media://inbound/<id>` and sandbox-relative `media/inbound/<id>` references. Nested media refs, traversal, and arbitrary local paths are rejected.
+Managed Chrome profiles save ordinary click-triggered downloads into the OpenClaw downloads directory (`/tmp/openclaw/downloads` by default, or the configured temp root). Use `waitfordownload` or `download` when the agent needs to wait for a specific file and return its path. Those explicit waiters own the next download. Uploads accept files from the OpenClaw temp uploads root and OpenClaw-managed inbound media, including `media://inbound/<id>`, sandbox-relative `media/inbound/<id>`, or a resolved path inside the managed inbound media directory. Nested media refs, traversal, and arbitrary local paths are rejected. Upload waiters belong to the selected tab; a new upload on that tab replaces its previous waiter.
+
+Pass the trigger `--ref` with `upload` so OpenClaw arms the chooser and clicks
+in one request. Paths-only `upload` still works when a later trigger is
+intentional. Use `--input-ref` or `--element` to set a file input directly; these
+honor the upload timeout. For generated files with the same name, create a job
+folder under the uploads root (for example `job-a/report.pdf` and
+`job-b/report.pdf`) and pass the relative path. Copy or generate regular files
+there instead of linking them; symlinks, hardlinks, and job folders under
+`media/inbound` are rejected. Download and trace paths stay inside
+`/tmp/openclaw{,/downloads}` (fallback: `${os.tmpdir()}/openclaw/...`).
+
+`dialog` is an arming call: run it before the click or press that opens the
+dialog. Dialog prompt text preserves whitespace and empty strings exactly.
 
 For remote browser nodes, OpenClaw stages private copies and normalizes filenames for portability, including Windows device names and trailing dots or spaces. File bytes remain unchanged.
 
@@ -418,8 +453,13 @@ openclaw browser set locale en-GB
 openclaw browser set geo 51.5074 -0.1278 --accuracy 25
 openclaw browser set device "iPhone 14"
 openclaw browser set headers '{"x-test":"1"}'
-openclaw browser set credentials myuser mypass
+openclaw browser set headers --headers-json '{"X-Debug":"1"}'
+openclaw browser set credentials myuser mypass   # --clear to remove
+openclaw browser set geo 37.7749 -122.4194 --origin "https://example.com"   # --clear to remove
 ```
+
+`set media` accepts `dark`, `light`, `no-preference`, or `none`. `set device`
+uses Playwright device presets.
 
 Cookies + storage:
 
@@ -432,7 +472,8 @@ openclaw browser storage local set token abc123
 openclaw browser storage session clear
 ```
 
-Storage keys preserve surrounding whitespace. Quote the key in shell commands,
+Reading all local or session storage preserves empty keys and keys such as
+`__proto__`. Storage keys preserve surrounding whitespace. Quote the key in shell commands,
 for example `openclaw browser storage local get " account "`. Setting that key
 does not overwrite the separate `account` entry. Empty or whitespace-only keys
 remain invalid for `set`; omitting the key in `get` lists all entries.
@@ -449,6 +490,14 @@ openclaw browser requests --filter api
 openclaw browser trace start
 openclaw browser trace stop --out trace.zip
 ```
+
+When an action fails (for example "not visible", "strict mode violation", or
+"covered"):
+
+1. Run `snapshot --interactive` and retry with a role ref.
+2. Run `highlight <ref>` to see what Playwright is targeting.
+3. Check `errors --clear` and `requests --filter api --clear` if the page behaves oddly.
+4. Record a trace with `trace start`, reproduce the issue, then `trace stop` (prints `TRACE:<path>`).
 
 `responsebody` writes the bounded response prefix to stdout and warns on stderr
 when it is truncated. `--json` includes the response metadata and `truncated`
@@ -493,7 +542,7 @@ If the Gateway runs on a different machine than the browser, run a **node host**
 
 Automatic routing prefers the Gateway host's browser and uses a single connected browser node only when local browser capability is unavailable. Use `gateway.nodes.browser.mode` to control this fallback and `gateway.nodes.browser.node` to explicitly select a node, including when the host has a browser. A stopped local managed browser with an installed executable still stays local.
 
-Security + remote setup: [Browser tool](/tools/browser), [Remote access](/gateway/remote), [Tailscale](/gateway/tailscale), [Security](/gateway/security)
+Security + remote setup: [Remote and hosted browsers](/tools/browser/remote), [Browser security](/gateway/security/browser-control), [Remote access](/gateway/remote), [Tailscale](/gateway/tailscale), [Security](/gateway/security)
 
 ## Related
 
