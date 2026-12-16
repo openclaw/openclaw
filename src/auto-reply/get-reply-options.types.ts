@@ -198,7 +198,6 @@ export type GetReplyOptions = {
     parts?: (entry: HistoryEntry) => readonly GroupHistoryPart[] | undefined;
     truncated?: boolean;
   };
-  takeDictationAudio?: () => string | undefined;
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   groupThreadReplyFormatter?: (
     text: string,

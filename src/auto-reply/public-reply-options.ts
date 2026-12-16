@@ -4,6 +4,7 @@ type PublicReplyOptions<T> = T extends undefined
   ? undefined
   : Omit<
       T,
+      | "takeDictationAudio"
       | "replyExpectation"
       | "internalEventExecution"
       | "onReplyOperationAdmitted"
@@ -40,6 +41,7 @@ export function publicReplyOptions(
     return undefined;
   }
   const publicOptions = { ...options };
+  Reflect.deleteProperty(publicOptions, "takeDictationAudio");
   Reflect.deleteProperty(publicOptions, "replyExpectation");
   Reflect.deleteProperty(publicOptions, "internalEventExecution");
   Reflect.deleteProperty(publicOptions, "onReplyOperationAdmitted");

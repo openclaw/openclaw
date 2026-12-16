@@ -15,6 +15,7 @@ import {
 
 type AsyncVisibility = (() => Promise<boolean>) | undefined;
 type PublicReplyKey =
+  | "takeDictationAudio"
   | "replyExpectation"
   | "assertChannelAuthority"
   | "internalEventExecution"
@@ -106,6 +107,7 @@ it("exports the channel-dropped queued count for a Stop command", () => {
   >();
 });
 it("keeps internal event authority out of the public reply option types", () => {
+  expectTypeOf<Options>().not.toHaveProperty("takeDictationAudio");
   expectTypeOf<MsgContext>().not.toHaveProperty("RecordedInputProvenance");
   expectTypeOf<FinalizedMsgContext>().not.toHaveProperty("RecordedInputProvenance");
   type DispatchOptions = NonNullable<Parameters<typeof dispatchInboundMessage>[0]["replyOptions"]>;
@@ -130,6 +132,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
     internalEventExecution: { assertCurrent: callback, onStarted: callback },
     onReplyOperationAdmitted: callback,
     onReplyOperationOwned: callback,
+    takeDictationAudio: callback,
     [PLUGIN_COMMAND_DISPATCH]: { kind: "non-plugin" as const },
   };
   const delivered: string[] = [];
@@ -144,6 +147,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
     dispatcher,
     replyOptions: options,
     dispatchReplyFromConfig: async ({ replyOptions }) => {
+      expect(replyOptions).not.toHaveProperty("takeDictationAudio");
       expect(replyOptions).not.toHaveProperty("replyExpectation");
       expect(replyOptions).not.toHaveProperty("internalEventExecution");
       expect(replyOptions).not.toHaveProperty("onReplyOperationAdmitted");

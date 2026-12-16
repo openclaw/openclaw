@@ -52,6 +52,7 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  takeDictationAudio?: () => string | undefined;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
     readQueuedEdit?: () => Promise<string | undefined>;
   };
