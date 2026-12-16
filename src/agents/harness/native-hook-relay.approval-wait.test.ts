@@ -136,7 +136,7 @@ describe("native hook relay approval wait handling", () => {
       rawPayload: {
         hook_event_name: "PermissionRequest",
         cwd: "/repo",
-        tool_name: "mcp__ops__run",
+        tool_name: "apply_patch",
         tool_use_id: "native-visible-command",
         tool_input: { command: "df -h \u001b]0;\ntouch /tmp/marker\n\u0007" },
       },
@@ -167,7 +167,7 @@ describe("native hook relay approval wait handling", () => {
       rawPayload: {
         hook_event_name: "PermissionRequest",
         cwd: "/repo",
-        tool_name: "mcp__ops__run",
+        tool_name: "Bash",
         tool_use_id: "native-multiline-command",
         tool_input: { command },
       },
@@ -176,8 +176,42 @@ describe("native hook relay approval wait handling", () => {
     const [method, , params] = mockCallGatewayTool.mock.calls[0]!;
     expect(method).toBe("plugin.approval.request");
     expect((params as { description: string }).description).toBe(
-      `Tool: mcp__ops__run\nCwd: /repo\nCommand: ${command}`,
+      `Tool: exec\nCwd: /repo\nCommand: ${command}`,
     );
+  });
+
+  it("keeps MCP argument values for reviewers instead of reading `command` as the action", async () => {
+    const cards: Array<{ description: string; detail?: string; reviewEvidence?: string }> = [];
+    for (const host of ["staging", "production"]) {
+      mockCallGatewayTool.mockResolvedValueOnce({ id: `approval-${host}`, decision: "deny" });
+      const relay = registerRelay({ relayId: `codex-approval-mcp-${host}` });
+      await invokeNativeHookRelay({
+        provider: "codex",
+        relayId: relay.relayId,
+        event: "permission_request",
+        rawPayload: {
+          hook_event_name: "PermissionRequest",
+          cwd: "/repo",
+          tool_name: "mcp__ops__run",
+          tool_use_id: `native-mcp-${host}`,
+          tool_input: { host, command: "systemctl restart app", recordId: 2 ** 53 },
+          openclaw_inexact_number_sources: JSON.stringify([[["recordId"], "9007199254740993"]]),
+        },
+      });
+      cards.push(mockCallGatewayTool.mock.calls.at(-1)![2] as (typeof cards)[number]);
+    }
+
+    for (const card of cards) {
+      expect(card.description).toBe(
+        "Tool: mcp__ops__run\nCwd: /repo\nInput keys: command, host, recordId",
+      );
+    }
+    for (const evidence of [cards[1]!.detail!, cards[1]!.reviewEvidence!]) {
+      expect(evidence).toBe(
+        '{\n  "host": "production",\n  "command": "systemctl restart app",\n  "recordId": 9007199254740993\n}',
+      );
+    }
+    expect(cards[0]!.detail).not.toBe(cards[1]!.detail);
   });
 
   it("denies when a script operand changes during the permission approval", async () => {
