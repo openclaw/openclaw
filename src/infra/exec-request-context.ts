@@ -197,17 +197,6 @@ export function captureExecRequestOwners(
   return turn && matchesExecRequestTurn(turn.identity, identity) ? turn.owners : undefined;
 }
 
-export function captureExecWaitOwners(
-  runId: string,
-  { agentId, sessionKey }: Pick<ExecRequestIdentity, "agentId" | "sessionKey">,
-): readonly ExecRequestOwner[] | undefined {
-  const turn = state.context.getStore();
-  return turn?.identity.runId === runId &&
-    matchesExecRequestSession(turn.identity, { agentId, sessionKey })
-    ? turn.owners
-    : undefined;
-}
-
 export function captureExecRequestCustody(
   identity: ExecRequestIdentity,
 ): ExecRequestCustody | undefined {

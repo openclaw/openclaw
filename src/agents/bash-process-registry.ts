@@ -6,7 +6,7 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import { captureExecWaitOwners, type ExecRequestOwner } from "../infra/exec-request-context.js";
+import type { ExecRequestOwner } from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -221,6 +221,7 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
       (hasExitWake(session) ||
         (session.resumesYieldedRun !== undefined &&
           session.notifyOnExit === true &&
+          session.notifyOnExitEmptySuccess === true &&
           session.notifySessionTarget !== undefined)),
   );
 }
@@ -355,9 +356,6 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
     waiters.set(session, session.notifySessionTarget?.sessionKey);
     yieldWaiters.set(runId, waiters);
     session.yieldWaiterRunId = runId;
-    if (session.independentService) {
-      session.wakeOwners = captureExecWaitOwners(runId, session);
-    }
   }
   const rearm = session.resumesYieldedRun === false;
   if (!session.resumesYieldedRun) {

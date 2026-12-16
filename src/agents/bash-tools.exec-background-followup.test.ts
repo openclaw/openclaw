@@ -658,22 +658,30 @@ test.for(["launch", "later wait"])(
       runId: "launch",
     };
     const release = path.join(state.workspaceDir, `release-stopped-${phase}`);
+    const notifyOnExitEmptySuccess = phase === "later wait";
     const started = await withExecRequestTurn({ identity: origin }, async () => {
-      const exec = backgroundExec(sessionKey, origin);
+      const exec = backgroundExec(sessionKey, { ...origin, notifyOnExitEmptySuccess });
       return runningSession((await exec("service", waitForRelease(release))).details);
     });
     const identity = { ...origin, runId: phase };
     if (phase === "later wait") {
       identity.sessionId = "rotated-waiter";
       await upsertSessionEntryCore(origin, { sessionId: identity.sessionId });
-      await withExecRequestTurn({ identity }, () =>
-        awaitExecsForYield(listYieldAwaitableExecs(origin), identity.runId),
+      const claim = await withExecRequestTurn({ identity }, async () =>
+        createRequesterYieldCallback({
+          requesterSessionKey: sessionKey,
+          requesterAgentId: identity.agentId,
+          requesterTurnRunId: identity.runId,
+          sessionId: identity.sessionId,
+        }),
       );
+      expect(await claim?.()).toEqual({ execWakeArmed: true });
       expect(captureExecRequestCancellation(origin).cancel()).toBe(false);
     }
     const stop = captureExecRequestCancellation(identity);
     stop.cancel();
     await stop.settle();
+    const awaitable = listYieldAwaitableExecs(origin).map((session) => session.id);
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
     expect(getFinishedSession(started.sessionId)).toMatchObject({
@@ -682,6 +690,7 @@ test.for(["launch", "later wait"])(
     });
     expect(peekSystemEventEntries(sessionKey)).toEqual([]);
     expect(receipts).toHaveLength(0);
+    expect(awaitable).toEqual(notifyOnExitEmptySuccess ? [started.sessionId] : []);
   },
 );
 
