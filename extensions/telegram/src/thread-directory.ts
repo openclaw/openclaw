@@ -26,6 +26,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   agentId,
   accountId,
   parent,
+  assertCurrent,
 }) => {
   const chatId = telegramThreadParent(parent);
   const direct = !chatId.startsWith("-");
@@ -40,7 +41,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   }
   const inbox = kind === "direct-messages";
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, direct });
-  const progress = openTelegramTopicProgress();
+  const progress = openTelegramTopicProgress(assertCurrent);
   const deleted = inbox
     ? new Set<number>()
     : await readDeletedTelegramTopics(accountId, chatId, cfg);
@@ -121,26 +122,19 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         hidden: topic?.hidden,
       };
     },
-    ...(!backfilled
-      ? {
-          onRegistered: async (assertCurrent: () => void) => {
-            await progress.register(backfillKey, true, { assertCurrent });
-          },
-        }
-      : {}),
-    async notice({ operatorId, acknowledge, assertCurrent }) {
+    onRegistered: backfilled ? undefined : () => progress.register(backfillKey, true),
+    async notice({ operatorId, acknowledge }) {
       const key = sha256Hex(`partial.v1\0${scopeKey}\0${operatorId}`);
       if (acknowledge) {
-        await progress.register(key, true, { assertCurrent });
+        await progress.register(key, true);
         return undefined;
       }
-      const store = openTelegramTopicProgress(assertCurrent);
-      const { value, comparison } = await store.observe(key);
+      const { value, comparison } = await progress.observe(key);
       const now = Date.now();
       if (value === true || (value && value.displayUntil > now)) {
         return undefined;
       }
-      const claim = await store.compareAndApply(key, comparison, {
+      const claim = await progress.compareAndApply(key, comparison, {
         operation: "update",
         action: "set",
         value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },

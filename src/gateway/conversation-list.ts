@@ -165,6 +165,7 @@ export async function runGatewayConversationList(params: {
             accountId,
             agentId: params.agentId,
             parent: threads.parent,
+            assertCurrent: assertMutationCurrent,
           });
           assertScopeCurrent();
           if (!listing) {
@@ -387,13 +388,12 @@ export async function runGatewayConversationList(params: {
     const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
     const visible = new Set(eligible.map((row) => row.conversationRef));
     if ([...discoveredConversationRefs].every((ref) => visible.has(ref))) {
-      await listing.onRegistered?.(assertMutationCurrent);
+      await listing.onRegistered?.();
     }
     if (threads.notice && params.operatorId && listing.notice && result.threads) {
       const notice = await listing.notice({
         operatorId: params.operatorId,
         acknowledge: threads.notice === "acknowledge",
-        assertCurrent: assertMutationCurrent,
       });
       if (notice) {
         result.threads.notice = notice;

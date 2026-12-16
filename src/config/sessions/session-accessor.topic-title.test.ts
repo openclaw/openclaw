@@ -121,6 +121,26 @@ it("publishes private Telegram topic renames when conversation label is the send
     updatedAt: 123,
   });
   expectedTitle = "Test 6";
-  await rename("Test 6", "explicit");
-  expect(loadSessionEntry(scope)?.topicName).toBe("Test 6");
+  const delivery = loadSessionEntry(scope)?.delivery;
+  await recordInboundSessionMeta(
+    {
+      ...scope,
+      createIfMissing: false,
+      ctx: {
+        ...ctx,
+        AccountId: undefined,
+        To: undefined,
+        ThreadLabel: expectedTitle,
+        ThreadLabelSource: "explicit",
+      },
+    },
+    { keepDeliveryRoute: true },
+  );
+  expect(loadSessionEntry(scope)).toMatchObject({
+    sessionId: "private-topic-rename",
+    updatedAt: 123,
+    topicName: "Test 6",
+    topicNameSource: "explicit",
+    delivery,
+  });
 });

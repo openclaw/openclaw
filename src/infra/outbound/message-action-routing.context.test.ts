@@ -135,6 +135,7 @@ describe("runMessageAction context isolation", () => {
         { threadId: "T2" },
         { target: "T1", threadId: "T2" },
         { thread_id: "T2" },
+        { thread_id: 77 },
         { channelId: "", threadId: "T2" },
       ]) {
         await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);

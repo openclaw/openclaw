@@ -446,6 +446,7 @@ describe("Telegram registered action authority and input contracts", () => {
           accountId,
           agentId: "main",
           parent: "-1001",
+          assertCurrent: () => {},
         });
         expect(listing.resolve({ target: deletion.to })).toBeUndefined();
         expect(listing.entries.map((row) => row.id)).toEqual([sibling]);
@@ -470,6 +471,7 @@ describe("Telegram registered action authority and input contracts", () => {
         accountId,
         agentId: "main",
         parent: "456",
+        assertCurrent: () => {},
       });
       const peers = await listTelegramDirectoryPeersFromConfig({
         cfg,
@@ -817,7 +819,13 @@ describe("Telegram registered action authority and input contracts", () => {
     await updateTopicMetadata("-1001", 34, { name: "Disabled" }, scope, "edit", "default");
     await updateTopicMetadata("-1002", 55, { name: "Elsewhere" }, scope, "edit", "default");
     const before = await readTelegramTopicSnapshot("-1001", scope);
-    const input = { cfg, agentId: "main", accountId: "default", parent: "-1001" };
+    const input = {
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "-1001",
+      assertCurrent: () => {},
+    };
     const page = await prepareTelegramThreadListing(input);
     expect(page.entries.map((entry) => entry.id)).toEqual(["-1001:topic:11", "-1001:topic:22"]);
     expect(page.resolve({ target: "telegram:-1001", threadId: "22" })).toMatchObject({
@@ -833,11 +841,41 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(page.resolve({ target: "telegram:-1001:direct-topic:22" })).toBeUndefined();
     expect(page.resolve({ target: "-1002:topic:55" })).toBeUndefined();
     expect(await readTelegramTopicSnapshot("-1001", scope)).toEqual(before);
-    await page.onRegistered?.(() => {});
+    await page.onRegistered?.();
     resetTelegramTopicNameCacheForTest();
     const reopened = await prepareTelegramThreadListing(input);
     expect(reopened.onRegistered).toBeUndefined();
     expect(reopened.entries.map((entry) => entry.id)).toEqual(["-1001:topic:11", "-1001:topic:22"]);
+  });
+
+  it("keeps the prepared notice store and checks request authority outside the plugin call", async () => {
+    let current = true;
+    const assertCurrent = () => {
+      if (!current) {
+        throw new Error("Request cancelled");
+      }
+    };
+    const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent };
+    const listing = await prepareTelegramThreadListing(input);
+    const view = { operatorId: "operator-a", acknowledge: false };
+    clearTelegramRuntimeForTest();
+    try {
+      await expect(listing.notice?.(view)).resolves.toContain("known Telegram topics");
+      current = false;
+      await expect(listing.notice?.({ ...view, acknowledge: true })).rejects.toThrow(/cancelled/);
+      await expect(listing.onRegistered?.()).rejects.toThrow(/cancelled/);
+      await expect(listing.notice?.({ ...view, operatorId: "operator-b" })).rejects.toThrow(
+        /cancelled/,
+      );
+    } finally {
+      setTelegramPluginStateRuntimeForTests();
+    }
+    current = true;
+    const reopened = await prepareTelegramThreadListing(input);
+    expect(reopened.onRegistered).toBeDefined();
+    expect(await reopened.notice?.({ ...view, operatorId: "operator-b" })).toContain(
+      "known Telegram topics",
+    );
   });
 
   it("acknowledges the operator notice independently of backfill, by account, user and chat", async () => {
@@ -846,14 +884,20 @@ describe("Telegram registered action authority and input contracts", () => {
       "default",
     );
     await updateTopicMetadata("456", 77, { name: "Prior DM" }, scope);
-    const input = { cfg, agentId: "main", accountId: "default", parent: "456" };
+    const input = {
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "456",
+      assertCurrent: () => {},
+    };
     const first = await prepareTelegramThreadListing(input);
     expect(first.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
-    const view = { operatorId: "operator-a", acknowledge: false, assertCurrent: () => {} };
+    const view = { operatorId: "operator-a", acknowledge: false };
     const competing = await prepareTelegramThreadListing(input);
     const displayed = await Promise.all([first.notice?.(view), competing.notice?.(view)]);
     expect(displayed.filter(Boolean)).toEqual([expect.stringContaining("known Telegram topics")]);
-    await first.onRegistered?.(view.assertCurrent);
+    await first.onRegistered?.();
     const next = await prepareTelegramThreadListing(input);
     expect(next.entries).toEqual([]);
     expect(await next.notice?.(view)).toBeUndefined();
