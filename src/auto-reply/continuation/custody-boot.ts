@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 // Gateway boot for continuation custody (RFC docs/design/continue-work-signal-v2.md
@@ -10,6 +12,15 @@ import type { GatewayContextResolver } from "../../gateway/server-methods/types.
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  allocateGatewayContinuationBootEpoch,
+  completeContinuationBootFenceGate,
+  runAgentContinuationCustodyBoot,
+} from "../../state/continuation-settlement-boot.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { reapOrphanedContinuationCustody } from "./custody-orphan-reaper.js";
 import {
   pruneContinuationRecords,
@@ -113,6 +124,27 @@ export async function runContinuationCustodyBoot(params: {
   // 1. Phase A: hydrate the projection from one committed read, unless a
   //    custody mutation already ran it.
   await admit(() => whenContinuationCustodyReady());
+  // 1b. Allocate ONE durable shared boot epoch for this Gateway start and fence/transfer
+  //     pre-restart agent custody rows BEFORE releasing recovered outbound handoff.
+  try {
+    const stateDbPath = resolveOpenClawStateSqlitePath(process.env);
+    if (fs.existsSync(stateDbPath)) {
+      const stateDb = openOpenClawStateDatabase({ env: process.env }).db as DatabaseSync;
+      const currentBootEpoch = allocateGatewayContinuationBootEpoch(stateDb);
+      const mainAgentPath = resolveOpenClawAgentSqlitePath("main", process.env);
+      if (fs.existsSync(mainAgentPath)) {
+        const agentDb = openOpenClawAgentDatabase({
+          agentId: "main",
+          env: process.env,
+        }).db as DatabaseSync;
+        runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
+      }
+    }
+  } catch (err) {
+    log.warn(`[continuation:agent-custody-boot-skipped] error=${formatErrorMessage(err)}`);
+  } finally {
+    completeContinuationBootFenceGate();
+  }
   // 2. Registry activation settles delegates an earlier lifecycle left running first.
   await params.whenSubagentRegistryActivated();
   // 3. Phase B: custody recovery. It never re-hydrates: phase A's projection

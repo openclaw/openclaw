@@ -1,0 +1,407 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  claimContinuationEffectOperation,
+  computeEffectPayloadDigest,
+  recordContinuationEffectOutcome,
+} from "../../state/continuation-effect-ledger.js";
+import { projectDeliveryAdoptionToStateDatabase } from "../../state/continuation-lineage-adoption.js";
+import {
+  allocateGatewayContinuationBootEpoch,
+  beginContinuationBootFenceGate,
+  completeContinuationBootFenceGate,
+  decideContinuationMemberTerminalState,
+  runAgentContinuationCustodyBoot,
+  sealContinuationTurnInventory,
+  waitForContinuationBootFenceReady,
+} from "../../state/continuation-settlement-boot.js";
+import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db-cache.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+
+const execFileAsync = promisify(execFile);
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function seedAdoption(
+  db: DatabaseSync,
+  entryId: string,
+  rootId: string,
+  turnId: string,
+  now: number,
+  dispatchState = "uncertain",
+  bootEpoch = 1,
+): void {
+  db.prepare(
+    `INSERT INTO agent_delivery_adoptions(
+      entry_id, root_entry_id, source_record_id, origin_summary_json,
+      adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+      execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+      agent_id, session_key, owner_lineage_id, recovery_principal_id,
+      authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+      adopted_recipient_epoch, dispatch_target_session_id,
+      dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+      transcript_event_seq, dispatch_state, adopted_at, updated_at
+    ) VALUES (?, ?, ?, '{}', ?, ?, 1, ?, 1, 1, 'main', 'agent:main:main', 'lin-1', 'p-1', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, ?, ?, ?)`,
+  ).run(entryId, rootId, `src-${entryId}`, turnId, turnId, bootEpoch, dispatchState, now, now);
+}
+
+afterEach(() => {
+  closeOpenClawAgentDatabasesForTest();
+  closeOpenClawStateDatabaseForTest();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("Class A Tier 4: settlement and boot", () => {
+  it("W4_terminal_requires_seal_count_and_member_evidence", () => {
+    const stateDir = makeTempDir("oc-tier4-w4-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+
+    seedAdoption(db, "eA", "rA", "T4", now);
+    seedAdoption(db, "eB", "rB", "T4", now);
+    seedAdoption(db, "eSilent", "rSil", "T4", now);
+    seedAdoption(db, "eFail", "rFail", "T4", now);
+
+    // Claim 3 ops (eA ok, eB unknown, eFail confirmed_failed)
+    claimContinuationEffectOperation(db, {
+      opId: "opA",
+      turnRunId: "T4",
+      entryIds: ["eA"],
+      rootEntryIds: ["rA"],
+      effectKind: "tool",
+      conflictScopeKey: "t:a",
+      payloadDigestSha256: computeEffectPayloadDigest({ a: 1 }),
+      payloadJson: '{"a":1}',
+      now,
+    });
+    recordContinuationEffectOutcome(db, {
+      opId: "opA",
+      outcome: "confirmed_succeeded",
+      now: now + 1,
+    });
+
+    claimContinuationEffectOperation(db, {
+      opId: "opB",
+      turnRunId: "T4",
+      entryIds: ["eB"],
+      rootEntryIds: ["rB"],
+      effectKind: "tool",
+      conflictScopeKey: "t:b",
+      payloadDigestSha256: computeEffectPayloadDigest({ b: 1 }),
+      payloadJson: '{"b":1}',
+      now,
+    });
+
+    claimContinuationEffectOperation(db, {
+      opId: "opF",
+      turnRunId: "T4",
+      entryIds: ["eFail"],
+      rootEntryIds: ["rFail"],
+      effectKind: "tool",
+      conflictScopeKey: "t:f",
+      payloadDigestSha256: computeEffectPayloadDigest({ f: 1 }),
+      payloadJson: '{"f":1}',
+      now,
+    });
+    recordContinuationEffectOutcome(db, { opId: "opF", outcome: "confirmed_failed", now: now + 1 });
+
+    // Unsealed -> ALL stay interrupted_open even with runTerminal=true!
+    expect(
+      decideContinuationMemberTerminalState(db, {
+        turnRunId: "T4",
+        entryId: "eA",
+        runTerminal: true,
+      }),
+    ).toBe("interrupted_open");
+
+    // Seal with explicit silent member (`not_required`) and exact count = 4
+    sealContinuationTurnInventory(db, {
+      turnRunId: "T4",
+      silentMembers: [{ entryId: "eSilent", rootEntryId: "rSil" }],
+      now: now + 2,
+    });
+
+    // Missing runTerminal marker -> interrupted_open even when sealed + confirmed_succeeded!
+    expect(
+      decideContinuationMemberTerminalState(db, {
+        turnRunId: "T4",
+        entryId: "eA",
+        runTerminal: false,
+      }),
+    ).toBe("interrupted_open");
+
+    // With runTerminal = true + sealed + count matched:
+    expect(
+      decideContinuationMemberTerminalState(db, {
+        turnRunId: "T4",
+        entryId: "eA",
+        runTerminal: true,
+      }),
+    ).toBe("sent_completed");
+    expect(
+      decideContinuationMemberTerminalState(db, {
+        turnRunId: "T4",
+        entryId: "eSilent",
+        runTerminal: true,
+      }),
+    ).toBe("sent_completed");
+    expect(
+      decideContinuationMemberTerminalState(db, {
+        turnRunId: "T4",
+        entryId: "eFail",
+        runTerminal: true,
+      }),
+    ).toBe("sent_failed");
+    expect(
+      decideContinuationMemberTerminalState(db, {
+        turnRunId: "T4",
+        entryId: "eB",
+        runTerminal: true,
+      }),
+    ).toBe("interrupted_open");
+  });
+
+  it("W9a_fence_then_reconcile_marked_members", async () => {
+    const stateDir = makeTempDir("oc-tier4-w9a-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const agentHandle = openOpenClawAgentDatabase({ env, agentId: "main" });
+    const agentDbPath = agentHandle.path;
+    const now = Date.now();
+    closeOpenClawAgentDatabasesForTest();
+
+    // Independent child process crashes after sealing inventory + terminal proof BEFORE writing adoption receipt!
+    const crashScript = `
+      import { DatabaseSync } from "node:sqlite";
+      const db = new DatabaseSync(process.argv[1]);
+      const now = Number(process.argv[2]);
+      const seed = (e, r, st) => db.prepare(\`
+        INSERT INTO agent_delivery_adoptions(
+          entry_id, root_entry_id, source_record_id, origin_summary_json,
+          adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+          execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+          agent_id, session_key, owner_lineage_id, recovery_principal_id,
+          authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+          adopted_recipient_epoch, dispatch_target_session_id,
+          dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+          transcript_event_seq, dispatch_state, adopted_at, updated_at
+        ) VALUES (?, ?, ?, '{}', 'T_CRASH', 'T_CRASH', 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-1', 'p-1', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, ?, ?, ?)
+      \`).run(e, r, 'src-' + e, st, now, now);
+      seed('e_done', 'r1', 'sent_completed');
+      seed('e_res', 'r2', 'resolved_by_owner');
+      seed('e_can', 'r3', 'cancelled_by_owner');
+      seed('e_proved', 'r4', 'uncertain');
+      seed('e_unk', 'r5', 'uncertain');
+      db.prepare("INSERT INTO agent_turn_effect_inventory(turn_run_id, next_invocation_seq, has_ended_unknown, sealed, expected_op_count, updated_at) VALUES ('T_CRASH', 3, 0, 1, 2, ?)").run(now);
+      db.prepare("INSERT INTO agent_effect_operations(op_id, invocation_key, pending_action_id, turn_run_id, effect_kind, conflict_scope_key, payload_digest_sha256, egress_idempotency_key, in_flight_active, effect_outcome, created_at, updated_at) VALUES ('op_ok', 'T_CRASH:1', NULL, 'T_CRASH', 'tool', 's:1', 'd1', NULL, 0, 'confirmed_succeeded', ?, ?), ('op_unk', 'T_CRASH:2', NULL, 'T_CRASH', 'tool', 's:2', 'd2', NULL, 1, 'registered_unknown', ?, ?)").run(now, now, now, now);
+      db.prepare("INSERT INTO agent_effect_operation_entries(op_id, root_entry_id, entry_id) VALUES ('op_ok', 'r4', 'e_proved'), ('op_unk', 'r5', 'e_unk')").run();
+      db.close();
+      process.exit(0);
+    `;
+    await execFileAsync(process.execPath, ["-e", crashScript, agentDbPath, String(now)]);
+
+    // Boot recovery (bootEpoch = 2) runs WITHOUT any state-DB projection!
+    const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const bootRes = runAgentContinuationCustodyBoot(db, {
+      currentBootEpoch: 2,
+      hasRunTerminalMarker: (id) => id === "T_CRASH",
+      now: now + 100,
+    });
+    expect(bootRes.fencedTurns).toContain("T_CRASH");
+
+    // Terminal / owner-disposed entries NEVER reopened; proved crash-before-terminal-write completes; unknown opens!
+    const stateOf = (id: string) =>
+      (
+        db
+          .prepare(`SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = ?`)
+          .get(id) as { dispatch_state: string }
+      ).dispatch_state;
+    expect(stateOf("e_done")).toBe("sent_completed");
+    expect(stateOf("e_res")).toBe("resolved_by_owner");
+    expect(stateOf("e_can")).toBe("cancelled_by_owner");
+    expect(stateOf("e_proved")).toBe("sent_completed");
+    expect(stateOf("e_unk")).toBe("interrupted_open");
+  });
+
+  it("W9b_transfer_once_preserve_adopter_and_boot_population", () => {
+    const stateDir = makeTempDir("oc-tier4-w9b-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+    const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    // Boot 1: ONE durable shared boot epoch allocated for Gateway start 1
+    const boot1 = allocateGatewayContinuationBootEpoch(stateDb, now);
+    expect(boot1).toBe(1);
+
+    // Mixed batch adopted at boot 1: cancelled A + surviving not_sent B
+    seedAdoption(agentDb, "eA_can", "rA", "T0", now, "cancelled_by_owner", boot1);
+    seedAdoption(agentDb, "eB_live", "rB", "T0", now, "not_sent", boot1);
+    agentDb
+      .prepare(
+        `INSERT INTO agent_staged_delivery_inputs(entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at)
+         VALUES ('eB_live', 'T0', 'main', 'agent:main:main', 'lin-1', '{"msg":"carry me"}', ?)`,
+      )
+      .run(now);
+
+    // Gateway restart -> Boot 2 allocates ONE shared boot epoch (= 2)
+    const boot2 = allocateGatewayContinuationBootEpoch(stateDb, now + 100);
+    expect(boot2).toBe(2);
+
+    // Worker 1 in Boot 2 transfers T0 -> T1 (generation 2, boot_epoch 2)
+    const w1 = runAgentContinuationCustodyBoot(agentDb, {
+      currentBootEpoch: boot2,
+      createFreshTurnRunId: () => "T1",
+      now: now + 110,
+    });
+    expect(w1.transferredEntries).toHaveLength(1);
+    expect(w1.transferredEntries[0]?.toTurnRunId).toBe("T1");
+
+    // Worker 2 scanning AFTER Worker 1 committed T0 -> T1 in the SAME Boot 2 -> EXCLUDES fresh T1 (0 transferred)!
+    const w2 = runAgentContinuationCustodyBoot(agentDb, {
+      currentBootEpoch: boot2,
+      createFreshTurnRunId: () => "T1_ILLEGAL_DUPLICATE",
+      now: now + 120,
+    });
+    expect(w2.transferredEntries).toHaveLength(0);
+
+    // Post-transfer state: execution_turn_run_id = T1, immutable adopted_turn_run_id = T0, state projection keeps T0!
+    projectDeliveryAdoptionToStateDatabase(agentDb, stateDb, "eB_live", now + 130);
+    const projected = stateDb
+      .prepare(
+        `SELECT adopted_by_run_id FROM delivery_adoption_receipts WHERE entry_id = 'eB_live'`,
+      )
+      .get() as { adopted_by_run_id: string };
+    expect(projected.adopted_by_run_id).toBe("T0");
+
+    // Real next restart -> Boot 3 allocates boot epoch = 3 -> cleanly transfers T1 -> T2 and fences T1!
+    const boot3 = allocateGatewayContinuationBootEpoch(stateDb, now + 200);
+    expect(boot3).toBe(3);
+    const w3 = runAgentContinuationCustodyBoot(agentDb, {
+      currentBootEpoch: boot3,
+      createFreshTurnRunId: () => "T2",
+      now: now + 210,
+    });
+    expect(w3.transferredEntries).toHaveLength(1);
+    expect(w3.transferredEntries[0]?.fromTurnRunId).toBe("T1");
+    expect(w3.transferredEntries[0]?.toTurnRunId).toBe("T2");
+    expect(
+      agentDb.prepare(`SELECT 1 FROM agent_fenced_turns WHERE turn_run_id = 'T1'`).get(),
+    ).toBeDefined();
+
+    const finalRow = agentDb
+      .prepare(
+        `SELECT adopted_turn_run_id, execution_turn_run_id, execution_turn_generation, execution_boot_epoch
+         FROM agent_delivery_adoptions WHERE entry_id = 'eB_live'`,
+      )
+      .get() as {
+      adopted_turn_run_id: string;
+      execution_turn_run_id: string;
+      execution_turn_generation: number;
+      execution_boot_epoch: number;
+    };
+    expect(finalRow.adopted_turn_run_id).toBe("T0");
+    expect(finalRow.execution_turn_run_id).toBe("T2");
+    expect(finalRow.execution_turn_generation).toBe(3);
+    expect(finalRow.execution_boot_epoch).toBe(3);
+  });
+
+  it("T4_four_real_process_crash_cuts_and_startup_readiness_barrier", async () => {
+    const stateDir = makeTempDir("oc-tier4-cuts-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const agentHandle = openOpenClawAgentDatabase({ env, agentId: "main" });
+    const agentDbPath = agentHandle.path;
+    const now = Date.now();
+    closeOpenClawAgentDatabasesForTest();
+
+    // Independent child process writes all 4 crash cuts and exits abruptly:
+    // (1) before pre-send CAS (not_sent staged), (2) after CAS/before socket (uncertain, 0 ops),
+    // (3) mid-tool (uncertain, registered_unknown op), (4) after terminal evidence/before receipt
+    const script = `
+      import { DatabaseSync } from "node:sqlite";
+      const db = new DatabaseSync(process.argv[1]);
+      const now = Number(process.argv[2]);
+      const seed = (e, r, t, st) => db.prepare(\`
+        INSERT INTO agent_delivery_adoptions(
+          entry_id, root_entry_id, source_record_id, origin_summary_json,
+          adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+          execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+          agent_id, session_key, owner_lineage_id, recovery_principal_id,
+          authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+          adopted_recipient_epoch, dispatch_target_session_id,
+          dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+          transcript_event_seq, dispatch_state, adopted_at, updated_at
+        ) VALUES (?, ?, ?, '{}', ?, ?, 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-1', 'p-1', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, ?, ?, ?)
+      \`).run(e, r, 'src-' + e, t, t, st, now, now);
+      // Cut 1: before pre-send CAS
+      seed('cut1_staged', 'rc1', 'T_CUT1', 'not_sent');
+      db.prepare("INSERT INTO agent_staged_delivery_inputs(entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at) VALUES ('cut1_staged', 'T_CUT1', 'main', 'agent:main:main', 'lin-1', '{}', ?)").run(now);
+      // Cut 2: after CAS / before socket write
+      seed('cut2_after_cas', 'rc2', 'T_CUT2', 'uncertain');
+      // Cut 3: mid-tool (registered_unknown)
+      seed('cut3_mid_tool', 'rc3', 'T_CUT3', 'uncertain');
+      db.prepare("INSERT INTO agent_turn_effect_inventory(turn_run_id, next_invocation_seq, has_ended_unknown, sealed, expected_op_count, updated_at) VALUES ('T_CUT3', 2, 0, 0, 0, ?)").run(now);
+      db.prepare("INSERT INTO agent_effect_operations(op_id, invocation_key, pending_action_id, turn_run_id, effect_kind, conflict_scope_key, payload_digest_sha256, egress_idempotency_key, in_flight_active, effect_outcome, created_at, updated_at) VALUES ('op_c3', 'T_CUT3:1', NULL, 'T_CUT3', 'tool', 't:3', 'd3', NULL, 1, 'registered_unknown', ?, ?)").run(now, now);
+      db.prepare("INSERT INTO agent_effect_operation_entries(op_id, root_entry_id, entry_id) VALUES ('op_c3', 'rc3', 'cut3_mid_tool')").run();
+      // Cut 4: after terminal evidence / before adoption receipt write
+      seed('cut4_after_term', 'rc4', 'T_CUT4', 'uncertain');
+      db.prepare("INSERT INTO agent_turn_effect_inventory(turn_run_id, next_invocation_seq, has_ended_unknown, sealed, expected_op_count, updated_at) VALUES ('T_CUT4', 2, 0, 1, 1, ?)").run(now);
+      db.prepare("INSERT INTO agent_effect_operations(op_id, invocation_key, pending_action_id, turn_run_id, effect_kind, conflict_scope_key, payload_digest_sha256, egress_idempotency_key, in_flight_active, effect_outcome, created_at, updated_at) VALUES ('op_c4', 'T_CUT4:1', NULL, 'T_CUT4', 'tool', 't:4', 'd4', NULL, 0, 'confirmed_succeeded', ?, ?)").run(now, now);
+      db.prepare("INSERT INTO agent_effect_operation_entries(op_id, root_entry_id, entry_id) VALUES ('op_c4', 'rc4', 'cut4_after_term')").run();
+      db.close();
+      process.exit(0);
+    `;
+    await execFileAsync(process.execPath, ["-e", script, agentDbPath, String(now)]);
+
+    // Startup readiness barrier: recovered handoff waits until boot fences complete!
+    const events: string[] = [];
+    beginContinuationBootFenceGate();
+    const recoveredHandoff = waitForContinuationBootFenceReady().then(() => {
+      events.push("recovered_handoff_released");
+    });
+
+    const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    runAgentContinuationCustodyBoot(db, {
+      currentBootEpoch: 2,
+      hasRunTerminalMarker: (id) => id === "T_CUT4",
+      now: now + 50,
+    });
+    events.push("boot_fenced");
+    completeContinuationBootFenceGate();
+    await recoveredHandoff;
+    expect(events).toEqual(["boot_fenced", "recovered_handoff_released"]);
+
+    const stateOf = (id: string) =>
+      db
+        .prepare(
+          `SELECT dispatch_state, execution_boot_epoch FROM agent_delivery_adoptions WHERE entry_id = ?`,
+        )
+        .get(id) as {
+        dispatch_state: string;
+        execution_boot_epoch: number;
+      };
+    expect(stateOf("cut1_staged")).toEqual({ dispatch_state: "not_sent", execution_boot_epoch: 2 });
+    expect(stateOf("cut2_after_cas").dispatch_state).toBe("interrupted_open");
+    expect(stateOf("cut3_mid_tool").dispatch_state).toBe("interrupted_open");
+    expect(stateOf("cut4_after_term").dispatch_state).toBe("sent_completed");
+  });
+});

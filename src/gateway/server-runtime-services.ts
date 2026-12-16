@@ -30,6 +30,11 @@ import {
 } from "../process/linux-exec-cgroup.js";
 import { startSessionUpstreamMonitor } from "../sessions/session-upstream-monitor.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import {
+  beginContinuationBootFenceGate,
+  completeContinuationBootFenceGate,
+  waitForContinuationBootFenceReady,
+} from "../state/continuation-settlement-boot.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withAuthorizedQueuedConversationDelivery } from "./conversation-route-ownership.js";
 import {
@@ -356,7 +361,10 @@ function startPendingOutboundDeliveryRecovery(params: {
         };
         const settled = await Promise.allSettled([
           diagnoseLegacy(),
-          recoverPendingDeliveries(options, deliver, recoveryContext),
+          (async () => {
+            await waitForContinuationBootFenceReady();
+            return await recoverPendingDeliveries(options, deliver, recoveryContext);
+          })(),
         ]);
         for (const result of settled) {
           if (result.status === "rejected") {
@@ -540,8 +548,10 @@ function startPendingContinuationRecovery(params: {
   const stopWait = new Promise<void>((resolve) => {
     releaseStopWait = resolve;
   });
+  beginContinuationBootFenceGate();
   const timer = setTimeout(() => {
     if (stopped) {
+      completeContinuationBootFenceGate();
       return;
     }
     recovery = (async () => {
