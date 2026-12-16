@@ -186,6 +186,7 @@ export async function prepareModelsListResult({
     sourceOwner?.workspaceDir ??
     resolveAgentWorkspaceDir(cfg, agentId) ??
     resolveDefaultAgentWorkspaceDir();
+  const settingsTransport = (sourceOwner ?? preloadedCatalog)?.settingsTransport;
   const preparedProjectionOwner = sourceOwner ?? params.catalogProjector;
   const metadataSnapshot = preparedProjectionOwner?.metadataSnapshot;
   const preparedAuthStore = preparedProjectionOwner?.authStore;
@@ -415,7 +416,8 @@ export async function prepareModelsListResult({
         transport:
           configured?.localService || request?.proxy || request?.tls
             ? "sse"
-            : resolveAliasedParamValue(
+            : (settingsTransport ??
+              resolveAliasedParamValue(
                 [
                   entry.params,
                   configured?.params,
@@ -426,7 +428,7 @@ export async function prepareModelsListResult({
                   agentParams,
                 ],
                 ["transport"],
-              ),
+              )),
         persistent: choice.thinkingDefault === "persistent",
       });
     };

@@ -474,6 +474,9 @@ it.each([
 );
 
 it.each([
+  { settingsTransport: "websocket" as const, supported: false },
+  { settingsTransport: "websocket" as const, transport: "sse", supported: false },
+  { settingsTransport: "sse" as const, transport: "websocket", supported: true },
   { transport: "websocket", supported: false },
   { transport: "websocket-cached", supported: false },
   { transport: "auto", supported: false },
@@ -527,7 +530,11 @@ it.each([
   const available = { availability: true, routeResolution: null } as const;
   vi.spyOn(projector, "evaluateEntry").mockReturnValue(available);
   vi.spyOn(projector, "evaluateNative").mockReturnValue(available);
-  const { models } = await buildModelsListResult(preloaded(config, snapshot, projector));
+  const request = preloaded(config, snapshot, projector);
+  const { models } = await buildModelsListResult({
+    ...request,
+    preloadedCatalog: { ...request.preloadedCatalog, settingsTransport: test.settingsTransport },
+  });
   expect(models[0]).toMatchObject({ available: true, agentRuntime: { id: "openclaw" } });
   expect(models[0]?.dictationAudio).toBe(test.supported || undefined);
 });

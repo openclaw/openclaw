@@ -103,6 +103,7 @@ function projectPreparedGatewayModelCatalogSnapshot(
     catalogComplete: isPreparedModelCatalogFull(owner.modelCatalog),
     workspaceDir: owner.workspaceDir,
     config: owner.config,
+    settingsTransport: owner.settingsTransport,
     authModes: refreshedAuth?.authModes ?? owner.authModes,
     authStore,
     oauthRefreshConfigured: registry
@@ -151,6 +152,7 @@ export async function loadGatewayModelCatalogSnapshot(
   params?: LoadGatewayModelCatalogParams,
 ): Promise<GatewayModelCatalogSnapshot> {
   const {
+    settingsTransport: _settingsTransport,
     authModes: _authModes,
     authStore: _authStore,
     oauthRefreshConfigured: _oauthRefreshConfigured,

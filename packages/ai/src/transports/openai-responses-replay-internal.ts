@@ -449,9 +449,10 @@ export async function createResponsesStreamWithRecovery(params: {
   };
   const send = async (
     initialAttempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>,
+    initialTierRejection = false,
   ) => {
     let attempt = initialAttempt;
-    let tierRejected = false;
+    let tierRejected = initialTierRejection;
     for (;;) {
       const cappedRequest = limitTier(attempt.request);
       if (cappedRequest !== attempt.request) {
@@ -591,18 +592,23 @@ export async function createResponsesStreamWithRecovery(params: {
             }
             return;
           } catch (error) {
-            const nextAttempt =
-              params.canRetryStream?.() === true && !params.requestOptions?.signal?.aborted
-                ? ((!outputObserved && (rejectedEvent !== undefined || sourceError === error)
-                    ? recoverServiceTier(current.attempt, error, "stream")
-                    : undefined) ??
-                  (await resolveNextResponsesEncryptedContentAttempt(current.attempt, error, {
-                    buildItemConflictRequest:
-                      !outputObserved && (rejectedEvent !== undefined || sourceError === error)
-                        ? params.buildItemConflictRequest
-                        : undefined,
-                  })))
+            const canRetry =
+              params.canRetryStream?.() === true && !params.requestOptions?.signal?.aborted;
+            const providerRejected =
+              !outputObserved && (rejectedEvent !== undefined || sourceError === error);
+            const tierRetry =
+              canRetry && providerRejected
+                ? recoverServiceTier(current.attempt, error, "stream")
                 : undefined;
+            const nextAttempt =
+              tierRetry ??
+              (canRetry
+                ? await resolveNextResponsesEncryptedContentAttempt(current.attempt, error, {
+                    buildItemConflictRequest: providerRejected
+                      ? params.buildItemConflictRequest
+                      : undefined,
+                  })
+                : undefined);
             if (!nextAttempt) {
               if (rejectedEvent !== undefined) {
                 yield rejectedEvent;
@@ -614,7 +620,7 @@ export async function createResponsesStreamWithRecovery(params: {
               `[responses] retrying explicitly rejected stream provider=${params.model.provider} ` +
                 `api=${params.model.api} model=${params.model.id}`,
             );
-            current = await send(nextAttempt);
+            current = await send(nextAttempt, tierRetry !== undefined);
           }
         }
       },
