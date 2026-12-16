@@ -42,7 +42,6 @@ vi.mock("./systemd-service-files.js", async (importOriginal) => {
         : original.readSystemdServiceExecStart(...args),
   };
 });
-const { readSystemdServiceExecStart } = serviceFiles;
 const HOME = "/tmp/openclaw-test-home";
 const systemPath = (name: string) => `/etc/systemd/system/${name}.service`;
 const userPath = (name: string) => `${HOME}/.config/systemd/user/${name}.service`;
