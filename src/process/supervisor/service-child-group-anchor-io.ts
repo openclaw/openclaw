@@ -40,7 +40,7 @@ export function relayCommandOutput(
   source: Readable,
   destination: Writable,
   settled: () => void,
-): () => Promise<void> {
+): { release: () => Promise<void>; cut: () => void } {
   const relay = new PassThrough();
   let released = false;
   source.once("error", (error) => relay.destroy(error));
@@ -51,13 +51,29 @@ export function relayCommandOutput(
   });
   pipeline(relay, destination, settled);
   source.pipe(relay);
-  return async () => {
-    released = true;
-    source.unpipe(relay);
-    relay.end();
-    const drained = finished(source, { cleanup: true }).catch(() => undefined);
-    source.resume();
-    await drained;
+  return {
+    release: async () => {
+      released = true;
+      source.unpipe(relay);
+      relay.end();
+      const drained = finished(source, { cleanup: true }).catch(() => undefined);
+      source.resume();
+      await drained;
+    },
+    // For a source that a process we cannot stop still holds open: forward what
+    // was already read, end the output so it settles, and stop reading.
+    cut: () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      source.unpipe(relay);
+      for (let chunk: unknown = source.read(); chunk !== null; chunk = source.read()) {
+        relay.write(chunk);
+      }
+      relay.end();
+      source.destroy();
+    },
   };
 }
 

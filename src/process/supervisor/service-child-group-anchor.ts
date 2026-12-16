@@ -66,7 +66,7 @@ export function runServiceChildGroupAnchor(): void {
   let rootResultDelivery: Promise<void> | undefined;
   let rootExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   const pendingOutput = new Set(["stdout", "stderr"] as const);
-  let releaseOutput: Array<() => Promise<void>> = [];
+  let commandOutput: Array<ReturnType<typeof relayCommandOutput>> = [];
   let lineageClosed: boolean | undefined;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
@@ -258,6 +258,15 @@ export function runServiceChildGroupAnchor(): void {
           await delay(10, true);
         }
         if (descendantsDenied) {
+          // A denied child that inherited the command's stdout or stderr can hold
+          // it open long after the root exits, which would keep this anchor alive
+          // and the relay's bounded drain from ever starting. Settle the output
+          // with what was already captured, then close, so the root's last output
+          // still reaches the host before the closing message.
+          for (const output of commandOutput) {
+            output.cut();
+          }
+          await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
           await rootResultDelivery;
           await closeAuthority(reason, false);
           return;
@@ -409,7 +418,7 @@ export function runServiceChildGroupAnchor(): void {
     await waitForRetirement(GRACEFUL_CANCEL_TIMEOUT_MS);
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
-    const drained = Promise.all(releaseOutput.map((release) => release()));
+    const drained = Promise.all(commandOutput.map((output) => output.release()));
     command.unref();
     const transportClosed =
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
@@ -661,7 +670,7 @@ export function runServiceChildGroupAnchor(): void {
       }
     };
     const outputCommand = command;
-    releaseOutput = (["stdout", "stderr"] as const).map((stream) =>
+    commandOutput = (["stdout", "stderr"] as const).map((stream) =>
       relayCommandOutput(outputCommand[stream]!, process[stream], () => {
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
