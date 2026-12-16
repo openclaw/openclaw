@@ -332,7 +332,12 @@ describe("session-store-runtime", () => {
     async (source) => {
       const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
       const latest = { ...scope, readConsistency: "latest" } as const;
-      const original = { channel: "telegram", accountId: "alerts", to: "telegram:456", threadId: "77" };
+      const original = {
+        channel: "telegram",
+        accountId: "alerts",
+        to: "telegram:456",
+        threadId: "77",
+      };
       const delivery = normalizeSessionDeliveryState({ context: original });
       if (delivery.kind !== "external") {
         throw new Error("Expected an external delivery");
@@ -349,14 +354,18 @@ describe("session-store-runtime", () => {
         displayName: "Budget",
         delivery: source === "unknown" ? { kind: "none" } : delivery,
       });
-      const read = (accountId: string) => getSessionEntryAsync({
-        ...latest,
-        threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: "77" },
-      });
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...latest,
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: "77" },
+        });
       const attributed = source !== "unknown" && source !== "partial";
       expect((await read("alerts"))?.topicName).toBe(attributed ? "Budget" : undefined);
       const inbound = {
-        Provider: "telegram", From: "telegram:direct:456", To: original.to, MessageThreadId: original.threadId,
+        Provider: "telegram",
+        From: "telegram:direct:456",
+        To: original.to,
+        MessageThreadId: original.threadId,
       };
       if (source === "inbound") {
         await recordSessionMetaFromInbound({ ...scope, ctx: { ...inbound, AccountId: "work" } });
@@ -368,22 +377,25 @@ describe("session-store-runtime", () => {
       expect(switched?.topicName).toBeUndefined();
       expect(switched?.displayName).toBeUndefined();
       expect((await read("alerts"))?.topicName).toBe(attributed ? "Budget" : undefined);
-      const rename = (accountId: string, name: string) => recordSessionMetaFromInbound({
-        ...scope,
-        keepDeliveryRoute: true,
-        createIfMissing: false,
-        ctx: {
-          ChatType: "direct",
-          ...inbound,
-          ThreadLabelSource: "explicit",
-          AccountId: accountId,
-          ThreadLabel: name,
-        },
-      });
+      const rename = (accountId: string, name: string) =>
+        recordSessionMetaFromInbound({
+          ...scope,
+          keepDeliveryRoute: true,
+          createIfMissing: false,
+          ctx: {
+            ChatType: "direct",
+            ...inbound,
+            ThreadLabelSource: "explicit",
+            AccountId: accountId,
+            ThreadLabel: name,
+          },
+        });
       await rename("work", "Other conversation");
       expect((await getSessionEntryAsync(latest))?.topicName).toBe("Budget");
       await rename("alerts", "Updated budget");
-      expect((await getSessionEntryAsync(latest))?.topicName).toBe(attributed ? "Updated budget" : "Budget");
+      expect((await getSessionEntryAsync(latest))?.topicName).toBe(
+        attributed ? "Updated budget" : "Budget",
+      );
     },
   );
 
