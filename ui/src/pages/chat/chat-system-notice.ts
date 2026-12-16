@@ -11,6 +11,7 @@ import {
   isOpenClawDeliveryMirrorAssistantMessage,
 } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
+import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
@@ -24,15 +25,10 @@ import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
-import {
-  automationAlert,
-  customNotice,
-  eventNotice,
-  restartNotice,
-  type PendingInputStatus,
-} from "./system-notice-kinds.ts";
+import { preparedNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
+registerChatMessageMetadataEnglish();
 registerChatSessionEnglish();
 registerChatSystemNoticeEnglish();
 registerChatToolLabelsEnglish();
@@ -118,6 +114,7 @@ export function projectChatSystemNotice(
     retired?: NonNullable<Extract<ChatItem, { kind: "notice" }>["retiredPendingInput"]>;
   },
   showToolCalls = true,
+  readNotices = preparedNoticeContent,
 ): ChatItem[] {
   const raw = asRecord(item.message);
   const readMessage = () => normalized ?? safeNormalizeMessage(item.message);
@@ -262,7 +259,7 @@ export function projectChatSystemNotice(
   const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
   const mirror = isOpenClawDeliveryMirrorAssistantMessage(item.message);
   if (mirror && typeof noticeKey === "string" && noticeKey.startsWith("restart-sentinel-notice:")) {
-    const outcome = restartNotice(extractTextCached(item.message) ?? "");
+    const outcome = readNotices().restartNotice(extractTextCached(item.message) ?? "");
     return outcome ? notice(readMessage()?.timestamp ?? 0, outcome) : [];
   }
   const automationKey =
@@ -277,7 +274,7 @@ export function projectChatSystemNotice(
       text.endsWith("Check automation history, resolve the cause, then run it again.");
     if (mirror || missedRun || automationKey?.startsWith("cron-failure-alert:")) {
       return notice(readMessage()?.timestamp ?? 0, {
-        ...automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
+        ...readNotices().automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
         startsTurn: true,
       });
     }
@@ -315,7 +312,7 @@ export function projectChatSystemNotice(
     const custom = readMessage();
     const text = extractTextCached(item.message)?.trim();
     if (text && custom?.role === "custom") {
-      return notice(custom.timestamp, customNotice(raw, text, noticeKey));
+      return notice(custom.timestamp, readNotices().customNotice(raw, text, noticeKey));
     }
   }
   if (provenance?.kind !== "internal_system") {
@@ -333,7 +330,7 @@ export function projectChatSystemNotice(
     extractTextCached(item.message)
       ?.replace(/^\[System\] /u, "")
       .trim() ?? "";
-  const fields = eventNotice(sourceTool, text, item.key);
+  const fields = readNotices().eventNotice(sourceTool, text, item.key);
   if (sourceTool === "plugin" && !fields) {
     return notice(message.timestamp, {
       text: "",

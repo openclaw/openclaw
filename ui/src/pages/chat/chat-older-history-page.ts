@@ -29,6 +29,7 @@ import {
 } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import * as notices from "./chat-notice-content.ts";
 import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
 import { isHandoffBoundaryItem } from "./chat-sessions-yield.ts";
@@ -277,6 +278,7 @@ function hasVisibleOlderHistoryPage(
       sessionKey: state.sessionKey,
       messages,
       projectAutomations,
+      readNotices: () => notices,
       toolMessages: [],
       streamSegments: [],
       stream: null,

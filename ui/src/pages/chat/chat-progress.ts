@@ -4,7 +4,7 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
-import { liveNotice } from "./system-notice-kinds.ts";
+import { preparedNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -54,6 +54,7 @@ let anonymousWorkingProgressId = 0;
 
 export function buildGuardianNoticeItem(
   notice: ChatGuardianNotice,
+  readNotices = preparedNoticeContent,
 ): Extract<ChatItem, { kind: "notice" }> {
   const action = notice.command ?? t("chat.systemNotice.guardian.requestedAction");
   const item = {
@@ -70,7 +71,7 @@ export function buildGuardianNoticeItem(
       kind: "notice",
       key: notice.key,
       timestamp: notice.timestamp,
-      ...liveNotice(notice.message ?? ""),
+      ...readNotices().liveNotice(notice.message ?? ""),
     };
   }
   if (notice.kind === "approved") {

@@ -8,6 +8,7 @@ import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { setAvatarGatewayOrigin } from "../../../lib/identity-avatar-context.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import * as chatAvatar from "../chat-avatar-view.tsx";
+import * as notices from "../chat-notice-content.ts";
 import { buildCachedChatItems } from "../chat-thread.ts";
 import {
   ActivityGroup,
@@ -273,6 +274,7 @@ export function createChatMessageHarness() {
 export function buildItems(overrides: Partial<Parameters<typeof buildCachedChatItems>[0]>) {
   return buildCachedChatItems({
     paneId: "test",
+    readNotices: () => notices,
     sessionKey: "main",
     runId: null,
     messages: [],

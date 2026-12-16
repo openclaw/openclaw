@@ -12,7 +12,7 @@ import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildMessageItems, isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
-import type { PendingInputStatus } from "./system-notice-kinds.ts";
+import type { PendingInputStatus, preparedNoticeContent } from "./system-notice-kinds.ts";
 
 type PendingInputPreparation = {
   t: (key: string, params?: Record<string, string>) => string;
@@ -114,6 +114,7 @@ function isDismissablePendingInput(input: ChatPendingInputsPage["items"][number]
 }
 
 export type PendingInputDisplayOptions = {
+  readNotices?: typeof preparedNoticeContent;
   workspaceSyncPendingRunIds?: readonly string[];
   workerSetupPending?: boolean;
   canResend?: boolean;
@@ -152,14 +153,20 @@ export function preparePendingInputItems(
       ...buildMessageItems([input.message], () =>
         input.runId ? `send:${input.runId}` : `pending-input:${input.id}`,
       ).flatMap((item) =>
-        preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
-          status: pendingStatus,
-          canResend: options.canResend,
-          key: `pending-input:${input.id}:state`,
-          timestamp: input.acceptedAt,
-          endCause: input.endCause,
-          ...(retired ? { retired } : {}),
-        }),
+        preparation.projectChatSystemNotice(
+          { ...item, startsTurn: true },
+          undefined,
+          {
+            status: pendingStatus,
+            canResend: options.canResend,
+            key: `pending-input:${input.id}:state`,
+            timestamp: input.acceptedAt,
+            endCause: input.endCause,
+            ...(retired ? { retired } : {}),
+          },
+          undefined,
+          options.readNotices,
+        ),
       ),
     );
   }

@@ -472,7 +472,15 @@ export function buildChatItems(
       : role === "assistant" || hasRenderableNormalizedMessage(msg, normalized);
     if (visible) {
       hideSearchMiss(msg, itemKey);
-      items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
+      items.push(
+        ...projectChatSystemNotice(
+          item,
+          normalized,
+          undefined,
+          props.showToolCalls,
+          props.readNotices,
+        ),
+      );
     }
     for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
       facts?.firsts.set(inline.key, msg);
@@ -629,7 +637,7 @@ export function buildChatItems(
         continue;
       }
       projections.push({
-        item: buildGuardianNoticeItem(notice),
+        item: buildGuardianNoticeItem(notice, props.readNotices),
         bounds: resolveProjectionBounds(notice.runId),
       });
     }

@@ -1,4 +1,4 @@
-import { merge } from "solid-js";
+import { createMemo, merge } from "solid-js";
 import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
@@ -26,6 +26,7 @@ import {
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { buildChatArchiveNotice } from "./chat-divider.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
@@ -131,6 +132,7 @@ export function projectChatTranscript(
     messages: props.messages,
     toolMessages: props.toolMessages,
     projectAutomations,
+    readNotices: createMemo(() => loadNoticeContent.peek() ?? loadNoticeContent(), { lazy: true }),
     guardianNotices: props.guardianNotices,
     streamSegments: props.streamSegments,
     get stream() {
