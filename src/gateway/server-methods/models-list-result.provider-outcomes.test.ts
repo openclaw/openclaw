@@ -10,6 +10,7 @@ import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtim
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createApiScopedProviderStream } from "../../plugin-sdk/provider-model-shared.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -513,6 +514,7 @@ it.each(["auto", "websocket", "websocket-cached"] as const)(
 
 it.each([
   { provider: "apple-fm", api: "openai-completions", supported: false },
+  { provider: "ollama", api: "openai-completions", supported: true },
   { provider: "google", api: "google-generative-ai", supported: true },
 ] as const)(
   "projects the prepared $provider encoder without starting its stream",
@@ -532,14 +534,22 @@ it.each([
     const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
     const pluginRegistry = createEmptyPluginRegistry();
     const createStreamFn = vi.fn(() => undefined);
-    if (supported) {
+    if (provider === "google") {
       Object.assign(createStreamFn, { dictationAudioApi: () => api });
     }
     pluginRegistry.providers = [
       {
         pluginId: provider,
         source: "test",
-        provider: { id: provider, label: provider, auth: [], createStreamFn },
+        provider: {
+          id: provider,
+          label: provider,
+          auth: [],
+          createStreamFn:
+            provider === "ollama"
+              ? createApiScopedProviderStream(["ollama"], createStreamFn)
+              : createStreamFn,
+        },
       },
     ];
     const projector = createModelCatalogDecisions({

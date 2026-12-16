@@ -1,7 +1,6 @@
 import { loadBundledEntryExportSync } from "openclaw/plugin-sdk/channel-entry-contract";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import type {
-  ProviderPlugin,
   ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
   ProviderThinkingProfile,
@@ -11,7 +10,10 @@ import type {
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
-import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  createApiScopedProviderStream,
+  buildProviderReplayFamilyHooks,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import {
   buildProviderToolCompatFamilyHooks,
   findUnsupportedSchemaKeywords,
@@ -509,18 +511,11 @@ export default defineSingleProviderPluginEntry({
         return baseUrl !== providerConfig.baseUrl ? { ...providerConfig, baseUrl } : undefined;
       },
       normalizeResolvedModel: ({ model }) => normalizeClawRouterResolvedModel(model),
-      createStreamFn: Object.assign(
-        (ctx: Parameters<NonNullable<ProviderPlugin["createStreamFn"]>>[0]) =>
-          ctx.model.api === "bedrock-converse-stream"
-            ? loadBundledEntryExportSync<typeof createClawRouterConverseStream>(import.meta.url, {
-                specifier: "./converse-stream.js",
-                exportName: "createClawRouterConverseStream",
-              })(ctx)
-            : undefined,
-        {
-          dictationAudioApi: ({ api }: { api?: string }) =>
-            api === "bedrock-converse-stream" ? undefined : api,
-        },
+      createStreamFn: createApiScopedProviderStream(["bedrock-converse-stream"], (ctx) =>
+        loadBundledEntryExportSync<typeof createClawRouterConverseStream>(import.meta.url, {
+          specifier: "./converse-stream.js",
+          exportName: "createClawRouterConverseStream",
+        })(ctx),
       ),
       resolveFastModeSupport,
       resolveServiceTiers,

@@ -23,6 +23,18 @@ import type { ProviderPlugin } from "../plugins/types.js";
 import { definePluginEntry } from "./plugin-entry.js";
 import type { ProviderReplayPolicyContext, ProviderRuntimeModel } from "./plugin-entry.js";
 
+export function createApiScopedProviderStream(
+  apis: readonly string[],
+  create: NonNullable<ProviderPlugin["createStreamFn"]>,
+): NonNullable<ProviderPlugin["createStreamFn"]> {
+  const customStreamApis = Object.freeze([...apis]);
+  return Object.assign(
+    (ctx: Parameters<typeof create>[0]) =>
+      customStreamApis.includes(ctx.model.api) ? create(ctx) : undefined,
+    { customStreamApis },
+  );
+}
+
 export const XAI_TOOL_MODEL_COMPAT = {
   toolSchemaProfile: "xai",
   unsupportedToolSchemaKeywords: ["minContains", "maxContains"],

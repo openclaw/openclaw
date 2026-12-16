@@ -8,6 +8,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
+  createApiScopedProviderStream,
   buildProviderReplayFamilyHooks,
   normalizeProviderId,
   resolveClaudeFable5ModelIdentity,
@@ -325,8 +326,10 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       };
     },
     supportsSystemPromptCacheBoundary: true,
-    createStreamFn: ({ model }) =>
-      model.api === "bedrock-converse-stream" ? bedrockStreamFn : undefined,
+    createStreamFn: createApiScopedProviderStream(
+      ["bedrock-converse-stream"],
+      () => bedrockStreamFn,
+    ),
     ...anthropicByModelReplayHooks,
     wrapStreamFn: ({ provider, modelId, config, model, streamFn, thinkingLevel, extraParams }) => {
       const currentPluginConfig = resolveCurrentPluginConfig(config);

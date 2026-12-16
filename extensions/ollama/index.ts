@@ -24,7 +24,10 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildOpenAICompatibleReplayPolicy } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  createApiScopedProviderStream,
+  buildOpenAICompatibleReplayPolicy,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
@@ -594,10 +597,7 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
   ({
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
     supportsSystemPromptCacheBoundary: true,
-    createStreamFn: ({ config, model, provider }) => {
-      if (model.api !== "ollama") {
-        return undefined;
-      }
+    createStreamFn: createApiScopedProviderStream(["ollama"], ({ config, model, provider }) => {
       const { acquireLocalService } = api.runtime.llm;
       const configuredProviderId =
         findNormalizedProviderKey(config?.models?.providers, provider) ?? provider;
@@ -612,7 +612,7 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
         providerBaseUrl,
         allowCloudProviderHint: providerBaseUrl !== undefined,
       });
-    },
+    }),
     buildReplayPolicy: ({ modelApi }) =>
       modelApi === "ollama"
         ? {

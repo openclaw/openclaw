@@ -14,6 +14,7 @@ import {
   CUSTOM_LOCAL_AUTH_MARKER,
   normalizeOptionalSecretInput,
 } from "openclaw/plugin-sdk/provider-auth";
+import { createApiScopedProviderStream } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import lmstudioProviderDiscovery from "./provider-discovery.js";
 import { createLmstudioChatStream } from "./src/chat.js";
@@ -124,10 +125,10 @@ export default definePluginEntry({
       prepareDynamicModel: setupMethod((setup) => setup.prepareLmstudioDynamicModel),
       augmentModelCatalog: ({ config }) =>
         normalizeLmstudioConfiguredCatalogEntries(config?.models?.providers?.lmstudio?.models),
-      createStreamFn: ({ model }) =>
-        model.api === "openai-completions" || model.api === "anthropic-messages"
-          ? createLmstudioChatStream()
-          : undefined,
+      createStreamFn: createApiScopedProviderStream(
+        ["openai-completions", "anthropic-messages"],
+        () => createLmstudioChatStream(),
+      ),
       wrapStreamFn: wrapLmstudioInferencePreload,
       wrapSimpleCompletionStreamFn: (ctx) =>
         ctx.agentDir ? wrapLmstudioInferencePreload(ctx) : undefined,

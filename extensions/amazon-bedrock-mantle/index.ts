@@ -3,6 +3,7 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawPluginApi, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
+  createApiScopedProviderStream,
   modelCostsEqual,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
@@ -68,8 +69,9 @@ export default definePluginEntry({
       prepareRuntimeAuthV2: resolveMantleRuntimeBearerToken,
       normalizeResolvedModel: normalizeMantleResolvedModel,
       supportsSystemPromptCacheBoundary: true,
-      createStreamFn: ({ model }) =>
-        model.api === "anthropic-messages" ? createMantleAnthropicStreamFn() : undefined,
+      createStreamFn: createApiScopedProviderStream(["anthropic-messages"], () =>
+        createMantleAnthropicStreamFn(),
+      ),
       matchesContextOverflowError: ({ errorMessage }) =>
         /context_length_exceeded|max.*tokens.*exceeded/i.test(errorMessage),
       classifyFailoverReason: ({ errorMessage }) => {
