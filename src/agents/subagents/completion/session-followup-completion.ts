@@ -98,7 +98,12 @@ export function promoteFollowupYield(params: {
   }
   for (const owner of state.executions.values()) {
     if (owner.claimWorkerWake(params.requesterTurnRunId, params.entries)) {
-      owner.promoteYield(owner.runId, params.entries, params.rearmGeneration);
+      owner.promoteYield(
+        owner.runId,
+        params.entries,
+        params.rearmGeneration,
+        params.requesterTurnRunId,
+      );
       return;
     }
   }
@@ -135,7 +140,7 @@ export class SessionFollowupCompletion<
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
   private command?: ReturnType<typeof waitForExecYieldWake>;
-  private commandFailed = false;
+  private failure?: FollowupReply;
   private workerVisible = false;
   private acceptedExecution = false;
   private taking = false;
@@ -228,7 +233,9 @@ export class SessionFollowupCompletion<
     this.workerVisible ||=
       this.terminal.terminalReply?.disposition === "visible" ||
       this.terminal.sourceReplyDelivered === true;
-    this.commandFailed ||= this.terminal.status !== "ok";
+    if (this.terminal.status !== "ok") {
+      this.failure ??= this.terminal;
+    }
     this.terminal = undefined;
     this.execution.yielded = true;
   }
@@ -244,8 +251,8 @@ export class SessionFollowupCompletion<
     }
     if (this.terminal && this.terminal.status !== "ok") {
       this.result.resolve(this.terminal);
-    } else if (this.commandFailed) {
-      this.result.resolve(commandFailure());
+    } else if (this.failure) {
+      this.result.resolve(this.failure);
     } else {
       const reply: FollowupReply = this.terminal ?? {
         status: "ok",
@@ -283,12 +290,30 @@ export class SessionFollowupCompletion<
     this.retainWorkerAnswer();
     return true;
   }
-  promoteYield(runId: string, entries: readonly SubagentRunRecord[], generation: number) {
+  retireWorkerYield(requesterRunId: string, generation: number | undefined, error: string) {
+    if (this.signal.aborted) {
+      return;
+    }
+    for (const cohort of this.cohorts) {
+      if (cohort.requesterRunId === requesterRunId && cohort.generation === generation) {
+        this.cohorts.delete(cohort);
+        this.failure ??= { status: "error", error };
+        this.publishIfComplete();
+        return;
+      }
+    }
+  }
+  promoteYield(
+    runId: string,
+    entries: readonly SubagentRunRecord[],
+    generation: number,
+    requesterRunId = runId,
+  ) {
     this.assertCurrent();
     if (this.execution.runId !== runId || this.terminal || entries.length === 0) {
       throw new Error("Followup yield does not own the committed completion cohort.");
     }
-    this.cohorts.add({ entries, generation });
+    this.cohorts.add({ entries, generation, requesterRunId });
     for (const entry of entries) {
       bindFollowupCohortOwner(entry, this);
     }
@@ -385,7 +410,9 @@ export class SessionFollowupCompletion<
         this.command = command;
         void command?.settled.then((completed) => {
           this.command = undefined;
-          this.commandFailed ||= !command.reservesOnly() && !completed;
+          if (!command.reservesOnly() && !completed) {
+            this.failure ??= commandFailure();
+          }
           this.workerVisible ||= Boolean(worker && completed === true);
           this.publishIfComplete();
         });

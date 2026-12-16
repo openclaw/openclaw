@@ -702,3 +702,40 @@ it.each([true, false])(
     }
   },
 );
+
+it("retains a failed wake through another live child and an outstanding command", async () => {
+  owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
+  const first = createProcessSessionFixture({ id: "first-wake" });
+  const slow = createProcessSessionFixture({ id: "pending-command" });
+  for (const command of [first, slow]) {
+    command.notifySessionTarget = { sessionKey: "B", sessionId: "worker", generation: "worker" };
+    await markProcessAwaitedByYield(command, "first");
+    beginNotifyOnExit(command);
+  }
+  try {
+    const live = await yieldCohort();
+    first.execWakeRunId = "resumed";
+    const retired = { ...childEntry(2), runId: "retired", childSessionKey: "retired-chat" };
+    promoteFollowupYield({ requesterTurnRunId: "resumed", entries: [retired], rearmGeneration: 2 });
+    markExitNoticeAdopted(first, { yieldedRunId: "resumed" });
+    settleNotifyOnExit(first);
+    owner.retireWorkerYield("resumed", 1, "stale");
+    owner.retireWorkerYield("resumed", 2, "worker wake failed");
+    await expect(owner.take(1)).resolves.toBeUndefined();
+    const next = successor(live);
+    await owner.prepareSuccessor(next);
+    adopt(next);
+    await owner.settle(next.runId, final);
+    owner.finishExecution(next.runId);
+    await expect(owner.take(1)).resolves.toBeUndefined();
+    markExitNoticeAdopted(slow, { silent: false });
+    settleNotifyOnExit(slow);
+    await expect(owner.take(100)).resolves.toMatchObject({
+      status: "error",
+      error: "worker wake failed",
+    });
+  } finally {
+    settleNotifyOnExit(first);
+    settleNotifyOnExit(slow);
+  }
+});

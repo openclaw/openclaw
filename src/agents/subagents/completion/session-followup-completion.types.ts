@@ -44,7 +44,11 @@ export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetS
   custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
   getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
 };
-export type FollowupCohort = { entries: readonly SubagentRunRecord[]; generation: number };
+export type FollowupCohort = {
+  entries: readonly SubagentRunRecord[];
+  generation: number;
+  requesterRunId: string;
+};
 export type FollowupSuccessor = {
   owner: FollowupCompletionOwner;
   cohort: FollowupCohort;
@@ -65,6 +69,7 @@ export interface FollowupCompletionOwner<
   ownsExecution(runId: string): boolean;
   assertExecutionCurrent(runId: string): void;
   promoteYield(runId: string, entries: readonly SubagentRunRecord[], generation: number): void;
+  retireWorkerYield(requesterRunId: string, generation: number | undefined, error: string): void;
   successor(
     entries: readonly SubagentRunRecord[],
     runId: string,

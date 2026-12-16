@@ -285,7 +285,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       { status: "ok", terminalReply: { disposition: "silent" }, sourceReplyDelivered: true },
       "Worker turn finished.",
     ],
-    ["visible", visibleReply("unrelated later answer"), "Worker turn finished"],
+    ["visible", visibleReply("unrelated later answer"), "Worker turn finished."],
     ["failure", { status: "error", error: "private failure details" }, "stopped before completion"],
   ] as const)("returns only a status for a %s worker turn", async (_kind, reply, status) => {
     const deliverRequesterReply = vi.fn();
