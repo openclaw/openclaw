@@ -425,6 +425,7 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
     "linked-config",
     "inherited-git-dir",
     "inherited-git-config",
+    "empty-git-config",
     "checked-out",
     "damaged-admin",
     "present",
@@ -443,7 +444,11 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
     if (fault === "configured") {
       f.git("config", "branch.temp/pr-42.description", "owner notes");
     }
-    if (["linked-config", "inherited-git-dir", "inherited-git-config"].includes(fault)) {
+    if (
+      ["linked-config", "inherited-git-dir", "inherited-git-config", "empty-git-config"].includes(
+        fault,
+      )
+    ) {
       const other = join(f.repo, ".worktrees/other");
       f.git("worktree", "add", other, "pr-43");
       f.git("config", "extensions.worktreeConfig", "true");
@@ -471,7 +476,9 @@ if(process.argv[2] === "prepared" && input.includes(" refs/heads/pr-42\\n")) {
         ? { GIT_DIR: join(f.repo, ".git") }
         : fault === "inherited-git-config"
           ? { GIT_CONFIG: join(f.repo, ".git/config") }
-          : {},
+          : fault === "empty-git-config"
+            ? { GIT_CONFIG: "" }
+            : {},
     );
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).not.toContain("removed refs/heads/");

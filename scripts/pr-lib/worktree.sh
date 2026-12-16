@@ -863,7 +863,8 @@ gc_finalized_task() (
 # incarnation inferred from its reserved name or retained ancestry.
 gc_orphan_pr_refs() (
   local key
-  for key in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_GRAFT_FILE GIT_CONFIG; do
+  [ -z "${GIT_CONFIG+x}" ] || { echo "Orphan-ref recovery refuses inherited GIT_CONFIG." >&2; return 1; }
+  for key in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_GRAFT_FILE; do
     [ -z "${!key:-}" ] || { echo "Orphan-ref recovery refuses inherited $key." >&2; return 1; }
   done
   # Prove physical history without replacement refs or legacy graft files.
