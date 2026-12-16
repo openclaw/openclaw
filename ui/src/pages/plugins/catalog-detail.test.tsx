@@ -212,7 +212,7 @@ it("uses catalog copy when a compatibility notice has no removal date", () => {
     removalDate: undefined,
   });
   expect(container.textContent).toBe(
-    "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update. Details",
+    "Uses older OpenClaw APIs. Check for a plugin update. Details",
   );
 });
 

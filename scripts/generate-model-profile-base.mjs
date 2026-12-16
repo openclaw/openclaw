@@ -42,6 +42,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_3_7_FLASH",
+    "extensions/google/model-profiles/gemini-3-7-flash.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
+  [
     "GOOGLE_GEMINI_3_8_FLASH",
     "extensions/google/model-profiles/gemini-3-8-flash.yml",
     { provider: "google", defaultThinkingLevels: ["medium"] },
@@ -326,6 +331,15 @@ const profileSources = /** @type {const} */ ([
     { ...museDefault, defaultThinkingLevels: museLevels },
   ],
   ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
+  [
+    "OPENROUTER_DEEPSEEK_V4",
+    "extensions/openrouter/model-profiles/deepseek-v4.yml",
+    {
+      provider: "openrouter",
+      classId: "openclaw:openrouter-deepseek-v4",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
