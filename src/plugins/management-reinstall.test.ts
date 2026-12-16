@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { assert, expect, it } from "vitest";
 import { copyBundledPluginMetadata } from "../../scripts/copy-bundled-plugin-metadata.mts";
 import { readConfigFileSnapshot } from "../config/config.js";
@@ -72,6 +73,7 @@ it("installs a plugin omitted from the bundle without extending the allowlist", 
       repoRoot: state.statePath("build"),
       env: { OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS: included },
     });
+    expect(fs.existsSync(state.statePath("build", "dist", "extensions", omitted))).toBe(false);
     Object.assign(state.envVars, {
       OPENCLAW_BUNDLED_PLUGINS_DIR: state.statePath("build", "dist", "extensions"),
       OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
