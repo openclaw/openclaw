@@ -53,6 +53,8 @@ export function createResult(
     usage?: AssistantUsageSnapshot;
     yieldDetected?: boolean;
     yieldAcknowledgment?: string;
+    yieldMessageWaitRegistered?: boolean;
+    yieldExecWakeArmed?: boolean;
   },
 ): AttemptResultWithSdkSessionId {
   const promptError = state.promptError;
@@ -135,6 +137,10 @@ export function createResult(
     toolMetas,
     yieldDetected: state.yieldDetected === true,
     ...(state.yieldAcknowledgment ? { yieldAcknowledgment: state.yieldAcknowledgment } : {}),
+    ...(state.yieldMessageWaitRegistered !== undefined
+      ? { yieldMessageWaitRegistered: state.yieldMessageWaitRegistered }
+      : {}),
+    ...(state.yieldExecWakeArmed ? { yieldExecWakeArmed: true } : {}),
   };
 }
 export async function createMessageOptions(
