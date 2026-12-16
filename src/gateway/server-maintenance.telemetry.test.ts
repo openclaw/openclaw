@@ -1,5 +1,6 @@
 import "./server-worker-free.test-support.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -47,6 +48,7 @@ vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
 vi.mock("../agents/worktrees/service.js", () => ({
   WORKTREE_GC_INTERVAL_MS: 60 * 60_000,
   managedWorktrees: {
+    collectArtifacts: async () => new WorktreeGcProgress().result,
     gc: () => forbiddenDefaultAdapter("worktree GC"),
     maintainGit: () => forbiddenDefaultAdapter("worktree Git maintenance"),
     onWarmPoolNeeded: () => () => {},
