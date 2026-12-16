@@ -78,7 +78,7 @@ async function fixture(all = true) {
   return { ...repository, global, agent, repoFile, backup, updateAgent, restore };
 }
 
-it("only refuses matching LFS rules when a check-in driver is configured", async () => {
+it("preserves optional LFS passthrough and refuses converted files before refresh", async () => {
   await withBackupStateEnv(
     { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" },
     async () => {
@@ -99,17 +99,25 @@ it("only refuses matching LFS rules when a check-in driver is configured", async
       const head = await git("rev-parse", "HEAD");
       updateAgent();
 
-      for (const [key, command] of [
-        ["filter.lfs.process", "git-lfs filter-process"],
-        ["filter.lfs.clean", "git-lfs clean -- %f"],
-      ] as const) {
-        await git("config", key, command);
-        await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
-        await git("config", "--unset", key);
-        expect(await git("rev-parse", "HEAD")).toBe(head);
-        expect(await git("diff", "--cached", "--name-only")).toBe(rules);
-        await expectContents(repoFile(table), previous);
-      }
+      await git("config", "filter.lfs.required", "true");
+      await git("config", "filter.lfs.process", "git-lfs filter-process");
+      await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      await git("config", "--unset", "filter.lfs.process");
+
+      await git("config", "filter.lfs.required", "false");
+      await git("config", "filter.lfs.clean", "git hash-object --stdin");
+      await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      expect(await git("rev-parse", "HEAD")).toBe(head);
+      expect(await git("diff", "--cached", "--name-only")).toBe(rules);
+      await expectContents(repoFile(table), previous);
+
+      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      const result = await backup();
+      expect(result.commit).toBeTruthy();
+      const stored = await git("show", `HEAD:${table}`);
+      expect(stored).toContain("updated");
+      expect(stored).toBe((await fs.readFile(repoFile(table), "utf8")).trim());
+      expect(await git("diff", "--cached", "--name-only")).toBe(rules);
     },
   );
 });

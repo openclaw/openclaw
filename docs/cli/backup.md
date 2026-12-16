@@ -540,10 +540,11 @@ not whole directories. Unrelated documents and filesystem metadata such as
 directory. Directories are removed only when empty.
 
 Keep backup artifacts out of Git LFS. Verification and restore read Git blobs
-directly and cannot use LFS pointers. Creation stops before replacing files
-when a matching `filter=lfs` rule and a configured `filter.lfs.process` or
-`filter.lfs.clean` command apply. A rule alone or a rule for unrelated files
-does not block creation.
+directly and cannot use LFS pointers. If a matching rule uses a required LFS
+driver, creation stops before replacing files. For optional drivers, OpenClaw
+checks the staged bytes first. A failed optional clean command can still
+produce a usable backup when Git stores the original bytes. A pointer or other
+change to the backup data stops creation. Unrelated rules can stay in place.
 
 Edit or override the matching rule in the working tree, or use a separate
 backup repository. If you delete a committed `.gitattributes` file, commit its
