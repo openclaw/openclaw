@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -16,6 +17,7 @@ import { createNativeSubagentCompletionCustodyFixture as createCustody } from ".
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import {
+  agentMessage,
   closeAgentNotification,
   registerDetachedChild,
   CodexNativeSubagentMonitor,
@@ -600,31 +602,70 @@ it("leaves an absent receipt pending without reading older turns", async () => {
   expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
 });
 
-it("settles a verified failed submission from the turn error without fetching items", async () => {
-  const { client, runtime, submissionStore, submit } = await createSubmissionFixture();
-  vi.useFakeTimers({ shouldClearNativeTimers: true });
-  await submit("turn-b");
-  const { thread } = threadRead({ threadStatus: "systemError" });
-  client.setThreadRead("child-thread", {
-    thread: { ...thread, historyMode: "paginated", turns: [] },
-  });
-  client.setThreadTurns("child-thread", {
-    data: [
-      { id: "turn-b", status: "failed", items: [], error: { message: "submission failed" } },
-      { id: "turn-a", status: "completed", items: [] },
-    ],
-  });
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      childSessionKey: "codex-thread:child-thread:turn:turn-b",
-      status: "failed",
-      result: "submission failed",
-    }),
-  );
-  expect(client.request.mock.calls.some(([method]) => method === "thread/items/list")).toBe(false);
-  expect(await submissionStore.read()).toEqual([]);
-});
+it.each([
+  {
+    source: "explicit",
+    result: "submission failed",
+    readsNeeded: 0,
+    error: { message: "submission failed" },
+  },
+  { source: "history", result: "failure details", readsNeeded: 1, error: { message: "  " } },
+  { source: "retry", result: "failure details", readsNeeded: 2, error: null },
+  { source: "unavailable", result: "Subagent failed.", readsNeeded: 2, error: null },
+  { source: "live", result: "live result", readsNeeded: 1, error: null },
+])(
+  "settles a verified failed submission with $source details",
+  async ({ source, result, readsNeeded, error }) => {
+    const { client, runtime, submissionStore, submit } = await createSubmissionFixture();
+    vi.useFakeTimers({ shouldClearNativeTimers: true });
+    await submit("turn-b");
+    const { thread } = threadRead({ threadStatus: "systemError" });
+    client.setThreadRead("child-thread", {
+      thread: { ...thread, historyMode: "paginated", turns: [] },
+    });
+    client.setThreadTurns("child-thread", {
+      data: [
+        { id: "turn-b", status: "failed", items: [], error },
+        { id: "turn-a", status: "completed", items: [] },
+      ],
+    });
+    const original = client.request.getMockImplementation();
+    assert(original);
+    let reads = 0;
+    client.request.mockImplementation(async (method, params, options) => {
+      if (method !== "thread/items/list") {
+        return original(method, params, options);
+      }
+      reads++;
+      if (source === "unavailable" || (source === "retry" && reads === 1)) {
+        throw new Error("unavailable");
+      }
+      if (source === "live") {
+        await startTurn(client, "turn-b");
+        await completeTurn(client, "turn-b", "live result");
+      }
+      return {
+        data: [
+          { turnId: "turn-b", item: agentMessage("message", "failure details", "final_answer") },
+        ],
+      };
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        childSessionKey: "codex-thread:child-thread:turn:turn-b",
+        status: source === "live" ? "succeeded" : "failed",
+        result,
+      }),
+    );
+    if (readsNeeded === 0) {
+      expect(reads).toBe(0);
+    } else {
+      expect(reads).toBeGreaterThanOrEqual(readsNeeded);
+    }
+    expect(await submissionStore.read()).toEqual([]);
+  },
+);
 
 it.each(["notification", "history"])(
   "admits a delayed exact start from %s and retains completion ownership",

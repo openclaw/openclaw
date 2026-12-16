@@ -454,9 +454,11 @@ describe("native pending assignment inventory through registered monitor admissi
     { rotate: false, observeTurn: true, followup: false },
     { rotate: true, observeTurn: false, followup: false },
     { rotate: true, observeTurn: true, followup: true },
+    { rotate: true, observeTurn: false, followup: false, delayed: true },
+    { rotate: true, observeTurn: true, followup: true, delayed: true },
   ])(
-    "recovers durable work after monitor loss ($rotate rotation, $observeTurn turn observed, $followup followup)",
-    async ({ rotate, observeTurn, followup }) => {
+    "recovers durable work after monitor loss ($rotate rotation, $observeTurn turn observed, $followup followup, $delayed delayed)",
+    async ({ rotate, observeTurn, followup, delayed }) => {
       const { f, client: firstClient, parent: first } = await startAssignment(observeTurn);
       if (followup) {
         await completeInForeground(firstClient);
@@ -481,9 +483,45 @@ describe("native pending assignment inventory through registered monitor admissi
         prependHistory(history, threadRead({ turnId: "child-turn", result: "Native result" }));
       }
       const client = createClient();
-      client.setThreadRead("child-thread", history);
+      let available = false;
+      if (delayed) {
+        assert(history.thread.turns);
+        client.setThreadRead("child-thread", {
+          thread: { ...history.thread, historyMode: "paginated", turns: [] },
+        });
+        client.setThreadTurns("child-thread", {
+          data: history.thread.turns
+            .toReversed()
+            .map(({ id }) => ({ id, status: "completed", items: [] })),
+        });
+        const original = client.request.getMockImplementation();
+        assert(original);
+        client.request.mockImplementation(async (method, params, options) => {
+          if (method !== "thread/items/list") {
+            return original(method, params, options);
+          }
+          if (!(params as { cursor?: string }).cursor) {
+            return {
+              data: [{ turnId, item: agentMessage("part", "partial", "commentary") }],
+              nextCursor: "tail",
+            };
+          }
+          if (!available) {
+            throw new Error("missing tail");
+          }
+          return { data: [{ turnId, item: agentMessage("message", result, "final_answer") }] };
+        });
+      } else {
+        client.setThreadRead("child-thread", history);
+      }
       const recovered = await f.register(client, owner);
       await recovered.ready;
+      if (delayed) {
+        await client.startTurn("later-turn");
+        expect(await f.assignments(owner)).toMatchObject([{ nativeTurnId: turnId }]);
+        available = true;
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
       expect(f.deliver).not.toHaveBeenCalled();
       await recovered.unregister();
       expect(f.deliver).toHaveBeenCalledOnce();

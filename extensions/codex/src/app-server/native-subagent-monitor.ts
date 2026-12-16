@@ -36,6 +36,7 @@ import {
 } from "./native-subagent-delivery-receipts.js";
 import {
   CodexNativeSubagentHistoryRecovery,
+  type HistoryCompletion,
   readNativeTurnEnd,
   readTurnCompletion,
   systemErrorFallbackCompletion,
@@ -271,7 +272,8 @@ class Monitor {
         this.registerChildThread(state, assignment, childOptions),
       admitFollowup: (known) => this.admitFollowupChild(known),
       resumeChild: (child) => this.resumeChild(child),
-      completeChild: (notification, child) => this.handleChildTurnCompletion(notification, child),
+      completeChild: (notification, child, history) =>
+        this.handleChildTurnCompletion(notification, child, history),
       retain: (state, threadId) => {
         const releases = [
           this.retainClient?.(),
@@ -1194,6 +1196,7 @@ class Monitor {
   private handleChildTurnCompletion(
     notification: CodexServerNotification,
     childState: ChildState | undefined,
+    history?: HistoryCompletion,
   ): Promise<void> {
     if (notification.method !== "turn/completed") {
       return Promise.resolve();
@@ -1218,7 +1221,7 @@ class Monitor {
     if (childState.terminalHandling) {
       return childState.terminalHandling;
     }
-    const handling = this.completeChildTurn(state, childState, turn);
+    const handling = this.completeChildTurn(state, childState, turn, history);
     childState.terminalHandling = handling;
     this.cancellationTurnWaiters.get(childState)?.();
     void handling
@@ -1235,6 +1238,7 @@ class Monitor {
     state: ParentState,
     childState: ChildState,
     turn: JsonObject,
+    history?: HistoryCompletion,
   ): Promise<void> {
     const turnId = readString(turn, "id");
     const status = normalizeIdentifier(readString(turn, "status"));
@@ -1265,6 +1269,10 @@ class Monitor {
       }
       releaseNativeDirectChild(childState);
       releaseNativeModelExecution(childState);
+    }
+    if (history) {
+      await this.processRecoveredCompletion(state, childState, history);
+      return;
     }
     const completion = readTurnCompletion(turn, childState.childThreadId, "notification");
     if (!completion) {
@@ -1403,7 +1411,7 @@ class Monitor {
   private processRecoveredCompletion(
     state: ParentState,
     child: ChildState,
-    recovery: ThreadRecovery,
+    recovery: HistoryCompletion,
   ): Promise<void> | undefined {
     const completion = recovery.completion;
     if (completion && !isNoFinalCompletion(completion)) {

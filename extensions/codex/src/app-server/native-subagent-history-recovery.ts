@@ -241,37 +241,21 @@ export class CodexNativeSubagentHistoryRecovery {
         fallbackCompletion = systemErrorFallbackCompletion(childThreadId);
       }
     }
-    let missingItems = false;
-    if (
-      thread.historyMode === "paginated" &&
-      selected &&
-      (selected.status === "completed" ||
-        (selected.status === "failed" && !readTurnErrorMessage(selected.error)))
-    ) {
-      try {
-        selected = await history.withItems(thread, selected);
-      } catch (error) {
-        const saved = recordedCompletion && selected.id === assignment.nativeTurnId;
-        const observing = !options.restoreParentThreadId && !predecessorNativeTurnId && turnId;
-        if (
-          (!observing && !saved && selected.status !== "failed") ||
-          (options.restoreParentThreadId &&
-            options.restoreParentThreadId !== readThreadParentThreadId(thread))
-        ) {
-          throw error;
-        }
-        logRecoveryFailure(childThreadId, error);
-        selected = { ...selected, items: [] };
-        missingItems = true;
-      }
-    }
     const nativeTurnState = readNativeTurnState(selected);
-    let completion = isJsonObject(selected)
-      ? readTurnCompletion(selected, childThreadId, "history", recordedCompletion)
-      : undefined;
-    if (missingItems) {
-      fallbackCompletion = nativeTurnState === "failed" ? completion : undefined;
-      completion = undefined;
+    let completion: RecoveredCompletion | undefined;
+    if (isJsonObject(selected)) {
+      const recovered = await readHistoryCompletion(history, thread, selected, {
+        recordedCompletion,
+        retryMissingItems: options.restoreParentThreadId
+          ? options.restoreParentThreadId === readThreadParentThreadId(thread)
+          : Boolean(
+              (!predecessorNativeTurnId && turnId) ||
+              (recordedCompletion && selected.id === assignment.nativeTurnId) ||
+              selected.status === "failed",
+            ),
+      });
+      completion = recovered.completion;
+      fallbackCompletion = recovered.fallbackCompletion;
     }
     if (recordedCompletion && completion?.status !== recordedCompletion.status) {
       completion = recordedCompletion;
@@ -290,6 +274,42 @@ export class CodexNativeSubagentHistoryRecovery {
       threadState,
     };
   }
+}
+
+export type HistoryCompletion = Pick<ThreadRecovery, "completion" | "fallbackCompletion">;
+
+export async function readHistoryCompletion(
+  history: CodexThreadHistory,
+  thread: CodexThread,
+  turn: CodexTurn,
+  options: { retryMissingItems: boolean; recordedCompletion?: RecoveredCompletion },
+): Promise<HistoryCompletion> {
+  const { recordedCompletion } = options;
+  let detailed = turn;
+  if (
+    thread.historyMode === "paginated" &&
+    (turn.status === "completed" || (turn.status === "failed" && !readTurnErrorMessage(turn.error)))
+  ) {
+    try {
+      detailed = await history.withItems(thread, turn);
+    } catch (error) {
+      if (!options.retryMissingItems) {
+        throw error;
+      }
+      logRecoveryFailure(thread.id, error);
+      return turn.status === "failed"
+        ? {
+            fallbackCompletion: readTurnCompletion(
+              { ...turn, items: [] },
+              thread.id,
+              "history",
+              recordedCompletion,
+            ),
+          }
+        : {};
+    }
+  }
+  return { completion: readTurnCompletion(detailed, thread.id, "history", recordedCompletion) };
 }
 
 function withoutTurn(thread: CodexThread, completion?: RecoveredCompletion): ThreadRecovery {
@@ -340,7 +360,7 @@ function readTurnErrorMessage(value: unknown): string | undefined {
 }
 
 export function readTurnCompletion(
-  turn: JsonObject,
+  turn: CodexTurn | JsonObject,
   childThreadId: string,
   source: "history" | "notification" = "history",
   recordedCompletion?: RecoveredCompletion,
@@ -392,7 +412,7 @@ export function readTurnCompletion(
   return undefined;
 }
 
-function readLastAgentMessage(turn: JsonObject): string | undefined {
+function readLastAgentMessage(turn: CodexTurn | JsonObject): string | undefined {
   const items = Array.isArray(turn.items) ? turn.items : [];
   let legacyResult: string | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
