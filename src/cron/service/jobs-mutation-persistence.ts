@@ -221,6 +221,7 @@ export async function persistUpdatedJob(params: {
     : state.deps.defaultAgentId;
   resolveCronJobEffectiveAgentId(previousJob, defaultAgentId);
   resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
+  const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
 
   const triggerStateChanged =
     previousJob.trigger?.script !== nextJob.trigger?.script ||
@@ -231,7 +232,9 @@ export async function persistUpdatedJob(params: {
   const scheduleChanged =
     (previousJob.trigger?.once === true) !== (nextJob.trigger?.once === true) ||
     !cronSchedulingInputsEqual(previousJob, nextJob) ||
-    previousJob.state.scheduleActivatedAtMs !== nextJob.state.scheduleActivatedAtMs;
+    previousJob.state.scheduleActivatedAtMs !== nextJob.state.scheduleActivatedAtMs ||
+    (edit.state?.nextRunAtMs !== undefined &&
+      previousJob.state.nextRunAtMs !== nextJob.state.nextRunAtMs);
   const { runningAtMs, nextRunAtMs } = previousJob.state;
   const runningOnce =
     previousJob.trigger?.once === true &&
@@ -240,7 +243,6 @@ export async function persistUpdatedJob(params: {
   const profile =
     previousJob.operatorSource?.source.snapshot.profileId ?? previousJob.ownerProfileId;
   const otherEditor = params.editorProfileId && profile && params.editorProfileId !== profile;
-  const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
   function resolveTaskMatch(saved: CronStoredJob, deliveryChanged: boolean): WatcherMatch {
     if (ownerChanged || (scheduleChanged && otherEditor)) {
       return { completion: "blocked", retryReplacement: true };
@@ -332,15 +334,15 @@ export async function persistUpdatedJob(params: {
       retryReplacement: retryReplacement || (!revisedTurn && !sameSource && !deliveryOnly),
     };
   }
+  const pendingMatch =
+    runningOnce && !scheduleChanged && nextRunAtMs !== undefined && nextRunAtMs > runningAtMs
+      ? resolveTaskMatch(
+          projectCronJobThroughStorageCodec(nextJob),
+          !isDeepStrictEqual(previousJob.delivery, nextJob.delivery),
+        )
+      : undefined;
   const replacesPendingCheck =
-    runningOnce &&
-    !scheduleChanged &&
-    nextRunAtMs !== undefined &&
-    nextRunAtMs > runningAtMs &&
-    resolveTaskMatch(
-      projectCronJobThroughStorageCodec(nextJob),
-      !isDeepStrictEqual(previousJob.delivery, nextJob.delivery),
-    ).retryReplacement;
+    pendingMatch?.retryReplacement === true && pendingMatch.completion === "blocked";
   const messageSourceAuthorityChanged =
     !isDeepStrictEqual(previousJob.operatorSource, nextJob.operatorSource) ||
     !cronJobMessageActionAuthorityInputsEqual(previousJob, nextJob) ||

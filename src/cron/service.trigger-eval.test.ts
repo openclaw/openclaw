@@ -680,6 +680,81 @@ describe("cron trigger evaluation", () => {
     },
   );
 
+  it.each(["early manual run", "explicit future check"] as const)(
+    "preserves once completion ownership for an %s",
+    async (scenario) => {
+      const futureCheck = scenario === "explicit future check";
+      const started = createDeferred();
+      const completed = createDeferred();
+      const models: Array<string | undefined> = [];
+      const h = await createHarness({
+        evaluateCronTrigger: async () => evaluated(true),
+        runIsolatedAgentJob: async ({ job }) => {
+          if (job.payload.kind !== "agentTurn") {
+            throw new Error("expected agent payload");
+          }
+          models.push(job.payload.model);
+          if (models.length === 1) {
+            started.resolve();
+            await completed.promise;
+          }
+          return { status: "ok", summary: "done", ...(!futureCheck && { delivered: true }) };
+        },
+      });
+      const job = await h.cron.add(
+        watcher({
+          schedule: { kind: "cron", expr: "* * * * *", tz: "UTC", staggerMs: 0 },
+          trigger: { script: "fire", once: true },
+          payload: { kind: "agentTurn", message: "base message", model: "fixture/old" },
+          delivery: futureCheck ? { mode: "none" } : delivery,
+        }),
+        { operatorSource: writeSource, directGatewayCapture: true },
+      );
+      const initialDue = job.state.nextRunAtMs!;
+      expect(initialDue).toBeGreaterThan(Date.now());
+      if (futureCheck) {
+        vi.setSystemTime(initialDue);
+      }
+      const run = h.cron.run(job.id, futureCheck ? "due" : "force");
+      h.beforeStop.push(async () => {
+        completed.resolve();
+        await run;
+      });
+      await started.promise;
+      const nextCheck = futureCheck ? Date.now() + 90_000 : initialDue;
+      const patch = {
+        payload: { kind: "agentTurn", model: "fixture/new" },
+        ...(futureCheck ? { state: { nextRunAtMs: nextCheck } } : retarget),
+      } satisfies CronJobPatch;
+      const current = h.cron.getJob(job.id)!;
+      const edited = await h.cron.update(job.id, patch, {
+        operatorSource: { ...writeSource, sourceRunId: "save" },
+        directGatewayCapture: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...current,
+          ...patch,
+          payload: mergeCronPayload(current.payload, patch.payload),
+        }),
+      });
+      expect(edited).toMatchObject(patch);
+      expect(edited.state.nextRunAtMs).toBe(nextCheck);
+      completed.resolve();
+      expect(await run).toEqual({ ok: true, ran: true });
+      const afterFirst = await readStoredJob(h.storePath, job.id);
+      expect(afterFirst?.enabled).toBe(futureCheck);
+      expect(afterFirst?.state.nextRunAtMs).toBe(futureCheck ? nextCheck : undefined);
+      vi.setSystemTime(nextCheck);
+      expect(await h.cron.run(job.id, "due")).toMatchObject({ ran: futureCheck });
+      expect(models).toEqual(futureCheck ? ["fixture/old", "fixture/new"] : ["fixture/old"]);
+      expect(readHistory(h.storePath, job.id)).toEqual(
+        models.map(() => expect.objectContaining({ status: "ok", completionStatus: "succeeded" })),
+      );
+      const final = await readStoredJob(h.storePath, job.id);
+      expect(final?.enabled).toBe(false);
+      expect(final?.state.nextRunAtMs).toBeUndefined();
+    },
+  );
+
   it("keeps a task replacement after later settings and prompt restoration", async () => {
     const pending = await pendingWatcher({});
     const { h, jobId } = pending;
