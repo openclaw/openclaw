@@ -23,19 +23,28 @@ describe("Darwin tooling event scope", () => {
   const workflow = readWorkflow(".github/workflows/pr-tooling-darwin.yml");
   it.each([
     [["scripts/lib/ci-node-test-plan.mts"], false],
+    [["scripts/lib/database-worker-compat.mts"], false],
+    [
+      ["scripts/lib/database-worker-compat.mts", "test/scripts/database-worker-compat.test.ts"],
+      false,
+    ],
+    [["scripts/lib/database-worker-compat.mts", "scripts/pr"], true],
+    [["scripts/lib/database-worker-compat.mts", "scripts/lib/new-native-input.mts"], true],
     [["scripts/lib/ci-extension-test-shards.mts"], false],
     [["scripts/lib/ci-native-generated-scope.mjs"], false],
     [["test/scripts/pr-ci-sweeper.test.ts"], false],
     [["test/scripts/pr-ci-sweeper.test-support.ts"], false],
     [["test/scripts/pr-future.test.ts"], false],
-    ...["test/helpers", "src/test-utils"].flatMap<[string[], boolean]>((directory) => [
-      [[`${directory}/example.test.ts`], false],
-      [[`${directory}/future/nested.test.ts`], false],
-      [[`${directory}/example.ts`], true],
-      [[`${directory}/future/nested.ts`], true],
-      [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
-      [[`${directory}/example.test.ts`, "test/scripts/pr-wrappers.test.ts"], true],
-    ]),
+    ...["test/helpers", "test/vitest", "src/test-utils"].flatMap<[string[], boolean]>(
+      (directory) => [
+        [[`${directory}/example.test.ts`], false],
+        [[`${directory}/future/nested.test.ts`], false],
+        [[`${directory}/example.ts`], true],
+        [[`${directory}/future/nested.ts`], true],
+        [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
+        [[`${directory}/example.test.ts`, "test/scripts/pr-wrappers.test.ts"], true],
+      ],
+    ),
     [["test/scripts/pr-dependency-cache.test.ts"], true],
     [["test/scripts/pr-wrappers.test.ts"], true],
     [["test/scripts/pr-materialized-anchor.test.ts"], true],
