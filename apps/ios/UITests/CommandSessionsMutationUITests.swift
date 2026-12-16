@@ -37,7 +37,7 @@ final class CommandSessionsMutationUITests: XCTestCase {
         self.openSessions(in: app)
 
         XCTAssertTrue(app.staticTexts["Couldn’t load sessions"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Check your connection and try again."].exists)
+        XCTAssertTrue(app.buttons["Sessions.LoadFailure.Retry"].isHittable)
         self.capture("initial-roster-unavailable", app: app)
         try await self.setListRejected(false, fixture: fixture)
         app.buttons["Sessions.LoadFailure.Retry"].tap()
