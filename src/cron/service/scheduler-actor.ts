@@ -276,7 +276,7 @@ export async function startCronScheduler(
     }).then(async (result) => {
       if (connections.get(state) !== connection || !schedulerGenerationIsLive(state, generation)) {
         await cancelStoppedCronSchedulerResult(state, result, context);
-        return;
+        return null;
       }
       const requests = adoptCronRunRequests(
         state,

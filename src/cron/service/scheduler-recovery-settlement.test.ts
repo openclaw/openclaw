@@ -7,16 +7,21 @@ import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
+  withTestTimeout,
 } from "../../../test/helpers/promise.js";
 import type { SqliteWorkerReply, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import { createCronServiceWithStateForTest, createNoopLogger } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
 import { readActiveCronRunReceiptsInDatabase } from "../store/run-receipt-read.js";
 import type { CronSchedulerResult } from "../store/scheduler-actor.types.js";
+import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "./admission-deferred.js";
 import * as runQueue from "./run-queue.js";
+import { captureCronSchedulerWakeForTest } from "./scheduler-actor.test-support.js";
 import * as serviceStore from "./store.js";
+import { DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS } from "./timer-constants.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-recovery-settlement-" });
 
@@ -33,6 +38,7 @@ it.for(schedulerRecoveryOutcomes)(
     vi.useRealTimers();
     const { storePath } = fixtures.makeStorePath();
     const scheduler = createTestGatewayScheduler("fake-timers");
+    let nowMs: number | undefined;
     const executing = createDeferred();
     const finishRun = createDeferred();
     const finishStartup = createDeferred();
@@ -70,6 +76,7 @@ it.for(schedulerRecoveryOutcomes)(
       storePath,
       cronEnabled: true,
       defaultAgentId: "main",
+      nowMs: () => nowMs ?? Date.now(),
       log,
       enqueueSystemEvent: vi.fn(),
       runSessionEvent,
@@ -179,20 +186,22 @@ it.for(schedulerRecoveryOutcomes)(
       await workers[0]!.terminate();
       cron.resumeScheduling();
       if (outcome === "stop-before-adoption") {
-        const receiptId = await withinTest(committed.promise, signal);
+        const atPhase = <T>(name: string, work: PromiseLike<T>) =>
+          withTestTimeout(work, 15_000, `committed scheduler reply stalled at ${name}`);
+        const receiptId = await atPhase("native startup reply", committed.promise);
         const active = () =>
           readActiveCronRunReceiptsInDatabase(openOpenClawStateDatabase().db, state.deps.storeKey, [
             job.id,
           ]);
         expect(active().map((receipt) => receipt.receiptId)).toEqual([receiptId]);
         expect(runQueue.listLiveCronRunReceiptIds(state)).not.toContain(receiptId);
-        await withinTest(
+        await atPhase(
+          "cancellation dispatch",
           awaitGateBeforeSettlement(
             cancellation.promise,
             stoppedDrain!,
             "shutdown dropped the committed receipt",
           ),
-          signal,
         );
         void stoppedDrain!.then(() => {
           stoppedDrainSettled = true;
@@ -201,18 +210,34 @@ it.for(schedulerRecoveryOutcomes)(
         expect(stoppedDrainSettled).toBe(false);
         expect(runSessionEvent).not.toHaveBeenCalled();
         forwardCancellation!();
-        await withinTest(stoppedDrain!, signal);
+        await atPhase("shutdown after cancellation", stoppedDrain!);
         expect(state.schedulerStarted).toBe(false);
         expect(active()).toEqual([]);
+        expect(
+          readCronRunHistoryPageForTests({ storeKey: state.deps.storeKey, jobId: job.id }).entries,
+        ).toMatchObject([
+          { jobId: job.id, status: "skipped", error: CRON_ADMISSION_DEFERRED_RECEIPT_ERROR },
+        ]);
         const [pending] = (await loadCronStore(storePath)).jobs;
         expect(pending).toMatchObject({ id: job.id, enabled: true });
         expect(pending!.state.nextRunAtMs).toBe(dueAtMs);
         expect(pending!.state.runningReceiptId).toBeUndefined();
         expect(runSessionEvent).not.toHaveBeenCalled();
         finishRun.resolve();
-        await cron.start();
-        await withinTest(executing.promise, signal);
-        await runQueue.waitForCronRunQueue(state);
+        nowMs = Date.now();
+        const catchupAtMs = nowMs + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS;
+        const { wake } = await atPhase(
+          "public restart",
+          captureCronSchedulerWakeForTest(() => cron.start()),
+        );
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(catchupAtMs);
+        nowMs = catchupAtMs - 1;
+        await atPhase("tick before catch-up", wake(state));
+        await atPhase("early queue drain", runQueue.waitForCronRunQueue(state));
+        expect(runSessionEvent).not.toHaveBeenCalled();
+        nowMs = catchupAtMs;
+        await atPhase("catch-up tick", wake(state));
+        await atPhase("catch-up queue drain", runQueue.waitForCronRunQueue(state));
         expect(runSessionEvent).toHaveBeenCalledOnce();
         expect((await loadCronStore(storePath)).jobs).toEqual([]);
         return;
