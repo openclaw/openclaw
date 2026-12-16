@@ -37,6 +37,8 @@ export type SessionActionRow = Pick<
   | "active"
   | "category"
   | "spawnedBy"
+  | "updatedAt"
+  | "sidebarParentHidden"
   | "sharingRole"
 > & {
   gatewayHasActiveRun?: boolean;

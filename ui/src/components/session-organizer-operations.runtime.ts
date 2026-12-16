@@ -34,7 +34,7 @@ import {
   possibleSessionParent,
   sessionMoveAccess,
 } from "./session-move-target.ts";
-import { showSessionMoveUndo } from "./session-move.runtime.ts";
+import { expectedPlacement, showSessionMoveUndo } from "./session-move.runtime.ts";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
   patchSessionRows,
@@ -236,7 +236,11 @@ export async function moveUnderSession(
   ) {
     return "failed";
   }
-  const change = { sidebarParentKey: parent.key };
+  const change = {
+    ...expectedPlacement(session),
+    expectedArchived: session.archived === true,
+    sidebarParentKey: parent.key,
+  };
   const result = await patchSession(host, session, change, scope, { sessionScope: true });
   if (result === "completed" && current()) {
     await showSessionMoveUndo(

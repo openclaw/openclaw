@@ -27,7 +27,7 @@ import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
 } from "./session-automation-confirm.tsx";
-import { showSessionMoveUndo } from "./session-move.runtime.ts";
+import { expectedPlacement, showSessionMoveUndo } from "./session-move.runtime.ts";
 import { isSessionMutationScopeCurrent } from "./session-mutation-scope.ts";
 import {
   patchSessionRows,
@@ -74,16 +74,26 @@ export async function promoteSession(
   previewSidebarRoot?: boolean,
   onRefused?: () => void,
 ) {
-  const result = await patchSession(host, session, { sidebarRoot: true }, scope, {
-    sessionScope: true,
-    previewSidebarRoot,
-    handleError(error) {
-      if (previewSidebarRoot && isRejectedSessionMutation(error)) {
-        onRefused?.();
-      }
-      return false;
+  const result = await patchSession(
+    host,
+    session,
+    {
+      ...expectedPlacement(session),
+      expectedArchived: session.archived === true,
+      sidebarRoot: true,
     },
-  });
+    scope,
+    {
+      sessionScope: true,
+      previewSidebarRoot,
+      handleError(error) {
+        if (previewSidebarRoot && isRejectedSessionMutation(error)) {
+          onRefused?.();
+        }
+        return false;
+      },
+    },
+  );
   if (result === "completed" && host.sessionData.isSessionMutationScopeCurrent(scope)) {
     await showSessionMoveUndo(
       host,
@@ -152,12 +162,6 @@ async function collectArchiveTree(
   return rows;
 }
 
-function expectedSidebarParent(row: GatewaySessionRow) {
-  return row.sidebarParentHidden && row.updatedAt != null
-    ? { hiddenAt: row.updatedAt }
-    : (row.sidebarParentKey ?? null);
-}
-
 function archiveTreeTargets(
   tree: readonly ArchiveTreeRow[],
   scope: SidebarSessionMutationScope,
@@ -174,9 +178,7 @@ function archiveTreeTargets(
     active: hasActiveArchiveWork(row),
     hasAutomation: row.hasAutomation,
     archiveGuard: {
-      expectedSidebarRoot: row.sidebarRoot === true,
-      expectedSidebarParentKey: expectedSidebarParent(row),
-      expectedCategory: row.category ?? null,
+      ...expectedPlacement(row),
       expectedArchived: false,
       ...(ancestors.length > 0
         ? {
@@ -184,9 +186,7 @@ function archiveTreeTargets(
               key: ancestor.key,
               agentId: resolveUiSessionRowAgentId(ancestor, scope.selectedAgentId),
               expectedSessionId: ancestor.sessionId!,
-              expectedSidebarRoot: ancestor.sidebarRoot === true,
-              expectedSidebarParentKey: expectedSidebarParent(ancestor),
-              expectedCategory: ancestor.category ?? null,
+              ...expectedPlacement(ancestor),
             })),
           }
         : {}),

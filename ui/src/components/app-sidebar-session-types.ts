@@ -6,7 +6,7 @@ import type {
   SessionPlacementMachine,
 } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
 import type { SessionCatalogPullRequestSummary } from "../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
-import type { SessionsPatchMutation } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
+import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import type { SessionVisibility } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import type {
   SessionObserverDigest,
@@ -154,6 +154,7 @@ export type SidebarRecentSession = Readonly<{
   involvementParentKeys?: readonly string[];
   sidebarRoot?: boolean;
   sidebarParentKey?: string;
+  sidebarParentHidden?: boolean;
   visibleSidebarParentKey?: string | null;
   snoozedUntil?: number;
   archived?: boolean;
@@ -352,7 +353,11 @@ export type SidebarCatalogSessionMutationScope = SidebarSessionMutationScope & {
 };
 
 export type SidebarSessionPatch = Pick<
-  SessionsPatchMutation,
+  SessionsPatchParams,
+  | "expectedSidebarRoot"
+  | "expectedSidebarParentKey"
+  | "expectedCategory"
+  | "expectedArchived"
   | "archived"
   | "pinned"
   | "sidebarRoot"

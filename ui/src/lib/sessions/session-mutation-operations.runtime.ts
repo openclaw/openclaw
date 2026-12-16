@@ -248,7 +248,14 @@ export async function runSessionPatch(
       pendingTarget &&
       options.expectedSessionId === pendingTarget.sessionId &&
       patchParams.sidebarRoot === true &&
-      Object.keys(patchParams).length === 1
+      Object.keys(patchParams).every(
+        (field) =>
+          field === "sidebarRoot" ||
+          field === "expectedSidebarRoot" ||
+          field === "expectedSidebarParentKey" ||
+          field === "expectedArchived" ||
+          field === "expectedCategory",
+      )
     ) {
       const roots = (owner.placement.roots ??= createRootPreviews(host, owner.placement));
       finishPreview = roots.start(pendingTarget);

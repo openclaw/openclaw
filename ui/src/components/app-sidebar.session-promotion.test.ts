@@ -224,7 +224,7 @@ it("moves a demoted saved child out of Pinned without forgetting its pin", async
   expect(await placementsAfter(true)).toEqual(["pinned"]);
 });
 
-it.each(["promoted", "archived parent"])(
+it.each(["promoted", "archived parent", "hidden parent"])(
   "restores top-level placement for a %s chat after a picker move",
   async (previous) => {
     const { sidebar, family, patches } = await mountFamily({
@@ -245,7 +245,8 @@ it.each(["promoted", "archived parent"])(
             : {
                 ...row,
                 sidebarRoot: false,
-                sidebarParentKey: family.parent.key,
+                sidebarParentKey: previous === "hidden parent" ? undefined : family.parent.key,
+                sidebarParentHidden: previous === "hidden parent",
                 visibleSidebarParentKey: null,
               },
           { kind: "move-under-session" },
@@ -270,6 +271,15 @@ it.each(["promoted", "archived parent"])(
         expect.objectContaining({
           key: family.child.key,
           expectedSessionId: "child-id",
+          expectedSidebarRoot: previous === "promoted",
+          expectedSidebarParentKey:
+            previous === "hidden parent"
+              ? { hiddenAt: 2 }
+              : previous === "promoted"
+                ? null
+                : family.parent.key,
+          expectedArchived: false,
+          expectedCategory: null,
           sidebarParentKey: "agent:main:planning",
         }),
       ]);
@@ -344,7 +354,13 @@ it("restores the chosen parent when undoing a move to top level", async () => {
   onTestFinished(() => show.mockRestore());
   const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
   await runSessionAction(sidebar.sessionOrganizer, row, { kind: "move-to-top-level" });
-  expect(patches[0]).toMatchObject({ sidebarRoot: true });
+  expect(patches[0]).toMatchObject({
+    sidebarRoot: true,
+    expectedSidebarParentKey: "agent:main:planning",
+    expectedSidebarRoot: false,
+    expectedArchived: false,
+    expectedCategory: null,
+  });
   show.mock.calls.at(-1)?.[0].onAction?.();
   await expect
     .poll(() => patches[1])
