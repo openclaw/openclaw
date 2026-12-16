@@ -1,4 +1,5 @@
 import { onCleanup } from "solid-js";
+import "../../components/modal-dialog.tsx";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";

@@ -99,11 +99,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/widget-sandbox-host.ts":
     case "ui/src/lib/reactive/window-message.ts":
       return "widget-sandbox-runtime";
-    case "ui/src/components/modal-dialog.tsx":
-    case "ui/src/components/solid/modal-dialog.tsx":
-    case "ui/src/components/solid/modal-dialog.css":
-    case "ui/src/components/solid/modal-scroll-lock.css":
-      return "route-controls-runtime";
     case "ui/src/app/control-ui-environment-presentation.runtime.ts":
       return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
@@ -164,7 +159,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/agent-run-status.ts":
     case "ui/src/app/assistant-media.ts":
     case "ui/src/lib/image-download.ts":
-    case "ui/src/lib/download.ts":
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":

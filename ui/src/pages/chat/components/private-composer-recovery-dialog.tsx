@@ -1,4 +1,3 @@
-import "../../../components/modal-dialog.tsx";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
 import type { PrivateComposerDraft } from "../../../lib/chat/private-composer-recovery-types.ts";
 import { PrivateComposerRecoveryDialog } from "./private-composer-recovery-content.tsx";
