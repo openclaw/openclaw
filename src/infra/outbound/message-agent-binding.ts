@@ -66,7 +66,8 @@ export function resolveMessageAgentBinding(
     addTargetCandidates(candidates, target, channel);
   }
   const resolveRef =
-    plugin.threading?.resolveCurrentChannelId && plugin.conversationBindings?.resolveConversationRef;
+    plugin.threading?.resolveCurrentChannelId &&
+    plugin.conversationBindings?.resolveConversationRef;
   const conversation = target ? resolveRef?.({ conversationId: target }) : undefined;
   if (conversation?.conversationId) {
     addTargetCandidates(candidates, conversation.conversationId);
