@@ -183,7 +183,9 @@ it.each([
           request: { timeout: 10_000 },
         });
         reads++;
-        if (scenario === "unreadable") throw new Error("GitHub unavailable");
+        if (scenario === "unreadable") {
+          throw new Error("GitHub unavailable");
+        }
         // The matching job can follow a full first page of unrelated jobs.
         const unrelated = Array.from({ length: 100 }, () => ({ ...job, labels: ["other-label"] }));
         return [
