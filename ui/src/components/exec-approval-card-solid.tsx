@@ -7,6 +7,7 @@ import {
   approvalReviewPath,
   compactApprovalCommand,
   formatApprovalDecisionShortcut,
+  grantsForSession,
   summarizeApprovalScopeLabel,
 } from "../app/approval-presentation.ts";
 import {
@@ -84,7 +85,7 @@ export type ExecApprovalCardProps = {
   onDecisionReady?: (decide: ExecApprovalCardProps["onDecision"], deciding: () => boolean) => void;
 };
 
-export type SidebarApprovalRowProps = {
+type SidebarApprovalRowProps = {
   approval: ExecApprovalRequest;
   busy: boolean;
   connected: boolean;
@@ -133,6 +134,9 @@ function approvalDecisionLabel(decision: ExecApprovalDecision, approval: ExecApp
     }
   }
   const scope = approval.request.scope;
+  if (decision === "allow-always" && grantsForSession(scope)) {
+    return t("execApproval.allowForSession");
+  }
   if (
     decision === "allow-always" &&
     approval.kind === "exec" &&

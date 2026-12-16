@@ -77,7 +77,6 @@ export async function finalizeCompletedCronRunOutcomes(
           nowMs: state.deps.nowMs(),
           defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
           cronConfig: state.deps.cronConfig,
-          hostExecutionDisabled: state.deps.hostExecutionDisabled,
           userTimezone: state.deps.resolveUserTimezone?.(),
           outcomes: outcomes.map(
             ({
@@ -89,9 +88,7 @@ export async function finalizeCompletedCronRunOutcomes(
             }) => ({
               ...completed,
               onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
-              onceDisarmBlocked:
-                activeJobMarker?.onceNonTimingEdit === "retry-only" ||
-                activeJobMarker?.onceNonTimingEdit === "replacement",
+              onceDisarmBlocked: activeJobMarker?.onceNonTimingEdit?.completion === "blocked",
               executionPending: executionSettlement !== undefined,
               errorReason: resolveCronRunErrorReason(
                 cronRunResultEvent(completed.job, completed).error,
@@ -101,7 +98,7 @@ export async function finalizeCompletedCronRunOutcomes(
               activeJobMarker: activeJobMarker && {
                 jobRemoved: activeJobMarker.jobRemoved,
                 scheduleMutated:
-                  activeJobMarker.onceNonTimingEdit === "replacement" && completed.status !== "ok"
+                  activeJobMarker.onceNonTimingEdit?.retryReplacement && completed.status !== "ok"
                     ? (true as const)
                     : activeJobMarker.scheduleMutated,
                 triggerMutated: activeJobMarker.triggerMutated,
@@ -192,7 +189,7 @@ export async function finalizeCompletedCronRunOutcomes(
           toMs !== undefined &&
           from !== undefined &&
           !outcome.activeJobMarker?.scheduleMutated &&
-          outcome.activeJobMarker?.onceNonTimingEdit !== "replacement"
+          !outcome.activeJobMarker?.onceNonTimingEdit?.retryReplacement
         ) {
           try {
             await rescheduleDeferredNotices(state, plan.job, from, toMs);

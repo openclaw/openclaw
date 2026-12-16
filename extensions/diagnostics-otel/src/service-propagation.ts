@@ -30,7 +30,7 @@ function createConfiguredPropagator(warn: (message: string) => void): TextMapPro
         return [new B3Propagator({ injectEncoding: B3InjectEncoding.MULTI_HEADER })];
       case "jaeger":
         warn(
-          'The Jaeger propagator is deprecated and will be removed in a future release. Use the W3C TraceContext propagator ("tracecontext") instead.',
+          "The Jaeger propagator is deprecated. Migrate all peers to tracecontext,baggage before removing jaeger from OTEL_PROPAGATORS.",
         );
         return [new JaegerPropagator()];
       default:

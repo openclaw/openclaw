@@ -13,7 +13,7 @@ import { personActivityRouting } from "../../components/person-activity-link.ts"
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -58,7 +58,7 @@ import {
 } from "./chat-pane-state.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
-import { isChatQueuePaused } from "./chat-queue-pause.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
@@ -519,6 +519,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
             }
           : undefined,
       catalogPreviewImage: catalog ? this.history.catalogPreviewImage : undefined,
+      catalogAttachments: catalog ? this.history.catalogAttachments : undefined,
+      onDownloadCatalogAttachment: catalog
+        ? (file) => this.downloadCatalogAttachment(file)
+        : undefined,
       messages,
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
@@ -708,7 +712,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...sessionActionCallbacks,
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
-      queuePaused: isChatQueuePaused(state),
+      pausedQueueIds: new Set(parkedChatQueueRows(state)),
       onQueueResume: providerPaused ? undefined : () => resumeChatQueue(state),
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
@@ -780,7 +784,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         sessionWorkspace,
         chatProps: merge(props, {
           onOpenSessionDiff: sessionWorkspace.onOpenDiff,
-          onFindWorkspaceFile: state.connected && !catalog ? onFindWorkspaceFile : undefined,
+          onFindWorkspaceFile:
+            !catalog &&
+            state.sessionWorkspaceReadDisabledReason === null &&
+            canCallGatewayMethod(gatewaySnapshot, "sessions.files.list", "operator.read")
+              ? onFindWorkspaceFile
+              : undefined,
         }),
         detailsActions: {
           ...this.captureProgressCardActions(canWriteProgressCard),

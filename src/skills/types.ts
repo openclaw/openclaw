@@ -73,6 +73,7 @@ export type SkillCommandSpec = {
   description: string;
   modelVisible?: boolean;
   skillSource?: SkillTelemetrySource;
+  librarySlug?: string;
   descriptionLocalizations?: Record<string, string>;
   dispatch?: SkillCommandDispatchSpec;
   promptTemplate?: string;
@@ -101,6 +102,7 @@ export type SkillEntry = {
   syncSourceDir?: string;
   syncDirName?: string;
   disableCommandDispatch?: boolean;
+  librarySlug?: string;
 };
 
 export type SkillEligibilityContext = {

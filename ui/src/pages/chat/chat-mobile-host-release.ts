@@ -14,7 +14,7 @@ export type MobileSheetDrag = {
   independent: boolean;
 };
 
-export type MobileSheetRelease =
+type MobileSheetRelease =
   | { kind: "close" }
   | { kind: "rest"; height: number; mode: "dock" | "expanded" };
 

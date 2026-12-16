@@ -67,7 +67,7 @@ export async function allocateStaging(
   { id = randomUUID() }: { id?: string } = {},
   prefix = resolvePrefix(),
 ): Promise<Staging> {
-  const staging = path.join(prefix, "releases", `.staging-${id}`);
+  const staging = path.join(prefix, "releases", `.staging-${randomUUID()}`);
   await fs.mkdir(path.dirname(staging), { recursive: true });
   await fs.mkdir(staging);
   return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
@@ -75,18 +75,6 @@ export async function allocateStaging(
 
 export async function publishStaging(staging: Staging): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
-  const links = await stagingLinks(staging);
-  await fs.rename(staging.path, destination);
-  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
-  for (const link of links) {
-    await fs.unlink(moved(link.path));
-    await fs.symlink(moved(link.target), moved(link.path), link.type);
-  }
-  await syncDirectoryIfSupported(path.dirname(destination));
-  return moved(staging.releaseRoot);
-}
-
-async function stagingLinks(staging: Staging) {
   const found: string[] = [];
   visitDirectoryTreeStrictSync(
     staging.releaseRoot,
@@ -108,7 +96,14 @@ async function stagingLinks(staging: Staging) {
       links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
     }
   }
-  return links;
+  await fs.rename(staging.path, destination);
+  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
+  for (const link of links) {
+    await fs.unlink(moved(link.path));
+    await fs.symlink(moved(link.target), moved(link.path), link.type);
+  }
+  await syncDirectoryIfSupported(path.dirname(destination));
+  return moved(staging.releaseRoot);
 }
 
 async function readJson<T>(file: string): Promise<T | null> {

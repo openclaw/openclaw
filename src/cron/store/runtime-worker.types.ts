@@ -86,7 +86,8 @@ export type CronExternalStateChange =
       error: string;
       statePatch: Partial<CronJob["state"]>;
       source?: CronExternalStreamSource;
-    };
+    }
+  | { kind: "review"; review: NonNullable<CronJob["state"]["review"]> };
 
 export type CronRuntimeMutationInputs = {
   "cron.importLegacyMemberSources": LegacyOpenClawIdMemberRoleImport;
@@ -259,7 +260,6 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
-      hostExecutionDisabled?: boolean;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {

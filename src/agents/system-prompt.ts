@@ -22,6 +22,7 @@ import { LruCache } from "../infra/lru-cache.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
+  buildWorkspaceMemoryPromptSection,
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
@@ -47,8 +48,10 @@ import type {
   ProviderSystemPromptSectionId,
 } from "./system-prompt-contribution.js";
 import {
+  buildExecApprovalPendingGuidance,
   buildExecApprovalPromptGuidance,
   buildOpenClawControlSection,
+  EXEC_APPROVAL_POLICY_GUIDANCE,
 } from "./system-prompt-control.js";
 import { buildDocumentationSection } from "./system-prompt-documentation.js";
 import {
@@ -73,7 +76,14 @@ import {
   COMMUNICATION_GUIDANCE,
   normalizeProviderPromptBlock,
 } from "./system-prompt-policy-sections.js";
-import { blindRuntime, blindWorkspace, buildRuntimeLine } from "./system-prompt-runtime.js";
+import {
+  blindRuntime,
+  blindWorkspace,
+  buildRuntimeLine,
+  buildSessionRuntimeLine,
+  buildTurnRuntimeLine,
+  TURN_ENVIRONMENT_HEADING,
+} from "./system-prompt-runtime.js";
 import { buildSkillsSection } from "./system-prompt-skills.js";
 import {
   buildSystemPromptToolLines,
@@ -210,7 +220,17 @@ export type AgentSystemPromptParams = {
   promptContribution?: ProviderSystemPromptContribution;
 };
 
-function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
+const TURN_ENVIRONMENT_SECTIONS: ReadonlySet<SystemPromptSectionId> = new Set([
+  "output_directives",
+  "silent_replies",
+  "control_ui",
+  "messaging",
+  "collapsible_details",
+  "voice",
+  "reactions",
+]);
+
+function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn = false) {
   const promptMode = params.promptMode ?? "full";
   const runtimeInfo = params.runtimeInfo;
   const modelIdentityLine = buildModelIdentityPromptLine(blindRuntime(runtimeInfo)?.model);
@@ -368,20 +388,20 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
   });
   params.onRenderedSkillsPrompt?.(renderedSkillsPrompt);
-  const memorySection =
-    isMinimal || params.includeMemorySection === false
-      ? []
-      : buildMemoryPromptSection(
-          {
-            availableTools,
-            citationsMode: params.memoryCitationsMode,
-            agentId: runtimeInfo?.agentId,
-            agentSessionKey: runtimeInfo?.sessionKey,
-            sandboxed: sandboxedRuntime,
-            projectKey: params.projectKey,
-          },
-          params.preparedMemoryPrompt,
-        );
+  const memoryParams = {
+    availableTools,
+    citationsMode: params.memoryCitationsMode,
+    agentId: runtimeInfo?.agentId,
+    agentSessionKey: runtimeInfo?.sessionKey,
+    sandboxed: sandboxedRuntime,
+    projectKey: params.projectKey,
+  };
+  const memorySection = [
+    ...(!isMinimal && params.includeMemorySection !== false
+      ? buildMemoryPromptSection(memoryParams, params.preparedMemoryPrompt)
+      : []),
+    ...buildWorkspaceMemoryPromptSection(memoryParams),
+  ];
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
@@ -428,6 +448,20 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       stableContextFiles: contextFiles,
     }),
   );
+  const showExecApproval = !providerSectionOverrides.tool_call_style && hasExec;
+  const execApprovalUi = {
+    runtimeChannel: params.runtimeInfo?.channel,
+    inlineButtonsEnabled,
+    runtimeCapabilities,
+  };
+  const reasoningLine = `Reasoning=${reasoningLevel}; hidden unless on/stream.${params.reasoningCommandsEnabled === false ? "" : " Toggle /reasoning; /status shows when enabled."}`;
+  const acpThreadLines = (): PromptLine =>
+    acpHarnessSpawnAllowed &&
+    threadBoundAcpSpawnEnabled && [
+      runtimeChannel === "discord" &&
+        'Discord ACP default: persistent thread (`thread:true`, `mode:"session"`) unless user says otherwise.',
+      'ACP thread: only `sessions_spawn(runtime:"acp", thread:true)`; never create a messaging thread for it.',
+    ];
   const sectionRenderers: Record<SystemPromptSectionId, () => PromptLine> = {
     identity: () => "You are a personal assistant running inside OpenClaw.",
     communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
@@ -538,12 +572,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       ],
     project_memory: () => normalizeStringEntries(params.projectMemoryBootstrap),
     delegation: () => [
-      acpHarnessSpawnAllowed &&
-        threadBoundAcpSpawnEnabled && [
-          runtimeChannel === "discord" &&
-            'Discord ACP default: persistent thread (`thread:true`, `mode:"session"`) unless user says otherwise.',
-          'ACP thread: only `sessions_spawn(runtime:"acp", thread:true)`; never create a messaging thread for it.',
-        ],
+      !separateTurn && acpThreadLines(),
       buildProactiveSubagentOrchestrationSection({
         enabled: proactiveSubagentOrchestration,
         hasSessionsSpawn,
@@ -574,14 +603,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
       ],
     exec_approval: () =>
-      !providerSectionOverrides.tool_call_style &&
-      hasExec && [
+      showExecApproval && [
         "## Exec Approvals",
-        buildExecApprovalPromptGuidance({
-          runtimeChannel: params.runtimeInfo?.channel,
-          inlineButtonsEnabled,
-          runtimeCapabilities,
-        }),
+        separateTurn
+          ? EXEC_APPROVAL_POLICY_GUIDANCE
+          : buildExecApprovalPromptGuidance(execApprovalUi),
       ],
     authorized_senders: () => ownerLine && ["## Authorized Senders", ownerLine],
     ui_presentation: () =>
@@ -652,30 +678,61 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       "## Runtime",
       runtimeInfo?.gitCoauthorPrompt,
       modelIdentityLine,
-      `Reasoning=${reasoningLevel}; hidden unless on/stream.${params.reasoningCommandsEnabled === false ? "" : " Toggle /reasoning; /status shows when enabled."}`,
+      !separateTurn && reasoningLine,
       SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
-      `${buildRuntimeLine(blindRuntime(runtimeInfo), runtimeChannel, runtimeCapabilities)}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
+      `${
+        separateTurn
+          ? buildSessionRuntimeLine(blindRuntime(runtimeInfo))
+          : buildRuntimeLine(blindRuntime(runtimeInfo), runtimeChannel, runtimeCapabilities)
+      }${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
     ],
   };
-  return { sectionRenderers, stablePrefixCacheKey };
+  const turnEnvironment = (): PromptLine => [
+    SYSTEM_PROMPT_SECTIONS.filter((section) => TURN_ENVIRONMENT_SECTIONS.has(section.id)).map(
+      (section) => sectionRenderers[section.id](),
+    ),
+    showExecApproval && `Exec approvals: ${buildExecApprovalPendingGuidance(execApprovalUi)}`,
+    acpThreadLines(),
+    reasoningLine,
+    buildTurnRuntimeLine(blindRuntime(runtimeInfo), runtimeChannel, runtimeCapabilities),
+  ];
+  return { sectionRenderers, stablePrefixCacheKey, turnEnvironment };
 }
 
-export function buildAgentSystemPrompt(params: AgentSystemPromptParams): string {
-  const prepared = prepareAgentSystemPrompt(params);
+function renderAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn: boolean) {
+  const prepared = prepareAgentSystemPrompt(params, separateTurn);
   if (typeof prepared === "string") {
-    return prepared;
+    return { systemPrompt: prepared, turnEnvironment: undefined };
   }
   const renderRegion = (region: SystemPromptSectionRegion) =>
-    SYSTEM_PROMPT_SECTIONS.filter((section) => section.region === region).map((section) =>
-      prepared.sectionRenderers[section.id](),
-    );
+    SYSTEM_PROMPT_SECTIONS.filter(
+      (section) =>
+        section.region === region && !(separateTurn && TURN_ENVIRONMENT_SECTIONS.has(section.id)),
+    ).map((section) => prepared.sectionRenderers[section.id]());
   const stablePrefix = cacheStablePromptPrefix(prepared.stablePrefixCacheKey, () =>
     joinPromptLines([...renderRegion("stable"), SYSTEM_PROMPT_CACHE_BOUNDARY]),
   );
-  return blindWorkspace(
-    joinPromptLines([stablePrefix, ...renderRegion("dynamic"), ...renderRegion("runtime")]),
-    params,
-  );
+  const turnEnvironment = separateTurn ? joinPromptLines([prepared.turnEnvironment()]) : "";
+  return {
+    systemPrompt: blindWorkspace(
+      joinPromptLines([stablePrefix, ...renderRegion("dynamic"), ...renderRegion("runtime")]),
+      params,
+    ),
+    turnEnvironment: turnEnvironment
+      ? blindWorkspace(`${TURN_ENVIRONMENT_HEADING}\n${turnEnvironment}`, params)
+      : undefined,
+  };
+}
+
+export function buildAgentSystemPrompt(params: AgentSystemPromptParams): string {
+  return renderAgentSystemPrompt(params, false).systemPrompt;
+}
+
+export function buildAgentSystemPromptParts(params: AgentSystemPromptParams): {
+  systemPrompt: string;
+  turnEnvironment?: string;
+} {
+  return renderAgentSystemPrompt(params, true);
 }
 
 /** @internal UTF-8 bytes each manifest section renders; the budget gate test measures with it. */

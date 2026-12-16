@@ -172,9 +172,9 @@ An administrator can **transfer to team**, changing management ownership while
 retaining the original author. Sharing and transfer do not move files or change
 the skill's stable ID. Profile merges retain existing revision paths.
 
-Use the skill picker or returned command identity when invoking a managed
-skill. Different owners can use the same friendly name without one skill
-silently replacing another.
+Use the skill picker, the generated command name, or `/skill <slug>` to invoke a managed skill.
+An exact command or skill name takes precedence over an import slug. If several visible skills share the slug, use the generated command name.
+Renaming a library entry changes its alias, and removing the entry drops the alias. Existing sessions keep their selected revision and generated command name.
 
 <Warning>
 A shared Gateway remains [one trust domain](/start/multiplayer#one-trust-boundary).
@@ -323,7 +323,8 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+referenced `SKILL.md` before acting. A Skill Library import slug also works as a `$<slug>` reference when it contains at least one lowercase letter and uniquely matches an eligible skill. Exact command and skill names take precedence.
+Turning off a bundled or workspace skill for one
 chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
 A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or

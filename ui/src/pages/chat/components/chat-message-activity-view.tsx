@@ -400,7 +400,7 @@ function ActivityGroupBody(props: {
   );
 }
 
-export type ActivityGroupContentProps = {
+type ActivityGroupContentProps = {
   groups: readonly MessageGroupData[];
   options: NativeMessageGroupOptions;
   presentation: "standalone" | "continuation";

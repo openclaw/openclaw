@@ -1,3 +1,4 @@
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   deriveSessionLifecycleSnapshot,
   resolveSessionLifecycleTerminal,
@@ -9,6 +10,12 @@ import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-state.js";
 import { resolveSessionRunError } from "../sessions/session-run-error-format.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
+import { readRunFailureCause } from "../shared/run-failure-notice.js";
 
 export function workflowDeliveryState(route: InternalSessionEntry["$backgroundTurn"]) {
   const delivery = route?.delivery;
@@ -23,7 +30,10 @@ export function hasOutstandingWorkflowResult(route: InternalSessionEntry["$backg
   return state === "waiting" || state === "failed";
 }
 
-export function resolveLifecycleFailureSummary(event: LifecycleEventLike): string | undefined {
+export function resolveLifecycleFailureSummary(
+  event: LifecycleEventLike,
+  includeProviderDetails = true,
+): string | undefined {
   const { terminal, status } = resolveSessionLifecycleTerminal(event);
   if (
     (status === "failed" || status === "timeout") &&
@@ -31,12 +41,32 @@ export function resolveLifecycleFailureSummary(event: LifecycleEventLike): strin
   ) {
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
-      return notice.text;
+      return includeProviderDetails ? notice.text : stripProviderErrorDetails(notice.text);
     }
   }
   return terminal && status
-    ? resolveSessionRunError({ ...terminal, errorKind: event.data?.errorKind }, status)
+    ? resolveSessionRunError(
+        {
+          ...terminal,
+          ...(terminal.error && !includeProviderDetails
+            ? {
+                error: readRunFailureCause(event.data?.errorObservation)
+                  ? renderProviderErrorWithoutDetails(terminal.error, event.data?.errorObservation)
+                  : stripProviderErrorDetails(terminal.error),
+              }
+            : {}),
+          errorKind: event.data?.errorKind,
+        },
+        status,
+      )
     : undefined;
+}
+
+function resolveHistoryLifecycleFailureSummary(event: LifecycleEventLike): string | undefined {
+  return resolveLifecycleFailureSummary(
+    event,
+    isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "history"),
+  );
 }
 
 export function deriveGatewaySessionLifecycleSnapshot(
@@ -44,7 +74,7 @@ export function deriveGatewaySessionLifecycleSnapshot(
 ) {
   return deriveSessionLifecycleSnapshot({
     ...params,
-    lastRunError: resolveLifecycleFailureSummary(params.event),
+    lastRunError: resolveHistoryLifecycleFailureSummary(params.event),
   });
 }
 
@@ -60,7 +90,7 @@ export function deriveGatewaySessionLifecycleProjectionPatch(params: {
   } = derivePersistedSessionLifecyclePatch({
     ...params,
     currentLifecycleGeneration: getAgentRunLifecycleGeneration(),
-    lastRunError: resolveLifecycleFailureSummary(params.event),
+    lastRunError: resolveHistoryLifecycleFailureSummary(params.event),
   });
   return patch;
 }

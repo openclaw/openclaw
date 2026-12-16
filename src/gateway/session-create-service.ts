@@ -1073,7 +1073,7 @@ async function createGatewaySessionInScope(
         cfg: params.cfg,
         entry: created.entry,
         patch: { key: target.canonicalKey, agentRuntime: params.agentRuntime, model: params.model },
-        sessionKey: target.canonicalKey,
+        target: lifecycle.child,
         agentId: target.agentId,
         catalog: preparedModelCatalog?.entries,
       });
@@ -1134,7 +1134,7 @@ async function createGatewaySessionInScope(
     ...(requestedKey ? [requestedKey] : []),
     ...(initialTargetEntry?.sessionId ? [initialTargetEntry.sessionId] : []),
   ];
-  const lifecycleTargets = buildSessionCreateLifecycleTargets({
+  const lifecycle = buildSessionCreateLifecycleTargets({
     target,
     targetSessionId: initialTargetEntry?.sessionId,
     targetLifecycleIdentities,
@@ -1148,7 +1148,7 @@ async function createGatewaySessionInScope(
     const result = await runSessionMutation({
       diagnosticLabel: "create",
       policy: "allow-live",
-      targets: lifecycleTargets,
+      targets: lifecycle.targets,
       run: createChildSession,
       finalize: async () => {
         if (!lifecyclePreparationCommitted) {

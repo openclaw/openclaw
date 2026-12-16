@@ -47,7 +47,7 @@ import {
   resolveSessionSystemPromptSeries,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
+import { retirePromptUpdates } from "../session-prompt-update.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -294,7 +294,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         coveredToolNames: effectiveTools.map((tool) => tool.name),
       });
     },
-    attempt.runtimePlan?.modelProfile?.codeMode && toolBase.toolSurfaceRuntime.plan,
+    toolBase.toolSearchControlsEnabledForRun
+      ? { codeModeControlsEnabled: false, toolSearchControlsEnabled: true, toolSearchConfig }
+      : attempt.runtimePlan?.modelProfile?.codeMode && toolBase.toolSurfaceRuntime.plan,
   );
   let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
   const toolScope = () => {
@@ -333,11 +335,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getOpenClawSystemUpdateKind(message) === "prompt-update";
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
-      ? async (nextPrompt: string, freshlyRendered = false) => {
+      ? async (nextPrompt: string, freshlyRendered = false, permissionNotice?: string) => {
           if (forkPin) {
             return {
               systemPrompt: forkPin.prefix,
-              update: undefined,
               restart: false,
               seriesStatus: "pinned" as const,
               commit: () => {},
@@ -364,6 +365,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const prepared = prepareSessionSystemPrompt({
             ...series,
             systemPrompt: freshSystemPrompt,
+            permissionNotice,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -380,9 +382,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               .filter(isPromptUpdate).length;
           }
           if (resources.session) {
-            resources.session.agent.state.messages = retireUserRowPromptUpdates(
+            resources.session.agent.state.messages = retirePromptUpdates(
               resources.session.agent.state.messages,
-              series.entries,
               prepared.restart,
             );
           }
@@ -462,6 +463,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             },
             onSystemPromptChanged: (nextSystemPrompt) => {
               state.systemPromptText = nextSystemPrompt;
+              systemPrompt.recordPublishedSystemPrompt?.(nextSystemPrompt);
             },
             runAbortSignal,
             transcriptLifecycle: sessionLock.transcriptLifecycle,

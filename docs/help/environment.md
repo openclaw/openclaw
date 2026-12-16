@@ -375,8 +375,8 @@ You can reference env vars directly in config string values using `${VAR_NAME}` 
 {
   models: {
     providers: {
-      "vercel-gateway": {
-        apiKey: "${VERCEL_GATEWAY_API_KEY}",
+      "vercel-ai-gateway": {
+        apiKey: "${AI_GATEWAY_API_KEY}",
       },
     },
   },
