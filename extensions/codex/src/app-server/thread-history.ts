@@ -1,4 +1,8 @@
-import { readControlCursor } from "../session-catalog-parsing.js";
+import {
+  boundedCatalogString,
+  MAX_SESSION_ID_LENGTH,
+  readControlCursor,
+} from "../session-catalog-parsing.js";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexCursorPage } from "./protocol-json.js";
@@ -73,6 +77,7 @@ export function createHistoryReader(
       for (const turn of data) {
         if (
           !turn?.id ||
+          boundedCatalogString(turn.id, MAX_SESSION_ID_LENGTH) !== turn.id ||
           seen.has(turn.id) ||
           (turn.threadId != null && turn.threadId !== threadId)
         ) {

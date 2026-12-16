@@ -355,6 +355,27 @@ it("releases a queued Continue after a page deadline without importing partial h
   expect(listTurnPage).toHaveBeenCalledTimes(2);
 });
 
+it("does not import a source that becomes active during pagination", async () => {
+  const header = idleThread({ historyMode: "paginated" });
+  const readThread = vi.fn(async () => header);
+  const listTurnPage = vi.fn(async () => {
+    readThread.mockResolvedValue(
+      idleThread({ historyMode: "paginated", status: { type: "active" } }),
+    );
+    return { data: [{ id: "completed", status: "completed", items: [] }] };
+  });
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  await expect(f.continue()).rejects.toThrow("Codex session is active");
+  expect(readThread.mock.calls).toEqual([
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+  ]);
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+});
+
 it("keeps the active steer count separate from the frozen paginated import", async () => {
   const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
   const active = { id: "running", status: "inProgress", items: [] };
@@ -407,6 +428,7 @@ it("keeps the active steer count separate from the frozen paginated import", asy
     Array.from({ length: 2 }, () => [{ ...baseline(active.id), userMessageCount: 2 }]),
   );
   expect(readThread.mock.calls).toEqual([
+    [THREAD_ID, false],
     [THREAD_ID, false],
     [THREAD_ID, false],
   ]);

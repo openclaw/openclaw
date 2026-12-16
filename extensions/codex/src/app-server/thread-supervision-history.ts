@@ -33,8 +33,8 @@ export async function readCodexSupervisionHistory(
   const readTurn = createCodexHistoryTailReader(thread);
   let importing = false;
   let latestUserMessageCount: number | undefined;
-  const result = () => ({
-    thread: { ...thread, turns: turns.toReversed() },
+  const result = async () => ({
+    thread: { ...(purpose === "continue" ? await read(false) : thread), turns: turns.toReversed() },
     latestUserMessageCount,
   });
   for await (const page of turnPages()) {

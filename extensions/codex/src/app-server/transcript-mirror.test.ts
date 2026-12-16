@@ -1247,6 +1247,17 @@ describe("paged supervised history", () => {
     expect(listItemPage).toHaveBeenCalledOnce();
   });
 
+  it.each([" ", "x".repeat(257), " padded"])(
+    "rejects an unusable turn ID before counting its items (%#)",
+    async (id) => {
+      const source = fromTurns([turn("older", []), turn(id, [userItem("new", "new")])]);
+      await expect(readCodexSupervisionHistory(source, threadId, "continue")).rejects.toThrow(
+        "Invalid or repeated Codex history turn",
+      );
+      expect(source.listItemPage).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects overlapping rows even when the last page ends normally", async () => {
     const frozen = turn("overlap", [userItem("prompt", "sent once")]);
     const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => ({
