@@ -34,10 +34,7 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../state/openclaw-agent-execution-admission-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
-import {
-  runOpenClawAgentWorkerWrite,
-  runOpenClawAgentWriteAdmission,
-} from "../state/openclaw-agent-write-admission.js";
+import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
 import { createMemoryTrajectoryRuntimeSink } from "./runtime-store-memory.js";
@@ -251,9 +248,12 @@ function buildSqliteTrajectoryRuntimeSink(
     if (pendingEvents.size === 0 && !inFlight) {
       return;
     }
-    await runOpenClawAgentWriteAdmission(
+    await runSqliteTrajectoryRuntimeWrite(
       databaseOptions,
-      async () => {
+      marker,
+      readRetentionPolicy,
+      params.assertCommitAllowed,
+      async (append) => {
         if (unsettledAppend) {
           throw unsettledAppend;
         }
@@ -267,16 +267,13 @@ function buildSqliteTrajectoryRuntimeSink(
         discardPrevious = false;
         const events = [...batch.events.keys()];
         try {
-          await appendSqliteTrajectoryRuntimeEventsInWorker(
-            databaseOptions,
+          await append(
             {
               events,
               discardPrevious: batch.discardPrevious,
               maxRuntimeBytes: params.maxRuntimeFileBytes,
               sessionId: marker.sessionId,
             },
-            readRetentionPolicy,
-            params.assertCommitAllowed,
             (outcome) => {
               if (outcome === "committed") {
                 inFlight = undefined;
@@ -303,7 +300,6 @@ function buildSqliteTrajectoryRuntimeSink(
           }
         }
       },
-      true,
     );
   };
   let backgroundFlush: Promise<void> | undefined;
@@ -346,17 +342,23 @@ function buildSqliteTrajectoryRuntimeSink(
   };
 }
 
-async function appendSqliteTrajectoryRuntimeEventsInWorker(
+async function runSqliteTrajectoryRuntimeWrite(
   options: OpenClawAgentDatabaseOptions,
-  input: SqliteTrajectoryRuntimeAppend,
+  target: { sessionId: string; sessionKey?: string },
   readRetentionPolicy: () => TrajectoryRuntimeRetentionPolicy,
   assertCommitAllowed: (() => void) | undefined,
-  settle: (outcome: "committed" | "unknown") => void,
+  run: (
+    append: (
+      input: SqliteTrajectoryRuntimeAppend,
+      settle: (outcome: "committed" | "unknown") => void,
+    ) => Promise<void>,
+  ) => Promise<void>,
 ): Promise<void> {
   const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
   let archiveGuard: boolean | undefined;
   const assertCurrent = () => {
     execution.assertCurrent();
+    source.sessionWrite?.lane?.assertCurrent();
     assertCommitAllowed?.();
   };
   let transaction:
@@ -388,53 +390,93 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
       };
     },
   };
+  let appended = false;
   try {
-    await runOpenClawAgentWorkerWrite(options, async () => {
-      const written = await execution.runExisting(source, async (worker) => {
-        const fileIdentity = execution.fileIdentity;
-        const windowFacts = fileIdentity
-          ? takeTrajectoryRuntimeWindowFacts(fileIdentity, input.sessionId)
-          : undefined;
-        let completed = false;
-        let committedWindow: TrajectoryRuntimeWindowFacts;
-        try {
-          archiveGuard = readRetentionPolicy().trajectoryArchiveGuard === true;
-          committedWindow = await worker.execute({
-            type: "trajectory.events.append",
-            input: { ...input, windowFacts, trajectoryArchiveGuard: archiveGuard },
-          });
-          completed = true;
-        } finally {
-          if (transaction) {
-            const outcome = await transaction.retained.settled;
-            const receipt = transaction.admission.committed?.facts;
-            if (completed || (isRecord(receipt) && receipt.kind === "trajectory-runtime-append")) {
-              settle("committed");
-            } else if (outcome.kind === "unknown") {
-              settle("unknown");
-            }
-          }
-        }
-        if (fileIdentity) {
-          publishTrajectoryRuntimeWindowFacts(fileIdentity, input.sessionId, committedWindow);
-        }
-        return true;
-      });
-      if (!written) {
-        throw new Error("Trajectory database disappeared before append");
+    if (
+      getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres" &&
+      target.sessionKey &&
+      parseAgentSessionKey(target.sessionKey)?.agentId === options.agentId &&
+      resolveSqliteSessionKey(target.sessionKey, options.agentId) === target.sessionKey
+    ) {
+      const lane = execution.reserveSessionLane?.();
+      if (lane) {
+        source.sessionWrite = {
+          kind: "trajectory-append",
+          sessionKey: target.sessionKey,
+          sessionId: target.sessionId,
+          lane,
+        };
       }
-    });
+    }
+    await runOpenClawAgentWorkerWrite(
+      options,
+      () =>
+        run(async (input, settle) => {
+          if (input.sessionId !== target.sessionId) {
+            throw new Error("Trajectory append changed its admitted session");
+          }
+          const written = await execution.runExisting(source, async (worker) => {
+            const fileIdentity = execution.fileIdentity;
+            const windowFacts = fileIdentity
+              ? takeTrajectoryRuntimeWindowFacts(fileIdentity, input.sessionId)
+              : undefined;
+            let completed = false;
+            let committedWindow: TrajectoryRuntimeWindowFacts;
+            try {
+              archiveGuard = readRetentionPolicy().trajectoryArchiveGuard === true;
+              committedWindow = await worker.execute({
+                type: "trajectory.events.append",
+                input: {
+                  ...input,
+                  windowFacts,
+                  trajectoryArchiveGuard: archiveGuard,
+                  postgresSessionAppend: source.sessionWrite?.lane ? true : undefined,
+                },
+              });
+              completed = true;
+            } finally {
+              if (transaction) {
+                const outcome = await transaction.retained.settled;
+                const receipt = transaction.admission.committed?.facts;
+                if (
+                  completed ||
+                  (isRecord(receipt) && receipt.kind === "trajectory-runtime-append")
+                ) {
+                  settle("committed");
+                } else if (outcome.kind === "unknown") {
+                  settle("unknown");
+                }
+              }
+            }
+            if (fileIdentity) {
+              publishTrajectoryRuntimeWindowFacts(fileIdentity, input.sessionId, committedWindow);
+            }
+            return true;
+          });
+          if (!written) {
+            throw new Error("Trajectory database disappeared before append");
+          }
+          appended = true;
+        }),
+      { operationLabel: "trajectory.runtime.append" },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      source.sessionWrite,
+    );
     const identity = execution.fileIdentity;
-    if (identity) {
+    if (appended && identity) {
       void scheduleSqliteTrajectoryRuntimeRetention({
         identity,
         options,
-        sessionId: input.sessionId,
+        sessionId: target.sessionId,
         readRetentionPolicy,
         assertCurrent: assertCommitAllowed,
       });
     }
   } finally {
+    source.sessionWrite?.lane?.release();
     await execution.release();
   }
 }

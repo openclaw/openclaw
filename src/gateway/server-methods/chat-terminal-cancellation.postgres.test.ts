@@ -11,18 +11,26 @@ import { Client } from "pg";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import * as entryOwner from "../../config/sessions/session-accessor.sqlite-entry.js";
+import * as cancellationHandoff from "../../config/sessions/terminal-cancellation-handoff.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetDatabaseEngineSelectionForTest } from "../../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanup.test-support.js";
 import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../../infra/sqlite-worker-store.js";
+import * as detachedOwner from "../../shared/detached-async-context.js";
+import * as queueOwner from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { isAgentDatabaseClosing } from "../../state/openclaw-agent-db-resources.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
+import * as agentWriteOwner from "../../state/openclaw-agent-write-admission.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureEnv } from "../../test-utils/env.js";
+import * as retentionOwner from "../../trajectory/runtime-retention.js";
+import { trajectoryRuntimeRetentionState } from "../../trajectory/runtime-retention.sqlite.js";
+import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
+import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { closeProvider, listenProvider } from "../gateway-provider-fixture.test-support.js";
 import { startGatewayWithClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "../test-openai-responses-model.js";
@@ -34,6 +42,9 @@ it
   .skipIf(!connectionString)
   .for([
     "disjoint",
+    "trajectory",
+    "trajectory-same-session",
+    "trajectory-maintenance",
     "same-session",
     "maintenance",
     "rollback",
@@ -49,6 +60,10 @@ it
   "settles an exact RPC cancellation on its owned PostgreSQL generation: %s",
   { timeout: 120_000 },
   async (mode, { signal, annotate }) => {
+    const trajectoryMode =
+      mode === "trajectory" ||
+      mode === "trajectory-same-session" ||
+      mode === "trajectory-maintenance";
     await using cleanup = new AsyncDisposableStack();
     const prefix = "terminal_" + randomUUID().replaceAll("-", "").slice(0, 12);
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "oc-stop-"));
@@ -108,9 +123,130 @@ it
       entered = createDeferred(),
       committed: string[] = [],
       events: string[] = [];
+    const committedEvents: Array<{
+      phase: string;
+      cancellation: boolean;
+      operationId: number;
+      status: string | undefined;
+      run: string | undefined;
+      event: {
+        ts: number;
+        startedAt: unknown;
+        endedAt: unknown;
+        stopReason: unknown;
+        status: unknown;
+        aborted: unknown;
+        executionStarted: unknown;
+      };
+      post: {
+        sessionId: string;
+        updatedAt: number;
+        startedAt: number | undefined;
+        endedAt: number | undefined;
+        runtimeMs: number | undefined;
+        lastActivityAt: number | undefined;
+        lastRunErrorPresent: boolean;
+      };
+      failedRunEffect: boolean;
+    }> = [];
     let armPreviewFailure: (() => Promise<void>) | undefined;
     let previewFaultArmed = false;
     const terminalScope = new AsyncLocalStorage<boolean>();
+    const retentionScope = new AsyncLocalStorage<boolean>();
+    const retentionCalls: Array<{
+      sessionId: string;
+      pendingBefore: boolean;
+      pendingAfter: boolean;
+      returned: boolean;
+      sweptAt: number | undefined;
+    }> = [];
+    const retentionAdmissions: Array<{
+      priority: "background" | undefined;
+      timing: NonNullable<Parameters<typeof agentWriteOwner.runOpenClawAgentWorkerWrite>[2]>;
+    }> = [];
+    using probes = new DisposableStack();
+    const queueTasks = new WeakMap<object, { label: string; callers: string[] }>();
+    const runQueue = queueOwner.runQueuedStoreWrite;
+    probes.use(
+      vi
+        .spyOn(queueOwner, "runQueuedStoreWrite")
+        .mockImplementation(<T>(params: Parameters<typeof runQueue<T>>[0]) => {
+          const before = new Set(params.queues.get(params.storePath)?.pending);
+          const stackLimit = Error.stackTraceLimit;
+          let callers: string[];
+          try {
+            Error.stackTraceLimit = 64;
+            callers = (new Error().stack ?? "")
+              .split("\n")
+              .filter((line) => line.includes("/src/"))
+              .slice(0, 40);
+          } finally {
+            Error.stackTraceLimit = stackLimit;
+          }
+          const result = runQueue<T>(params);
+          for (const task of params.queues.get(params.storePath)?.pending ?? []) {
+            if (!before.has(task)) {
+              queueTasks.set(task, { label: params.label, callers });
+            }
+          }
+          return result;
+        }),
+    );
+    const detachedRun = detachedOwner.runInDetachedAsyncContext;
+    probes.use(
+      vi
+        .spyOn(detachedOwner, "runInDetachedAsyncContext")
+        .mockImplementation(<T>(run: () => T): T => {
+          const retention = retentionScope.getStore() === true;
+          return detachedRun(retention ? () => retentionScope.run(true, run) : run);
+        }),
+    );
+    const scheduleRetention = retentionOwner.scheduleSqliteTrajectoryRuntimeRetention;
+    probes.use(
+      vi
+        .spyOn(retentionOwner, "scheduleSqliteTrajectoryRuntimeRetention")
+        .mockImplementation((params) => {
+          const state = trajectoryRuntimeRetentionState(params.identity);
+          const pendingBefore = Boolean(state.pending);
+          const result = retentionScope.run(true, () => scheduleRetention(params));
+          retentionCalls.push({
+            sessionId: params.sessionId,
+            pendingBefore,
+            pendingAfter: Boolean(state.pending),
+            returned: result !== undefined,
+            sweptAt: state.sweptAt,
+          });
+          return result;
+        }),
+    );
+    const admitWrite = agentWriteOwner.runOpenClawAgentWorkerWrite;
+    probes.use(
+      vi
+        .spyOn(agentWriteOwner, "runOpenClawAgentWorkerWrite")
+        .mockImplementation(<T>(...args: Parameters<typeof admitWrite<T>>) => {
+          if (trajectoryMode && retentionScope.getStore()) {
+            const timing = (args[2] ??= {});
+            retentionAdmissions.push({ priority: args[4], timing });
+          }
+          return admitWrite<T>(...args);
+        }),
+    );
+    type Operation = Parameters<typeof cancellationHandoff.bindTerminalCancellationTarget>[0];
+    const cancellationOperations = new Set<Operation>();
+    const operationIds = new WeakMap<Operation, number>();
+    const appliedCounts = new Map<number, number>();
+    let nextOperationId = 1;
+    const bindCancellation = cancellationHandoff.bindTerminalCancellationTarget;
+    probes.use(
+      vi
+        .spyOn(cancellationHandoff, "bindTerminalCancellationTarget")
+        .mockImplementation((op, owner) => {
+          bindCancellation(op, owner);
+          if (owner.runId === runId && owner.sessionKey === target) {
+            cancellationOperations.add(op);
+          }
+        }),
+    );
     const initial = entryOwner.applySessionEntryTargetOperation;
     using entryProbe = vi
       .spyOn(entryOwner, "applySessionEntryTargetOperation")
@@ -123,6 +259,9 @@ it
           return initial(scope, op, opts);
         }
         const phase = String(op.lifecycle.event.data.phase);
+        const operationId = operationIds.get(op) ?? nextOperationId++;
+        operationIds.set(op, operationId);
+        const cancellation = cancellationOperations.has(op);
         events.push(phase);
         if (phase === "end" && armPreviewFailure && !previewFaultArmed) {
           await armPreviewFailure();
@@ -146,9 +285,36 @@ it
           initial(nextScope, op, {
             ...opts,
             onCommitted(entry, ...rest) {
-              if (entry.status === "killed" && entry.lastRunId) {
-                committed.push(entry.lastRunId);
+              appliedCounts.set(operationId, (appliedCounts.get(operationId) ?? 0) + 1);
+              if (cancellation) {
+                committed.push(entry.lastRunId ?? "");
               }
+              committedEvents.push({
+                phase,
+                cancellation,
+                operationId,
+                status: entry.status,
+                run: entry.lastRunId,
+                event: {
+                  ts: op.lifecycle.event.ts,
+                  startedAt: op.lifecycle.event.data?.startedAt,
+                  endedAt: op.lifecycle.event.data?.endedAt,
+                  stopReason: op.lifecycle.event.data?.stopReason,
+                  status: op.lifecycle.event.data?.status,
+                  aborted: op.lifecycle.event.data?.aborted,
+                  executionStarted: op.lifecycle.event.data?.executionStarted,
+                },
+                post: {
+                  sessionId: entry.sessionId,
+                  updatedAt: entry.updatedAt,
+                  startedAt: entry.startedAt,
+                  endedAt: entry.endedAt,
+                  runtimeMs: entry.runtimeMs,
+                  lastActivityAt: entry.lastActivityAt,
+                  lastRunErrorPresent: entry.lastRunError !== undefined,
+                },
+                failedRunEffect: rest[1]?.failedRun !== undefined,
+              });
               opts?.onCommitted?.(entry, ...rest);
             },
           }),
@@ -219,6 +385,7 @@ it
           },
           entries: { main: {} },
         },
+        session: { maintenance: { mode: "warn" } },
         models: { mode: "replace", providers: { [model.providerId]: model.config } },
         gateway: { mode: "local" },
         browser: { enabled: false },
@@ -333,6 +500,33 @@ it
     await withinTest(incoming.promise, signal);
     const prior = await row();
     expect(prior).toMatchObject({ id: a, writer: runId, status: null });
+    const assertCommittedCancellation = () => {
+      expect(cancellationOperations.size).toBe(1);
+      expect(committed).toEqual([runId]);
+      expect(committedEvents.filter((fact) => fact.cancellation)).toHaveLength(1);
+      expect(appliedCounts.size).toBeGreaterThan(0);
+      for (const count of appliedCounts.values()) {
+        expect(count).toBe(1);
+      }
+      const primary = committedEvents.find((fact) => fact.cancellation)!;
+      expect(primary).toMatchObject({
+        phase: "end",
+        event: { status: "cancelled", stopReason: "rpc", aborted: true },
+      });
+      for (const fact of committedEvents) {
+        expect(fact).toMatchObject({ status: "killed", run: runId, failedRunEffect: false });
+        expect(["end", "error"]).toContain(fact.phase);
+        expect(fact.event.aborted).toBe(true);
+        expect(fact.post.sessionId).toBe(a);
+        expect(fact.post.startedAt).toBe(primary.post.startedAt);
+        expect(fact.post.endedAt).toBe(fact.event.endedAt);
+        expect(fact.post.runtimeMs).toBe(
+          Math.max(0, Number(fact.event.endedAt) - Number(fact.event.startedAt)),
+        );
+        expect(fact.post.updatedAt).toBeGreaterThanOrEqual(primary.post.updatedAt);
+      }
+    };
+    const suspensionRequestId = randomUUID();
     let locked = false;
     let suspension: string | undefined;
     const pending: Promise<unknown>[] = [];
@@ -353,14 +547,14 @@ it
         reportLoss.resolve();
         try {
           await Promise.allSettled(pending);
-          if (mode === "disjoint" && !observedFinalState) {
+          if ((mode === "disjoint" || mode === "trajectory") && !observedFinalState) {
             // Preserve the original failure; eventual persistence cannot turn it into a pass.
             const [sql, drain] = await Promise.allSettled([
               row(),
               (async () => {
                 suspension ??= (
                   await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
-                    requestId: randomUUID(),
+                    requestId: suspensionRequestId,
                     drain: true,
                     terminalPolicy: "preserve",
                   })
@@ -391,13 +585,56 @@ it
       }
     });
     const file = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+    const trajectory = trajectoryMode
+      ? await createSqliteTrajectoryRuntimeSink({
+          env: process.env,
+          maxRuntimeFileBytes: 1024 * 1024,
+          sessionId: a,
+          sessionKey: target,
+          sessionTarget: { agentId: "main", sessionId: a, sessionKey: target, storePath: file },
+        })
+      : undefined;
+    const trajectoryEvent = createTrajectoryEvent({
+      sessionId: a,
+      runId,
+      seq: 1,
+      type: "terminal-flush",
+      ts: new Date().toISOString(),
+    });
+    let trajectoryFlush: Promise<void> | undefined;
+    let trajectoryFlushed = false;
+    const describeQueue = () => {
+      const queue = agentDatabaseWriteAdmissionState.queues.get(file);
+      return {
+        retentionCalls,
+        active: queue?.holder?.operation,
+        label: queue?.holder?.operationLabel,
+        pending: queue?.pending.map((task) => ({
+          owner: queueTasks.get(task),
+          keys: task.keys && [...task.keys],
+          sharedKeys: task.sharedKeys && [...task.sharedKeys],
+          alternatives: task.alternatives,
+        })),
+        retention: retentionAdmissions.map(({ priority, timing }) => ({
+          priority,
+          started: timing.startedAt !== undefined,
+          finished: timing.finishedAt !== undefined,
+          blockedBy: timing.holderAtEnqueue?.operation,
+        })),
+      };
+    };
     let holder: Promise<unknown> | undefined,
       holderPid: number | undefined,
       waiter: number | undefined;
-    if (mode === "same-session" || mode === "disjoint") {
+    if (
+      mode === "same-session" ||
+      mode === "disjoint" ||
+      mode === "trajectory" ||
+      mode === "trajectory-same-session"
+    ) {
       await control.query("BEGIN");
       locked = true;
-      const same = mode === "same-session";
+      const same = mode === "same-session" || mode === "trajectory-same-session";
       holderPid = (
         await control.query<{ pid: number }>(
           `SELECT pg_backend_pid() AS pid FROM ${schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
@@ -427,7 +664,7 @@ it
           { timeout: 10_000 },
         )
         .toBe(1);
-    } else if (mode === "maintenance") {
+    } else if (mode === "maintenance" || mode === "trajectory-maintenance") {
       const active = createDeferred();
       holder = watch(
         runOpenClawAgentWriteAdmission({ agentId: "main", path: file }, async () => {
@@ -455,12 +692,56 @@ it
           .rows[0]!.pid;
       }
     }
+    if (trajectoryMode) {
+      expect(trajectory).toBeTruthy();
+      trajectory!.write(trajectoryEvent, JSON.stringify(trajectoryEvent));
+      trajectoryFlush = watch(
+        trajectory!.flush().then(() => {
+          trajectoryFlushed = true;
+        }),
+      );
+      // Admission or completion must be observed before cancellation is submitted.
+      await expect
+        .poll(
+          () =>
+            trajectoryFlushed ||
+            (agentDatabaseWriteAdmissionState.queues.get(file)?.pending.length ?? 0) > 0,
+          { timeout: 8_000 },
+        )
+        .toBe(true);
+    }
+    if (mode === "trajectory") {
+      try {
+        await expect.poll(() => retentionAdmissions.length, { timeout: 8_000 }).toBeGreaterThan(0);
+      } finally {
+        await annotate(
+          JSON.stringify({
+            phase: "trajectory-before-stop",
+            trajectoryFlushed,
+            queue: describeQueue(),
+          }),
+        );
+      }
+    }
     let replied = false;
     const stop = watch(
-      rpc("chat.abort", { sessionKey: target, runId, userInitiated: true }).then((result) => {
-        replied = true;
-        return result;
-      }),
+      rpc("chat.abort", { sessionKey: target, runId, userInitiated: true })
+        .then((result) => {
+          replied = true;
+          return result;
+        })
+        .catch(async (error: unknown) => {
+          if (mode === "trajectory") {
+            await annotate(
+              JSON.stringify({
+                phase: "trajectory-stop-failure",
+                trajectoryFlushed,
+                queue: describeQueue(),
+              }),
+            );
+          }
+          throw error;
+        }),
     );
     await withinTest(Promise.all([abort.promise, closed.promise, entered.promise]), signal);
     if (
@@ -473,7 +754,7 @@ it
       if (mode === "unconfirmed") {
         await withinTest(lost.promise, signal);
         const sus = await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
-          requestId: randomUUID(),
+          requestId: suspensionRequestId,
           drain: true,
           terminalPolicy: "preserve",
         });
@@ -506,7 +787,12 @@ it
       await annotate(JSON.stringify({ mode, runId, a, saved, committed, events }));
       return;
     }
-    if (mode === "same-session" || mode === "maintenance") {
+    if (
+      mode === "same-session" ||
+      mode === "maintenance" ||
+      mode === "trajectory-same-session" ||
+      mode === "trajectory-maintenance"
+    ) {
       await expect
         .poll(
           () =>
@@ -519,6 +805,20 @@ it
       expect(replied).toBe(false);
       expect(committed).toEqual([]);
       expect(await row()).toMatchObject({ id: a, writer: runId, status: null });
+      if (trajectoryMode) {
+        expect(trajectoryFlushed).toBe(false);
+        expect(
+          await observe(
+            async (c) =>
+              (
+                await c.query(
+                  `SELECT count(*)::int AS count FROM ${schema}.trajectory_runtime_events WHERE session_id=$1 AND run_id=$2 AND event_json::jsonb->>'type'=$3`,
+                  [a, runId, trajectoryEvent.type],
+                )
+              ).rows[0]?.count,
+          ),
+        ).toBe(0);
+      }
       if (locked) {
         await control.query("ROLLBACK");
         locked = false;
@@ -565,7 +865,7 @@ it
       } else {
         suspension = (
           await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
-            requestId: randomUUID(),
+            requestId: suspensionRequestId,
             drain: true,
             terminalPolicy: "preserve",
           })
@@ -589,7 +889,10 @@ it
       }
     }
     expect(await stop).toMatchObject({ aborted: true, runIds: [runId] });
-    expect(committed).toEqual([runId]);
+    await annotate(
+      JSON.stringify({ phase: "terminal-callback-count", runId, committedEvents, events }),
+    );
+    assertCommittedCancellation();
     const saved = await row();
     expect(saved).toMatchObject({ id: a, status: "killed", run: runId });
     if (mode === "preview-decode" || mode === "preview-cache") {
@@ -607,7 +910,35 @@ it
         JSON.stringify({ mode, previewFaultArmed, previousActivity, saved, committed }),
       );
     }
-    if (mode === "disjoint") {
+    if (trajectoryMode) {
+      await trajectoryFlush;
+      expect(trajectoryFlushed).toBe(true);
+      const trajectoryRows = await observe(
+        async (c) =>
+          (
+            await c.query(
+              `SELECT session_id, run_id, seq, event_json::jsonb AS event FROM ${schema}.trajectory_runtime_events WHERE session_id=$1 AND run_id=$2 AND event_json::jsonb->>'type'=$3 ORDER BY seq`,
+              [a, runId, trajectoryEvent.type],
+            )
+          ).rows,
+      );
+      expect(trajectoryRows).toHaveLength(1);
+      expect(trajectoryRows[0]).toMatchObject({
+        session_id: a,
+        run_id: runId,
+        event: trajectoryEvent,
+      });
+      await annotate(
+        JSON.stringify({
+          phase: "trajectory-committed",
+          trajectoryRows,
+          trajectoryFlushed,
+          waiter,
+          holderPid,
+        }),
+      );
+    }
+    if (mode === "disjoint" || mode === "trajectory") {
       expect(
         await observe(
           async (c) =>
@@ -619,9 +950,10 @@ it
             ).rowCount,
         ),
       ).toBe(1);
+
       suspension = (
         await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
-          requestId: randomUUID(),
+          requestId: suspensionRequestId,
           drain: true,
           terminalPolicy: "preserve",
         })
@@ -657,7 +989,7 @@ it
     }
     suspension ??= (
       await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
-        requestId: randomUUID(),
+        requestId: suspensionRequestId,
         drain: true,
         terminalPolicy: "preserve",
       })
@@ -670,7 +1002,28 @@ it
       .toMatchObject({ status: "ready", writeCustody: [] });
     const drained = await row();
     expect(drained).toMatchObject({ id: a, status: "killed", run: runId });
-    expect(committed).toEqual([runId]);
+    const finalTiming = await observe(
+      async (c) =>
+        (
+          await c.query<{ startedAt: number; endedAt: number; runtimeMs: number }>(
+            `SELECT (entry_json::jsonb->>'startedAt')::double precision AS "startedAt",
+         (entry_json::jsonb->>'endedAt')::double precision AS "endedAt",
+         (entry_json::jsonb->>'runtimeMs')::double precision AS "runtimeMs"
+         FROM ${schema}.session_nodes WHERE session_key=$1 AND current_session_id=$2`,
+            [target, a],
+          )
+        ).rows[0],
+    );
+    const lastApplied = committedEvents.at(-1)!;
+    expect(finalTiming).toEqual({
+      startedAt: lastApplied.post.startedAt,
+      endedAt: lastApplied.post.endedAt,
+      runtimeMs: lastApplied.post.runtimeMs,
+    });
+    await annotate(
+      JSON.stringify({ phase: "terminal-callback-count", runId, committedEvents, events }),
+    );
+    assertCommittedCancellation();
     await rpc("gateway.suspend.resume", { suspensionId: suspension });
     suspension = undefined;
     await annotate(

@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn, setTimeout as pause } from "node:timers/promises";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
+import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { readSqliteInspectionBudgetAsync } from "../infra/sqlite-readonly-worker.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -194,6 +195,9 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
             ),
           undefined,
           controller.signal,
+          getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres"
+            ? "background"
+            : undefined,
         );
         if (result === undefined) {
           throw new Error("Trajectory retention database disappeared before deletion");

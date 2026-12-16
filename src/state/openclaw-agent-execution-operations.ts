@@ -297,6 +297,9 @@ async function loadAgentTrajectoryOperations() {
             },
             undefined,
             receipt !== undefined,
+            input.postgresSessionAppend && isPostgresSqlConnection(open().db)
+              ? input.sessionId
+              : undefined,
           ),
       ).receipt.windowFacts;
     },

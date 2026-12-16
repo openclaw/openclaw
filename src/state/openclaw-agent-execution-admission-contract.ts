@@ -24,7 +24,7 @@ export type PostgresSessionLane = {
 
 export type AgentDatabaseRequestExecutionSource = {
   sessionWrite?: {
-    kind: "append" | "terminal-cancellation";
+    kind: "append" | "terminal-cancellation" | "trajectory-append";
     sessionKey: string;
     sessionId: string;
     lane?: PostgresSessionLane;
