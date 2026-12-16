@@ -181,13 +181,21 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   const props = merge(() => inputs.menuProps, panePresentation, header.props);
   const controls = inputs.controls;
   const presented = () => inputs.presented;
+  const releaseVersionsObserver = () => {
+    const observer = versionsObserver;
+    versionsObserver = undefined;
+    observer?.(false);
+  };
   const presentVersions = (open: boolean) => {
     // Native teardown can follow removal of props.versions. Release the same
     // opening observer without retaining the former rows or menu descriptor.
-    const observer = open ? props.versions?.onOpenChange : versionsObserver;
-    versionsObserver = open ? observer : undefined;
-    setVersionsOpen(open);
-    observer?.(open, open ? close : undefined);
+    setVersionsOpen(open && !props.compact);
+    if (open) {
+      versionsObserver = props.versions?.onOpenChange;
+      versionsObserver?.(true, close);
+    } else {
+      releaseVersionsObserver();
+    }
   };
   const onAction = (action: HeaderMenuAction) => {
     if (props.onAction && props.onAction(action) !== false) {
@@ -638,7 +646,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const nextView = managementView ?? COMPACT_MENU_VIEW_BY_VALUE[value];
     if (nextView) {
       event.preventDefault();
-      presentVersions(nextView === "versions");
+      if (nextView !== "versions") {
+        presentVersions(false);
+      }
       inputs.onCompactViewChange(nextView);
       if (managementView) {
         view.prepareView(managementView);
@@ -739,7 +749,20 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
           return undefined;
         }}
       </Show>
-      {inputs.renderItems(items)}
+      <Show
+        when={props.compact && !mobile() && inputs.compactView === "versions" && props.versions}
+        fallback={inputs.renderItems(items)}
+      >
+        {(_versions) => {
+          // The rendered compact section owns demand through removal and re-add,
+          // independently of the longer-lived parent menu.
+          onSettled(() => {
+            presentVersions(true);
+            return releaseVersionsObserver;
+          });
+          return inputs.renderItems(items);
+        }}
+      </Show>
     </>
   );
 }

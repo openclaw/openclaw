@@ -241,12 +241,20 @@ async function summarizeBranchResults(files: string[], destination: string) {
     "observed-final",
   ];
   const phases = new Map<string, BranchPhase[]>();
+  // File copies must not count the same producer run or browser twice.
+  const runIds = new Set<string>();
+  const observationIds = new Set<string>();
   const physicalFiles = await Promise.all(files.map((file) => realpath(file)));
   if (new Set(physicalFiles).size !== files.length) {
     throw new Error("Each branch report may be counted only once");
   }
   for (const file of files) {
     const report = JSON.parse(await readFile(file, "utf8"));
+    if (typeof report.runId !== "string" || !report.runId || runIds.has(report.runId)) {
+      throw new Error(`Missing or duplicated run identity: ${file}`);
+    }
+    runIds.add(report.runId);
+    const sessionKeys = new Set<string>();
     if (report.options?.scenario !== "branch-demand" || report.options.profileBranchPhase) {
       throw new Error(`Not a branch demand report: ${file}`);
     }
@@ -262,6 +270,20 @@ async function summarizeBranchResults(files: string[], destination: string) {
         throw new Error(`Failed or incomplete branch sample: ${file}`);
       }
       for (const browser of sample.branchSamples) {
+        const identity = browser.branchDemand?.observationId;
+        const session = browser.branchDemand?.sessionKey;
+        if (
+          typeof identity !== "string" ||
+          !identity ||
+          observationIds.has(identity) ||
+          typeof session !== "string" ||
+          !session ||
+          sessionKeys.has(session)
+        ) {
+          throw new Error(`Missing or duplicated observation identity: ${file}`);
+        }
+        observationIds.add(identity);
+        sessionKeys.add(session);
         if (
           !browser.verification?.ok ||
           browser.browserCleanup?.ok !== true ||
@@ -549,6 +571,7 @@ async function runBranchActions(
   bootMs: number,
   sampleDir: string,
 ) {
+  const observationId = randomUUID();
   const observations: BranchPhase[] = [];
   const finish = async (phase: string, durationMs: number, engine: EngineMetrics | null = null) => {
     if (!rpc.eventsComplete) {
@@ -819,6 +842,7 @@ async function runBranchActions(
       }
     }
     return {
+      observationId,
       observations,
       rpc: rpc.records,
       events: rpc.events,
@@ -832,6 +856,7 @@ async function runBranchActions(
       path.join(sampleDir, "branch-demand.json"),
       JSON.stringify(
         {
+          observationId,
           observations,
           rpc: rpc.records,
           events: rpc.events,
@@ -1228,6 +1253,7 @@ await mkdir(output, { recursive: true });
 const resultsPath = path.join(output, "results.json");
 const report: Record<string, unknown> = {
   benchmark: "control-ui-history-depth",
+  runId: randomUUID(),
   startedAt: new Date().toISOString(),
   argv: process.argv.slice(2),
   options: {

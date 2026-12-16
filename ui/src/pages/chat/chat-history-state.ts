@@ -82,7 +82,7 @@ type ChatHistoryPaneRequests = {
   branchVersion: number;
   branchQuery: ChatBranchesQueryReceipt | undefined;
   branchInterest?: string;
-  branchDataScope?: string;
+  branchDataScope: string | undefined;
   subscriptionGeneration: number;
   pendingApprovalReplay?: { generation: number; events: Map<string, SessionApprovalEvent> };
   subscriptionReady?: Promise<boolean>;
@@ -118,6 +118,7 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
       historyVersion: 0,
       branchVersion: 0,
       branchQuery: undefined,
+      branchDataScope: undefined,
       subscriptionGeneration: 0,
       syncRetries: new Map(),
       historyLoad: { phase: "idle" },

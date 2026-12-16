@@ -106,6 +106,58 @@ describe("chat pane retained presentation lifecycle", () => {
     return fixture;
   }
 
+  it.each(["input", "initial admission"])(
+    "keeps open Versions through hello alias normalization and %s",
+    async (entry) => {
+      const fixture = createMountedPanes([
+        { key: "agent:main:main", kind: "direct", updatedAt: 1 },
+      ]);
+      const pane = fixture.mount("main");
+      await pane.updateComplete;
+      await vi.dynamicImportSettled();
+      expect(pane.state.sessionKey).toBe("main");
+      const list = vi.spyOn(pane.state.sessions, "listBranches").mockResolvedValue([]);
+      const close = vi.fn();
+      pane.onHeaderVersionsOpenChange(true, close);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const snapshot = pane.context.gateway.snapshot;
+      const requestRoute = vi.fn();
+      pane.onPaneSessionChange = requestRoute;
+      pane.applyGatewaySnapshot({
+        ...snapshot,
+        hello: {
+          ...snapshot.hello!,
+          snapshot: {
+            sessionDefaults: {
+              defaultAgentId: "main",
+              mainKey: "main",
+              mainSessionKey: "agent:main:main",
+            },
+          },
+        },
+      });
+      expect(pane.state.sessionKey).toBe("main");
+      expect(requestRoute).toHaveBeenCalledWith(pane.paneId, "agent:main:main", { replace: true });
+      expect(close).not.toHaveBeenCalled();
+      if (entry === "input") {
+        pane.sessionKey = "agent:main:main";
+        pane.synchronizeInputs({ sessionKey: true });
+      } else {
+        pane.setPaneSessionKey("main");
+      }
+      expect(pane.state.sessionKey).toBe("agent:main:main");
+      expect(close).not.toHaveBeenCalled();
+      expect(list).toHaveBeenCalledOnce();
+      if (entry === "input") {
+        pane.sessionKey = "global";
+        pane.synchronizeInputs({ sessionKey: true });
+      } else {
+        pane.setPaneSessionKey("global");
+      }
+      expect(close).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([false, true])(
     "renews presented Versions after reconnect, opened offline=%s",
     async (offline) => {

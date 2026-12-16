@@ -4,17 +4,24 @@ import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { chatHistoryRequests, type ChatBranchesQueryState } from "./chat-history-state.ts";
 import type { ChatState } from "./chat-state-contract.ts";
-import { resolveChatSnapshotKey, resolveChatSnapshotSourceId } from "./session-snapshot-key.ts";
+import {
+  resolveChatSnapshotScopeKey,
+  resolveChatSnapshotSourceId,
+} from "./session-snapshot-key.ts";
 
 function branchDataScope(state: ChatState): string | undefined {
   if (!state.client) {
     return undefined;
   }
+  // Share account provenance with snapshots, but keep per-sender global and
+  // main conversations distinct through their canonical live identity.
   return JSON.stringify([
     resolveChatSnapshotSourceId(state),
-    resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }),
+    resolveChatSnapshotScopeKey(state),
+    resolveUiConversationIdentity(state, state.sessionKey),
   ]);
 }
 
@@ -138,10 +145,7 @@ async function requestChatBranches(state: ChatState, reuseSettled = false): Prom
     }
   });
   pendingBranchLoads.set(state, {
-    matches: () =>
-      isCurrent() &&
-      state.sessionKey === sessionKey &&
-      scopedAgentParamsForSession(state, sessionKey).agentId === agentParams.agentId,
+    matches: isCurrent,
     promise,
   });
   return promise;

@@ -56,6 +56,66 @@ function persistedMessage(
 }
 
 describe("chat branch freshness", () => {
+  it.each([false, true])(
+    "reuses branch demand across configured-global aliases, pending=%s",
+    async (pending) => {
+      const state = makeChatHost({ sessionKey: "main", client: createTestGatewayClient(vi.fn()) });
+      state.agentsList = { defaultId: "first", mainKey: "home", scope: "global", agents: [] };
+      state.assistantAgentId = "first";
+      const rows = [branch("global", true)];
+      const first = createDeferred<SessionBranch[]>();
+      const list = vi
+        .spyOn(state.sessions, "listBranches")
+        .mockReturnValueOnce(pending ? first.promise : Promise.resolve(rows))
+        .mockResolvedValue(rows);
+      const initial = loadChatBranches(state);
+      if (!pending) {
+        await initial;
+      }
+      const scope = chatBranchesScopeKey(state);
+      state.sessionKey = "global";
+      expect(chatBranchesScopeKey(state)).toBe(scope);
+      const joined = loadChatBranches(state);
+      expect(list).toHaveBeenCalledOnce();
+      first.resolve(rows);
+      await Promise.all([initial, joined]);
+      expect(displayedChatSessionBranches(state)).toEqual(rows);
+    },
+  );
+
+  it.each([false, true])(
+    "separates per-sender global from main with an old pending read=%s",
+    async (pending) => {
+      const first = createDeferred<SessionBranch[]>();
+      const state = makeChatHost({ sessionKey: "main", client: createTestGatewayClient(vi.fn()) });
+      state.agentsList = { defaultId: "first", mainKey: "main", scope: "per-sender", agents: [] };
+      state.assistantAgentId = "first";
+      const mainRows = [branch("main", true)];
+      const globalRows = [branch("global", true)];
+      const list = vi
+        .spyOn(state.sessions, "listBranches")
+        .mockReturnValueOnce(pending ? first.promise : Promise.resolve(mainRows))
+        .mockResolvedValue(globalRows);
+      const initial = loadChatBranches(state);
+      if (!pending) {
+        await initial;
+      }
+      const mainScope = chatBranchesScopeKey(state);
+      state.sessionKey = "global";
+      expect(chatBranchesScopeKey(state)).not.toBe(mainScope);
+      expect(displayedChatSessionBranches(state)).toEqual([]);
+      expect(getChatBranchesQueryState(state).status).toBe("idle");
+      await refreshChatBranches(state);
+      expect(list).toHaveBeenCalledOnce();
+      await loadChatBranches(state);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenLastCalledWith("global", { agentId: "first" });
+      first.resolve(mainRows);
+      await initial;
+      expect(displayedChatSessionBranches(state)).toEqual(globalRows);
+    },
+  );
+
   it.each(["ready", "error"] as const)(
     "reuses a %s receipt for passive hydration while mutations and Retry refresh",
     async (status) => {

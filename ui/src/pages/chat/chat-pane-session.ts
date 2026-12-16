@@ -18,7 +18,11 @@ import {
 } from "../../lib/session-pull-requests.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey, scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
-import { parseAgentSessionKey, scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
+import {
+  parseAgentSessionKey,
+  scopedSessionArtifactKey,
+  uiConversationMatches,
+} from "../../lib/sessions/session-key.ts";
 import { SessionUnreadPatchGuard } from "../../lib/sessions/unread.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { getAcceptedChatHistorySession } from "./chat-history-state.ts";
@@ -493,7 +497,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     if (!nextSessionKey) {
       return null;
     }
-    if (state.sessionKey !== nextSessionKey) {
+    if (!uiConversationMatches(state, state.sessionKey, nextSessionKey)) {
       this.forgetMobilePresentation();
     }
     state.sessionKey = nextSessionKey;

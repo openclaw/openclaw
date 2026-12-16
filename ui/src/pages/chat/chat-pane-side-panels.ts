@@ -29,7 +29,6 @@ import {
   isIncognitoComposerScope,
   resolveChatComposerDurableScope,
 } from "./composer-persistence-state.ts";
-import { resolveChatSnapshotSessionKey } from "./session-snapshot-key.ts";
 import type { SidebarLayout, SidebarSlotId } from "./sidebar-layout-types.ts";
 import {
   closeSlot,
@@ -53,7 +52,10 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   private sessionPresentationKey(): string | undefined {
     const state = this.state;
     return state
-      ? `${gatewayPresentationScope(this.context.gateway).key}\0${resolveChatSnapshotSessionKey(state, { sessionKey: state.sessionKey })}`
+      ? JSON.stringify([
+          gatewayPresentationScope(this.context.gateway).key,
+          resolveUiConversationIdentity(state, state.sessionKey),
+        ])
       : undefined;
   }
 

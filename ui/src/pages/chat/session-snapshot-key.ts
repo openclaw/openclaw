@@ -72,11 +72,14 @@ export function resolveChatSnapshotKey(
   host: ChatSnapshotKeyHost,
   target: ChatSnapshotKeyTarget,
 ): string {
-  const sessionKey = resolveChatSnapshotSessionKey(host, target);
+  return `${resolveChatSnapshotScopeKey(host)}\u0000${resolveChatSnapshotSessionKey(host, target)}`;
+}
+
+export function resolveChatSnapshotScopeKey(host: ChatSnapshotKeyHost): string {
   const gateway = host.settings?.gatewayUrl;
   const account = readOfflineStorageScope({ client: host.client });
   if (gateway && account) {
-    return `scope:${JSON.stringify([gatewayCredentialScope(gateway), account])}\u0000${sessionKey}`;
+    return `scope:${JSON.stringify([gatewayCredentialScope(gateway), account])}`;
   }
-  return `scope:unowned:${resolveChatSnapshotSourceId(host)}\u0000${sessionKey}`;
+  return `scope:unowned:${resolveChatSnapshotSourceId(host)}`;
 }

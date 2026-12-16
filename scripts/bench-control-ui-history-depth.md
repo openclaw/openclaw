@@ -166,7 +166,9 @@ node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
 ```
 
 Supply actual comma-separated report paths, not the illustrative ellipsis. The
-aggregator's generic admission floor remains twenty observations; this workload's
+producer records a unique run ID and browser observation IDs. Aggregation rejects
+copied runs, repeated observation IDs, and repeated sessions within one run.
+The aggregator's generic admission floor remains twenty observations; this workload's
 timing policy requires forty. It emits p50/p95 and RPC/byte totals for each
 variant/phase, and exits nonzero for a latency regression over twenty percent.
 Use retained observations for the min–max and matched A/A comparisons. Preserve

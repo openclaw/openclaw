@@ -728,31 +728,45 @@ it("keeps the first empty Versions result visible, then hides its known-empty tr
   );
 });
 
-it("releases the original Versions observer when its open section is removed", async () => {
-  const onOpenChange = vi.fn();
-  const menu = await mountMenu(
-    {
-      versions: {
-        branches: [
-          { leafEntryId: "current", headline: "Current", messageCount: 1, active: true },
-          { leafEntryId: "earlier", headline: "Earlier", messageCount: 1, active: false },
-        ],
-        query: { status: "ready" },
-        disabledReason: null,
-        onOpenChange,
-        onSelect: vi.fn(),
+it.each([false, true])(
+  "releases the original Versions observer when its open section is removed, compact=%s",
+  async (compact) => {
+    const onOpenChange = vi.fn();
+    const menu = await mountMenu(
+      {
+        compact,
+        versions: {
+          branches: [
+            { leafEntryId: "current", headline: "Current", messageCount: 1, active: true },
+            { leafEntryId: "earlier", headline: "Earlier", messageCount: 1, active: false },
+          ],
+          query: { status: "ready" },
+          disabledReason: null,
+          onOpenChange,
+          onSelect: vi.fn(),
+        },
       },
-    },
-    false,
-  );
-  await openMenu(menu);
-  await select(menu, "submenu:versions");
-  expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(true);
-  menu.versions = undefined;
-  await menu.updateComplete;
-  flush();
-  expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(false);
-});
+      false,
+    );
+    await openMenu(menu);
+    await select(menu, compact ? "compact:open-versions" : "submenu:versions");
+    expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(true);
+    const versions = menu.versions!;
+    menu.versions = undefined;
+    await menu.updateComplete;
+    flush();
+    expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(false);
+    expect(panel(menu).matches(":popover-open")).toBe(true);
+    expect(onOpenChange.mock.calls.map(([open]) => open)).toEqual([true, false]);
+    if (compact) {
+      menu.versions = { ...versions };
+      await waitForSolid(() => expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(true));
+      await select(menu, "compact:back");
+      expect(panel(menu).matches(":popover-open")).toBe(true);
+      expect(onOpenChange.mock.calls.map(([open]) => open)).toEqual([true, false, true, false]);
+    }
+  },
+);
 
 it("renders a failed Versions read and retries through the current loader", async () => {
   const list = vi

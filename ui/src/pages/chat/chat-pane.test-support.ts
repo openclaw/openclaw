@@ -112,6 +112,7 @@ export type TestChatPane = HTMLElement &
     connectedClient: GatewayBrowserClient | null;
     applyGatewaySnapshot: (snapshot: ApplicationContext["gateway"]["snapshot"]) => void;
     onHeaderVersionsOpenChange: (open: boolean, close?: () => void) => void;
+    setPaneSessionKey: (sessionKey: string) => string | null;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;
