@@ -581,16 +581,22 @@ one, how many GitHub logins are mapped, and each role with the people who
 currently resolve to it. Opening a role shows what it allows in the person's own
 sessions and in sessions they're invited to, then its settings: other people's
 sessions, sandboxing, agents, invited access, the agent's permission and tools
-on invited turns, and Gateway permissions. Role edits save only when you select
+on invited turns, and Gateway permissions. Tools a role allows beyond the participant
+defaults are listed after them, marked **Added**, and can be removed. Role edits save only when you select
 **Save**. Returning to the list keeps the draft and marks the role **Unsaved changes**.
 Reopen it to continue editing, save, or discard the changes. If someone else changed the role after you started editing, Save
 writes nothing and **Reload** shows their version. **New role** starts from a
 preset, **Duplicate** copies a role (optionally moving some of its people to the
 copy), **Assign people** changes each chosen person's role, and **Delete** first
 moves the role's people and GitHub mappings to another role. The default role
-can't be deleted. People whose role changes reconnect. This is the only place
-in the Control UI to change an existing person's role; Remote access shows each
-member's role and picks one only when inviting.
+can't be deleted. People whose role changes reconnect. If a copy is created but
+assigning it fails, the dialog says the role exists and retries only the
+assignment. Apart from **Make permanent…** in a session's People section, which
+opens a role dialog over the conversation that adds a participant's
+session-allowed tools to their own role or to a copy assigned to them and then
+removes those session grants, this is the only place in the Control UI to change
+an existing person's role; Remote access shows each member's role and picks one
+only when inviting.
 
 Devices node-binding controls also pause while configuration reloads, so a pending
 read cannot overwrite a new selection.
