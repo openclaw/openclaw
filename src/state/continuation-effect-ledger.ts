@@ -374,11 +374,17 @@ export function recordContinuationEffectTimeoutBarrier(
   db: DatabaseSync,
   params: {
     opId: string;
-    turnRunId: string;
+    turnRunId?: string;
     now: number;
   },
 ): { barrierSet: boolean } {
   return runSqliteImmediateTransactionSync(db, () => {
+    const opRow = db
+      .prepare(`SELECT turn_run_id FROM agent_effect_operations WHERE op_id = ?`)
+      .get(params.opId) as { turn_run_id: string } | undefined;
+    if (!opRow) {
+      return { barrierSet: false };
+    }
     const updated = db
       .prepare(
         `UPDATE agent_effect_operations
@@ -393,7 +399,7 @@ export function recordContinuationEffectTimeoutBarrier(
       `UPDATE agent_turn_effect_inventory
        SET has_ended_unknown = 1, updated_at = ?
        WHERE turn_run_id = ?`,
-    ).run(params.now, params.turnRunId);
+    ).run(params.now, opRow.turn_run_id);
     return { barrierSet: true };
   });
 }

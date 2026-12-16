@@ -37,6 +37,7 @@ import { waitForSessionParticipantRecording } from "../../../sessions/session-pa
 import { recordSubagentSpawned } from "../../../sessions/session-state-events.js";
 import {
   claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
   recordActiveContinuationTimeoutBarrier,
 } from "../../../state/continuation-turn-context.js";
 import { resolveConfiguredAcpSubagentTargetIds } from "../../agent-roster.js";
@@ -599,6 +600,7 @@ export async function spawnAcpDirect(
               });
             })
           : null;
+        completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
         return { initializedSession, binding };
       } catch (err) {
         recordActiveContinuationTimeoutBarrier(continuationClaim);

@@ -7,6 +7,7 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
   recordActiveContinuationTimeoutBarrier,
 } from "../../state/continuation-turn-context.js";
 import { sleep } from "../../utils/sleep.js";
@@ -787,7 +788,8 @@ async function drainQueuedEntry(
     );
     releaseWriterAuthority = release;
     let dispatchAdmitted = false;
-    let lastContinuationClaim: ReturnType<typeof claimActiveContinuationEffect>;
+    type ActiveContinuationClaim = NonNullable<ReturnType<typeof claimActiveContinuationEffect>>;
+    const pendingContinuationClaims: ActiveContinuationClaim[] = [];
     let result: unknown;
     try {
       result = await deliver({
@@ -803,6 +805,10 @@ async function drainQueuedEntry(
           platformSendStarted = true;
         },
         onDeliveryResult: async (deliveryResult) => {
+          const completedClaim = pendingContinuationClaims.shift();
+          if (completedClaim) {
+            completeActiveContinuationEffect(completedClaim, "confirmed_succeeded");
+          }
           if (!deliveredResults.includes(deliveryResult)) {
             deliveredResults.push(deliveryResult);
           }
@@ -811,15 +817,23 @@ async function drainQueuedEntry(
         onPlatformSendDispatch: async () => {
           await deliveryParams.onPlatformSendDispatch?.();
           generation?.assertCurrent();
-          lastContinuationClaim = claimActiveContinuationEffect({
+          const claimed = claimActiveContinuationEffect({
             effectKind: "channel_egress",
             conflictScopeKey: `queue-recovery:${entry.channel}:${entry.to}`,
-            payload: { entryId: entry.id, channel: entry.channel, to: entry.to },
+            payload: {
+              entryId: entry.id,
+              channel: entry.channel,
+              to: entry.to,
+              partIndex: deliveredResults.length + pendingContinuationClaims.length,
+            },
             routeHint: {
               agentId: entry.mirror?.agentId,
               sessionKey: entry.mirror?.sessionKey,
             },
           });
+          if (claimed) {
+            pendingContinuationClaims.push(claimed);
+          }
           if (dispatchAdmitted) {
             return;
           }
@@ -831,8 +845,15 @@ async function drainQueuedEntry(
           dispatchAdmitted = true;
         },
       });
+      while (pendingContinuationClaims.length > 0) {
+        const completedClaim = pendingContinuationClaims.shift();
+        completeActiveContinuationEffect(completedClaim, "confirmed_succeeded");
+      }
     } catch (err) {
-      recordActiveContinuationTimeoutBarrier(lastContinuationClaim);
+      while (pendingContinuationClaims.length > 0) {
+        const failedClaim = pendingContinuationClaims.shift();
+        recordActiveContinuationTimeoutBarrier(failedClaim);
+      }
       throw err;
     }
     const results = isOutboundDeliveryResultArray(result) ? result : [];

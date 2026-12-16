@@ -21,6 +21,7 @@ export type ContinuationTurnExecutionContext = {
   frozenContextEntryIds?: readonly string[];
   pendingActionId?: string | null;
   existingInvocationKey?: string | null;
+  invocationHandle?: { invocationKey?: string };
 };
 
 export type ContinuationRouteHint = {
@@ -228,12 +229,16 @@ export function claimActiveContinuationEffect(params: {
         payloadDigestSha256,
         payloadJson,
         egressIdempotencyKey: params.egressIdempotencyKey ?? null,
-        existingInvocationKey: ctx.existingInvocationKey ?? null,
+        existingInvocationKey:
+          ctx.invocationHandle?.invocationKey ?? ctx.existingInvocationKey ?? null,
         pendingActionId: null,
         now,
       });
   if (!result.admitted) {
     throw new ContinuationEffectBlockedError(result);
+  }
+  if (ctx.invocationHandle && !ctx.invocationHandle.invocationKey) {
+    ctx.invocationHandle.invocationKey = result.invocationKey;
   }
   return { opId: result.opId, invocationKey: result.invocationKey, db: ctx.db };
 }
@@ -255,13 +260,11 @@ export function completeActiveContinuationEffect(
 export function recordActiveContinuationTimeoutBarrier(
   claim: { opId: string; db: DatabaseSync } | undefined,
 ): { barrierSet: boolean } {
-  const ctx = continuationTurnContextStorage.getStore();
-  if (!claim || !ctx) {
+  if (!claim) {
     return { barrierSet: false };
   }
   return recordContinuationEffectTimeoutBarrier(claim.db, {
     opId: claim.opId,
-    turnRunId: ctx.turnRunId,
     now: Date.now(),
   });
 }

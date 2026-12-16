@@ -393,4 +393,133 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
       .get() as { has_ended_unknown: number } | undefined;
     expect(invRow?.has_ended_unknown ?? 0).toBe(0);
   });
+
+  it("C13_item4b_runner_owned_invocation_handle_reuses_op_refuses_unknown_reissue_and_ignores_model_toolCallId", async () => {
+    const stateDir = makeTempDir("oc-c13-item4b-handle-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(db, "entry-i4b", "root-i4b", "T_ITEM4B", now);
+
+    // 1. Two distinct tool calls with IDENTICAL model toolCallId = "call_same" get DISTINCT runner seqs!
+    const okSpy = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "ok" }],
+      details: {},
+    }));
+    const okTool = wrapToolWithBeforeToolCallHook(
+      {
+        name: "write_note",
+        label: "write_note",
+        description: "Write note",
+        parameters: {},
+        execute: okSpy,
+      },
+      { agentId: "main", sessionKey: "agent:main:main", runId: "T_ITEM4B" },
+    );
+    await runWithContinuationTurnContext(
+      { db, turnRunId: "T_ITEM4B", entryIds: ["entry-i4b"], rootEntryIds: ["root-i4b"] },
+      async () => {
+        await okTool.execute("call_same", { body: "first" });
+        await okTool.execute("call_same", { body: "second" });
+      },
+    );
+    expect(okSpy).toHaveBeenCalledTimes(2);
+    const invKeys = (
+      db
+        .prepare(
+          `SELECT invocation_key FROM agent_effect_operations WHERE turn_run_id = 'T_ITEM4B' ORDER BY created_at ASC`,
+        )
+        .all() as Array<{ invocation_key: string }>
+    ).map((r) => r.invocation_key);
+    expect(invKeys).toEqual(["T_ITEM4B:1", "T_ITEM4B:2"]);
+
+    // 2. Runner-owned durable invocation handle reused across wrapper retry after unknown timeout REFUSES reissue!
+    const timeoutSpy = vi.fn(async () => {
+      throw new Error("ETIMEDOUT after issue");
+    });
+    const retryTool = wrapToolWithBeforeToolCallHook(
+      {
+        name: "post_update",
+        label: "post_update",
+        description: "Post update",
+        parameters: {},
+        execute: timeoutSpy,
+      },
+      { agentId: "main", sessionKey: "agent:main:main", runId: "T_ITEM4B" },
+    );
+    const runnerHandle: { invocationKey?: string } = {};
+    const handleCtx = {
+      db,
+      turnRunId: "T_ITEM4B",
+      entryIds: ["entry-i4b"],
+      rootEntryIds: ["root-i4b"],
+      invocationHandle: runnerHandle,
+    };
+    await expect(
+      runWithContinuationTurnContext(handleCtx, () =>
+        retryTool.execute("model-id-1", { msg: "hello" }),
+      ),
+    ).rejects.toThrow(/ETIMEDOUT/);
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    expect(runnerHandle.invocationKey).toBe("T_ITEM4B:3");
+
+    // Wrapper retry reusing the SAME runner-owned handle MUST refuse unknown reissue (count stays 1)!
+    await expect(
+      runWithContinuationTurnContext(handleCtx, () =>
+        retryTool.execute("model-id-2", { msg: "hello" }),
+      ),
+    ).rejects.toThrow(ContinuationEffectBlockedError);
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("C13_item5_barrier_derives_turn_from_op_row_even_from_T2_context_or_no_ALS", async () => {
+    const { claimActiveContinuationEffect, recordActiveContinuationTimeoutBarrier } =
+      await import("../state/continuation-turn-context.js");
+    const stateDir = makeTempDir("oc-c13-item5-barrier-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(db, "entry-t1", "root-t1", "T1_BAR", now);
+    seedAdoption(db, "entry-t2", "root-t2", "T2_BAR", now);
+
+    const claimT1 = runWithContinuationTurnContext(
+      { db, turnRunId: "T1_BAR", entryIds: ["entry-t1"], rootEntryIds: ["root-t1"] },
+      () =>
+        claimActiveContinuationEffect({
+          effectKind: "tool",
+          conflictScopeKey: "tool:x",
+          payload: { k: 1 },
+        }),
+    );
+    // Ensure T2 has an inventory row too
+    runWithContinuationTurnContext(
+      { db, turnRunId: "T2_BAR", entryIds: ["entry-t2"], rootEntryIds: ["root-t2"] },
+      () =>
+        claimActiveContinuationEffect({
+          effectKind: "tool",
+          conflictScopeKey: "tool:y",
+          payload: { k: 2 },
+        }),
+    );
+
+    // Call barrier for T1's claim INSIDE T2's ALS context -> MUST barrier T1, NEVER T2!
+    const res = runWithContinuationTurnContext(
+      { db, turnRunId: "T2_BAR", entryIds: ["entry-t2"], rootEntryIds: ["root-t2"] },
+      () => recordActiveContinuationTimeoutBarrier(claimT1),
+    );
+    expect(res.barrierSet).toBe(true);
+
+    const invT1 = db
+      .prepare(`SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T1_BAR'`)
+      .get() as { has_ended_unknown: number };
+    const invT2 = db
+      .prepare(`SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T2_BAR'`)
+      .get() as { has_ended_unknown: number };
+    expect(invT1.has_ended_unknown).toBe(1);
+    expect(invT2.has_ended_unknown).toBe(0);
+  });
 });
