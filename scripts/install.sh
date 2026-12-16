@@ -3666,11 +3666,18 @@ const build = require(process.argv[1] + "/dist/build-info.json").buildId;
 if (typeof build !== "string" || !build.trim() || build.length > 96) process.exit(1);
 process.stdout.write(JSON.stringify({buildId: build.trim()}));
 ' "$package_root")" || return 1
-    if [[ "$mode" == stage ]]; then
-        local -a args=(gateway install --force --stage-only)
-        [[ -z "$port" ]] || args+=(--port "$port")
-        run_quiet_step "Preparing the next Gateway release" "$claw" "${args[@]}" || return 1
-        if ! "$claw" update status --json | node -e '
+    if ! "$claw" gateway install --stage-only --update-executor check </dev/null | node -e '
+try { process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).residentPackageStaging === true ? 0 : 1); }
+catch { process.exit(1); }
+'; then
+        ui_error "This OpenClaw version cannot prepare the installed package without starting the Gateway."
+        ui_info "The service was left unchanged. Run: $(openclaw_command_for_user "$claw") update"
+        return 1
+    fi
+    local -a args=(gateway install --force --stage-only)
+    [[ -z "$port" ]] || args+=(--port "$port")
+    run_quiet_step "Preparing the next Gateway release" "$claw" "${args[@]}" || return 1
+    if ! "$claw" update status --json | node -e '
 const status = JSON.parse(require("node:fs").readFileSync(0, "utf8")).releaseStatus;
 const expected = JSON.parse(process.argv[1]).buildId;
 const trial = status?.trial;
@@ -3678,10 +3685,11 @@ const pending = trial && !["committed", "rolled-back"].includes(trial.phase);
 process.exit(pending ? (trial.phase === "pending" && trial.buildId === expected ? 0 : 1) :
   (status?.selectedRelease?.build === expected ? 0 : 1));
 ' "$expected"; then
-            ui_error "Could not verify the installed release for the next Gateway start."
-            ui_info "Run: $(openclaw_command_for_user "$claw") update status"
-            return 1
-        fi
+        ui_error "Could not verify the installed release for the next Gateway start."
+        ui_info "Run: $(openclaw_command_for_user "$claw") update status"
+        return 1
+    fi
+    if [[ "$mode" == stage ]]; then
         verify_mode=stopped
         ui_info "The Gateway will use the installed release the next time it starts."
     else
