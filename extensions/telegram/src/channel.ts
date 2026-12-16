@@ -123,7 +123,7 @@ import {
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
-  resolveTelegramTargetThread,
+  resolveTelegramDeliveryThread,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -420,7 +420,10 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramTargetThread(parsed, parseTelegramThreadId(params.threadId));
+        const thread = resolveTelegramDeliveryThread(
+          parsed,
+          parseTelegramThreadId(params.threadId),
+        );
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });
@@ -859,15 +862,8 @@ export const telegramPlugin = createChatChannelPlugin({
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
     resolveAutoThreadId: resolveTelegramAutoThreadId,
-    resolveCurrentChannelId: ({ to, threadId }) => {
-      if (threadId == null) {
-        return to;
-      }
-      const parsed = parseTelegramTarget(to);
-      return parsed.messageThreadId != null || parsed.directMessagesTopicId != null
-        ? to
-        : `${to}:topic:${threadId}`;
-    },
+    resolveCurrentChannelId: ({ to, threadId }) =>
+      threadId == null ? to : formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),
   },
   outbound: telegramChannelOutbound,
 });

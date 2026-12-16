@@ -373,8 +373,6 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
-  // A replayed creation or a quote can outlive the cached edit. Only an actual edit
-  // supersedes a saved private title. Fetch it together with the timestamp.
   const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
   const prior = useSavedTitle
     ? await sessionRuntime.getSessionEntryAsync({ ...scope, readConsistency: "latest" })
