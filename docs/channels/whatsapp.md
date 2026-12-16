@@ -619,6 +619,8 @@ openclaw channels status
     openclaw gateway status
     ```
 
+    The web monitor prefixes its watchdog, reconnect, and logout log lines with `[<accountId>]` so you can identify the affected account.
+
     If the loop persists after host connectivity and timing are fixed, back up the account auth directory and re-link:
 
     ```bash
