@@ -82,7 +82,7 @@ jobs:
           echo "OPENCLAW_CI_SIMSLIM_BINARY=$RUNNER_TEMP/notification-control-tools/simslim" >> "$GITHUB_ENV"
       - name: Compare notification profiles on fresh devices
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
-        run: python3 test/fixtures/ios-notification-authorization-control/profile_compare.py
+        run: exec python3 test/fixtures/ios-notification-authorization-control/profile_compare.py
       - name: Upload bounded control receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -102,10 +102,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: d0cde4f4fa296284add25ddf0a4f0ee283357ba9
+          ref: ad6b1c8fa662c52a1c2fe4ec727ba3182739f3a1
           persist-credentials: false
       - name: Verify pinned checker source
-        run: test "$(git rev-parse HEAD)" = d0cde4f4fa296284add25ddf0a4f0ee283357ba9
+        run: test "$(git rev-parse HEAD)" = ad6b1c8fa662c52a1c2fe4ec727ba3182739f3a1
       - uses: ./.github/actions/setup-node-env
         with:
           node-version: "24.22.1"
@@ -134,7 +134,7 @@ jobs:
           import {writeFileSync} from 'node:fs';
           import path from 'node:path';
           const targetSha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-          const expectedSource='d0cde4f4fa296284add25ddf0a4f0ee283357ba9';
+          const expectedSource='ad6b1c8fa662c52a1c2fe4ec727ba3182739f3a1';
           const checks=process.env.CHECKS_RESULT;
           const proof={schema:1,kind:'capability-harness',targetSha,expectedSource,checks,
             status:targetSha===expectedSource&&checks==='success'?'passed':'failed',
