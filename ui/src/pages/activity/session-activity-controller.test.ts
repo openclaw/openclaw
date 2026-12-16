@@ -477,6 +477,20 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   expect(controller.result).toEqual(result);
 });
 
+it("refreshes membership instead of displaying a chat reclassified as an automation", async () => {
+  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  await controller.load(client, { personId: null, time: "7d", query: "" });
+  controller.invalidate({
+    agentId: active.agentId,
+    session: { ...active, createdVia: "cron", updatedAt: 200, snapshotAt: 200 },
+    ancestorSessions: [],
+    reason: "patch",
+  });
+  expect(controller.result?.sessions).toEqual([active]);
+  await advance(5_000, 2);
+  expect(controller.result?.sessions).toEqual([]);
+});
+
 it("retains certified rows through a busy overlapping read without overflowing", async () => {
   // Keep the busy-read assertion separate from the owner's midnight rollover.
   vi.setSystemTime(new Date(2026, 0, 15, 12));

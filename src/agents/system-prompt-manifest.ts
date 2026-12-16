@@ -8,6 +8,8 @@ export type SystemPromptSectionSpec = {
   readonly budgetBytes: number;
 };
 
+export const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
+
 export const SYSTEM_PROMPT_SECTIONS = [
   {
     id: "identity",
@@ -15,6 +17,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "stable",
     includedWhen: "always",
     budgetBytes: 64,
+  },
+  {
+    id: "communication_guidance",
+    owner: "system-prompt-policy-sections.ts",
+    region: "stable",
+    includedWhen: "full prompt",
+    budgetBytes: 160,
   },
   {
     id: "interaction_style",
@@ -274,7 +283,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "provider contribution (dynamicSuffix)",
     region: "dynamic",
     includedWhen: "the provider contributes it",
-    budgetBytes: 8_192,
+    budgetBytes: PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES,
   },
   {
     id: "watched_sessions",

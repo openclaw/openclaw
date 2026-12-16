@@ -83,6 +83,34 @@ callback preserves existing behavior. Set `allowProfileFallback: false` when
 the selected profile represents an account boundary that must not rotate to a
 different configured profile.
 
+## Session visibility
+
+`openclaw/plugin-sdk/session-visibility` is a private-local subpath for official
+plugins. Its declarations are not included in the published SDK. Third-party
+plugins should use supported public SDK entrypoints instead of importing this
+subpath.
+
+Official plugins that show session previews to an agent can use
+`createSessionHistoryVisibilityGuard`. Pass the runtime config, admitted
+requester agent and session, and sandbox state. It reuses the core history
+authorization decision without recording filtered rows as direct history
+attempts. Exact stored child lineage and authenticated creator reads remain
+available for eligible sessions. Host-admitted invocation read caps apply before
+scoped shares or ordinary visibility, including the agent-only scope of
+conversation-scribe runs.
+
+For a row selected by a trusted session reader, await `guard.checkRow(row)` and
+inspect `allowed`. Include its physical `agentId`, transcript `sessionId`, and
+canonical `archived` boolean. A scoped share requires `archived: false` and
+authorizes only the shared transcript. Selected row keys are literal. The helper
+does not preload a session roster. Filter denied rows before creating previews
+or caching projections shared with other callers.
+
+The existing `createSessionVisibilityGuard(...).check(sessionKey)` and
+`createSessionVisibilityRowChecker(...).check(row)` contracts remain unchanged.
+Visibility filtering does not replace the session-store operation's existing
+lifetime or mutation checks.
+
 ## Session transcript hydration
 
 Use `await SessionManager.openAsync(target, cwd?, contextLimits?, signal?)` from
@@ -618,7 +646,20 @@ Each `SessionTranscriptMessageEntry` contains:
 
     The host prepares selected stores off-thread and retains their physical sources through the synchronous `consume(entries)` callback. After the selected stores are prepared, the shared-state worker reads a fresh canonical profile snapshot without reusing resident catalogs or inherited inspection snapshots. Local identity changes invalidate that prepared selection. Final native reads select current session metadata after the last await. Profile and session reads are separate snapshots; an external profile commit after the profile snapshot is not covered by the local identity guard. After awaited preparation, revalidate current configuration, selected groups, exact session IDs, source/currentness checks, and other caller-owned policy inside that callback, then serialize without awaiting. Returning a Promise is rejected; returned metadata carries no authority after the callback. Person selection does not grant viewer access or replace the publishing plugin's explicit filters and safety exclusions. Neither the deprecated `listSessionEntries` nor the metadata-only `listSessionEntriesAsync` provides this person-filtered disclosure contract. See [session store entrypoints](/plugins/sdk-entrypoints#session-persistence).
 
-    `resolveStorePath(...)` and `updateSessionStoreEntry(...)` round out the session helpers: `resolveStorePath` resolves the session store path for a given scope, and `updateSessionStoreEntry({ storePath, sessionKey, update })` patches one entry directly by store path when the caller already knows it.
+    Use `resolveStorePath(...)` to resolve the store for a scope. To update one
+    session, choose one of the [entry patch helpers](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes)
+    from `openclaw/plugin-sdk/session-store-runtime`.
+
+    - When the change depends on the current entry, use
+      `await prepareSessionEntryPatch({ storePath, sessionKey, prepare })`.
+      The helper runs your callback once and commits the patch if the entry is
+      unchanged. Returning `null` skips the write.
+    - When you already have the patch, use
+      `await applySessionEntryPatch({ storePath, sessionKey, patch, expected })`.
+      Pass the expected session ID and lifecycle revision to guard against replacement.
+
+    Both helpers include the commit. Call only one per update and await it before
+    reading back the result.
 
     `loadTranscriptEventsSync(...)` is available for synchronous doctor and repair paths that cannot use the async transcript runtime. It returns raw `SessionStoreTranscriptEvent` records and does not consult runtime `session.store`; pass `storePath` for a non-default store. Normal plugin runtime code should prefer `openclaw/plugin-sdk/session-transcript-runtime`.
 

@@ -92,8 +92,8 @@ function fakePty(pid = 4321) {
   };
 }
 
-async function spawnFakePty(pid = 4321) {
-  const pty = fakePty(pid);
+async function spawnFakePty() {
+  const pty = fakePty();
   mocks.spawn.mockReturnValueOnce(pty);
   const handle = await spawnDirectTerminalPty({
     file: "/bin/sh",

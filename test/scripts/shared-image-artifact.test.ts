@@ -449,6 +449,7 @@ describe("shared Docker image artifacts", () => {
   });
 
   it.each([
+    ["unexpected end of JSON input", "1", "ARTIFACT", true, "2\n", 2, 1],
     ["gh: Not Found (HTTP 404)", "1", "ARTIFACT", true, "2\n", 2, 1],
     ["gh: Not Found (HTTP 404)", "3", "ATTEMPT", false, "", 1, 1],
     ["gh: upstream unavailable (HTTP 503)", "2", "ARTIFACT", true, "2\n4\n", 3, 1],

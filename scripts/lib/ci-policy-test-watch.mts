@@ -3,7 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { matchesGlob, resolve } from "node:path";
 import { vitestDeclaredInputs } from "../../test/vitest/vitest.declared-inputs.ts";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
-import { resolveUiTypeScriptPath } from "../../test/vitest/vitest.ui-paths.mjs";
+import {
+  isControlUiSourcePath,
+  resolveUiTypeScriptPath,
+} from "../../test/vitest/vitest.ui-paths.mjs";
 import { isTestFileTarget, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
   NODE_WORKER_E2E_OWNER_GLOBS,
@@ -140,7 +143,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   ...UI_E2E_OWNER_WATCHES.map(({ testFile, watchGlobs }): PolicyTestWatch => ({
-    testFile: resolveUiTypeScriptPath(testFile),
+    testFile,
     watchGlobs,
     sourceOnly: true,
   })),
@@ -2293,5 +2296,7 @@ export function resolvePolicyTestTargets(
         ).length > 0
       );
     })
-    .map(({ testFile }) => testFile);
+    .map(({ testFile }) =>
+      isControlUiSourcePath(testFile) ? resolveUiTypeScriptPath(testFile, options.cwd) : testFile,
+    );
 }

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -37,7 +38,10 @@ import {
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
-import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  prepareFollowupRunOperatorAuthority,
+} from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
@@ -214,6 +218,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
     let admissionFailed = false;
     let callerOwnsOperation = false;
     let releaseSourceAdmission: (() => Promise<void>) | undefined;
+    let finishQueuedRead: ((approved: boolean) => void) | undefined;
     let principalAuthority: Awaited<ReturnType<typeof prepareReplySystemPrincipalAuthority>>;
     try {
       callerOwnsOperation = params.onOperationOwned?.(operation) === true;
@@ -333,6 +338,21 @@ export async function prepareReplyAgentTurn<TConfigured>(
         delete run.preparedModelProfile;
       }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
+      const queuedSource =
+        kind === "queued_followup" && sources.length === 1 ? sources[0] : undefined;
+      const prepare = queuedSource?.userTurnTranscriptRecorder?.prepareQueuedMessage;
+      if (queuedSource && prepare) {
+        const refresh = await prepare(operation.abortSignal);
+        finishQueuedRead = refresh?.finish;
+        if (operation.abortSignal.aborted) {
+          const cause = readAgentRunAbortCause(operation.abortSignal.reason);
+          if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
+            await admitFollowupRunLifecycle(queuedSource);
+          }
+        }
+        assertAdmissionCurrent();
+        Object.assign(queued, refresh?.edited);
+      }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
         sessionKey: replySessionKey,
@@ -414,12 +434,22 @@ export async function prepareReplyAgentTurn<TConfigured>(
         return generationRotated;
       };
       const previousCompactionCount = activeEntry?.compactionCount ?? 0;
+      if (kind === "queued_followup" && sources.length === 1 && turn.queued.refreshQueuedMessage) {
+        const edit = await turn.queued.refreshQueuedMessage(turn.queued.prompt);
+        assertAdmissionCurrent();
+        if (edit) {
+          turn.queued.prompt = edit.prompt;
+          turn.queued.transcriptPrompt = edit.transcriptPrompt;
+        }
+      }
       const releaseInput = await prepareReplySourceAdmission({
         operation,
         followupRun: turn.queued,
         recorder: turn.queued.userTurnTranscriptRecorder,
         runId: turn.runId,
       });
+      finishQueuedRead?.(true);
+      finishQueuedRead = undefined;
       const principal = principalAuthority;
       releaseSourceAdmission = async () => {
         try {
@@ -521,6 +551,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       return { kind: "admitted", configured, turn } as const;
     } catch (error) {
       admissionFailed = true;
+      finishQueuedRead?.(false);
       const failure = error instanceof Error ? error : new Error(formatErrorMessage(error));
       if (!operation.result) {
         operation.fail("run_failed", failure);

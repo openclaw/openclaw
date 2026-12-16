@@ -233,7 +233,9 @@ it.for(["gateway", "node"] as const)(
       runtimePinUpdate: { ...runtimePinUpdate, expected },
     });
     expect(readPin().pin).toEqual(pin);
-    await withoutSnapshots(() => service.uninstall(args));
+    await withoutSnapshots(async () => {
+      await service.uninstall(args);
+    });
     expect(readPin(null).stored).toBe(false);
   },
 );

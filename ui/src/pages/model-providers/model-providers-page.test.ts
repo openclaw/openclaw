@@ -495,7 +495,7 @@ describe("ModelProvidersPage agent scope", () => {
 
   it.each([
     ["billing", "Check the provider’s billing or quota"],
-    ["auth", "The provider didn’t accept this key. Enter a different one."],
+    ["auth", "OpenClaw couldn’t verify access with this key. Check the key and its permissions."],
   ] as const)("keeps saved-key feedback specific to %s", async (status, feedback) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
@@ -521,7 +521,7 @@ describe("ModelProvidersPage agent scope", () => {
     if (status === "billing") {
       expect(message).toContain("API key saved");
       expect(message).toContain("Provider diagnostic.");
-      expect(message).not.toContain("Enter a different one");
+      expect(message).not.toContain("Check the key and its permissions.");
     } else {
       const row = await expandProvider(page, "openai");
       expect(
@@ -697,6 +697,46 @@ describe("ModelProvidersPage agent scope", () => {
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(toast.textContent).toContain("Authentication refresh failed."));
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
+  });
+
+  it("opens the saved welcome from the first-run API key dialog instead of creating a chat", async () => {
+    const { context, request } = createProviderAddHarness();
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "openclaw.setup.activate") {
+        return { ok: true, modelRef: "anthropic/activated" };
+      }
+      if (method === "openclaw.setup.welcome") {
+        return { sessionKey: "agent:main:dashboard:welcome", agentId: "main" };
+      }
+      return originalRequest(method);
+    });
+    const create = vi.fn(async () => null);
+    const patch = vi.fn(async () => ({ ok: true }));
+    Object.assign(context, { sessions: { create, patch, state: {} } });
+    const page = appendPage(context);
+    page.routeData = { ...page.routeData!, firstRun: true };
+    await waitForProviders(page);
+    await openApiKeyProvider(page, "anthropic");
+    page.view.props.onAddProviderKeyChange("synthetic-first-key");
+    page.view.props.onAddProvider(true);
+    const button = () =>
+      page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
+    await waitForSolid(() => expect(button()?.textContent).toContain("Start a new chat"));
+    button()!.click();
+    await waitForSolid(() =>
+      expect(context.navigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/dashboard/welcome",
+        search: "?__openclawComposerFocus=1",
+      }),
+    );
+    expect(requestCount(request, "openclaw.setup.welcome")).toBe(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(patch).toHaveBeenCalledExactlyOnceWith(
+      "agent:main:dashboard:welcome",
+      { model: "anthropic/activated" },
+      expect.objectContaining({ agentId: "main" }),
+    );
   });
 
   it("keeps committed provider-add feedback visible when its refresh fails", async () => {

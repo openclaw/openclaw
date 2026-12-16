@@ -10,6 +10,7 @@ import type {
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -52,6 +53,7 @@ export type SessionEventOutcome = {
       | "errorClassification"
       | "failureNotificationDetail"
       | "rateLimitResetAt"
+      | "terminalAuthRecovery"
     >;
   terminalOutcome?: AgentRunTerminalOutcome;
   interruptedByRestart?: boolean;
@@ -194,6 +196,8 @@ export type ScheduledSessionAutomation = {
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
+  /** Creating conversation that receives the result when it is not the run session. */
+  resultConversation?: { sessionKey: string };
   finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
 };
 
@@ -202,6 +206,8 @@ export type SessionEventExecution = {
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
+  requesterOrigin?: RequesterOrigin;
+  requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,

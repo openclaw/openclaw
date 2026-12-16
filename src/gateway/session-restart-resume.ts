@@ -27,6 +27,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  isCompletedRequesterSettleTurn,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
@@ -133,6 +134,7 @@ async function persistRunningSessions(
         session: SessionIdentity;
         sessionKey: string;
         sessionId: string;
+        marked?: true;
         notice?: RestartResumeNotice;
       };
       const replacement = {
@@ -170,7 +172,12 @@ async function persistRunningSessions(
               continue;
             }
             const savedSession = { session, sessionKey, sessionId: entry.sessionId };
-            if (!session.needsResume) {
+            const completedSettleWait =
+              session.parked &&
+              !session.interruptedOperation &&
+              !session.sourceRunId &&
+              isCompletedRequesterSettleTurn(entry);
+            if (!session.needsResume || completedSettleWait) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,
@@ -207,7 +214,7 @@ async function persistRunningSessions(
               selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;
-            preserve.push({ ...savedSession, notice });
+            preserve.push({ ...savedSession, marked: true, notice });
           }
           const queued = preserve.length
             ? await captureSessionQueuedInputsForRestart(first, preserve)
@@ -228,8 +235,8 @@ async function persistRunningSessions(
         },
       );
       saved.queued?.preserve();
-      for (const { session, notice } of saved.sessions) {
-        if (session.needsResume) {
+      for (const { session, marked, notice } of saved.sessions) {
+        if (marked) {
           summary.record(session.agentId, session.sessionKey, "marked");
         }
         if (notice) {

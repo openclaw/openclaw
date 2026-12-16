@@ -174,6 +174,9 @@ afterEach(async () => {
 });
 
 describe("stored session model selections in scheduled session turns", () => {
+  const invalidApiKeyMessage =
+    "The model provider rejected your API key. Check or replace the key OpenClaw uses.";
+
   const userSelection = { modelOverrideSource: "user" } as const;
   const pinned = { provider: "pinned", model: "model-x" };
   const primary = { provider: "primary", model: "model-a" };
@@ -664,7 +667,7 @@ describe("stored session model selections in scheduled session turns", () => {
       });
       expect(requests).toEqual(["pinned/model-x"]);
       expect(result?.status).toBe("error");
-      expect(result?.error).toContain("Couldn't sign in to the AI service");
+      expect(result?.error).toBe(invalidApiKeyMessage);
     },
   );
 
@@ -758,7 +761,7 @@ describe("stored session model selections in scheduled session turns", () => {
         });
         expect(requests).toEqual(["primary/model-a", "pinned/model-x"]);
         expect(result?.status).toBe("error");
-        expect(result?.error).toContain("Couldn't sign in to the AI service");
+        expect(result?.error).toBe(invalidApiKeyMessage);
       },
     );
   });

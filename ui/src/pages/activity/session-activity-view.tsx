@@ -29,7 +29,7 @@ import {
   PersonProfileHeader,
   PersonUsageBlock,
   PersonProfileSkeleton,
-  usePendingProfile,
+  useActivityProfileViewer,
 } from "./person-profile.tsx";
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
@@ -43,7 +43,6 @@ import {
 registerEnglishCatalog(registerActivityEnglish);
 
 export type SessionActivityViewProps = {
-  expandedAutomationDays: ReadonlySet<string>;
   filters: SessionActivityFilters;
   searchInputValue: string;
   presenceViewers: readonly PresenceViewer[];
@@ -62,7 +61,6 @@ export type SessionActivityViewProps = {
   onRunningRetry?: () => void;
   error?: string;
   onRetry: () => void;
-  onAutomationDayToggle: (dayKey: string) => void;
   onFiltersChange: (filters: SessionActivityFilters) => void;
   onSummaryRetry?: (row: GatewaySessionRow) => void;
 };
@@ -74,17 +72,8 @@ function DaySessions(props: {
   viewing?: ReadonlySet<string>;
   reading?: boolean;
 }) {
-  const automation = createMemo(() =>
-    props.view.filters.query || props.view.filters.personId
-      ? []
-      : props.day.sessions.filter((row) => row.hasAutomation === true),
-  );
-  const grouped = () => automation().length >= 2;
-  const regular = createMemo(() =>
-    grouped() ? props.day.sessions.filter((row) => row.hasAutomation !== true) : props.day.sessions,
-  );
   const motion = createKeyedListMotion({
-    ids: () => regular().map(activityRowIdentity),
+    ids: () => props.day.sessions.map(activityRowIdentity),
     scope: () => props.scope,
     // Animated rows and section heights suppress the browser's scroll anchoring for the reader.
     active: () => !props.reading,
@@ -93,7 +82,7 @@ function DaySessions(props: {
   return (
     <div class="activity-feed__sessions" ref={motion.shell}>
       <div ref={motion.content}>
-        <For each={regular()} keyed={activityRowIdentity}>
+        <For each={props.day.sessions} keyed={activityRowIdentity}>
           {(row) => (
             <SessionLinkView
               row={row()}
@@ -104,40 +93,6 @@ function DaySessions(props: {
             />
           )}
         </For>
-        {grouped() ? (
-          <>
-            <button
-              type="button"
-              class="activity-feed__session activity-feed__automation-group"
-              data-activity-automation-group={props.day.key}
-              aria-expanded={
-                props.view.expandedAutomationDays.has(props.day.key) ? "true" : "false"
-              }
-              onClick={() => props.view.onAutomationDayToggle(props.day.key)}
-            >
-              <span class="activity-feed__automation-group-icon" aria-hidden="true">
-                <Icon name="clock" />
-              </span>
-              <span>
-                {t("activityFeed.automationGroup", { count: String(automation().length) })}
-              </span>
-              <span class="activity-feed__automation-group-chevron" aria-hidden="true">
-                <Icon name="chevronRight" />
-              </span>
-            </button>
-            {props.view.expandedAutomationDays.has(props.day.key) ? (
-              <For each={automation()} keyed={activityRowIdentity}>
-                {(row) => (
-                  <SessionLinkView
-                    row={row()}
-                    onSummaryRetry={props.view.onSummaryRetry}
-                    presentationRevision={props.view.presentationRevision}
-                  />
-                )}
-              </For>
-            ) : undefined}
-          </>
-        ) : undefined}
       </div>
     </div>
   );
@@ -321,8 +276,11 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   }
   const viewing = createMemo(() => new Set(identity()?.watchedSessions ?? []));
   const pendingProfile = () => !props.result && !props.error && profileReference();
-  const preview = usePendingProfile(() => (props.result ? null : profileReference()), onlineById);
-  const shownPerson = () => identity() ?? preview();
+  const profileViewer = useActivityProfileViewer(
+    () => (props.result ? (identity()?.id ?? null) : profileReference()),
+    onlineById,
+  );
+  const shownPerson = () => (identity()?.name ? identity() : (profileViewer() ?? identity()));
   const profileHue = createMemo(() => {
     const id = shownPerson()?.id;
     return id ? resolveIdentityHue({ id }) : undefined;

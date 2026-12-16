@@ -12,6 +12,14 @@ const descriptors = createCoreGatewayMethodDescriptors(coreGatewayHandlers);
 const descriptor = (name: string) => descriptors.find((entry) => entry.name === name);
 
 it.each([
+  [
+    "chat.toolTitles",
+    "operator.write",
+    {
+      since: "<=2026.7",
+      description: expect.stringContaining("empty titles map with disabled=true"),
+    },
+  ],
   ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["session.members.setAccess", "operator.write", { since: "2026.11" }],

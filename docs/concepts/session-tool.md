@@ -133,6 +133,8 @@ Start the Gateway with the ID of one existing agent you trust, such as `research
 OpenClaw rejects agents whose creation record names another agent or a template
 as the creator. If the record is missing, OpenClaw accepts your explicit choice
 at startup. This includes agents installed with Template Add that have no such record.
+After an unclean shutdown, OpenClaw inspects the selected agent’s database before
+checking eligibility. Other agents can still finish inspection in the background.
 
 ```sh
 openclaw gateway run --dangerously-allow-sessions-as-user research
@@ -258,9 +260,13 @@ session before display filtering and pagination. It is not a visible-message or
 runnable-job count. `items.length` is the visible count on this page. An empty
 `items` array can still have `nextBefore`; follow it to inspect older entries.
 Missing `nextBefore` means the inspected raw window is exhausted, not that all
-retained inputs were executable. Pending metadata neither authorizes replay nor
-blocks unrelated work. Execution still requires current admission and exact
-input custody.
+retained inputs were executable.
+
+When available, `pendingInputs.queuedCount` reports how many chat inputs the
+Gateway observed waiting in the queue, not just those on this page. A missing
+count means unknown. Zero does not rule out an active run or other unfinished
+work. Pending metadata neither authorizes replay nor blocks unrelated work.
+Execution still requires current admission and exact input custody.
 
 The returned view is intentionally bounded:
 

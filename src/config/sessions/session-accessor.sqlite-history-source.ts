@@ -12,6 +12,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import { normalizeSqliteNumber } from "../../infra/sqlite-number.js";
 import {
   positionTranscriptDisplayEvents,
   readTranscriptDisplaySource,
@@ -135,6 +136,7 @@ export function readSessionTranscriptSourcePageFromProjection(
   };
   const activeEvents: SessionTranscriptMessageEvent[] = [];
   const offPathEvents: SessionTranscriptMessageEvent[] = [];
+  let contiguousActiveRange: { min: number; max: number } | null | undefined;
   let consumed = 0;
   let bytes = 0;
   while (cursor && consumed < SOURCE_PAGE_MAX_MESSAGES) {
@@ -172,6 +174,47 @@ export function readSessionTranscriptSourcePageFromProjection(
             .where("position", "<", snapshot.activeEventCount)
             .orderBy("position", "asc")
       ).limit(remaining);
+    if (
+      kind === "off-path" &&
+      !(matchedSeqs && matchedSeqs.length > 0) &&
+      contiguousActiveRange === undefined
+    ) {
+      if (
+        snapshot.activeEventCount <= 0 ||
+        snapshot.activeEventCount !== projection.state.activeEventCount
+      ) {
+        contiguousActiveRange = null;
+      } else {
+        const minRow = executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          db
+            .selectFrom("session_transcript_active_events")
+            .select((eb) => eb.fn.min<number | null>("event_seq").as("seq"))
+            .where("session_id", "=", sessionId),
+        );
+        const maxRow = executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          db
+            .selectFrom("session_transcript_active_events")
+            .select((eb) => eb.fn.max<number | null>("event_seq").as("seq"))
+            .where("session_id", "=", sessionId),
+        );
+        const min = normalizeSqliteNumber(minRow?.seq ?? null);
+        const max = normalizeSqliteNumber(maxRow?.seq ?? null);
+        contiguousActiveRange =
+          min !== undefined && max !== undefined && max - min + 1 === snapshot.activeEventCount
+            ? { min, max }
+            : null;
+      }
+    }
+    const contiguousActive =
+      kind === "off-path" && !(matchedSeqs && matchedSeqs.length > 0)
+        ? (contiguousActiveRange ?? null)
+        : null;
+    const offPathExhausted =
+      contiguousActive !== null &&
+      cursor.position >= contiguousActive.min - 1 &&
+      contiguousActive.max >= snapshot.indexedSeq;
     const baseQuery =
       kind === "off-path"
         ? db
@@ -188,15 +231,29 @@ export function readSessionTranscriptSourcePageFromProjection(
             .$if(Boolean(matchedSeqs && matchedSeqs.length > 0), (qb) =>
               qb.where("event.seq", "in", matchedSeqs!),
             )
-            .where((eb) =>
-              eb.not(
-                eb.exists(
-                  eb
-                    .selectFrom("session_transcript_active_events as active")
-                    .select("active.event_seq")
-                    .whereRef("active.session_id", "=", "event.session_id")
-                    .whereRef("active.event_seq", "=", "event.seq")
-                    .where("active.active_position", "<", snapshot.activeEventCount),
+            .$if(contiguousActive !== null, (qb) =>
+              cursor!.position >= contiguousActive!.min - 1
+                ? qb.where("event.seq", ">", contiguousActive!.max)
+                : contiguousActive!.max >= snapshot.indexedSeq
+                  ? qb.where("event.seq", "<", contiguousActive!.min)
+                  : qb.where((eb) =>
+                      eb.or([
+                        eb("event.seq", "<", contiguousActive!.min),
+                        eb("event.seq", ">", contiguousActive!.max),
+                      ]),
+                    ),
+            )
+            .$if(contiguousActive === null, (qb) =>
+              qb.where((eb) =>
+                eb.not(
+                  eb.exists(
+                    eb
+                      .selectFrom("session_transcript_active_events as active")
+                      .select("active.event_seq")
+                      .whereRef("active.session_id", "=", "event.session_id")
+                      .whereRef("active.event_seq", "=", "event.seq")
+                      .where("active.active_position", "<", snapshot.activeEventCount),
+                  ),
                 ),
               ),
             )
@@ -210,6 +267,7 @@ export function readSessionTranscriptSourcePageFromProjection(
               .where("active.active_position", "<", snapshot.activeEventCount)
               .orderBy("active.active_position", "asc");
     const rows =
+      offPathExhausted ||
       selectedIds?.length === 0 ||
       matchedSeqs?.length === 0 ||
       (kind === "kept" && keptPositions.length === 0)

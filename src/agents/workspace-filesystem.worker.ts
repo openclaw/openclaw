@@ -23,8 +23,6 @@ import {
 import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
   WorkspaceFilesystemCommand,
-  WorkspaceFilesystemReadCommand,
-  WorkspaceFilesystemReadReply,
   WorkspaceFilesystemReply,
   WorkspaceLegacyResetOperation,
 } from "./workspace-filesystem.types.js";
@@ -384,24 +382,4 @@ export async function executeWorkspaceFilesystemOperation(
         : {}),
     };
   }
-}
-
-export async function executeWorkspaceFilesystemRead(
-  command: WorkspaceFilesystemReadCommand,
-): Promise<WorkspaceFilesystemReadReply> {
-  const result = await readLocalWorkspaceFileWithGuards(command.input);
-  if (result.ok) {
-    return { type: "workspace-read", result };
-  }
-  return {
-    type: "workspace-read",
-    result: {
-      ok: false,
-      reason: result.reason,
-      ...(result.error === undefined ? {} : { error: encodeNativeWorkerFailure(result.error) }),
-      ...(result.error instanceof FsSafeError
-        ? { fsCode: result.error.code, details: result.error.details }
-        : {}),
-    },
-  };
 }

@@ -9,6 +9,7 @@ import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   captureVoiceProof,
   desktopSafari,
+  desktopSafariOptions,
   emulateDesktopSafariTouch,
   phone,
   samplePhoneDictation,
@@ -247,27 +248,28 @@ async function exercisePhoneRecording(
   const draft = initial ? `${initial} Check the dates.` : "Check the dates.";
   await expectDraft(textarea, draft);
   expect(idle.resting === "single-line").toBe(entry === "empty");
+  const ipad = safari === "iPad" || variant === "ipad";
   if (safari) {
-    expect(recording).toMatchObject({ ipad: true, focused: false, keyboard: false });
+    expect(recording).toMatchObject({ ipad, focused: false, keyboard: false });
     await textarea.focus();
     const focused = await sample("refocused");
     expect(focused).toMatchObject({
       focused: true,
       keyboard: false,
-      send: { right: 43 },
+      send: { right: ipad ? 43 : 9 },
     });
     await textarea.blur();
-    expect((await sample("reblurred")).send?.right).toBe(43);
+    expect((await sample("reblurred")).send?.right).toBe(ipad ? 43 : 9);
   }
   for (const stage of [recording, await sample("transcript")]) {
-    expect.soft(stage.ipad).toBe(Boolean(safari) || variant === "ipad");
+    expect.soft(stage.ipad).toBe(ipad);
     expect.soft(stage.mic?.hit).toBe(true);
     expect.soft(stage.send?.hit).toBe(true);
     expect.soft(stage.mic!.left).toBeLessThan(idle.mic!.x);
     expect.soft(stage.mic!.edge).toBeGreaterThan(idle.mic!.x);
     expect.soft(stage.mic!.top).toBeLessThan(idle.mic!.y);
     expect.soft(stage.mic!.end).toBeGreaterThan(idle.mic!.y);
-    if (safari || variant === "ipad") {
+    if (ipad) {
       expect.soft(stage.send!.right).toBeGreaterThanOrEqual(36);
       expect.soft(stage.send!.right).toBeCloseTo(idle.send!.right, 0);
     } else {
@@ -362,23 +364,16 @@ suite.define(() => {
       },
     ));
 
-  for (const device of ["iPhone", "iPad"] as const) {
-    const profile = safariDevices[device];
-    const options = {
-      ...profile,
-      ...(device === "iPad" ? { screen: profile.viewport } : {}),
-      viewport: { width: 402, height: 874 },
-      colorScheme: phone.colorScheme,
-      userAgent: desktopSafari,
-    };
+  for (const device of ["iPhone", "iPhone2x", "iPad"] as const) {
+    const options = desktopSafariOptions(device);
     const safariDraft = async (page: Page, baseUrl?: string) => {
       await emulateDesktopSafariTouch(page);
       await exercisePhoneRecording(page, "draft", baseUrl, undefined, device);
     };
-    it(`uses the 402px Safari dictation inset for ${device} across editor focus`, () =>
+    it(`uses the desktop Safari dictation inset for ${device} across editor focus`, () =>
       suite.withPage(options, ({ page }) => safariDraft(page)));
     it.skipIf(process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1")(
-      `uses the 402px Safari dictation inset for ${device} across editor focus in WebKit`,
+      `uses the desktop Safari dictation inset for ${device} across editor focus in WebKit`,
       () => withWebKitPhone(suite, options, safariDraft),
     );
   }

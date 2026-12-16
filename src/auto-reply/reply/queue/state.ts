@@ -5,6 +5,7 @@ import {
 import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../../agents/model-fallback.types.js";
+import { resolveModelSizeClass } from "../../../agents/model-profile-size.js";
 import {
   resolveConfiguredThinkingDefault,
   resolveThinkingSelection,
@@ -242,6 +243,8 @@ export function refreshQueuedFollowupSession(params: {
             profileContext.runtime !== (nextRuntime === "openclaw" ? "embedded" : nextRuntime)) ||
           (params.nextThinking &&
             (profileContext.wireModelId !== nextThinkingModel?.id ||
+              profileContext.modelSizeClass !==
+                resolveModelSizeClass(profileContext.runtime, nextThinkingModel) ||
               prepared?.catalogCanonicalModelId !==
                 readStringValue(nextThinkingModel?.params?.canonicalModelId))))
       ) {

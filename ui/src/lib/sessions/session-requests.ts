@@ -87,6 +87,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeDerivedTitles",
     "includeLastMessage",
     "includeOwnerSessionCounts",
+    "unreadAgentsOnly",
     "ownerFirst",
     "involvingMe",
     "searchTitlesOnly",
@@ -154,14 +155,6 @@ export function sessionListRequestKey(
 export function sessionListQueryKey(options: SessionListOptions): string {
   const key = sessionListRequestKey(normalizeManagedSessionListQuery(options));
   return options.backgroundOnly ? `background:${key}` : key;
-}
-
-export async function requestSessionList(
-  client: SessionRequestClient,
-  options: SessionListOptions,
-  isCurrent: () => boolean,
-): Promise<SessionsListResult | null> {
-  return requestSessionListParams(client, buildSessionListParams(options), isCurrent);
 }
 
 const sessionWireRows = new WeakMap<

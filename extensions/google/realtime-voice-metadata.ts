@@ -66,6 +66,7 @@ export function withGoogleLiveCapabilities(
     return {
       ...capabilities,
       supportsAgentConsult: false,
+      supportsPromptedSpeech: false,
       supportsToolCalls: false,
       supportsVideoFrames: false,
       supportsBargeIn: false,

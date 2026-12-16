@@ -25,6 +25,28 @@ function identity(value: BigIntStats | undefined): string {
     : "missing";
 }
 
+export function readSqliteSourceFileRevision(pathname: string): string | undefined {
+  try {
+    const canonical = fs.realpathSync.native(pathname);
+    const main = stat(canonical);
+    if (!main || main.ino === 0n || main.mtimeNs <= 0n || main.ctimeNs <= 0n) {
+      return undefined;
+    }
+    const sidecars = suffixes.slice(1).map((suffix) => {
+      const file = stat(canonical + suffix);
+      return file?.size === 0n ? undefined : file;
+    });
+    return JSON.stringify([
+      canonical,
+      main.birthtimeNs.toString(),
+      identity(main),
+      ...sidecars.map(identity),
+    ]);
+  } catch {
+    return undefined;
+  }
+}
+
 export function readSqliteSourceContentVersionInProcess(pathname: string): string | undefined {
   const canonical = fs.realpathSync.native(pathname);
   const before = suffixes.map((suffix) => stat(canonical + suffix));
