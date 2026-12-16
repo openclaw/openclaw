@@ -177,6 +177,24 @@ describe("createAgentCommandLifecycle", () => {
     },
   );
 
+  it.each([true, false])(
+    "preserves the selected fallback without a lifecycle callback (eligible=%s)",
+    (eligible) => {
+      const text = "No tool ran for that call. Check the request and try again.";
+      const refusal =
+        "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+      createLifecycle().emitResultError(
+        {
+          payloads: [{ text, isError: true }],
+          meta: { durationMs: 0, error: { kind: "incomplete_turn", message: refusal } },
+        },
+        eligible,
+        terminal(),
+      );
+      expectEvent({ phase: "error", error: eligible ? text : refusal }, true);
+    },
+  );
+
   it("publishes the deferred end with the start of the attempt that finished", async () => {
     const state = { lifecycleFinishing: false, lifecycleEnded: false };
     const callbacks = createAgentAttemptLifecycleCallbacks(state);

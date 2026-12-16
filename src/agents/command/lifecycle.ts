@@ -82,16 +82,17 @@ export function createAgentCommandLifecycle(params: {
   };
   const resolveResultError = (runResult: AgentAttemptResult, includeErrorPayload: boolean) => {
     const settledError = runResult.meta.error?.message.trim();
-    const provisionalError = params.state.lifecycleError;
-    return (
-      resolveCompactionRecoveryError(runResult) ??
-      resolveSettledProviderRefusalNotice(settledError, provisionalError) ??
-      provisionalError ??
+    const provisionalError =
+      params.state.lifecycleError ??
       (includeErrorPayload
         ? runResult.payloads?.find(
             (payload) => payload.isError === true && typeof payload.text === "string",
           )?.text
-        : undefined) ??
+        : undefined);
+    return (
+      resolveCompactionRecoveryError(runResult) ??
+      resolveSettledProviderRefusalNotice(settledError, provisionalError) ??
+      provisionalError ??
       (runResult.meta.error ? settledError || "Agent run failed" : undefined)
     );
   };

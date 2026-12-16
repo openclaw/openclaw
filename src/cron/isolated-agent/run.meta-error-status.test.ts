@@ -196,6 +196,30 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     );
   });
 
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    await useRealOutcome();
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+        stopReason: "error",
+      },
+    });
+    const terminals: Record<string, unknown>[] = [];
+    const stop = onAgentEvent(
+      (event) => event.data.phase === "error" && terminals.push(event.data),
+    );
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn().finally(stop);
+    expect(terminals).toEqual([expect.objectContaining({ error: text })]);
+    expect(result.status).toBe("error");
+    expect(result.error).toContain(text);
+  });
+
   it.each([false, true])(
     "preserves tool-error status for silent replies (error: %s)",
     async (failed) => {

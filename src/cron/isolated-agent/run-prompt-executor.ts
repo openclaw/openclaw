@@ -611,15 +611,20 @@ export function createCronPromptExecutor(
         throw error;
       })
       .finally(() => cronRunExecSource.dispose());
+    const executionFailed = Boolean(
+      fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
+    );
+    const selectedError = executionFailed
+      ? fallbackResult.result.payloads?.find(
+          (payload) => payload.isError === true && payload.text !== undefined,
+        )?.text
+      : undefined;
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
       params.lifecycle.getDeferredError(),
+      selectedError,
     );
-    const executionError =
-      terminal.error ??
-      (fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted"
-        ? "Agent run failed"
-        : undefined);
+    const executionError = terminal.error ?? (executionFailed ? "Agent run failed" : undefined);
     if (executionError) {
       params.lifecycle.capture("error", executionError, terminal.metadata);
     } else {

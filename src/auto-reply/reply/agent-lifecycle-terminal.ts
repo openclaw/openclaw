@@ -90,9 +90,11 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
   deferredError: string | undefined,
+  selectedFallback: string | undefined,
   metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
+  const selectedError = deferredError ?? selectedFallback;
   return recoveryError
     ? {
         error: recoveryError,
@@ -100,8 +102,8 @@ export function resolveDeferredLifecycleTerminal(
       }
     : {
         error:
-          resolveSettledProviderRefusalNotice(result.meta.error?.message, deferredError) ??
-          deferredError,
+          resolveSettledProviderRefusalNotice(result.meta.error?.message, selectedError) ??
+          selectedError,
         metadata,
       };
 }

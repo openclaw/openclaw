@@ -502,6 +502,25 @@ describe("executeAgentTurn: lifecycle progress", () => {
     expectRecordFields(terminalData("run-settled-refusal"), { phase: "error", error: settled });
   });
 
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [lifecycle({ phase: "start" })]);
+      return {
+        payloads: [{ text, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+          stopReason: "error",
+        },
+      };
+    });
+    const result = await executeTestTurn({ opts: { runId: "run-selected-payload" } });
+    expect(result).toMatchObject({ runResult: { payloads: [{ text, isError: true }] } });
+    expectRecordFields(terminalData("run-selected-payload"), { phase: "error", error: text });
+  });
+
   it("preserves explicit deferred guidance over distinct timeout metadata and payload errors", async () => {
     const deferredError = "Reconnect the selected provider, then try again.";
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
