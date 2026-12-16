@@ -33,10 +33,14 @@ separately. The report lists the largest contributors by entry count and adds th
 totals to the GitHub step summary.
 
 Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **48,000 entries / 900 MiB**. The December 15 scheduled candidates installed
-47,833 and 47,847 entries, including the compatibility bridges that preserve imports
-used by shipped updaters. The budget leaves 153 entries above the larger measurement
-for routine build output changes and reserves 2,000 entries below the shipped cap
+are **48,094 entries / 900 MiB**. The December 16 scheduled candidates installed
+47,912 and 48,006 entries. All 94 added entries came from OpenAI SDK 7.65.0 → 7.68.0,
+which fixes URL citations interrupting streamed function arguments. The new health
+resources are eagerly imported by the SDK, and its declarations remain external
+to the bundled AI runtime. Keep the supported SDK distribution intact rather than
+deleting resource modules or introducing a separate dependency-pruning policy.
+The allowance adds only that measured dependency delta to the previous budget,
+leaving 88 entries above the larger measurement and 1,906 below the shipped cap
 for npm-version, hoisting, and per-platform optional-dependency variance. The byte
 budget keeps roughly 12% in reserve for changes such as native prebuild selection.
 
