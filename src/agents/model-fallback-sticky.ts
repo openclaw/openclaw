@@ -16,13 +16,20 @@ const HARD_CAP_MS = 30 * 60_000;
 const MAX_STICKY_SESSIONS = 1024;
 const log = createSubsystemLogger("model-fallback");
 
+type StickyRoute = ModelCandidate & { configuredFallbackProfileId?: string };
+
 type StickyEntry = {
   cause: "rate_limit" | "refusal";
   requested: ModelCandidate;
-  fallback: ModelCandidate;
+  fallback: StickyRoute;
   stuckAtMs: number;
   lastUsedAtMs: number;
 };
+
+/** A configured route: the same model under another named profile is a different route. */
+function routeKey(route: StickyRoute): string {
+  return JSON.stringify([route.provider, route.model, route.configuredFallbackProfileId ?? null]);
+}
 
 const stickyFallbacks = resolveGlobalMap<string, StickyEntry>(
   Symbol.for("openclaw.stickySessionFallbacks"),
@@ -54,11 +61,7 @@ export function takeStickySessionFallback(
     (entry.cause === "refusal"
       ? params.stickyRefusalFallback === true
       : now - entry.lastUsedAtMs <= IDLE_WINDOW_MS && now - entry.stuckAtMs <= HARD_CAP_MS)
-      ? candidates.findIndex(
-          (candidate) =>
-            modelKey(candidate.provider, candidate.model) ===
-            modelKey(entry.fallback.provider, entry.fallback.model),
-        )
+      ? candidates.findIndex((candidate) => routeKey(candidate) === routeKey(entry.fallback))
       : -1;
   const stickyCandidate = stickyIndex > 0 ? candidates[stickyIndex] : undefined;
   let orderedCandidates = candidates;
@@ -84,13 +87,11 @@ export function takeStickySessionFallback(
   return {
     candidates: orderedCandidates,
     attempts: skippedAttempt ? [skippedAttempt] : [],
-    record(winner: ModelCandidate, attempts: readonly FallbackAttempt[]) {
-      const winnerKey = modelKey(winner.provider, winner.model);
-      if (!requested || winnerKey === requestedKey) {
+    record(winner: ModelFallbackCandidate, attempts: readonly FallbackAttempt[]) {
+      if (!requested || routeKey(winner) === routeKey(requested)) {
         return;
       }
-      const reuseSticky =
-        stickyCandidate && winnerKey === modelKey(stickyCandidate.provider, stickyCandidate.model);
+      const reuseSticky = stickyCandidate && routeKey(winner) === routeKey(stickyCandidate);
       const requestedFailures = attempts.filter(
         (attempt) =>
           attempt !== skippedAttempt && modelKey(attempt.provider, attempt.model) === requestedKey,
@@ -110,7 +111,13 @@ export function takeStickySessionFallback(
       stickyFallbacks.set(sessionId, {
         cause,
         requested: { provider: requested.provider, model: requested.model },
-        fallback: { provider: winner.provider, model: winner.model },
+        fallback: {
+          provider: winner.provider,
+          model: winner.model,
+          ...(winner.configuredFallbackProfileId
+            ? { configuredFallbackProfileId: winner.configuredFallbackProfileId }
+            : {}),
+        },
         stuckAtMs: reuseSticky && entry ? entry.stuckAtMs : usedAtMs,
         lastUsedAtMs: usedAtMs,
       });
