@@ -90,6 +90,8 @@ describe("PaletteSessionDraft", () => {
     host.draft.adoptAttachmentFiles([
       new File(["cold attachment"], "cold.txt", { type: "text/plain" }),
     ]);
+    await host.updateComplete;
+    await vi.dynamicImportSettled();
     await waitForSolid(() => {
       expect(
         host.querySelector('.chat-attachment-thumb[aria-busy="false"]')?.textContent,
