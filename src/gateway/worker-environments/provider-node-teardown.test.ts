@@ -12,11 +12,7 @@ import * as support from "./service.test-support.js";
 
 const retiredOwner = { state: "failed", attachedSessionIds: [], leaseId: null, nodeDeviceId: null };
 
-async function attachedNode(
-  environmentId: string,
-  sharedHost: boolean | null = false,
-  sessionId = "session-destroyed",
-) {
+async function attachedNode(environmentId: string, sharedHost: boolean | null, sessionId: string) {
   await support.seedReadyNodeDesktop(environmentId);
   return support.testState.store.transition({
     environmentId,
@@ -31,7 +27,7 @@ async function attachedNode(
 
 function nodeService(
   nodeTunnelManager: ReturnType<typeof createNodeWorkerTunnelManager>,
-  overrides: Parameters<typeof support.createProvider>[0] = {},
+  overrides: Parameters<typeof support.createProvider>[0],
 ) {
   return providerService(
     { supportedExecutionModes: ["worker-turn", "remote-exec"], ...overrides },
