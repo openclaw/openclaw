@@ -45,7 +45,11 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { authorizePreparedSessionMutation } from "./session-sharing-policy.js";
-import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
+import {
+  prepareSessionMutationFacts,
+  SessionMutationFactsUnavailableError,
+  SessionSharingDiscoveryInvalidatedError,
+} from "./session-sharing-preparation.js";
 import { captureSessionMutationRouting } from "./session-sharing-routing.js";
 import { rolePolicyConfig, sharingPolicyClient } from "./session-sharing.test-utils.js";
 import * as routing from "./session-store-key.js";
@@ -975,3 +979,29 @@ it.for(["pending", "prepared"] as const)(
     }
   },
 );
+
+it("distinguishes pre-bind discovery invalidation from post-bind invalidation", async ({
+  harness,
+}) => {
+  const { cfg, sessionKey } = harness;
+  harness.write({ sessionId: "pre-bind-check", updatedAt: 1 });
+  const ready = createDeferred();
+  const pending = prepareSessionMutationFacts({
+    cfg,
+    sessionKey,
+    agentId: "main",
+    storageReady: ready.promise,
+  });
+  const caughtPromise = pending.then(
+    (read) => {
+      read.release();
+      return null;
+    },
+    (error: unknown) => error,
+  );
+  sessionChanges.emit({ all: true, scope: "sessions" });
+  ready.resolve();
+  const caught = await caughtPromise;
+  expect(caught).toBeInstanceOf(SessionSharingDiscoveryInvalidatedError);
+  expect(caught).toBeInstanceOf(SessionMutationFactsUnavailableError);
+});
