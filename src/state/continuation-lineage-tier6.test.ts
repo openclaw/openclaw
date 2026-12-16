@@ -1,8 +1,16 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { deleteSessionEntryRows } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { replaceSessionOwnerInTransaction } from "../config/sessions/session-accessor.sqlite-owner.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
   acquireAgentDeliveryLease,
   commitDeliveryAdoptionInAgentDatabase,
@@ -10,7 +18,10 @@ import {
 import { closeOpenClawAgentDatabasesForTest } from "./openclaw-agent-db-lifecycle.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
-import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "./openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -223,6 +234,22 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
 
   it("C13_item8_real_f9fcd3a5_v39_v42_paired_upgrade_and_two_store_ambiguous_refusal", async () => {
     const fixturesDir = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures");
+    const provenancePath = path.join(fixturesDir, "f9fcd3a5-paired-fixtures.provenance.json");
+    const provenance = JSON.parse(fs.readFileSync(provenancePath, "utf8")) as {
+      writerSha: string;
+      schemaVersions: { state: number; agent: number };
+      neverRegenerateSilently: boolean;
+      files: Record<string, { sha256: string; bytes: number }>;
+    };
+    expect(provenance.writerSha).toBe("f9fcd3a5dd9c1c0eb6ad55c5b8e09fe62b0de306");
+    expect(provenance.schemaVersions).toEqual({ state: 39, agent: 42 });
+    expect(provenance.neverRegenerateSilently).toBe(true);
+    for (const [filename, expected] of Object.entries(provenance.files)) {
+      const bytes = fs.readFileSync(path.join(fixturesDir, filename));
+      expect(bytes.byteLength).toBe(expected.bytes);
+      expect(crypto.createHash("sha256").update(bytes).digest("hex")).toBe(expected.sha256);
+    }
+
     const stateFixture = path.join(fixturesDir, "f9fcd3a5-state-v39.sqlite");
     const agentFixture = path.join(fixturesDir, "f9fcd3a5-agent-v42.sqlite");
 
@@ -327,5 +354,97 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
       checkS.close();
       checkA.close();
     }
+  });
+
+  it("C13_item8_f9fcd3a5_owner_mutation_controls_replacement_with_prior_election_and_delete_before_new_owner", async () => {
+    const fixturesDir = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures");
+    const stateDir = makeTempDir("oc-c13-item8-f9-owner-controls-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const statePath = resolveOpenClawStateSqlitePath(env);
+    const agentPath = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    fs.mkdirSync(path.dirname(agentPath), { recursive: true });
+    fs.copyFileSync(path.join(fixturesDir, "f9fcd3a5-state-v39.sqlite"), statePath);
+    fs.copyFileSync(path.join(fixturesDir, "f9fcd3a5-agent-v42.sqlite"), agentPath);
+
+    const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+    await withAgentDatabaseMaintenanceLease({ env }, async (maintenance) => {
+      await migrateOpenClawAgentDatabaseForMaintenance(
+        { agentId: "main", pathname: agentPath, env },
+        maintenance,
+      );
+    });
+    const agentHandle = openOpenClawAgentDatabase({ env, agentId: "main" });
+    const agentDb = agentHandle.db as DatabaseSync;
+
+    const sessionKey = "agent:main:f9-intact";
+    const initialEpoch = (
+      agentDb
+        .prepare(`SELECT epoch FROM session_recipient_authority WHERE session_key = ?`)
+        .get(sessionKey) as { epoch: string }
+    ).epoch;
+    expect(initialEpoch).toBe("56909bb5-3f47-47f1-b061-55fa5d3fbcf1");
+
+    // Control 1: replacement WITH a real f9fcd3a5-written prior continuation record bound to initialEpoch
+    // rotates session_recipient_authority.epoch so the prior binding no longer matches the live epoch.
+    const priorRecord = stateDb
+      .prepare(
+        `SELECT state_json FROM continuation_records WHERE record_id = '01a27f22-7d37-74ff-9c4c-d7864ab60422'`,
+      )
+      .get() as { state_json: string };
+    expect(priorRecord.state_json).toContain(initialEpoch);
+    expect(priorRecord.state_json).not.toContain("recoveryPrincipalId");
+
+    const replaced = replaceSessionOwnerInTransaction(agentHandle, sessionKey, {
+      actor: { type: "human", id: "owner-B" },
+      assignedBy: { type: "system", id: "handover" },
+      assignedAt: Date.now(),
+    });
+    expect(replaced).toBe(true);
+    const afterReplaceEpoch = (
+      agentDb
+        .prepare(`SELECT epoch FROM session_recipient_authority WHERE session_key = ?`)
+        .get(sessionKey) as { epoch: string }
+    ).epoch;
+    expect(afterReplaceEpoch).not.toBe(initialEpoch);
+
+    // Control 2: delete rotates session_recipient_authority.epoch BEFORE any new ownerAssignment
+    const deleted = runOpenClawAgentWriteTransaction(
+      (dbHandle) => deleteSessionEntryRows(dbHandle, sessionKey, {}),
+      { agentId: "main", env },
+    );
+    expect(deleted).toBe(true);
+    const afterDeleteEpoch = (
+      agentDb
+        .prepare(`SELECT epoch FROM session_recipient_authority WHERE session_key = ?`)
+        .get(sessionKey) as { epoch: string }
+    ).epoch;
+    expect(afterDeleteEpoch).not.toBe(afterReplaceEpoch);
+    expect(afterDeleteEpoch).not.toBe(initialEpoch);
+
+    // Subsequent recreate + new ownerAssignment starts at afterDeleteEpoch (never reuses prior epochs)
+    setRuntimeConfigSnapshot({});
+    try {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey, env },
+        {
+          sessionId: "sess-f9-recreated",
+          updatedAt: Date.now(),
+          owner: {
+            actor: { type: "human", id: "owner-C" },
+            assignedBy: { type: "system", id: "recreate" },
+            assignedAt: Date.now(),
+          },
+        } as never,
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+    const afterRecreateEpoch = (
+      agentDb
+        .prepare(`SELECT epoch FROM session_recipient_authority WHERE session_key = ?`)
+        .get(sessionKey) as { epoch: string }
+    ).epoch;
+    expect(afterRecreateEpoch).toBe(afterDeleteEpoch);
   });
 });
