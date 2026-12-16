@@ -36,10 +36,12 @@ import {
 } from "./session-cost-usage-partitions.js";
 import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
+  decodeUsageCostRollupFacts,
   USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
   usageCostRollupFactColumns,
+  type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
 import {
   MESSAGE_COLUMNS,
@@ -403,12 +405,6 @@ export function readSessionUsageSourceStatesInDatabase(
   const { pricingFingerprint } = params;
   const query = kysely
     .selectFrom("session_usage_sources as source")
-    .innerJoin("cache_entries as rollup", (join) =>
-      join
-        .on("rollup.scope", "=", USAGE_COST_ROLLUP_SCOPE)
-        .onRef("rollup.key", "=", "source.rollup_key")
-        .onRef("rollup.updated_at", "=", "source.rollup_updated_at"),
-    )
     .leftJoin("session_windows as window", "window.session_id", "source.session_id")
     .leftJoin("transcript_rewrite_watermarks as rewrite", "rewrite.session_id", "source.session_id")
     .select((eb) => [
@@ -679,7 +675,167 @@ export function readSessionUsageSourceMissingCostInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-function deleteSessionUsageSourcesInDatabase(db: EngineConnection, rollupIds: readonly string[]) {
+export type SessionUsageSourceRowsEntry = {
+  rollupKey: string;
+  updatedAt: number;
+  facts: UsageCostRollupFacts;
+  rows: SessionUsageRows;
+};
+
+export function readSessionUsageSourceRowsInDatabase(
+  db: EngineConnection,
+  params: {
+    rollupKeys: readonly string[];
+    pricingFingerprint: string;
+    startMs?: number;
+    endMs?: number;
+    includeUntimestamped?: boolean;
+  },
+): Map<string, SessionUsageSourceRowsEntry> {
+  const result = new Map<string, SessionUsageSourceRowsEntry>();
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    params.rollupKeys.length === 0
+  ) {
+    return result;
+  }
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
+  for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
+    const sources = executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_sources")
+        .select(["source_id", "rollup_key", "rollup_updated_at", "rollup_facts"])
+        .where("rollup_key", "in", keys)
+        .where("pricing_fingerprint", "in", [
+          params.pricingFingerprint,
+          USAGE_COST_UNPRICED_FINGERPRINT,
+        ]),
+    ).rows;
+    for (const source of sources) {
+      const facts = decodeUsageCostRollupFacts(
+        source.rollup_facts,
+        source.rollup_updated_at,
+        params.pricingFingerprint,
+      );
+      if (!facts) {
+        continue;
+      }
+      const entry: SessionUsageSourceRowsEntry = {
+        rollupKey: source.rollup_key,
+        updatedAt: source.rollup_updated_at,
+        facts,
+        rows: { quarters: [], models: [], tools: [] },
+      };
+      bySourceId.set(source.source_id, entry);
+      result.set(source.rollup_key, entry);
+    }
+  }
+  if (bySourceId.size === 0) {
+    return result;
+  }
+  const hasStart = params.startMs !== undefined && Number.isFinite(params.startMs);
+  const hasEnd = params.endMs !== undefined && Number.isFinite(params.endMs);
+  const quarterFloor = hasStart ? Math.floor(params.startMs! / QUARTER_MS) * QUARTER_MS : undefined;
+  const inRange = (
+    eb: ExpressionBuilder<UsageTablesDatabase, (typeof USAGE_ROW_TABLES)[number]>,
+  ) => {
+    const timed = [
+      ...(quarterFloor !== undefined ? [eb("quarter_time", ">=", quarterFloor)] : []),
+      ...(hasEnd ? [eb("quarter_time", "<=", params.endMs!)] : []),
+    ];
+    if (timed.length === 0) {
+      return undefined;
+    }
+    const timedExpr = timed.length === 1 ? timed[0]! : eb.and(timed);
+    if (params.includeUntimestamped === true) {
+      return eb.or([eb("quarter_time", "=", UNTIMESTAMPED_USAGE_QUARTER), timedExpr]);
+    }
+    return eb.and([eb("quarter_time", ">=", 0), timedExpr]);
+  };
+  for (const ids of chunkItems([...bySourceId.keys()], 200)) {
+    const quartersQuery = kysely
+      .selectFrom("session_usage_quarters")
+      .selectAll()
+      .where("source_id", "in", ids)
+      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+    for (const { source_id, ...row } of iterateSqliteQuerySync(db, quartersQuery)) {
+      bySourceId.get(source_id)?.rows.quarters.push(row);
+    }
+    const modelsQuery = kysely
+      .selectFrom("session_usage_models")
+      .selectAll()
+      .where("source_id", "in", ids)
+      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+    for (const { source_id, ...row } of iterateSqliteQuerySync(db, modelsQuery)) {
+      bySourceId.get(source_id)?.rows.models.push(row);
+    }
+    const toolsQuery = kysely
+      .selectFrom("session_usage_tools")
+      .selectAll()
+      .where("source_id", "in", ids)
+      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+    for (const { source_id, ...row } of iterateSqliteQuerySync(db, toolsQuery)) {
+      bySourceId.get(source_id)?.rows.tools.push(row);
+    }
+  }
+  return result;
+}
+
+export type SessionUsageSourceCheckpoint = {
+  rollupKey: string;
+  updatedAt: number;
+  pricingFingerprint: string;
+  checkpointMtimeMs: number | null;
+  checkpointGeneration: string | null;
+  timed: number | null;
+  rollupFacts: string | null;
+};
+
+export function readSessionUsageSourceCheckpointsInDatabase(
+  db: EngineConnection,
+): Map<string, SessionUsageSourceCheckpoint> | undefined {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    !tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms")
+  ) {
+    return undefined;
+  }
+  const map = new Map<string, SessionUsageSourceCheckpoint>();
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_sources")
+    .select([
+      "rollup_key",
+      "rollup_updated_at",
+      "pricing_fingerprint",
+      "checkpoint_mtime_ms",
+      "checkpoint_generation",
+      "timed",
+      "rollup_facts",
+    ]);
+  for (const row of iterateSqliteQuerySync(db, query)) {
+    map.set(row.rollup_key, {
+      rollupKey: row.rollup_key,
+      updatedAt: row.rollup_updated_at,
+      pricingFingerprint: row.pricing_fingerprint,
+      checkpointMtimeMs: row.checkpoint_mtime_ms,
+      checkpointGeneration: row.checkpoint_generation,
+      timed: row.timed,
+      rollupFacts: row.rollup_facts,
+    });
+  }
+  return map;
+}
+
+export function deleteSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  rollupIds: readonly string[],
+) {
   if (!hasSessionUsageTables(db)) {
     return;
   }

@@ -3,6 +3,7 @@ import {
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
+import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import {
   resolveUsageCostTranscriptFiles,
@@ -18,8 +19,10 @@ import {
   readSessionUsageQuarterTotalsInDatabase,
   readSessionUsageSourceMissingCostInDatabase,
   readSessionUsageSourceQuartersInDatabase,
+  readSessionUsageSourceRowsInDatabase,
   readSessionUsageSourcesInDatabase,
   readSessionUsageSourceStatesInDatabase,
+  type SessionUsageSourceRowsEntry,
   type SessionUsageSourceSelection,
 } from "./session-cost-usage-partitions.worker.js";
 import {
@@ -50,13 +53,25 @@ import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollup,
   decodeUsageCostRollupEnvelope,
+  decodeUsageCostRollupFacts,
   isUsageCostRollupFresh,
+  USAGE_COST_ROLLUP_VERSION,
 } from "./session-cost-usage-rollup-codec.js";
-import { addRollupToCostUsageSummary } from "./session-cost-usage-rollup.js";
-import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
+import {
+  addRollupToCostUsageSummary,
+  createSessionUsageRollupData,
+} from "./session-cost-usage-rollup.js";
+import {
+  TOTAL_COLUMNS,
+  UNTIMESTAMPED_USAGE_QUARTER,
+  type UsageTotalsColumns,
+} from "./session-cost-usage-rows.js";
 import { createEmptyCostUsageTotals } from "./session-cost-usage-totals.js";
 import { USAGE_REPLAY_BYTES } from "./session-cost-usage-worker-refresh.js";
-import { readUsageCostReportEntry } from "./session-cost-usage-worker-report.js";
+import {
+  readUsageCostReportEntry,
+  replayUsageCostReportEntry,
+} from "./session-cost-usage-worker-report.js";
 import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
@@ -345,8 +360,11 @@ export async function projectUsageCostQuartersInWorker(params: {
       remainingBytes: USAGE_REPLAY_BYTES,
       deadline: performance.now() + 5_000,
     };
-    const replay = (entry: UsageCostQuarterSnapshotEntry, file: InstanceSource) => {
-      const checkpoint = entry.envelope!.checkpoint;
+    const replay = async (entry: UsageCostQuarterSnapshotEntry, file: InstanceSource) => {
+      const checkpoint = entry.envelope?.checkpoint ?? entry.facts?.checkpoint;
+      if (!checkpoint) {
+        return undefined;
+      }
       let transcript: UsageCostTranscriptFile;
       if (file.kind === "sqlite-mutation") {
         if (checkpoint.kind !== "sqlite") {
@@ -355,6 +373,25 @@ export async function projectUsageCostQuartersInWorker(params: {
         transcript = { ...file, ...checkpoint, kind: "sqlite", filePath: entry.row.key };
       } else {
         transcript = file;
+      }
+      if (!entry.envelope && entry.currentRows && entry.facts) {
+        return replayUsageCostReportEntry({
+          cached: {
+            version: USAGE_COST_ROLLUP_VERSION,
+            pricingFingerprint: operation.pricingFingerprint,
+            scannedAt: entry.facts.scannedAt,
+            parsedRecords: 0,
+            countedRecords: 0,
+            checkpoint: entry.facts.checkpoint,
+            rollup: createSessionUsageRollupData(),
+          },
+          file: transcript,
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+          scan: params.scan,
+          throwIfCancelled: params.throwIfCancelled,
+          replayBudget,
+        });
       }
       return readUsageCostReportEntry({
         prepared: {
@@ -420,23 +457,68 @@ export async function projectUsageCostQuartersInWorker(params: {
             : [];
           const keptSessions = new Set(kept.map((source) => source.session_id));
           const checked = overviewRead.checked;
-          const entries = readUsageCostQuarterSnapshotInDatabase(db, {
-            filePaths: [
-              ...new Set(
-                paths.filter((path): path is string => path !== undefined && !checked.has(path)),
-              ),
-            ],
-            startMs: operation.startMs,
-            endMs: operation.endMs,
-            pricingFingerprint: operation.pricingFingerprint,
-            includeBodies: true,
-            reportSources,
-            throwIfCancelled: params.throwIfCancelled,
-          });
+          const entries =
+            reportSources && hasSessionUsageTables(db)
+              ? (() => {
+                  const fromTables = new Map<string, UsageCostQuarterSnapshotEntry>();
+                  for (const key of paths) {
+                    if (key === undefined || fromTables.has(key) || checked.has(key)) {
+                      continue;
+                    }
+                    const source = reportSources.get(key);
+                    if (!source) {
+                      continue;
+                    }
+                    const facts = decodeUsageCostRollupFacts(
+                      source.facts,
+                      source.updatedAt,
+                      operation.pricingFingerprint,
+                    );
+                    if (!facts) {
+                      continue;
+                    }
+                    fromTables.set(key, {
+                      row: { key, updatedAt: source.updatedAt, valueJson: "", bodyBytes: 0 },
+                      facts,
+                      months: [],
+                      missingMonths: 0,
+                      currentRows: true,
+                      sourceId: source.sourceId,
+                    });
+                  }
+                  return fromTables;
+                })()
+              : readUsageCostQuarterSnapshotInDatabase(db, {
+                  filePaths: [
+                    ...new Set(
+                      paths.filter(
+                        (path): path is string => path !== undefined && !checked.has(path),
+                      ),
+                    ),
+                  ],
+                  startMs: operation.startMs,
+                  endMs: operation.endMs,
+                  pricingFingerprint: operation.pricingFingerprint,
+                  includeBodies: true,
+                  reportSources,
+                  throwIfCancelled: params.throwIfCancelled,
+                });
           for (const [key, entry] of overviewRead.entries) {
             const source = reportSources?.get(key);
             if (source?.updatedAt === entry.row.updatedAt) {
-              entries.set(key, { ...entry, currentRows: true, sourceId: source.sourceId });
+              const facts =
+                entry.facts ??
+                decodeUsageCostRollupFacts(
+                  source.facts,
+                  source.updatedAt,
+                  operation.pricingFingerprint,
+                );
+              entries.set(key, {
+                ...entry,
+                ...(facts ? { facts } : {}),
+                currentRows: true,
+                sourceId: source.sourceId,
+              });
             }
           }
           const states = instances.map((instance, index): InstanceState | { state: "kept" } =>
@@ -516,16 +598,20 @@ export async function projectUsageCostQuartersInWorker(params: {
       }
       const replayRow = entry && read?.rowTotals?.exact.get(entry.row.key);
       if (replayRow !== undefined) {
-        const envelope =
-          replayRow &&
-          decodeUsageCostRollupEnvelope(replayRow.valueJson, operation.pricingFingerprint);
-        if (envelope) {
-          Object.assign(entry!, { envelope, body: replayRow!.blob });
-          entry!.row.valueJson = replayRow!.valueJson;
+        if (entry!.currentRows && !replayRow?.valueJson) {
           await addExact(source, entry, file, instance.fresh);
         } else {
-          counts.stale += 1;
-          staleSessionFiles.add(source.sessionFile);
+          const envelope =
+            replayRow &&
+            decodeUsageCostRollupEnvelope(replayRow.valueJson, operation.pricingFingerprint);
+          if (envelope) {
+            Object.assign(entry!, { envelope, body: replayRow!.blob });
+            entry!.row.valueJson = replayRow!.valueJson;
+            await addExact(source, entry, file, instance.fresh);
+          } else {
+            counts.stale += 1;
+            staleSessionFiles.add(source.sessionFile);
+          }
         }
         continue;
       }
@@ -580,6 +666,135 @@ export async function projectUsageCostQuartersInWorker(params: {
   const staleSessionFiles = new Set<string>();
   const fold = createUsageOverviewFold(range);
   const foldFromSnapshot = (db: EngineConnection) => {
+    if (hasSessionUsageTables(db)) {
+      const current = local.size ? readChecked(db) : overviewRead;
+      let index = 0;
+      let loaded = new Map<string, SessionUsageSourceRowsEntry>();
+      let through = 0;
+      for (const family of families) {
+        params.throwIfCancelled();
+        let covered = 0;
+        let incomplete = false;
+        for (const instance of family) {
+          if (index === through) {
+            loaded.clear();
+            through = Math.min(index + 64, instances.length);
+            const windowKeys = paths
+              .slice(index, through)
+              .filter((key): key is string => key !== undefined);
+            loaded = readSessionUsageSourceRowsInDatabase(db, {
+              rollupKeys: windowKeys,
+              pricingFingerprint: operation.pricingFingerprint,
+              startMs: operation.startMs,
+              endMs: operation.endMs,
+              includeUntimestamped: operation.includeUntimestamped,
+            });
+            for (const entry of loaded.values()) {
+              counts.refreshedAt = Math.max(counts.refreshedAt, entry.facts.scannedAt);
+            }
+          }
+          const key = paths[index];
+          const mutation = key === undefined ? undefined : current.checked.get(key);
+          const file =
+            mutation === undefined
+              ? files[index]
+              : {
+                  kind: "sqlite-mutation" as const,
+                  sourcePath: instance.sessionFile,
+                  mtimeMs: mutation,
+                  generation: null,
+                };
+          const sourceEntry = key === undefined ? undefined : loaded.get(key);
+          index++;
+          if (key === undefined || !sourceEntry || !file) {
+            incomplete = true;
+            counts.pending += 1;
+            staleSessionFiles.add(file?.sourcePath ?? instance.sessionFile);
+            continue;
+          }
+          const checkedState = current.entries.get(key)?.checked;
+          let fresh: boolean;
+          if (checkedState) {
+            fresh = checkedState.fresh;
+          } else {
+            const checkpoint = sourceEntry.facts.checkpoint;
+            if (file.kind === "sqlite-mutation") {
+              if (
+                checkpoint.kind !== "sqlite" ||
+                (checkpoint.generation ?? null) !== file.generation
+              ) {
+                incomplete = true;
+                counts.pending += 1;
+                staleSessionFiles.add(file.sourcePath);
+                continue;
+              }
+              fresh = checkpoint.mtimeMs >= file.mtimeMs;
+            } else {
+              if (!canUseUsageCostRollupForPartial({ checkpoint, file })) {
+                incomplete = true;
+                counts.pending += 1;
+                staleSessionFiles.add(file.sourcePath);
+                continue;
+              }
+              fresh = isUsageCostRollupFresh({ checkpoint, file });
+            }
+            if (!sourceEntry.facts.includesTimedUsage) {
+              fresh = false;
+            }
+          }
+          let needsExact = false;
+          let untimestamped: SessionUsageSourceRowsEntry["rows"]["quarters"][number] | undefined;
+          const slottedQuarters: Array<{
+            row: SessionUsageSourceRowsEntry["rows"]["quarters"][number];
+            slot: number;
+          }> = [];
+          for (const row of sourceEntry.rows.quarters) {
+            if (row.quarter_time === UNTIMESTAMPED_USAGE_QUARTER) {
+              if (operation.includeUntimestamped) {
+                untimestamped = row;
+              }
+              continue;
+            }
+            const slot = range.slotAt(row.quarter_time);
+            if (slot === SPLIT_QUARTER) {
+              needsExact = true;
+              break;
+            }
+            if (slot !== undefined) {
+              slottedQuarters.push({ row, slot });
+            }
+          }
+          if (needsExact) {
+            incomplete = true;
+            counts.deferred += 1;
+            counts.boundary += 1;
+            continue;
+          }
+          covered += 1;
+          counts.cached += 1;
+          if (!fresh) {
+            staleSessionFiles.add(file.sourcePath);
+          }
+          fold.addInstance({
+            computedAt: sourceEntry.facts.scannedAt,
+            ...(fresh ? {} : { staleSince: file.mtimeMs }),
+          });
+          fold.addSourceRows({
+            quarters: slottedQuarters,
+            ...(untimestamped ? { untimestamped } : {}),
+            models: sourceEntry.rows.models,
+            tools: sourceEntry.rows.tools,
+          });
+        }
+        if (covered > 0) {
+          fold.finishInto(batch);
+        } else {
+          batch.addEmpty();
+        }
+        computing.push(incomplete);
+      }
+      return true;
+    }
     const current = local.size ? readChecked(db) : overviewRead;
     const loadWindow = (start: number, end: number) => {
       const budget = { remainingBytes: USAGE_CACHE_READ_BYTES };
@@ -802,9 +1017,15 @@ function readUsageRowTotalsInDatabase(
         included.delete(id);
       }
       grouped = readSessionUsageQuarterTotalsInDatabase(db, { sources: selection(), ...bounds });
-      const rollups = readUsageCostRollupRowsInDatabase(db, replayed);
-      for (const { key } of replayed) {
-        exact.set(key, rollups.get(key) ?? null);
+      if (hasSessionUsageTables(db)) {
+        for (const { key } of replayed) {
+          exact.set(key, { valueJson: "", blob: null });
+        }
+      } else {
+        const rollups = readUsageCostRollupRowsInDatabase(db, replayed);
+        for (const { key } of replayed) {
+          exact.set(key, rollups.get(key) ?? null);
+        }
       }
     }
   }

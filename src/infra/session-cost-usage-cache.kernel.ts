@@ -1,5 +1,7 @@
 import { sql, type ExpressionBuilder } from "kysely";
+import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
+import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
   executeSqliteQuerySync,
@@ -19,6 +21,7 @@ import {
 } from "./session-cost-usage-partitions.js";
 import {
   deleteSessionCostUsagePartitionsInDatabase,
+  deleteSessionUsageSourcesInDatabase,
   pruneSessionCostUsagePartitionsInDatabase,
   writeSessionUsageRowsInDatabase,
 } from "./session-cost-usage-partitions.worker.js";
@@ -30,7 +33,7 @@ import {
   type UsageCostFreshnessCheckpoint,
 } from "./session-cost-usage-rollup-codec.js";
 import type { SessionUsageRows } from "./session-cost-usage-rows.js";
-import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { SQLITE_BYTE_PAGE_ROWS, takeSqliteBytePage } from "./sqlite-byte-page.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -41,6 +44,12 @@ const RETIRED_ROLLUP_SCOPES = [
   "session-cost-usage-rollup-v1",
   "session-cost-usage-rollup-v2",
   LEGACY_USAGE_COST_PARTITION_SCOPE,
+];
+const SQLITE_RETIRED_ROLLUP_SCOPES = [
+  ...RETIRED_ROLLUP_SCOPES,
+  ROLLUP_SCOPE,
+  USAGE_COST_PARTITION_SCOPE,
+  USAGE_COST_QUARTER_SCOPE,
 ];
 const ROLLUP_PRUNE_BATCH_SIZE = 32;
 
@@ -222,9 +231,6 @@ export function writeSessionCostUsageRollupsInDatabase(
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [ROLLUP_SCOPE], () => {
     const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
-    if (params.some((row) => row.partitions || row.removedDates || row.replacePartitions)) {
-      deleteSessionCostUsagePartitionsInDatabase(db, params);
-    }
     writeSessionUsageRowsInDatabase(
       db,
       params.flatMap((row) =>
@@ -247,6 +253,17 @@ export function writeSessionCostUsageRollupsInDatabase(
           : [],
       ),
     );
+    if (
+      !isPostgresSqlConnection(db) &&
+      hasSessionUsageTables(db) &&
+      params.length > 0 &&
+      params.every((row) => row.usage !== undefined)
+    ) {
+      return true;
+    }
+    if (params.some((row) => row.partitions || row.removedDates || row.replacePartitions)) {
+      deleteSessionCostUsagePartitionsInDatabase(db, params);
+    }
     const rows = params.flatMap((row) => [
       {
         scope: ROLLUP_SCOPE,
@@ -318,6 +335,15 @@ export function pruneSessionCostUsageRollupsInDatabase(
   existing: readonly SessionCostUsageRollupSnapshot[],
 ): void {
   return withSqliteDatabaseWriteScope(db, [ROLLUP_SCOPE], () => {
+    if (!isPostgresSqlConnection(db) && hasSessionUsageTables(db)) {
+      const jsonlKeys = existing
+        .map((row) => row.key)
+        .filter((key) => !parseSqliteSessionFileMarker(key));
+      if (jsonlKeys.length > 0) {
+        deleteSessionUsageSourcesInDatabase(db, jsonlKeys);
+      }
+      return;
+    }
     const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
     if (existing.length > 0) {
       pruneSessionCostUsagePartitionsInDatabase(db, existing);
@@ -350,35 +376,38 @@ export function pruneSessionCostUsageRollupsInDatabase(
 }
 
 function isRetiredSessionCostUsageCacheEntry(
+  sqlite: boolean,
   eb: ExpressionBuilder<AgentCacheDatabase, "cache_entries">,
 ) {
   return eb.or([
     eb.and([eb("scope", "=", LEGACY_CACHE_SCOPE), eb("key", "=", LEGACY_CACHE_KEY)]),
-    eb("scope", "in", RETIRED_ROLLUP_SCOPES),
+    eb("scope", "in", sqlite ? SQLITE_RETIRED_ROLLUP_SCOPES : RETIRED_ROLLUP_SCOPES),
   ]);
 }
 
 export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConnection): boolean {
   const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
+  const sqlite = !isPostgresSqlConnection(db);
   return (
     executeSqliteQuerySync(
       db,
       kysely
         .selectFrom("cache_entries")
         .select("key")
-        .where(isRetiredSessionCostUsageCacheEntry)
+        .where((eb) => isRetiredSessionCostUsageCacheEntry(sqlite, eb))
         .limit(1),
     ).rows.length > 0
   );
 }
 
 export function retireLegacySessionCostUsageCacheInDatabase(db: EngineConnection): void {
+  const sqlite = !isPostgresSqlConnection(db);
   return withSqliteDatabaseWriteScope(db, [], () => {
     executeSqliteQuerySync(
       db,
       getNodeSqliteKysely<AgentCacheDatabase>(db)
         .deleteFrom("cache_entries")
-        .where(isRetiredSessionCostUsageCacheEntry),
+        .where((eb) => isRetiredSessionCostUsageCacheEntry(sqlite, eb)),
     );
   });
 }
