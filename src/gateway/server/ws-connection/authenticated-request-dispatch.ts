@@ -476,6 +476,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const settled = createDeferredCore();
         let entry: GatewayRequestEntry | undefined;
         const cancelOnDisconnect =
+          req.method === "chat.history" ||
+          req.method === "chat.startup" ||
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
           req.method === "sessions.usage.logs" ||
