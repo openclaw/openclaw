@@ -56,6 +56,7 @@ type SidebarProjectionInput = {
   rows: SidebarRecentSession[];
   selectedSessionKey: string | null;
   referencedRows?: readonly SidebarRecentSession[];
+  badgeRows?: readonly SidebarRecentSession[];
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   pinnedKeys?: ReadonlySet<string>;
   personalPins?: readonly SidebarRecentSession[];
@@ -99,6 +100,7 @@ export type SidebarVisibleSections = {
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
+  unreadCount?: number;
 };
 
 type SidebarPresentationHost = Pick<
@@ -525,15 +527,27 @@ export class SidebarSessionProjection {
 
     const staleKeys = new Set([...this.children.keys(), ...this.#heldSubtitles.keys()]);
     const observed = new Set<string>();
+    let unreadCount = 0;
     const pending = [...input.rows, ...(input.referencedRows ?? [])];
     for (const session of pending) {
       if (observed.has(session.key)) {
         continue;
       }
       observed.add(session.key);
+      if (input.badgeRows && session.unread) {
+        unreadCount++;
+      }
       staleKeys.delete(session.key);
       this.#observeSubtitle(session, input.subtitle);
       pending.push(...session.children);
+    }
+    if (input.badgeRows) {
+      for (const row of input.badgeRows) {
+        if (row.unread && !observed.has(row.key)) {
+          observed.add(row.key);
+          unreadCount++;
+        }
+      }
     }
     const pinnedKeys = input.pinnedKeys ?? new Set<string>();
     const pinsSettled =
@@ -639,6 +653,7 @@ export class SidebarSessionProjection {
       sections: limitedSections,
       visibleRows,
       needsListButton,
+      unreadCount: input.badgeRows ? unreadCount : undefined,
     };
   }
 

@@ -6,6 +6,40 @@ import WebKit
 
 @MainActor
 extension DashboardGatewayHealthTests {
+    @Test func `only the main Dashboard badges unread sessions and retirement clears the Dock`() async throws {
+        let tile = NSApplication.shared.dockTile
+        let saved = tile.badgeLabel
+        defer { tile.badgeLabel = saved }
+        try await self.withFixture { manager, _ in
+            manager._testSetMainTarget(.profile("first"))
+            try await manager.show()
+            let main = try #require(manager.controller)
+            try await DashboardTestWait.document(main, "main Dashboard")
+            let other = try await self.open(.profile("second"), in: manager)
+            try await self.reportUnread(16, from: main)
+            try await TestWait.state("sixteen unread sessions") { tile.badgeLabel == "16" }
+            try await self.reportUnread(9, from: other)
+            try await self.report(.error, from: other)
+            try await TestWait.state("second window disconnected") { other.gatewayHealth == .error }
+            #expect(tile.badgeLabel == "16")
+            try await self.reportUnread(1, from: main)
+            try await TestWait.state("one unread session") { tile.badgeLabel == "1" }
+            try await self.reportUnread(0, from: main)
+            try await TestWait.state("all sessions read") { tile.badgeLabel == nil }
+            try await self.reportUnread(2, from: main)
+            try await TestWait.state("unread again") { tile.badgeLabel == "2" }
+            main.closeDashboard()
+            #expect(tile.badgeLabel == nil)
+        }
+    }
+
+    private func reportUnread(_ count: Int, from controller: DashboardWindowController) async throws {
+        try await controller.webView.evaluateJavaScript("""
+        window.__OPENCLAW_NATIVE_GATEWAY_HEALTH__.unreadSessions = \(count);
+        window.dispatchEvent(new Event('openclaw:native-gateway-health-changed'));
+        """)
+    }
+
     @Test func `connected evidence wins across windows and closing one preserves the other`() async throws {
         try await self.withFixture { manager, _ in
             let target = DashboardGatewayTarget.profile("first")

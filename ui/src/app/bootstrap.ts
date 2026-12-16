@@ -470,6 +470,7 @@ export function bootstrapApplication(
           openPreferredApplicationSession(context, sessionKey, agentId),
       })
     : undefined;
+  let nativeGatewayHealth: ApplicationContext["nativeGatewayHealth"];
   let nativeConversation: NativeConversationBridge | null = null;
   const context: ApplicationContext = {
     basePath,
@@ -504,6 +505,9 @@ export function bootstrapApplication(
     navigation,
     theme,
     nativeChatDrafts,
+    get nativeGatewayHealth() {
+      return nativeGatewayHealth;
+    },
     get nativeConversation() {
       return nativeConversation;
     },
@@ -600,6 +604,7 @@ export function bootstrapApplication(
         steps.unshift(async () => {
           const { startNativeCapabilities } = await import("./native-startup.runtime.ts");
           return startNativeCapabilities(context, startupLifecycle, (capabilities) => {
+            nativeGatewayHealth = capabilities.gatewayHealth;
             nativeConversation = capabilities.conversation;
             nativeDeviceSettings = capabilities.deviceSettings;
             nativeNotifications = capabilities.notifications;

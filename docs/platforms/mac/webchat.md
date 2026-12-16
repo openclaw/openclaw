@@ -34,6 +34,11 @@ window retries at once. A native-auth document replaced during a Gateway switch
 is also unloaded; the new Gateway still receives a separate document and its own
 authorization.
 
+In the Web experience, the Dock badge counts unread sessions loaded in the main
+Dashboard sidebar. A pinned session counts once, even when it also appears in a
+group. Other Gateway windows do not add to the count. The badge clears when
+there are no unread sessions, the main window closes, or its Gateway disconnects.
+
 If the Dashboard cannot load, it shows a recovery page with **Reload** and
 **Connection Settings…**. Choose **Navigate → Reload** or press **Shift-Cmd-R** while a
 Dashboard window is active to reload its current page. Gateway HTTP errors with
