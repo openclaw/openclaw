@@ -1074,6 +1074,30 @@ sum by (request_class, phase) (rate(openclaw_worker_request_phase_seconds_sum[5m
 sum by (request_class) (rate(openclaw_worker_request_seconds_count{kind="stateRead"}[5m]))
 ```
 
+### Agent run registry
+
+With diagnostics enabled, the trusted Prometheus exporter reports physical
+registry entries, not just active work. These counts do not measure heap bytes
+or prove that an object is still reachable after removal.
+
+| Metric                                                      | Meaning                                                                               |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `openclaw_agent_run_registry_contexts`                      | Resident contexts, including unowned and prior-generation entries.                    |
+| `openclaw_agent_run_registry_claims`                        | Outstanding tracked claims. One context can have several.                             |
+| `openclaw_agent_run_registry_queued_leases`                 | Queued leases on resident contexts.                                                   |
+| `openclaw_agent_run_registry_deferred_clears`               | Resident contexts waiting for claims to release after a clear request.                |
+| `openclaw_agent_run_registry_oldest_deferred_clear_seconds` | Longest observed wait since the first pending clear request, or zero if none.         |
+| `openclaw_agent_run_registry_installs_total`                | New context objects installed, including replacements. Metadata updates do not count. |
+| `openclaw_agent_run_registry_replacements_total`            | Previous contexts displaced by installations.                                         |
+| `openclaw_agent_run_registry_removals_total`                | Successful deletions by `reason` (`clear` or `sweep`).                                |
+
+Within one uninterrupted collection interval, the change in resident contexts
+is installs minus replacements minus both removal counts over the same interval.
+Use differences between scrapes, not absolute counter values: contexts can
+predate collection. Counters restart when collection resumes after the last
+exporter stops. A pending clear that predates collection ages from collection
+start. Claims, leases and pending clears overlap; do not add them together.
+
 ### Turn object retention
 
 The Gateway tracks selected turn allocations by object kind and fixed harness,
