@@ -22,6 +22,7 @@ import {
 import { createTelegramMessageCache } from "./message-cache.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { getTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramMessageCacheForTest,
@@ -324,6 +325,28 @@ describe("Telegram registered action authority and input contracts", () => {
       ),
     ).rejects.toThrow(/Owner changed/);
     expect(requests).toEqual([]);
+  });
+
+  it("reports confirmed changes once and gives a recovery step on a local state failure", async () => {
+    cfg.channels!.telegram!.actions = { manageForumTopics: true };
+    resetTelegramTopicNameCacheForTest();
+    const storage = vi
+      .spyOn(getTelegramRuntime().state, "openKeyedStoreV2")
+      .mockImplementationOnce(() => {
+        throw new Error("state unavailable");
+      });
+    try {
+      const result = await invoke("thread-close", { to: "-1001:topic:77" }, trusted);
+      expect(result.details).toMatchObject({
+        ok: true,
+        closed: true,
+        threadId: 77,
+        warning: expect.stringContaining("Check the topic in Telegram before retrying"),
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["closeForumTopic"]);
+    } finally {
+      storage.mockRestore();
+    }
   });
 
   it("calls dedicated General methods and persists only confirmed states after reopening the store", async () => {
