@@ -232,3 +232,53 @@ it("announces a run preamble and its later terminal answer separately", async ()
     "Terminal answer",
   );
 });
+
+it("announces a stream's prose once it follows a media-only first snapshot", async () => {
+  const builder = vi.spyOn(chatThread, "buildCachedChatItems");
+  onTestFinished(() => builder.mockRestore());
+  const transcript = createTestTranscript();
+  const container = createComposerContainer();
+  const mediaRun = "run-media-stream";
+  const earlier = createMessageGroup(
+    { role: "assistant", content: "Earlier answer.", runId: "run-earlier" },
+    "assistant",
+    { key: "group:assistant:earlier", timestamp: 1, runId: "run-earlier" },
+  );
+  const ask = createMessageGroup(
+    {
+      role: "user",
+      content: "Send the report",
+      __openclaw: { id: "user:media-stream", idempotencyKey: "run-media-stream:user" },
+    },
+    "user",
+    { key: "group:user:media-stream", timestamp: 2 },
+  );
+  const renderItems = (items: ReturnType<typeof chatThread.buildCachedChatItems>) => {
+    vi.mocked(chatThread.buildCachedChatItems).mockReturnValue(items);
+    renderChatInto(container, { transcript, messages: items });
+  };
+  const stream = (text: string) => ({
+    kind: "stream" as const,
+    key: "stream:media",
+    text,
+    startedAt: 3,
+    isStreaming: true,
+    runId: mediaRun,
+    boundaryId: "send:run-media-stream",
+  });
+  const reading = {
+    kind: "reading-indicator" as const,
+    key: "reading:media",
+    startedAt: 3,
+    runId: mediaRun,
+    boundaryId: "send:run-media-stream",
+  };
+  const region = () => container.querySelector(".chat-transcript-announcement")?.textContent;
+
+  renderItems([earlier, ask]);
+  await waitForElement(container, ".chat-virtual-row");
+  renderItems([earlier, ask, stream("MEDIA:/tmp/report.png"), reading]);
+  expect(region()).toBe("");
+  renderItems([earlier, ask, stream("MEDIA:/tmp/report.png\nYour report is ready."), reading]);
+  expect(region()).toBe("Your report is ready.");
+});

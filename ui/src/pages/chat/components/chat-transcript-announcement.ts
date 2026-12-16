@@ -270,14 +270,20 @@ export class TranscriptAnnouncementState {
     const previousTail = this.lastMessage;
     const messages = announcement?.messages ?? [];
     this.lastMessage = messages.at(-1);
-    const reply = announcement?.reply;
+    const latest = announcement?.reply;
+    const holding = Boolean(latest && !latest.text);
+    const reply = holding ? undefined : latest;
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
-      if (!reply || reply.key !== this.replyKey) {
-        this.spokenAttachments = countNames(reply?.attachments ?? []);
-        this.replySignature = reply ? replySignature(reply) : "";
+      if (holding) {
+        this.replyKey ??= null;
+      } else {
+        if (!reply || reply.key !== this.replyKey) {
+          this.spokenAttachments = countNames(reply?.attachments ?? []);
+          this.replySignature = reply ? replySignature(reply) : "";
+        }
+        this.replyKey = reply?.key ?? null;
       }
-      this.replyKey = reply?.key ?? null;
       this.fallbackKey = fallback?.key;
       this.current = null;
       return;
@@ -336,7 +342,7 @@ export class TranscriptAnnouncementState {
         .join(" ");
       this.current = text ? { text } : null;
     }
-    if (reply) {
+    if (reply && reply.key === this.replyKey) {
       this.replySignature = replySignature(reply);
     }
   }
