@@ -13,6 +13,6 @@ export function sumSampledHeapBytes(node: HeapProfiler.SamplingHeapProfileNode):
   return node.selfSize + node.children.reduce((sum, child) => sum + sumSampledHeapBytes(child), 0);
 }
 
-export function sumHeapSamples({ profile }: HeapProfiler.StopSamplingReturnType): number {
+export function sumHeapSamples({ profile }: { profile: { samples: { size: number }[] } }): number {
   return profile.samples.reduce((total, sample) => total + sample.size, 0);
 }
