@@ -1,61 +1,36 @@
 import path from "node:path";
 
-function gradleResolutionTarget(output: string, statusIndex: number | undefined) {
+function gradleResolutionStage(output: string, statusIndex: number | undefined) {
+  let failure = output;
+  if (statusIndex !== undefined) {
+    const start = output.lastIndexOf("\n", statusIndex) + 1;
+    const end = output.indexOf("\n", statusIndex);
+    const line = output.slice(start, end < 0 ? undefined : end);
+    const nested =
+      /^\s*(?:>\s*|Caused by:\s*)?(?:Received status code|Server returned HTTP response code)/iu.test(
+        line,
+      ) && !/for URL:/iu.test(line);
+    failure = nested ? output.slice(output.lastIndexOf("\n", start - 2) + 1, start) : line;
+  }
+  const requests = failure.matchAll(
+    /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"]+)|downloading from (https?:\/\/\S+) failed: timeout\b/giu,
+  );
   let target: string | undefined;
-  let enclosingRequest: string | undefined;
   let previousEnd = 0;
-  for (const line of output.matchAll(/[^\r\n]+/gu)) {
-    const text = line[0];
-    const requests = text.matchAll(
-      /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"]+)|downloading from (https?:\/\/\S+) failed: timeout\b/giu,
-    );
-    let request: string | undefined;
-    let ambiguous = false;
-    for (const match of requests) {
-      const current = match[1] ?? match[2];
-      ambiguous ||= Boolean(request && current !== request);
-      request = current;
-    }
-    if (statusIndex !== undefined) {
-      if (line.index + text.length > statusIndex) {
-        if (ambiguous || request) {
-          return ambiguous ? undefined : request;
-        }
-        const nested =
-          /^\s*(?:>\s*|Caused by:\s*)?(?:Received status code|Server returned HTTP response code)/iu.test(
-            text,
-          );
-        return nested && /^\r?\n$/u.test(output.slice(previousEnd, line.index))
-          ? enclosingRequest
-          : undefined;
-      }
-      enclosingRequest = ambiguous ? undefined : request;
-      previousEnd = line.index + text.length;
-      continue;
-    }
-    if (ambiguous) {
-      return undefined;
-    }
-    if (!request) {
-      continue;
-    }
+  for (const match of requests) {
+    const request = match[1] ?? match[2];
     if (target && request !== target) {
       const nestedDownload =
         !target.includes("/") &&
-        /^https?:\/\//iu.test(request) &&
-        /^\r?\n$/u.test(output.slice(previousEnd, line.index)) &&
-        /^\s*(?:>|Caused by:)/iu.test(text);
+        /^https?:\/\//iu.test(request ?? "") &&
+        /^[^\r\n]*\r?\n[ \t]*(?:>|Caused by:)/iu.test(failure.slice(previousEnd, match.index));
       if (!nestedDownload) {
         return undefined;
       }
     }
     target = request;
-    previousEnd = line.index + text.length;
+    previousEnd = match.index + match[0].length;
   }
-  return target;
-}
-
-function gradleResolutionStage(target: string | undefined) {
   if (!target) {
     return undefined;
   }
@@ -98,7 +73,7 @@ export function androidReleaseCommandFacts(
     tool,
     operation,
     buildResolutionStage: args.includes("scripts/run-android-gradle.mts")
-      ? gradleResolutionStage(gradleResolutionTarget(output, httpStatus?.index))
+      ? gradleResolutionStage(output, httpStatus?.index)
       : undefined,
     buildFailure:
       (

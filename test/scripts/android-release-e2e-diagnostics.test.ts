@@ -95,131 +95,65 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|certificate|argument/u);
 });
 
+const gradle = (stderr: string, stdout = "") =>
+  commandFacts("node", ["scripts/run-android-gradle.mts"], stdout, stderr);
+const metadata = "Could not HEAD 'https://private/example.pom'.";
+const artifact = "Could not GET 'https://private/example-1.jar'.";
+const download = "Could not download example.jar (group:example:1)";
+const resource = "Could not get resource 'https://private/example-1.jar'.";
+const status = "Received status code 408 from server: Request Timeout";
+const distribution = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
+
 it.each([
-  ["Could not HEAD 'https://private-host/private.module'", "metadata"],
-  ["Could not GET 'https://private-host/private.aar?secret=private'", "artifact"],
-  ["Could not download private.jar (private:private:1)", "artifact"],
+  ["Could not HEAD 'https://private/example.module'", "metadata"],
+  ["Could not GET 'https://private/example.aar?secret=private'", "artifact"],
+  [download, "artifact"],
   ["Could not resolve private:private:1", undefined],
+  [`${download}\n${metadata}`, undefined],
 ])("classifies only observed Gradle resolution stages: %s", (message, stage) => {
-  const facts = commandFacts("node", ["scripts/run-android-gradle.mts"], "", message);
+  const facts = gradle(message);
   expect(facts.buildFailure).toBe("dependency-resolution");
   expect(facts.buildResolutionStage).toBe(stage);
-  expect(JSON.stringify(facts)).not.toMatch(/private|secret|https/u);
-});
-
-it("recognizes a wrapper download timeout without classifying progress as failure", () => {
-  const url = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
-  const args = ["scripts/run-android-gradle.mts", "--version"];
-  const progress = `Downloading from ${url}`;
-  expect(commandFacts("node", args, progress, "").buildResolutionStage).toBeUndefined();
-  const facts = commandFacts("node", args, progress, `${progress} failed: timeout (10000ms)`);
-  expect(facts).toMatchObject({
-    buildFailure: "dependency-resolution",
-    buildResolutionStage: "distribution",
-    buildResolutionCause: "timeout",
-  });
-  expect(facts.buildHttpStatus).toBeUndefined();
-  expect(JSON.stringify(facts)).not.toMatch(/gradle-9|https/u);
+  expect(JSON.stringify(facts)).not.toMatch(/private|secret|example|https/u);
 });
 
 it.each([
-  ["private.jar", "artifact"],
-  ["other.pom", undefined],
-])("distinguishes repeated Gradle targets from competing downloads: %s", (target, stage) => {
-  const facts = commandFacts(
-    "node",
-    ["scripts/run-android-gradle.mts"],
-    "",
-    `Could not get resource 'https://private-host/private.jar'.\n> Could not GET 'https://private-host/${target}'.\n> Read timed out`,
-  );
+  [`${resource}\n> ${artifact}\n> Read timed out`, "artifact"],
+  [`${resource}\n> ${metadata}\n> Read timed out`, undefined],
+  [`${download}\n> ${artifact}\n> Read timed out`, "artifact"],
+  [`Could not download example-1.jar\n> ${artifact}\n> Read timed out`, "artifact"],
+  [`Downloading from ${distribution} failed: timeout (10000ms)`, "distribution"],
+])("attributes Gradle timeouts only to unambiguous requests: %s", (message, stage) => {
+  const facts = gradle(message);
   expect(facts.buildResolutionStage).toBe(stage);
   expect(facts.buildResolutionCause).toBe("timeout");
-  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+  expect(facts.buildFailure).toBe("dependency-resolution");
+  expect(facts.buildHttpStatus).toBeUndefined();
+  expect(JSON.stringify(facts)).not.toMatch(/private|example|gradle-9|https/u);
 });
 
-it.each(["private-1.2.jar", "private.jar"])(
-  "uses the nested request URL rather than display name %s",
-  (name) => {
-    const facts = commandFacts(
-      "node",
-      ["scripts/run-android-gradle.mts"],
-      "",
-      `Could not download ${name} (group:private:1.2)\n> Could not GET 'https://private-host/group/private/1.2/private-1.2.jar'.\n> Read timed out`,
-    );
-    expect(facts.buildResolutionStage).toBe("artifact");
-    expect(facts.buildResolutionCause).toBe("timeout");
-    expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
-  },
-);
-
 it.each([
+  [`${metadata}\n  > ${status}`, "metadata"],
+  [`${metadata}\r\nCaused by: Server returned HTTP response code: 408`, "metadata"],
+  [`${metadata}\nUnknownHostException\n${status}`, undefined],
+  [`${metadata}\nUnknownHostException\n${artifact}\n> ${status}`, "artifact"],
+  [`${metadata}\n\n${status}`, undefined],
+  [`${metadata}; ${artifact} ${status}`, undefined],
+  [`${artifact} ${status}`, "artifact"],
+  [status, undefined],
   [
-    "   > Could not GET 'https://private-host/private.pom'.\n      > Received status code 408 from server: Request Timeout",
-    "metadata",
+    `Server returned HTTP response code: 408 for URL: ${distribution}?token=private`,
+    "distribution",
   ],
-  [
-    "Could not GET 'https://private-host/private.pom'.\nUnknownHostException: private-host\nReceived status code 408",
-    undefined,
-  ],
-  [
-    "Could not HEAD 'https://private-host/private.pom'.\n> UnknownHostException\nCould not GET 'https://private-host/other.jar'.\n> Received status code 408",
-    "artifact",
-  ],
-])("uses only the HTTP status's enclosing request: %s", (message, stage) => {
-  const facts = commandFacts("node", ["scripts/run-android-gradle.mts"], "", message);
+])("binds Gradle HTTP status to the failed request: %s", (message, stage) => {
+  const facts = gradle(message, metadata);
   expect(facts.buildHttpStatus).toBe("408");
   expect(facts.buildResolutionStage).toBe(stage);
-  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+  expect(JSON.stringify(facts)).not.toMatch(/private|example|gradle-9|token|https/u);
 });
 
-it.each([
-  ["Could not GET 'https://private/one.pom'.", "Received status code 408"],
-  ["", "Could not GET 'https://private/one.pom'.\n\nReceived status code 408"],
-  [
-    "",
-    "Could not download private.jar (group:private:1)\nCould not GET 'https://private/other.pom'.",
-  ],
-])("does not join independent Gradle failures: %s %s", (stdout, stderr) => {
-  const facts = commandFacts("node", ["scripts/run-android-gradle.mts"], stdout, stderr);
-  expect(facts.buildResolutionStage).toBeUndefined();
-});
-
-it("recognizes the wrapper's distribution HTTP failure, not a download progress line", () => {
-  const url = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
-  const args = ["scripts/run-android-gradle.mts", "--version"];
-  const progress = `Downloading ${url}`;
-  expect(commandFacts("node", args, progress, "").buildResolutionStage).toBeUndefined();
-  const facts = commandFacts(
-    "node",
-    args,
-    progress,
-    `java.io.IOException: Server returned HTTP response code: 408 for URL: ${url}?token=private`,
-  );
-  expect(facts).toMatchObject({
-    buildFailure: "dependency-resolution",
-    buildResolutionStage: "distribution",
-    buildHttpStatus: "408",
-  });
-  expect(JSON.stringify(facts)).not.toMatch(/gradle-9|private|token|https/u);
-});
-
-it.each([
-  ["Could not GET 'https://private-host/private.jar'. Received status code 408", "artifact"],
-  ["Received status code 408", undefined],
-  [
-    "Could not HEAD 'https://private/a.pom'; Could not GET 'https://private/b.jar'. Received status code 408",
-    undefined,
-  ],
-])("does not assign another request's HTTP status to a metadata failure: %s", (failure, stage) => {
-  const facts = commandFacts(
-    "node",
-    ["scripts/run-android-gradle.mts"],
-    "Could not HEAD 'https://private-host/private.pom'\nUnknownHostException: private-host",
-    failure,
-  );
-  expect(facts.buildHttpStatus).toBe("408");
-  expect(facts.buildResolutionStage).toBe(stage);
-  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+it.each(["Downloading", "Downloading from"])("ignores wrapper progress: %s", (prefix) => {
+  expect(gradle("", `${prefix} ${distribution}`).buildResolutionStage).toBeUndefined();
 });
 
 it("identifies only known public build repositories and drops URL paths, queries and unknown hosts", () => {
