@@ -10,14 +10,18 @@ import { createApplicationContextProvider } from "../../../test-helpers/applicat
 import { createSessionOwnerMenuHarness } from "../../../test-helpers/session-owner-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import {
-  chatBranchesScopeKey,
   displayedChatSessionBranches,
   getChatBranchesQueryState,
   loadChatBranches,
 } from "../chat-history-branches.ts";
 import { makeChatHost } from "../chat-host.test-support.ts";
+import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
 import type { HeaderMenuAction } from "../chat-pane-session-menu-contract.ts";
-import { createPaneHeaderWorkspaceFixture, createTestChatPane } from "../chat-pane.test-support.ts";
+import {
+  createPaneHeaderWorkspaceFixture,
+  createTestChatPane,
+  getPaneTestRuntime,
+} from "../chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "../chat-state-host.ts";
 import type { HeaderMenuProps } from "./chat-header-session-menu.tsx";
@@ -121,11 +125,10 @@ async function mountBranchMenu(state: ReturnType<typeof makeChatHost>, compact =
     void loadChatBranches(state, { retry: true }).then(publish);
   };
   function publish() {
-    const query = getChatBranchesQueryState(state);
+    const branchQuery = getChatBranchesQueryState(state);
     menu.versions = {
       branches: displayedChatSessionBranches(state),
-      query: query.status === "idle" ? { status: "loading" } : query,
-      scopeKey: chatBranchesScopeKey(state),
+      query: branchQuery.status === "idle" ? { status: "loading" } : branchQuery,
       disabledReason: null,
       onOpen,
       onRetry,
@@ -362,6 +365,54 @@ it("preserves row-discovered groups when the gateway catalog lags", async () => 
     "Discovered",
     "New group",
   ]);
+});
+
+it.each([false, true])("closes Versions on account replacement, compact=%s", async (compact) => {
+  const { pane, state } = createMountedPanes([]);
+  getPaneTestRuntime(pane).viewport = { narrow: compact };
+  const client = expectDefined(state.client, "client");
+  Object.defineProperty(client, "recoveryScope", {
+    configurable: true,
+    value: "first-account",
+  });
+  const listBranches = vi.spyOn(state.sessions, "listBranches").mockResolvedValue([
+    { leafEntryId: "current", active: true, headline: "Current", messageCount: 1 },
+    { leafEntryId: "previous", active: false, headline: "Previous", messageCount: 1 },
+  ]);
+  const container = document.body.appendChild(document.createElement("div"));
+  containers.push(container);
+  const render = () =>
+    renderPaneHeaderInto(
+      pane.renderPaneHeader(
+        createPaneHeaderWorkspaceFixture(state),
+        row({ key: state.sessionKey }),
+        false,
+        undefined,
+        false,
+        null,
+      ),
+      container,
+    );
+  render();
+  const menu = expectDefined(
+    container.querySelector<HeaderMenuElement>("openclaw-chat-header-session-menu"),
+    "session menu",
+  );
+  await menu.updateComplete;
+  await openMenu(menu);
+  await select(menu, compact ? "compact:open-versions" : "submenu:versions");
+  await vi.waitFor(() => expect(listBranches).toHaveBeenCalledOnce());
+  render();
+  await menu.updateComplete;
+  expect(panel(menu).matches(":popover-open")).toBe(true);
+  expect(item(menu, "Current")).toBeTruthy();
+  Object.defineProperty(client, "recoveryScope", { value: "next-account" });
+  pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client });
+  render();
+  await menu.updateComplete;
+  flush();
+  expect(panel(menu).matches(":popover-open")).toBe(false);
+  expect(listBranches).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])("gates view preferences during onboarding=%s", async (onboarding) => {
@@ -627,15 +678,12 @@ it.each([false, true])(
     await select(menu, compact ? "compact:open-versions" : "submenu:versions");
     await waitForSolid(() => expect(list).toHaveBeenCalledOnce());
     await waitForSolid(() => expect(menu.textContent).toContain("Second"));
-    state.connectionEpoch += 1;
-    publish();
-    await waitForSolid(() => expect(list).toHaveBeenCalledTimes(2));
     menu.readTrigger()!.click();
     await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
     state.connectionEpoch += 1;
     publish();
     await menu.updateComplete;
-    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledOnce();
   },
 );
 
@@ -646,7 +694,6 @@ it("keeps the first empty Versions result visible, then hides its known-empty tr
       versions: {
         branches: [],
         query: { status: "loading" },
-        scopeKey: "one",
         disabledReason: "Offline",
         onOpen,
         onSelect: vi.fn(),
@@ -674,6 +721,32 @@ it("keeps the first empty Versions result visible, then hides its known-empty tr
   );
 });
 
+it("releases the original Versions observer when its open section is removed", async () => {
+  const onOpenChange = vi.fn();
+  const menu = await mountMenu(
+    {
+      versions: {
+        branches: [
+          { leafEntryId: "current", headline: "Current", messageCount: 1, active: true },
+          { leafEntryId: "earlier", headline: "Earlier", messageCount: 1, active: false },
+        ],
+        query: { status: "ready" },
+        disabledReason: null,
+        onOpenChange,
+        onSelect: vi.fn(),
+      },
+    },
+    false,
+  );
+  await openMenu(menu);
+  await select(menu, "submenu:versions");
+  expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(true);
+  menu.versions = undefined;
+  await menu.updateComplete;
+  flush();
+  expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(false);
+});
+
 it("renders a failed Versions read and retries through the current loader", async () => {
   const list = vi
     .fn()
@@ -693,7 +766,7 @@ it("renders a failed Versions read and retries through the current loader", asyn
   expect(list).toHaveBeenCalledTimes(2);
 });
 
-it("renews visible Versions demand when an offline-opened menu reconnects", async () => {
+it("keeps offline Versions reachable for an explicit reopen", async () => {
   const list = vi.fn().mockResolvedValue({
     branches: [
       { leafEntryId: "connected", headline: "Connected version", messageCount: 1, active: true },
@@ -707,6 +780,12 @@ it("renews visible Versions demand when an offline-opened menu reconnects", asyn
   state.connected = true;
   state.connectionEpoch += 1;
   publish();
+  await menu.updateComplete;
+  expect(list).not.toHaveBeenCalled();
+  menu.readTrigger()!.click();
+  await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
+  await openMenu(menu);
+  await select(menu, "submenu:versions");
   await waitForSolid(() => expect(menu.textContent).toContain("Connected version"));
   expect(list).toHaveBeenCalledOnce();
 });

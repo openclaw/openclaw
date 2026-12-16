@@ -78,9 +78,8 @@ it("keeps Details in the mobile host through opening, parking, and returning", a
   }
 });
 
-it("demands Versions through the visible mobile route and renews it on reconnect", async () => {
+it("preserves the selected Versions route through mobile close and suspension", async () => {
   const target = document.body.appendChild(document.createElement("div"));
-  const onOpen = vi.fn();
   let updateHost!: (patch: Partial<ChatMobileHost>) => void;
   let updateScope!: (key: string) => void;
   mountSolid(() => {
@@ -119,7 +118,6 @@ it("demands Versions through the visible mobile route and renews it on reconnect
             query: { status: "loading" },
             branchSwitchDisabledReason: null,
             onBranchSelect: vi.fn(),
-            onOpen,
           },
         };
       },
@@ -127,29 +125,29 @@ it("demands Versions through the visible mobile route and renews it on reconnect
   });
   try {
     await expect.poll(() => target.querySelector(".chat-details-mobile-root")).not.toBeNull();
-    expect(onOpen).not.toHaveBeenCalled();
     const versions = [...target.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
       button.textContent?.includes("Versions"),
     )!;
     expect(versions).toBeDefined();
     versions.click();
     flush();
-    await expect.poll(() => onOpen.mock.calls.length).toBeGreaterThan(0);
-    onOpen.mockClear();
+    const versionPage = () =>
+      target.querySelector('.chat-mobile-details-page[data-details-page="versions"]');
+    await expect.poll(versionPage).not.toBeNull();
     updateScope("second");
     flush();
-    expect(onOpen).toHaveBeenCalledOnce();
-    onOpen.mockClear();
+    expect(versionPage()).not.toBeNull();
     updateHost({ open: false });
     updateScope("third");
     flush();
-    expect(onOpen).not.toHaveBeenCalled();
+    expect(target.querySelector<HTMLElement>(".chat-details")!.hidden).toBe(true);
     updateHost({ open: true, suspended: true });
     flush();
-    expect(onOpen).not.toHaveBeenCalled();
+    expect(target.querySelector<HTMLElement>(".chat-details")!.hidden).toBe(true);
     updateHost({ suspended: false });
     flush();
-    expect(onOpen).toHaveBeenCalledOnce();
+    expect(target.querySelector<HTMLElement>(".chat-details")!.hidden).toBe(false);
+    expect(versionPage()).not.toBeNull();
   } finally {
     target.remove();
   }

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, merge, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, merge, onSettled, Show } from "solid-js";
 import { serializeSidebarEntry } from "../../../app-navigation.ts";
 import { isNativeLocalGateway } from "../../../app/native-editor-locality.runtime.ts";
 import { resolveSidebarSessionParentKey } from "../../../components/app-sidebar-session-parent.ts";
@@ -74,6 +74,7 @@ const VIEW_SETTINGS = [
 
 export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   const [versionsOpen, setVersionsOpen] = createSignal(false);
+  let versionsObserver: HeaderMenuVersions["onOpenChange"];
   const sessionDataMemo = new ChatPaneHeaderMemo<SessionMenuData>();
   const reasonsMemo = new ChatPaneHeaderMemo<Partial<Record<HeaderMenuActionKind, string>>>();
   const groupsMemo = new ChatPaneHeaderMemo<string[]>();
@@ -180,35 +181,14 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   const props = merge(() => inputs.menuProps, panePresentation, header.props);
   const controls = inputs.controls;
   const presented = () => inputs.presented;
-  const versionsDemand = createMemo(
-    () => ({
-      presented: presented(),
-      compact: props.compact,
-      available: Boolean(props.versions),
-      active: props.compact ? inputs.compactView === "versions" : versionsOpen(),
-      scopeKey: props.versions?.scopeKey,
-      onOpen: props.versions?.onOpen,
-    }),
-    {
-      equals: (a, b) =>
-        a.presented === b.presented &&
-        a.compact === b.compact &&
-        a.available === b.available &&
-        a.active === b.active &&
-        a.scopeKey === b.scopeKey &&
-        a.onOpen === b.onOpen,
-    },
-  );
-  // A visible Versions surface must renew demand after its connection changes;
-  // opening the surrounding session menu alone never requests the tree.
-  createEffect(versionsDemand, (demand) => {
-    if (!demand.presented || !demand.available || demand.compact) {
-      setVersionsOpen(false);
-    }
-    if (demand.presented && demand.available && demand.active) {
-      demand.onOpen?.();
-    }
-  });
+  const presentVersions = (open: boolean) => {
+    // Native teardown can follow removal of props.versions. Release the same
+    // opening observer without retaining the former rows or menu descriptor.
+    const observer = open ? props.versions?.onOpenChange : versionsObserver;
+    versionsObserver = open ? observer : undefined;
+    setVersionsOpen(open);
+    observer?.(open, open ? close : undefined);
+  };
   const onAction = (action: HeaderMenuAction) => {
     if (props.onAction && props.onAction(action) !== false) {
       return;
@@ -311,6 +291,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       escape: (event) =>
         props.paneTitle === undefined && actions.handleKeydown(event, view.appearance),
       openChange: (isOpen) => {
+        if (!isOpen) {
+          presentVersions(false);
+        }
         if (isOpen && props.paneTitle === undefined) {
           actions.loadOwners();
         } else if (!isOpen && !mobile()) {
@@ -319,6 +302,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       },
     });
     return () => {
+      presentVersions(false);
       inputs.onReady(undefined);
       stopShortcut?.();
     };
@@ -498,7 +482,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     return {
       ...item,
       onBeforeShow: () => props.versions?.onOpen?.(),
-      onOpenChange: setVersionsOpen,
+      onOpenChange: presentVersions,
       attributes: versions.disabledReason ? { title: versions.disabledReason } : undefined,
     };
   }
@@ -655,6 +639,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const nextView = managementView ?? COMPACT_MENU_VIEW_BY_VALUE[value];
     if (nextView) {
       event.preventDefault();
+      presentVersions(nextView === "versions");
       inputs.onCompactViewChange(nextView);
       if (managementView) {
         view.prepareView(managementView);

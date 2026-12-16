@@ -213,7 +213,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         scopeKey: chatBranchesScopeKey(state) ?? "",
         branches: nativeHeader.branches,
         query: branchesQuery.status === "idle" ? { status: "loading" } : branchesQuery,
-        onOpen: this.onHeaderVersionsOpen,
         onRetry: canLoadChatBranches(state) ? this.onHeaderVersionsRetry : undefined,
         branchSwitchDisabledReason: nativeHeader.branchSwitchDisabledReason,
         onBranchSelect: nativeHeader.onBranchSelect,

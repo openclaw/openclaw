@@ -9,10 +9,7 @@ import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.t
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiSelectedSessionAgentId,
-} from "../../lib/sessions/session-key.ts";
+import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -600,12 +597,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         const row = selectedChatSessionRow(state);
         this.markSessionRead(row);
         this.catchUpPresentedRun(state, row);
-        if (
-          !areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey) ||
-          state.chatBranchesConnectionEpoch !== state.connectionEpoch
-        ) {
-          void refreshChatBranches(state);
-        }
+        void refreshChatBranches(state, { ifStale: true });
       }
       this.refreshSwarmRoster();
       void this.refreshSessionPullRequests();

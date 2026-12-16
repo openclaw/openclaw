@@ -2,7 +2,6 @@ import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import {
-  areUiSessionKeysEquivalent,
   isUiSelectedGlobalSessionKey,
   normalizeAgentId,
   resolveUiSelectedSessionAgentId,
@@ -125,12 +124,8 @@ export async function loadChatHistory(
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {
       if (result) {
-        if (
-          opts.deferBranches !== true &&
-          (!areUiSessionKeysEquivalent(state.chatBranchesSessionKey, sessionKey) ||
-            state.chatBranchesConnectionEpoch !== connectionEpoch)
-        ) {
-          void refreshChatBranches(state);
+        if (opts.deferBranches !== true) {
+          void refreshChatBranches(state, { ifStale: true });
         }
         setChatHistoryLoad(state, {
           phase: "committed",

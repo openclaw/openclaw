@@ -18,7 +18,6 @@ export type ChatSessionVersionsMobileProps = {
   query: { status: "loading" | "ready" } | { status: "error"; message: string };
   branchSwitchDisabledReason: string | null;
   onBranchSelect: (leafEntryId: string) => void;
-  onOpen?: () => void;
   onRetry?: () => void;
 };
 

@@ -87,13 +87,23 @@ export function loadChatBranches(
   return requestChatBranches(state);
 }
 
-export function refreshChatBranches(state: ChatState): Promise<void> {
+export function refreshChatBranches(
+  state: ChatState,
+  options: { ifStale?: boolean } = {},
+): Promise<void> {
   // Hidden-pane retirement and invalidation keep interest, but a new connection
   // or conversation must earn its own demand before enumerating the full tree.
   const scopeKey = chatBranchesScopeKey(state);
-  return scopeKey && chatHistoryRequests(state).branchInterest === scopeKey
-    ? requestChatBranches(state)
-    : Promise.resolve();
+  if (!scopeKey || chatHistoryRequests(state).branchInterest !== scopeKey) {
+    return Promise.resolve();
+  }
+  // Passive hydration reuses a settled receipt. Mutations and explicit Retry
+  // own re-enumeration of a current conversation, including retrying errors.
+  const query = getChatBranchesQueryState(state);
+  if (options.ifStale && (query.status === "ready" || query.status === "error")) {
+    return Promise.resolve();
+  }
+  return requestChatBranches(state);
 }
 
 async function requestChatBranches(state: ChatState): Promise<void> {

@@ -545,6 +545,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.assistantAvatarReason = identity.avatarReason ?? null;
     }
     if (snapshot.phase !== "connected") {
+      this.renewPresentedChatBranches();
       if (wasConnected) {
         const currentSessionId =
           typeof state.currentSessionId === "string" ? state.currentSessionId.trim() : "";
@@ -583,6 +584,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         if (agentsList) {
           applyChatAgentsList(state, agentsList, startupClient);
           this.refreshBoardSubscriptions();
+          this.renewPresentedChatBranches();
         }
       };
       this.connectedClient = startupClient;
@@ -624,5 +626,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       void resumeStoredChatOutboxes(state);
     }
     this.reconcileWaitingApprovalSnapshot();
+    this.renewPresentedChatBranches();
   }
 }

@@ -86,9 +86,19 @@ pane or message through a global probe, animation callback, or observer.
 
 Run at least five serial baseline/candidate pairs in ABAB order, using the same
 committed workload, Node/browser versions, machine, seed size and build flags.
-Invoke this command from each variant's full-build checkout; do not point one
-Gateway at the other variant's UI. This scenario accepts only one bundle and
-one pair per invocation. Use separate output directories for every pair/variant.
+Build both variant checkouts with the same runtime profile before measurement:
+
+```sh
+OPENCLAW_LOCAL_CHECK_MODE=throttled GOMAXPROCS=2 pnpm build runtime
+```
+
+This profile builds the Gateway, plugins, UI and build metadata while skipping
+declarations and the worker deployment bundle. Full-build validation is separate;
+never compare a full-build baseline with a runtime-build candidate. Invoke the
+workload from each variant's matching runtime-build checkout; do not point one
+Gateway at the other variant's UI. Record the workload commit, checkout commit and
+build ID for each run. This scenario accepts only one bundle and one pair per
+invocation. Use separate output directories for every pair/variant.
 
 ```sh
 node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
@@ -127,7 +137,7 @@ This workload proves the Chromium request boundary. It does not establish
 Firefox RSS, bounded explicit enumeration, or retained-memory cleanup; those
 remain separate campaign proof.
 
-Aggregate the exact report files after the ten full-stack invocations:
+Aggregate the exact report files after the ten matching-stack invocations:
 
 ```sh
 node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \

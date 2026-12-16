@@ -8,6 +8,7 @@ import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
+import { loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { sendSessionObserverVisibility } from "./chat-observer.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
@@ -28,6 +29,7 @@ import {
   isIncognitoComposerScope,
   resolveChatComposerDurableScope,
 } from "./composer-persistence-state.ts";
+import { resolveChatSnapshotSessionKey } from "./session-snapshot-key.ts";
 import type { SidebarLayout, SidebarSlotId } from "./sidebar-layout-types.ts";
 import {
   closeSlot,
@@ -44,6 +46,57 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   sidebarRegionElement: HTMLElement | null = null;
   sidebarRegionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null = null;
   protected reviewReturn?: { content: SidebarContent; source: HTMLButtonElement };
+  private headerVersionsPresentation: string | undefined;
+  private closeHeaderVersions: (() => void) | undefined;
+
+  private sessionPresentationKey(): string | undefined {
+    const state = this.state;
+    return state
+      ? `${gatewayPresentationScope(this.context.gateway).key}\0${resolveChatSnapshotSessionKey(state, { sessionKey: state.sessionKey })}`
+      : undefined;
+  }
+
+  protected readonly onHeaderVersionsOpenChange = (open: boolean, close?: () => void): void => {
+    this.headerVersionsPresentation = open ? this.sessionPresentationKey() : undefined;
+    this.closeHeaderVersions = open ? close : undefined;
+    if (open) {
+      this.renewPresentedChatBranches();
+    }
+  };
+
+  private retireHeaderVersionsPresentation(): void {
+    const close = this.closeHeaderVersions;
+    // Closing the native menu publishes another visibility event; retire its
+    // owner first so a scope change cannot leave an orphaned loading surface.
+    this.headerVersionsPresentation = undefined;
+    this.closeHeaderVersions = undefined;
+    close?.();
+  }
+
+  protected renewPresentedChatBranches(): void {
+    const state = this.state;
+    const presentation = this.sessionPresentationKey();
+    if (this.headerVersionsPresentation !== presentation) {
+      this.retireHeaderVersionsPresentation();
+    }
+    if (!state || !this.isConnected || !this.presented) {
+      return;
+    }
+    this.syncMobilePresentationSession();
+    const mobile = this.mobilePresentation;
+    // Only an actual open surface renews demand; retained rows and a previous
+    // connection's interest must not enumerate a newly selected conversation.
+    if (
+      this.headerVersionsPresentation ||
+      (this.usesMobileHost &&
+        mobile.open &&
+        !mobile.suspended &&
+        mobile.destination.area === "details" &&
+        mobile.destination.page?.details?.kind === "versions")
+    ) {
+      void loadChatBranches(state);
+    }
+  }
 
   protected takeReviewReturn(state: ChatPageHost): HTMLButtonElement | undefined {
     const entry = this.reviewReturn;
@@ -166,7 +219,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!state) {
       return;
     }
-    const session = `${gatewayPresentationScope(this.context.gateway).key}\0${resolveChatAgentId(state)}\0${state.sessionKey}`;
+    const session = this.sessionPresentationKey()!;
     if (session !== this.mobilePresentation.session) {
       this.cancelMobileExit();
       this.mobilePresentation.session = session;
@@ -185,6 +238,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   protected forgetMobilePresentation(): void {
+    this.retireHeaderVersionsPresentation();
     this.mobilePresentation.session = "";
   }
 
@@ -405,6 +459,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   private syncMobileObserverVisibility(): void {
+    this.renewPresentedChatBranches();
     const layout = this.state?.sidebarLayout;
     if (layout?.columns[0]?.panels.some((panel) => panel.slot === "companion")) {
       this.setSessionObserverVisibility(this.isSlotShown(layout, "companion"));

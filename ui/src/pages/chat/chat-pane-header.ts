@@ -559,7 +559,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               query: branchQuery.status === "idle" ? { status: "loading" } : branchQuery,
               branchSwitchDisabledReason: headerAccess.branchSwitchDisabledReason,
               onBranchSelect,
-              onOpen: this.onHeaderVersionsOpen,
               onRetry: canLoadChatBranches(this.state) ? this.onHeaderVersionsRetry : undefined,
             }
           : undefined,
@@ -668,6 +667,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onCommitRename: () => this.commitHeaderRename(),
       onCancelRename: () => this.cancelHeaderRename(),
       onMenuOpenChange: (open) => {
+        if (!open) {
+          this.onHeaderVersionsOpenChange(false);
+        }
         if (open && row) {
           void this.loadHeaderMenuData(row, agentWorkspace, workspaceGit);
         }
@@ -680,6 +682,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           pathname: pathForAgentPanel(agentId, null, this.context.basePath),
         }),
       onBranchSelect,
+      onVersionsOpen: this.onHeaderVersionsOpen,
+      onVersionsOpenChange: this.onHeaderVersionsOpenChange,
       onOpenSplitView,
       onSplitDown: this.onSplitDown,
       onSplitRight: this.onSplitRight,

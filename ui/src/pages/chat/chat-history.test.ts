@@ -12,7 +12,7 @@ import {
   rewindChatHistory,
   switchChatHistoryBranch,
 } from "./chat-history-actions.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -294,7 +294,7 @@ it("reconciles committed rewind history without overwriting a replacement draft"
   expect(state.handleChatDraftChange).not.toHaveBeenCalled();
 });
 
-it("retries branch metadata after a reconnect read fails", async () => {
+it("keeps a reconnect branch error visible until explicit Retry", async () => {
   const state = withSessions(
     { messages: [] },
     {
@@ -311,6 +311,13 @@ it("retries branch metadata after a reconnect read fails", async () => {
   await loadChatBranches(state);
   expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch - 1);
   await loadChatHistory(state);
+  expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+  expect(getChatBranchesQueryState(state)).toEqual({
+    status: "error",
+    message: "gateway hiccup",
+  });
+  await loadChatBranches(state, { retry: true });
+  expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
   expect(state.chatBranchesSessionKey).toBe(state.sessionKey);
   expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch);
   expect(state.chatBranches).toHaveLength(1);

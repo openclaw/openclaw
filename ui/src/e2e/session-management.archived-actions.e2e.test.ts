@@ -38,8 +38,18 @@ async function expectVersionAuthority(activePane: Locator, mobile: boolean, disa
     await trigger.click();
     const versions = activePane.locator('button[data-value="submenu:versions"]');
     await ui.visible(versions, 10_000);
-    await expect.poll(() => versions.isDisabled()).toBe(disabled);
-    await activePane.page().keyboard.press("Escape");
+    expect(await versions.isDisabled()).toBe(false);
+    await versions.click();
+    const other = activePane
+      .locator('button[data-value^="version:"]')
+      .filter({ hasText: "Other branch" });
+    await ui.visible(other, 10_000);
+    await expect.poll(() => other.isDisabled()).toBe(disabled);
+    if (disabled) {
+      await other.press("Enter");
+      expect(await other.isDisabled()).toBe(true);
+    }
+    await trigger.click();
     await expect.poll(() => versions.isVisible()).toBe(false);
     return;
   }

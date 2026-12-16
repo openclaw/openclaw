@@ -55,6 +55,30 @@ function persistedMessage(
 }
 
 describe("chat branch freshness", () => {
+  it.each(["ready", "error"] as const)(
+    "reuses a %s receipt for passive hydration while mutations and Retry refresh",
+    async (status) => {
+      const listBranches = vi.fn().mockResolvedValue({ branches: [branch("current", true)] });
+      if (status === "error") {
+        listBranches.mockRejectedValueOnce(new Error("Unavailable"));
+      }
+      const state = makeChatHost({
+        requestHandlers: { "sessions.branches.list": listBranches },
+      });
+      await loadChatBranches(state);
+      expect(getChatBranchesQueryState(state).status).toBe(status);
+      await refreshChatBranches(state, { ifStale: true });
+      expect(listBranches).toHaveBeenCalledOnce();
+      await loadChatBranches(state, { retry: true });
+      expect(listBranches).toHaveBeenCalledTimes(2);
+      await refreshChatBranches(state);
+      expect(listBranches).toHaveBeenCalledTimes(3);
+      invalidateChatBranches(state);
+      await refreshChatBranches(state, { ifStale: true });
+      expect(listBranches).toHaveBeenCalledTimes(4);
+    },
+  );
+
   it.each([
     ["invalidation", invalidateChatBranches],
     ["retirement", retireChatBranchRequests],
@@ -295,15 +319,15 @@ describe("chat branch freshness", () => {
   it("fences a pending read when legacy recovery scope resolves and accepts renewed demand", async () => {
     const { state } = createSessionEventState();
     state.settings.gatewayUrl = "ws://test.invalid";
-    let recoveryScope: string | undefined;
-    Object.defineProperty(state.client!, "recoveryScope", { get: () => recoveryScope });
+    const recovery = { scope: undefined as string | undefined };
+    Object.defineProperty(state.client!, "recoveryScope", { get: () => recovery.scope });
     const pending = createDeferred<SessionBranch[]>();
     vi.mocked(state.sessions.listBranches)
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValue([branch("current", true)]);
     const before = chatBranchesScopeKey(state);
     const first = loadChatBranches(state);
-    recoveryScope = "resolved-account";
+    recovery.scope = "resolved-account";
     expect(chatBranchesScopeKey(state)).not.toBe(before);
     expect(getChatBranchesQueryState(state).status).toBe("idle");
     await refreshChatBranches(state);

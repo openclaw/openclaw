@@ -549,6 +549,9 @@ export function Menu(props: BranchProps): JSX.Element {
               return (
                 <Show when={item().children} fallback={<Leaf />}>
                   {(children) => {
+                    // Overlay teardown unsubscribes before closing; consumers still
+                    // need to release the presentation owned by this submenu.
+                    onSettled(() => () => item().onOpenChange?.(false));
                     const childEntries = createMemo(
                       () => {
                         const value = children();

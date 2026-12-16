@@ -8,6 +8,7 @@ import type { SessionWorkspaceGetResult } from "../../api/types.ts";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
@@ -15,6 +16,10 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
+import {
+  displayedChatSessionBranches,
+  getChatBranchesQueryState,
+} from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -55,6 +60,199 @@ describe("chat pane retained presentation lifecycle", () => {
   afterEach(() => {
     resetChatComposerState();
     vi.unstubAllGlobals();
+  });
+
+  function versionsClient(
+    recoveryScope = "test-recovery-scope",
+    agentsList?: Promise<NonNullable<ChatPageHost["agentsList"]>>,
+  ) {
+    return createGatewayBrowserClientFixture({
+      recoveryScope,
+      request: async (method) => {
+        switch (method) {
+          case "agents.list":
+            return (
+              agentsList ?? {
+                defaultId: "main",
+                mainKey: "main",
+                scope: "per-sender",
+                agents: [{ id: "main" }],
+              }
+            );
+          case "sessions.describe":
+            return { session: null };
+          case "sessions.list":
+            return sessionsResult([]);
+          case "models.list":
+            return { models: [] };
+          case "chat.history":
+          case "chat.startup":
+            return { messages: [] };
+          case "users.list":
+            return { profiles: [] };
+          default:
+            return {};
+        }
+      },
+    });
+  }
+
+  function versionsPane(
+    listBranches: SessionCapability["listBranches"],
+    client = versionsClient(),
+  ) {
+    const fixture = createTestChatPane({ client });
+    vi.spyOn(fixture.state.sessions, "listBranches").mockImplementation(listBranches);
+    return fixture;
+  }
+
+  it.each([false, true])(
+    "renews presented Versions after reconnect, opened offline=%s",
+    async (offline) => {
+      const listBranches = vi.fn(async () => []);
+      const { pane } = versionsPane(listBranches);
+      const snapshot = pane.context.gateway.snapshot;
+      if (offline) {
+        pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting" });
+      }
+      pane.onHeaderVersionsOpenChange(true);
+      await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(offline ? 0 : 1));
+      pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting" });
+      pane.applyGatewaySnapshot(snapshot);
+      await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(offline ? 1 : 2));
+      pane.onHeaderVersionsOpenChange(false);
+      pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting" });
+      pane.applyGatewaySnapshot(snapshot);
+      await vi.dynamicImportSettled();
+      expect(listBranches).toHaveBeenCalledTimes(offline ? 1 : 2);
+    },
+  );
+
+  it.each(["recovery", "client"] as const)(
+    "renews visible Versions after %s changes and rejects the old reply",
+    async (change) => {
+      const recovery = {
+        scope: (change === "client" ? "test-recovery-scope" : undefined) as string | undefined,
+      };
+      const client = versionsClient();
+      Object.defineProperty(client, "recoveryScope", { get: () => recovery.scope });
+      const old = createDeferred<[]>();
+      const current = [
+        { leafEntryId: "current", headline: "Current", active: true, messageCount: 1 },
+      ];
+      const listBranches = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValue(current);
+      const { pane, state } = versionsPane(listBranches, client);
+      pane.onHeaderVersionsOpenChange(true);
+      expect(listBranches).toHaveBeenCalledOnce();
+      if (change === "recovery") {
+        recovery.scope = "resolved-account";
+      }
+      pane.applyGatewaySnapshot({
+        ...pane.context.gateway.snapshot,
+        client: change === "client" ? versionsClient() : client,
+      });
+      await vi.waitFor(() => expect(displayedChatSessionBranches(state)).toEqual(current));
+      if (change === "client") {
+        await vi.waitFor(() => expect(Reflect.get(pane, "deferredSessionHydration")).toBeNull());
+      }
+      expect(listBranches).toHaveBeenCalledTimes(2);
+      old.resolve([]);
+      await vi.dynamicImportSettled();
+      expect(displayedChatSessionBranches(state)).toEqual(current);
+    },
+  );
+
+  it.each(["account", "revision"] as const)(
+    "retires Versions demand on %s replacement, hide, and disposal",
+    async (change) => {
+      const listBranches = vi.fn(async () => []);
+      const { pane, state } = versionsPane(listBranches);
+      pane.onHeaderVersionsOpenChange(true);
+      await vi.waitFor(() => expect(listBranches).toHaveBeenCalledOnce());
+      const client = versionsClient();
+      pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client });
+      await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(2));
+      const replacement = versionsClient(
+        change === "account" ? "other-account" : "test-recovery-scope",
+      );
+      if (change === "revision") {
+        Reflect.set(pane.context.gateway, "connectionRevision", 1);
+      }
+      pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client: replacement });
+      await vi.dynamicImportSettled();
+      expect(listBranches).toHaveBeenCalledTimes(2);
+      pane.onHeaderVersionsOpenChange(true);
+      await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(3));
+      pane.presented = false;
+      pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
+      pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "connected" });
+      pane.presented = true;
+      await vi.dynamicImportSettled();
+      expect(listBranches).toHaveBeenCalledTimes(3);
+      pane.onHeaderVersionsOpenChange(true);
+      await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(4));
+      pane.sessionKey = "agent:main:replacement";
+      pane.synchronizeInputs({ sessionKey: true });
+      await vi.dynamicImportSettled();
+      expect(state.sessionKey).toBe("agent:main:replacement");
+      expect(listBranches).toHaveBeenCalledTimes(4);
+      pane.disconnectedCallback();
+      pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "connected" });
+      expect(listBranches).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  it("retires Versions intent when delayed startup changes the main alias owner", async () => {
+    const listBranches = vi.fn(async () => []);
+    const agents = createDeferred<NonNullable<ChatPageHost["agentsList"]>>();
+    const { pane, state } = versionsPane(
+      listBranches,
+      versionsClient("test-recovery-scope", agents.promise),
+    );
+    state.sessionKey = "main";
+    state.agentsList = {
+      defaultId: "first",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "first" }],
+    };
+    pane.context.agents.state.agentsList = state.agentsList;
+    vi.spyOn(pane.context.agents, "ensureList").mockReturnValue(agents.promise);
+    pane.onHeaderVersionsOpenChange(true);
+    await vi.waitFor(() => expect(listBranches).toHaveBeenCalledOnce());
+    const snapshot = pane.context.gateway.snapshot;
+    pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting" });
+    pane.applyGatewaySnapshot(snapshot);
+    await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(2));
+    agents.resolve({
+      defaultId: "second",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "second" }],
+    });
+    await vi.waitFor(() => expect(state.agentsList?.defaultId).toBe("second"));
+    expect(getChatBranchesQueryState(state).status).toBe("idle");
+    expect(listBranches).toHaveBeenCalledTimes(2);
+    pane.onHeaderVersionsOpenChange(true);
+    await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(3));
+  });
+
+  it("retires visible global Versions when the actual agent-selection owner changes", async () => {
+    const fixture = createMountedPanes([{ key: "global", kind: "direct", updatedAt: 1 }]);
+    const pane = fixture.mount("global");
+    pane.agentId = undefined;
+    await pane.updateComplete;
+    await vi.dynamicImportSettled();
+    const listBranches = vi.spyOn(pane.state.sessions, "listBranches").mockResolvedValue([]);
+    pane.onHeaderVersionsOpenChange(true);
+    await vi.waitFor(() => expect(listBranches).toHaveBeenCalledOnce());
+    fixture.context.agentSelection.set("research");
+    await vi.dynamicImportSettled();
+    expect(pane.state.assistantAgentId).toBe("research");
+    expect(getChatBranchesQueryState(pane.state).status).toBe("idle");
+    expect(listBranches).toHaveBeenCalledOnce();
+    pane.onHeaderVersionsOpenChange(true);
+    await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(2));
   });
 
   it.each([false, true])(

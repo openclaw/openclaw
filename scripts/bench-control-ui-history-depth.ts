@@ -641,7 +641,7 @@ async function runBranchActions(
       cpuProfile: values["profile-branch-phase"] === phase,
     });
     const started = Date.now();
-    let engine: EngineMetrics | null = null;
+    let engine: EngineMetrics | null;
     let durationMs: number;
     try {
       await action();
@@ -732,14 +732,12 @@ async function runBranchActions(
         throw new Error("Visible active branch does not show the injected final");
       }
     });
-    const refreshed = rpc.records
-      .filter(
-        (read) =>
-          read.phase === "observed-final" &&
-          read.method === "sessions.branches.list" &&
-          read.sessionKey === key,
-      )
-      .at(-1);
+    const refreshed = rpc.records.findLast(
+      (read) =>
+        read.phase === "observed-final" &&
+        read.method === "sessions.branches.list" &&
+        read.sessionKey === key,
+    );
     if (
       !injected ||
       refreshed?.activeLeaf !== injected.messageId ||
@@ -1278,7 +1276,7 @@ try {
   );
   for (const [key, count] of [
     ...(values.scenario === "branch-demand" ? branchKeys : [sessionKey]).map(
-      (key) => [key, options.messages] as const,
+      (branchKey) => [branchKey, options.messages] as const,
     ),
     ...otherKeys.map((other) => [other, otherSessionMessages] as const),
   ]) {
@@ -1313,7 +1311,7 @@ try {
         },
       );
       const question = history.messages.findLast((message) => message.role === "user");
-      const id = (question?.__openclaw as { id?: string } | undefined)?.id;
+      const id = (question?.["__openclaw"] as { id?: string } | undefined)?.id;
       if (!id) {
         throw new Error("Branch fixture has no user entry identity");
       }

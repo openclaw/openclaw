@@ -111,6 +111,7 @@ export type TestChatPane = HTMLElement &
     ) => ChatPageHost["sidebarLayout"];
     connectedClient: GatewayBrowserClient | null;
     applyGatewaySnapshot: (snapshot: ApplicationContext["gateway"]["snapshot"]) => void;
+    onHeaderVersionsOpenChange: (open: boolean, close?: () => void) => void;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;

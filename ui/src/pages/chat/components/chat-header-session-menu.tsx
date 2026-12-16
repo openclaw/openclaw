@@ -47,10 +47,10 @@ export type HeaderMenuVersions = {
   branches: readonly SessionBranch[];
   disabledReason: string | null;
   onSelect: (leafEntryId: string) => void;
-  scopeKey?: string;
   hidden?: boolean;
   query?: ChatSessionVersionsMobileProps["query"];
   onOpen?: () => void;
+  onOpenChange?: (open: boolean, close?: () => void) => void;
   onRetry?: () => void;
 };
 export type HeaderMenuProps = {

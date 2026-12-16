@@ -101,10 +101,10 @@ export function createHeaderMenuPresentation(
                 branches: h.branches,
                 disabledReason: h.branchSwitchDisabledReason,
                 onSelect: h.onBranchSelect,
-                scopeKey: h.mobileVersions?.scopeKey,
                 hidden: h.hasVersions === false,
                 query: h.mobileVersions?.query,
-                onOpen: h.mobileVersions?.onOpen,
+                onOpen: h.onVersionsOpen,
+                onOpenChange: h.onVersionsOpenChange,
                 onRetry: h.mobileVersions?.onRetry,
               },
       };

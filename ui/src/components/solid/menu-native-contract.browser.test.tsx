@@ -393,6 +393,27 @@ function liveMenu(
 }
 
 describe("Solid menu branch lifetime", () => {
+  it("releases submenu presentation when its branch or owner is disposed", async () => {
+    const changed = vi.fn();
+    const branch = {
+      ...submenuBranch("versions", [{ id: "older", label: "Older" }]),
+      onOpenChange: changed,
+    };
+    const remaining = { id: "remaining", label: "Remaining" };
+    const view = liveMenu([branch, remaining]);
+    await openMenu();
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.update([remaining]);
+    expect(changed).toHaveBeenLastCalledWith(false);
+    expect(surface().matches(":popover-open")).toBe(true);
+    view.update([branch, remaining]);
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.unmount();
+    expect(changed).toHaveBeenLastCalledWith(false);
+  });
+
   it("opens a clicked submenu without waiting for its pending hover delay", async () => {
     mountMenu();
     await openMenu();

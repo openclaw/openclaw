@@ -289,7 +289,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
           if (client) {
             void this.loadHeaderPlatform(client, connectionGeneration);
           }
-          void refreshChatBranches(state);
+          void refreshChatBranches(state, { ifStale: true });
           void this.probeSessionDiscussion(sessionKey);
           this.hydrateSessionCompanion(sessionKey);
           void this.refreshSessionPullRequests();
@@ -492,6 +492,9 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       : resolveSessionKey(sessionKey, this.context.gateway.snapshot.hello);
     if (!nextSessionKey) {
       return null;
+    }
+    if (state.sessionKey !== nextSessionKey) {
+      this.forgetMobilePresentation();
     }
     state.sessionKey = nextSessionKey;
     return nextSessionKey;
