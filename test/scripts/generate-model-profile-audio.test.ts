@@ -32,6 +32,11 @@ const sources = [
     },
   ],
 ] as const satisfies readonly ProfileSource[];
+const boundedSpeech = [
+  "OPENAI_SPEECH",
+  speechSource,
+  { ...sources[0][2], speed: [0.5, 2] },
+] as const satisfies ProfileSource;
 const talk = [
   "TALK",
   "extensions/studio/model-profiles/talk.yml",
@@ -100,6 +105,10 @@ function resource(name: string, overrides: Record<string, unknown>) {
     metadata: { namespace: "openclaw", name },
     ...overrides,
   };
+}
+
+function speechSpec(settings: Record<string, unknown>) {
+  return { common: { behavior: { synthesis: settings } } };
 }
 
 function generateAudio(
@@ -279,6 +288,83 @@ it.each([undefined, ["other-route"], ["openclaw:openai-realtime-transcription", 
     ).rejects.toThrow("audio profile applicability");
   },
 );
+
+it.each([0.5, 1.25, 2])("emits speech speed %s within inclusive limits", async (speed) => {
+  const outputs = await generateAudio({ speech: { spec: speechSpec({ voice: "jade", speed }) } }, [
+    boundedSpeech,
+  ]);
+  expect(outputs.get("extensions/openai/model-profiles/speech.generated.ts")).toContain(
+    `export const OPENAI_SPEECH_DEFAULTS = { voice: "jade", speed: ${speed} } as const;`,
+  );
+});
+
+it("requires the voice and speed to originate in the consuming leaf", async () => {
+  await expect(
+    generateAudio({ speech: { spec: speechSpec({ speed: 1 }) } }, [boundedSpeech]),
+  ).rejects.toThrow("Unsupported audio defaults");
+  for (const leaf of [synthesis, { speed: 1 }]) {
+    await expect(
+      generateAudio(
+        {
+          base: { spec: { ...baseSpec, ...speechSpec({ voice: "jade", speed: 1 }) } },
+          speech: { spec: speechSpec(leaf) },
+        },
+        [boundedSpeech],
+      ),
+    ).rejects.toThrow("non-leaf origin");
+  }
+});
+
+it.each([undefined, 0.49, 2.01])("rejects missing or out-of-range speed %s", async (speed) => {
+  await expect(
+    generateAudio({ speech: { spec: speechSpec({ ...synthesis, speed }) } }, [boundedSpeech]),
+  ).rejects.toThrow("Missing or out-of-range speech speed");
+});
+
+it.each([0, "1"])("rejects malformed speed %j through the schema", async (speed) => {
+  await expect(
+    generateAudio({ speech: { spec: speechSpec({ ...synthesis, speed }) } }, [boundedSpeech]),
+  ).rejects.toThrow("Invalid Agent Profile v2");
+});
+
+it("checks the declared speed range independently of the selected speed", async () => {
+  const speech = { spec: speechSpec({ ...synthesis, speed: 1 }) };
+  const invalidRanges = [
+    [0, 2],
+    [2, 1],
+    [Number.NaN, 2],
+    [0.5, Infinity],
+  ] as const;
+  for (const speed of invalidRanges) {
+    await expect(
+      generateAudio({ speech }, [["SPEECH", speechSource, { ...sources[0][2], speed }]]),
+    ).rejects.toThrow("Invalid speech speed range");
+  }
+  const narrow = ["SPEECH", speechSource, { ...sources[0][2], speed: [1.1, 2] }] as const;
+  await expect(generateAudio({ speech }, [narrow])).rejects.toThrow("out-of-range speech speed");
+});
+
+it("requires exactly the speech class declared by the consumer", async () => {
+  const classId = "openclaw:upstream";
+  const scoped = ["SPEECH", speechSource, { ...sources[0][2], classId }] as const;
+  const appliesTo = { providers: ["openai"], runtimes: ["embedded"], tasks: ["speech-synthesis"] };
+  const profile = (classes?: string[]) => ({ speech: { appliesTo: { ...appliesTo, classes } } });
+  const outputs = await generateAudio(profile([classId]), [scoped]);
+  expect(outputs.get("extensions/openai/model-profiles/speech.generated.ts")).toContain(
+    'export const SPEECH_DEFAULTS = { voice: "ember" } as const;',
+  );
+  for (const classes of [undefined, ["other"], [classId, "other"]]) {
+    await expect(generateAudio(profile(classes), [scoped])).rejects.toThrow(
+      "audio profile applicability",
+    );
+  }
+  await expect(generateAudio(profile([classId]), [sources[0]])).rejects.toThrow(
+    "audio profile applicability",
+  );
+  const padded = ` ${classId} `;
+  const paddedScope = ["SPEECH", speechSource, { ...sources[0][2], classId: padded }] as const;
+  await expect(generateAudio(profile([padded]), [paddedScope])).rejects.toThrow();
+});
 
 it.each([
   { voice: "ember", speed: 1.2 },
