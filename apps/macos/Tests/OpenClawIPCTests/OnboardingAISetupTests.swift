@@ -1085,31 +1085,50 @@ struct OnboardingAISetupTests {
         }
     }
 
-    @Test(arguments: ["newly-ready", "already-ready", "still-idle", "background", "changed-selection"])
+    @Test(arguments: [
+        "newly-ready", "already-ready", "still-idle", "background", "changed-selection",
+        "retry-ollama", "retry-catalog", "retry-background", "retry-changed-selection", "retry-already-ready",
+    ])
     func `only an explicit local refresh reveals newly ready Llama`(_ scenario: String) async throws {
         try await TestIsolation.withIsolatedState {
             let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLocalRefreshTests"))
             let recorder = AISetupRequestRecorder()
             let detections = AISetupSocketGeneration()
-            let discovery = AISetupRequestGate()
+            let failures = scenario == "retry-catalog" ? 2 : (scenario.hasPrefix("retry-") ? 1 : 0)
+            let scans = (0...failures).map { _ in AISetupRequestGate() }
+            let wasReady = scenario.hasSuffix("already-ready")
+            let changeSelection = scenario.hasSuffix("changed-selection")
             let session = makeAISetupRequestSession(
                 recorder: recorder,
                 handler: { task, request in
                     let partial = request.method == "openclaw.setup.options"
                     guard partial || request.method == "openclaw.setup.detect" else { return }
-                    let refresh = !partial && detections.claim() > 0
-                    if refresh { await discovery.wait() }
-                    let ready = scenario == "already-ready" || (refresh && scenario != "still-idle")
+                    let scan = partial ? 0 : detections.claim()
+                    if scan > 0 {
+                        guard scan <= scans.count else { return }
+                        await scans[scan - 1].wait()
+                        if scan <= failures {
+                            task.emitReceiveSuccess(.data(unavailableGatewayResponse(id: request.id)))
+                            return
+                        }
+                    }
+                    let ready = wasReady || (scan > 0 && scenario != "still-idle")
                     let llama = """
                     {"kind":"provider-auto:llama-app","label":"Llama","detail":"Ready model",
                       "modelRef":"llama-app/ggml-org/gemma-4-E4B-it-GGUF:Q8_0"}
                     """
                     let ollama = #"{"kind":"ollama-auto","label":"Ollama","detail":"Local","modelRef":"ollama/test"}"#
                     let idle = #"{"id":"llama-app","label":"Llama","detail":"running","reason":"No eligible model"}"#
-                    let candidates = partial ? "" : (ready ? "\(llama),\(ollama)" : ollama)
+                    let catalogOnly = scenario == "retry-catalog"
+                    let candidates = [ready ? llama : nil, catalogOnly ? nil : ollama].compactMap { $0 }
+                    let install = """
+                    {"id":"lmstudio","label":"LM Studio","hint":"Install","website":"https://lmstudio.ai/","icon":""}
+                    """
                     task.emitReceiveSuccess(.data(Data("""
                     {"type":"res","id":"\(request.id)","ok":true,"payload":{
-                      "candidates":[\(candidates)],"unavailableCandidates":[\(partial || ready ? "" : idle)],
+                      "candidates":[\(partial ? "" : candidates.joined(separator: ","))],
+                      "unavailableCandidates":[\(partial || ready ? "" : idle)],
+                      "recommendedInstalls":[\(!partial && catalogOnly ? install : "")],
                       "manualProviders":[{"id":"key","label":"API key"}],
                       "prepareOptions":[{"id":"llama-app","label":"Llama","website":"https://llama.app/",
                         "actionLabel":"Connect Llama"}],"setupComplete":false}}
@@ -1138,14 +1157,31 @@ struct OnboardingAISetupTests {
                     } else {
                         try await pressOnboardingEntryButton("Refresh apps", in: hosting)
                     }
-                    try await TestWait.state("manifest options before discovery") {
-                        let surface = try await inspectAISetupAccessibility(hosting)
-                        return model.discovering && surface.labels.contains { $0.contains("Connect Llama") }
+                    for (index, scan) in scans.enumerated() {
+                        try await TestWait.state("manifest options before discovery") {
+                            let surface = try await inspectAISetupAccessibility(hosting)
+                            return model.discovering && surface.labels.contains { $0.contains("Connect Llama") }
+                        }
+                        let partial = try await inspectAISetupAccessibility(hosting)
+                        #expect(!partial.labels.contains("Download apps"))
+                        #expect(partial.actions["Download Llama"] == nil)
+                        if index == failures { break }
+                        await scan.release()
+                        try await TestWait.state("scan failure offers a retry without downloads") {
+                            let surface = try await inspectAISetupAccessibility(hosting)
+                            return !model.discovering && model.detectError != nil &&
+                                surface.actions["Try again"] == true
+                        }
+                        let failed = try await inspectAISetupAccessibility(hosting)
+                        #expect(!failed.labels.contains("Download apps"))
+                        #expect(failed.actions["Download Llama"] == nil)
+                        if scenario == "retry-background" {
+                            model.retryFromScratch()
+                        } else {
+                            try await pressOnboardingEntryButton("Try again", in: hosting)
+                        }
                     }
-                    let partial = try await inspectAISetupAccessibility(hosting)
-                    #expect(!partial.labels.contains("Download apps"))
-                    #expect(partial.actions["Download Llama"] == nil)
-                    if scenario == "changed-selection" {
+                    if changeSelection {
                         try await pressOnboardingEntryButton("Choose another AI", in: hosting)
                         try await TestWait.state("returned to provider list") {
                             try await inspectAISetupAccessibility(hosting).actions["More providers"] == true
@@ -1156,29 +1192,81 @@ struct OnboardingAISetupTests {
                             return surface.labels.contains { $0.contains("Paste a key from your provider") }
                         }
                     }
-                    await discovery.release()
+                    await scans.last?.release()
                     try await TestWait.state("full discovery respects the current choice") {
                         guard !model.discovering, model.phase == .ready else { return false }
                         let surface = try await inspectAISetupAccessibility(hosting)
-                        if scenario == "newly-ready" {
+                        if ["newly-ready", "retry-ollama", "retry-catalog"].contains(scenario) {
                             return surface.actions["More providers"] == true &&
                                 surface.labels.contains { $0.contains("Ready model") }
                         }
-                        if scenario == "changed-selection" {
+                        if changeSelection {
                             return surface.labels.contains { $0.contains("Paste a key from your provider") }
                         }
                         return surface.actions["Refresh apps"] == true && surface.actions["Download Llama"] == nil
                     }
                     #expect(model.selectedKind == nil)
                     let methods = await recorder.snapshot().methods
-                    #expect(methods.filter { $0 == "openclaw.setup.detect" }.count == 2)
+                    #expect(methods.filter { $0 == "openclaw.setup.detect" }.count == 2 + failures)
                     #expect(!methods.contains("openclaw.setup.activate"))
                 }
             } catch {
-                await discovery.release()
+                for scan in scans { await scan.release() }
                 model.resetForGatewayChange()
                 await gateway.shutdown()
                 throw error
+            }
+            await gateway.shutdown()
+        }
+    }
+
+    @Test func `failed Claude activation does not hide downloads from a completed scan`() async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingDownloadAfterActivationTests"))
+            let recorder = AISetupRequestRecorder()
+            let session = makeAISetupRequestSession(recorder: recorder, handler: { task, request in
+                switch request.method {
+                case "openclaw.setup.detect":
+                    task.emitReceiveSuccess(.data(Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "candidates":[{"kind":"claude-cli","label":"Claude Code","detail":"Installed",
+                        "modelRef":"claude-cli/claude-opus-4-8","credentials":true}],
+                      "manualProviders":[{"id":"key","label":"API key"}],
+                      "recommendedInstalls":[
+                        {"id":"llama-app","label":"Llama","website":"https://llama.app/","hint":"","icon":""},
+                        {"id":"codex-cli","label":"Codex","website":"https://example.invalid/","hint":"","icon":""}],
+                      "setupComplete":false}}
+                    """.utf8)))
+                case "openclaw.setup.activate":
+                    task.emitReceiveSuccess(.data(failedActivationResponse(id: request.id)))
+                default:
+                    break
+                }
+            })
+            let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+            await model.detectConnections()
+            try await self.withMountedPicker(model, width: 520) { hosting in
+                try await pressOnboardingEntryButton("onboarding-ai-row-claude", in: hosting)
+                try await TestWait.state("Claude activation failed") {
+                    model.phase == .ready && model.detectError != nil
+                }
+                try await pressOnboardingEntryButton("Choose another AI", in: hosting)
+                try await TestWait.state("return to provider choices") {
+                    try await inspectAISetupAccessibility(hosting).actions["More providers"] == true
+                }
+                try await pressOnboardingEntryButton("More providers", in: hosting)
+                try await TestWait.state("other app download still available") {
+                    try await inspectAISetupAccessibility(hosting).actions["Download Codex"] == true
+                }
+                try await pressOnboardingEntryButton("onboarding-ai-row-local-model", in: hosting)
+                try await TestWait.state("local app download still available") {
+                    try await inspectAISetupAccessibility(hosting).actions["Download Llama"] == true
+                }
+                #expect(model.detectError != nil)
+                let methods = await recorder.snapshot().methods
+                #expect(methods.filter { $0 == "openclaw.setup.detect" }.count == 1)
+                #expect(methods.filter { $0 == "openclaw.setup.activate" }.count == 1)
             }
             await gateway.shutdown()
         }

@@ -42,6 +42,15 @@ final class OnboardingAISetupModel {
     private(set) var statuses: [String: CandidateStatus] = [:]
     private(set) var selectedKind: String?
     private(set) var detectError: Failure?
+
+    /// Only a complete scan can establish that an app is absent. Connection errors also use detectError.
+    enum DiscoveryState: Equatable {
+        case pending
+        case failed(refreshID: UUID?)
+        case complete(refreshID: UUID?)
+    }
+
+    private(set) var discoveryState: DiscoveryState = .pending
     /// Known choices are usable while Gateway discovery still runs.
     private(set) var discovering = false
     private(set) var pendingActivationVerification = false
@@ -114,7 +123,16 @@ final class OnboardingAISetupModel {
         self.resumeSetup(intent: self.automaticSetupIntent)
     }
 
-    func retryFromScratch(onDiscovered: (@MainActor () -> Void)? = nil) {
+    /// Retry the same explicit refresh only after its own scan failed, not after a failed activation.
+    func retryDiscovery() {
+        if case let .failed(refreshID) = self.discoveryState {
+            self.retryFromScratch(refreshID: refreshID)
+        } else {
+            self.retryFromScratch()
+        }
+    }
+
+    func retryFromScratch(refreshID: UUID? = nil) {
         // The configured-Gateway preflight has its own read-only retry. Never
         // turn an unavailable agents.list response into setup mutation.
         guard self.configuredGatewayBlocker == nil else { return }
@@ -137,7 +155,7 @@ final class OnboardingAISetupModel {
             return
         }
         self.resetForGatewayChange()
-        self.scheduleDetection(onDiscovered: onDiscovered)
+        self.scheduleDetection(refreshID: refreshID)
     }
 
     func waitForPendingActivationDeadline() {
@@ -550,6 +568,7 @@ final class OnboardingAISetupModel {
         self.selectedKind = nil
         self.detectError = nil
         self.detectionID = nil
+        self.discoveryState = .pending
         self.discovering = false
         self.pendingActivationVerification = false
         self.waitingForPendingActivationDeadline = false
@@ -580,7 +599,7 @@ extension OnboardingAISetupModel {
         intent: SetupIntent = .startSetup,
         preparedChoiceID: String? = nil,
         preparedProviderLabel: String? = nil,
-        onDiscovered: (@MainActor () -> Void)? = nil)
+        refreshID: UUID? = nil)
     {
         self.started = true
         self.phase = .detecting
@@ -594,7 +613,7 @@ extension OnboardingAISetupModel {
                 intent: intent,
                 preparedChoiceID: preparedChoiceID,
                 preparedProviderLabel: preparedProviderLabel,
-                onDiscovered: onDiscovered)
+                refreshID: refreshID)
         }
     }
 
@@ -603,7 +622,7 @@ extension OnboardingAISetupModel {
         intent: SetupIntent,
         preparedChoiceID: String? = nil,
         preparedProviderLabel: String? = nil,
-        onDiscovered: (@MainActor () -> Void)? = nil) async
+        refreshID: UUID? = nil) async
     {
         // Gateway awaits can yield to a route reset or cancellation. Revalidate
         // before every activation side effect so stale attempts cannot hand off.
@@ -613,6 +632,7 @@ extension OnboardingAISetupModel {
         // choice the person made while it ran.
         let detection = UUID()
         self.detectionID = detection
+        self.discoveryState = .pending
         self.discovering = false
         defer { if self.detectionID == detection { self.discovering = false } }
         // Reconciliation refreshes choices, not mutation authority. Keep its
@@ -653,6 +673,7 @@ extension OnboardingAISetupModel {
             if self.discovering, self.hasSetupAttemptInFlight || !self.isCurrentAttempt(context) {
                 // A choice started during discovery owns the page; late results only add candidates.
                 self.mergeDiscoveredCandidates(result)
+                self.discoveryState = .complete(refreshID: nil)
                 return
             }
             guard self.isCurrentAttempt(context) else { return }
@@ -671,6 +692,7 @@ extension OnboardingAISetupModel {
             for candidate in self.candidates {
                 self.statuses[candidate.kind] = .untried
             }
+            self.discoveryState = .complete(refreshID: refreshID)
             self.phase = .ready
             if let preparedChoiceID {
                 // Detection kinds encode the provider-auth choice ID, while
@@ -689,13 +711,11 @@ extension OnboardingAISetupModel {
                 }
                 return
             }
-            // Detection is presentation-only. Existing credentials and native
-            // subscriptions are never tested or selected until the user clicks one.
-            onDiscovered?()
         } catch {
             guard self.detectionID == detection else { return }
             if self.discovering, self.hasSetupAttemptInFlight || !self.isCurrentAttempt(context) {
                 // Report the failed scan without interrupting the person's choice.
+                self.discoveryState = .failed(refreshID: nil)
                 self.detectError = Self.transportFailure(error.localizedDescription)
                 return
             }
@@ -704,6 +724,7 @@ extension OnboardingAISetupModel {
                 self.enterConfiguredGatewayBlocker(.authentication(authIssue))
                 return
             }
+            self.discoveryState = .failed(refreshID: refreshID)
             self.phase = .ready
             self.detectError = Self.transportFailure(error.localizedDescription)
         }
@@ -807,6 +828,7 @@ extension OnboardingAISetupModel {
     }
 
     private func failDetectionForMissingRoute() {
+        self.discoveryState = .failed(refreshID: nil)
         self.phase = .ready
         self.detectError = Self.transportFailure(
             "No Gateway is selected. Select a Gateway, then try again.")

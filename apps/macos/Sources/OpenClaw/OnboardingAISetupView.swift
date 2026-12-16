@@ -88,6 +88,7 @@ struct OnboardingAISetupView: View {
     /// The picked provider. Its card replaces the list until the user chooses another.
     @State private var openRow: OnboardingAIPicker.Row?
     @State private var showMoreProviders = false
+    @State private var localRefreshID: UUID?
 
     static func gatewayAuthCard(for issue: RemoteGatewayAuthIssue) -> GatewayAuthCard {
         GatewayAuthCard(
@@ -109,6 +110,11 @@ struct OnboardingAISetupView: View {
                 if expanded {
                     withAnimation { scroll.scrollTo("more-providers-toggle", anchor: .top) }
                 }
+            }
+            .onChange(of: self.model.discoveryState) { _, state in
+                guard case let .complete(refreshID) = state, let refreshID, refreshID == self.localRefreshID,
+                      self.openRow?.id == .localModel, self.picker.hasDirectLlama else { return }
+                self.openRow = nil
             }
             .onChange(of: self.model.manualError) { _, error in
                 if error != nil {
@@ -253,7 +259,7 @@ struct OnboardingAISetupView: View {
                 if self.model.configuredGatewayProbeUnavailable {
                     self.retryConfiguredGatewayProbe(.startSetup)
                 } else {
-                    self.model.retryFromScratch()
+                    self.model.retryDiscovery()
                 }
             }
         }
@@ -265,7 +271,7 @@ struct OnboardingAISetupView: View {
                 docsSlug: "start/onboarding",
                 retryTitle: "Try again")
             {
-                self.model.retryFromScratch()
+                self.model.retryDiscovery()
             }
         }
     }
@@ -471,6 +477,7 @@ struct OnboardingAISetupView: View {
 
     private func select(_ row: OnboardingAIPicker.Row) {
         withAnimation(.easeInOut(duration: 0.15)) {
+            self.localRefreshID = nil
             self.openRow = row
             switch row.action {
             case let .candidate(kind):
@@ -615,8 +622,7 @@ struct OnboardingAISetupView: View {
     @ViewBuilder
     private func downloadSection(_ installs: [OnboardingAISetupModel.RecommendedInstall]) -> some View {
         let links = installs.compactMap(OnboardingAppDownload.init)
-        // Manifest options can arrive before the Gateway knows which apps are already running.
-        if !self.model.discovering, self.model.detectError == nil, !links.isEmpty {
+        if case .complete = self.model.discoveryState, !links.isEmpty {
             Divider().padding(.top, 4)
             Text("Download apps")
                 .font(.callout.weight(.semibold))
@@ -649,11 +655,9 @@ struct OnboardingAISetupView: View {
 
     private var refreshAppsButton: some View {
         Button("Refresh apps") {
-            let revealLlama = self.openRow?.id == .localModel && !self.picker.hasDirectLlama
-            self.model.retryFromScratch {
-                guard revealLlama, self.openRow?.id == .localModel, self.picker.hasDirectLlama else { return }
-                self.openRow = nil
-            }
+            // A retry may finish after the user left this card and opened another one.
+            self.localRefreshID = self.openRow?.id == .localModel && !self.picker.hasDirectLlama ? UUID() : nil
+            self.model.retryFromScratch(refreshID: self.localRefreshID)
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
