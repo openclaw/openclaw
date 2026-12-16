@@ -681,6 +681,7 @@ describe("interrupted npm downloads", () => {
         const step = argv[1]!;
         const versionProbe = step === "--version";
         if (!versionProbe) {
+          expect(argv).toContain("--heading=npm");
           started.push(step);
         }
         const interrupted =

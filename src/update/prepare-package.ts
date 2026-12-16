@@ -55,7 +55,7 @@ export async function preparePackage(params: {
     return result.stdout;
   };
   const runNpm = (args: string[], cwd: string, commandEnv = env) =>
-    retryAsync(() => run([...params.npm, ...args], cwd, commandEnv), {
+    retryAsync(() => run([...params.npm, ...args, "--heading=npm"], cwd, commandEnv), {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
