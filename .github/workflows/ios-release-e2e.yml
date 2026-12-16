@@ -9,9 +9,9 @@ permissions:
 jobs:
   control:
     cache-mode: none
-    runs-on: macos-15
+    runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       CONTROL_INCLUDE_ALERT: ${{ matrix.include_alert }}
     timeout-minutes: 20
     strategy:
@@ -29,7 +29,7 @@ jobs:
           import json, os, pathlib, platform, re, subprocess
           proof=pathlib.Path(os.environ['RUNNER_TEMP'])/'notification-authorization-control.json'
           d={'schema':1,'kind':'installed-sdk-admission','sourceSha':os.environ['GITHUB_SHA'],
-             'comparisonRole':'older-explicit-permission-identity-diagnostic','qualifiesCurrentTarget':False,'status':'failed',
+             'comparisonRole':'standard-runner-identity-diagnostic','qualifiesCurrentTarget':False,'status':'failed',
              'architecture':platform.machine()}
           proof.write_text(json.dumps(d))
           def output(args, timeout=30):
@@ -39,7 +39,7 @@ jobs:
           gui=subprocess.run(['pgrep','-x','Simulator'],capture_output=True,timeout=5)
           d['simulatorUIWasRunning']=True if gui.returncode==0 else (False if gui.returncode==1 else None)
           proof.write_text(json.dumps(d))
-          assert d['architecture']=='arm64' and d['xcode']=='26.3' and d['xcodeBuild']=='17C529', 'reference toolchain mismatch'
+          assert d['architecture']=='arm64' and d['xcode']=='27.1' and d['xcodeBuild']=='27A9275', 'reference toolchain mismatch'
           d['macOS']=output(['sw_vers','-productVersion']).strip()
           d['macOSBuild']=output(['sw_vers','-buildVersion']).strip()
           runtimes=json.loads(output(['xcrun','simctl','list','runtimes','--json'], timeout=90))['runtimes']
@@ -51,9 +51,9 @@ jobs:
           candidates=[]
           for runtime in runtimes:
               version=runtime.get('version','')
-              if runtime.get('isAvailable') is not True or not re.fullmatch(r'26\.\d+(?:\.\d+)?',version): continue
+              if runtime.get('isAvailable') is not True or not re.fullmatch(r'27\.2(?:\.0)?',version): continue
               numbers=tuple(int(x) for x in version.split('.'))
-              if numbers >= (26,2) and re.fullmatch(r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+',runtime.get('identifier','')):
+              if numbers[:2] == (27,2) and re.fullmatch(r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+',runtime.get('identifier','')):
                   candidates.append((numbers,runtime))
           assert candidates, 'compatible installed reference runtime absent'
           runtime=max(candidates,key=lambda r:r[0])[1]
