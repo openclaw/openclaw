@@ -684,21 +684,22 @@ button.sidebar-image-view__image {
   color: var(--warn);
 }
 
-.session-diff__path {
+.session-diff__path,
+.session-diff__old-path {
   display: flex;
   align-items: baseline;
+  min-width: 0;
+}
+
+.session-diff__path {
   gap: 6px;
   flex: 1;
-  min-width: 0;
   font-family: var(--mono);
   white-space: nowrap;
 }
 
 .session-diff__old-path {
-  display: flex;
-  align-items: baseline;
   gap: 4px;
-  min-width: 0;
   max-width: 110px;
   flex-shrink: 1;
   text-overflow: clip;
@@ -796,14 +797,13 @@ button.sidebar-image-view__image {
   align-items: center;
 }
 
-.session-diff__file .chat-diff__row--skip .chat-diff__text {
+.session-diff__file .chat-diff__row--skip .chat-diff__text,
+.session-diff__gap-controls {
   display: inline-flex;
   align-items: center;
 }
 
 .session-diff__gap-controls {
-  display: inline-flex;
-  align-items: center;
   gap: 3px;
 }
 

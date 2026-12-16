@@ -15,7 +15,7 @@ export type ProfileSource = readonly [
         task: "transcription";
         classId: string;
         mode?: never;
-        segmentation?: "endpointing" | "commit-strategy";
+        segmentation?: "endpointing" | "commit-strategy" | "provider";
       }
     | {
         provider: string;

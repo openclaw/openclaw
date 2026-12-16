@@ -20,15 +20,18 @@ import {
 import { AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE } from "./amazon-bedrock-claude-cache.generated.js";
 import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generated.js";
 import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
+import { ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE } from "./anthropic-opus-sonnet-5.generated.js";
 import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { DEEPINFRA_ANTHROPIC_MODEL_PROFILE } from "./deepinfra-anthropic.generated.js";
 import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
+import { DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./deepseek-v4-pro.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE } from "./google-gemini-4-argon.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { META_MUSE_WONDER_1_0_MODEL_PROFILE } from "./meta-muse-wonder-1-0.generated.js";
+import { MINIMAX_M3_MODEL_PROFILE } from "./minimax-m3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
@@ -40,6 +43,8 @@ import { QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE } from "./qwen-token-plan-glm-5-1
 import { QWEN_TOKEN_PLAN_GLM_5_2_MODEL_PROFILE } from "./qwen-token-plan-glm-5-2.generated.js";
 import { QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE } from "./qwen-token-plan-glm-5.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-token-plan-qwen-3-8-flash.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-3-8-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_THINKING_ONLY_MODEL_PROFILE } from "./qwen-token-plan-thinking-only.generated.js";
 import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
@@ -60,7 +65,9 @@ const hostBindings: readonly HostBinding[] = [
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
+  [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
   [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
+  [MINIMAX_M3_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
@@ -70,6 +77,8 @@ const hostBindings: readonly HostBinding[] = [
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],
   [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
+  [QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
+  [QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
   [
     QWEN_TOKEN_PLAN_THINKING_ONLY_MODEL_PROFILE,
     { classId: "openclaw:qwen-token-plan-thinking-only" },
@@ -80,6 +89,7 @@ const hostBindings: readonly HostBinding[] = [
   [META_MUSE_SPARK_1_3_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
+  [DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
 ];
 
 function profileId({ metadata }: AgentProfileV2Resource) {

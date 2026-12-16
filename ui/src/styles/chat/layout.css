@@ -320,15 +320,14 @@ openclaw-pending-session-create {
 
 .chat-workspace-conflict-more,
 .chat-workspace-conflict-ref > span,
-.chat-workspace-conflict-commands span {
+.chat-workspace-conflict-commands span,
+.chat-workspace-conflict-command-help {
   color: var(--muted);
   font-size: 12px;
 }
 
 .chat-workspace-conflict-command-help {
   margin: 0;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .chat-workspace-conflict-ref,
@@ -929,21 +928,21 @@ openclaw-pending-session-create {
   outline-offset: 2px;
 }
 
+.context-usage,
+.context-usage details,
+.context-ring {
+  display: inline-flex;
+}
+
 .context-usage {
   position: relative;
-  display: inline-flex;
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
   color: var(--ctx-color, var(--muted));
 }
 
-.context-usage details {
-  display: inline-flex;
-}
-
 .context-ring {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 24px;
@@ -2251,14 +2250,13 @@ openclaw-chat-ci-details {
   white-space: nowrap;
 }
 
-.chat-pr__create:hover:not(:disabled) {
+.chat-pr__create:hover:not(:disabled),
+.chat-pr__create:focus-visible {
   background: var(--bg-hover);
   color: var(--text);
 }
 
 .chat-pr__create:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text);
   outline: none;
   box-shadow: var(--focus-ring);
 }

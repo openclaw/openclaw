@@ -50,13 +50,18 @@ export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | un
 export function prepareProviderManifestModelDefaults(params: {
   pluginId: string;
   origin: string;
+  officialProviders?: readonly string[];
   providerCatalogEntry?: string;
   providerDiscoverySource?: string;
   modelCatalog?: ModelCatalog;
 }): { modelCatalog?: ModelCatalog; defaults?: PluginManifestModelDefaults } {
   const { modelCatalog, providerCatalogEntry, providerDiscoverySource } = params;
+  const bundled = params.origin === "bundled";
   if (
-    params.origin !== "bundled" ||
+    (!bundled &&
+      (providerCatalogEntry !== undefined ||
+        (params.origin !== "global" && params.origin !== "config") ||
+        !params.officialProviders?.length)) ||
     !modelCatalog?.providers ||
     (providerCatalogEntry === undefined
       ? providerDiscoverySource !== undefined
@@ -66,7 +71,11 @@ export function prepareProviderManifestModelDefaults(params: {
   }
   const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
   const selected = associations.filter((entry) => {
-    if (entry.pluginId !== params.pluginId || entry.providerCatalogEntry !== providerCatalogEntry) {
+    if (
+      entry.pluginId !== params.pluginId ||
+      entry.providerCatalogEntry !== providerCatalogEntry ||
+      (!bundled && !params.officialProviders?.includes(entry.provider))
+    ) {
       return false;
     }
     const models = modelCatalog.providers?.[entry.provider]?.models;

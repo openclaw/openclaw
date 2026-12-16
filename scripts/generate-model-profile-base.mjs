@@ -31,6 +31,16 @@ const profileSources = /** @type {const} */ ([
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   [
+    "GOOGLE_BATCH_TRANSCRIPTION",
+    "extensions/google/model-profiles/batch-transcription.yml",
+    {
+      provider: "google",
+      task: "transcription",
+      classId: "openclaw:google-batch-transcription",
+      mode: "batch",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
@@ -57,15 +67,35 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI", "extensions/openai/model-profiles/openai.yml"],
   [
+    "OPENAI_BATCH_TRANSCRIPTION",
+    "extensions/openai/model-profiles/batch-transcription.yml",
+    {
+      provider: "openai",
+      task: "transcription",
+      classId: "openclaw:openai-batch-transcription",
+      mode: "batch",
+    },
+  ],
+  [
     "OPENAI_SPEECH",
     "extensions/openai/model-profiles/speech.yml",
     { provider: "openai", task: "speech-synthesis" },
   ],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   [
+    "ELEVENLABS_REALTIME_TRANSCRIPTION",
+    "extensions/elevenlabs/model-profiles/realtime-transcription.yml",
+    {
+      provider: "elevenlabs",
+      task: "transcription",
+      classId: "openclaw:elevenlabs-realtime-transcription",
+      segmentation: "commit-strategy",
+    },
+  ],
+  [
     "ELEVENLABS_SPEECH",
     "extensions/elevenlabs/model-profiles/speech.yml",
-    { provider: "elevenlabs", task: "speech-synthesis" },
+    { provider: "elevenlabs", task: "speech-synthesis", speed: [0.7, 1.2] },
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
   [
@@ -93,6 +123,7 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  ["ANTHROPIC_OPUS_SONNET_5", "extensions/anthropic/model-profiles/opus-sonnet-5.yml"],
   [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
@@ -104,6 +135,7 @@ const profileSources = /** @type {const} */ ([
     "extensions/microsoft/model-profiles/speech.yml",
     { provider: "microsoft", task: "speech-synthesis" },
   ],
+  ["MINIMAX_M3", "extensions/minimax/model-profiles/m3.yml"],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "DEEPINFRA_ANTHROPIC",
@@ -126,6 +158,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/deepseek/model-profiles/v4-flash.yml",
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
+  [
+    "DEEPSEEK_V4_PRO",
+    "extensions/deepseek/model-profiles/v4-pro.yml",
+    { provider: "deepseek", model: "deepseek-v4-pro" },
+  ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -140,6 +177,8 @@ const profileSources = /** @type {const} */ ([
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
+  ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
   [
     "INWORLD_SPEECH",
@@ -257,12 +296,16 @@ function projectAudioDefaults(association, behavior) {
         defaults: { segmentation: { mode: "endpointing", endpointingMs } },
       };
     }
+    const inputAudio = { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 };
+    if (association.segmentation === "provider") {
+      return { section: "transcription", mode: "streaming", defaults: { inputAudio } };
+    }
     if (association.segmentation === undefined) {
       return {
         section: "transcription",
         mode: "streaming",
         defaults: {
-          inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
+          inputAudio,
           segmentation: serverVadDefaults(
             segmentation?.mode === "server-vad" ? segmentation : undefined,
           ),

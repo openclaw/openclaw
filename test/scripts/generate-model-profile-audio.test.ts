@@ -37,6 +37,10 @@ const boundedSpeech = [
   speechSource,
   { ...sources[0][2], speed: [0.5, 2] },
 ] as const satisfies ProfileSource;
+const elevenLabsSpeech = [
+  "ELEVENLABS_SPEECH",
+  "extensions/elevenlabs/model-profiles/speech.yml",
+] as const satisfies ProfileSource;
 const talk = [
   "TALK",
   "extensions/studio/model-profiles/talk.yml",
@@ -51,6 +55,11 @@ const stt = [
     classId: "openclaw:listen",
     segmentation: "endpointing",
   },
+] as const satisfies ProfileSource;
+const inputOnly = [
+  "INPUT",
+  "extensions/studio/model-profiles/input.yml",
+  { ...stt[2], segmentation: "provider" },
 ] as const satisfies ProfileSource;
 const batch = [
   "BATCH",
@@ -88,6 +97,7 @@ const transcription = {
   inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
   segmentation: { mode: "server-vad", threshold: 0, prefixPaddingMs: 0, silenceDurationMs: 1250 },
 };
+const streamingInput = { mode: "streaming", inputAudio: transcription.inputAudio };
 
 const turnDetection = {
   mode: "server-vad",
@@ -109,6 +119,16 @@ function resource(name: string, overrides: Record<string, unknown>) {
 
 function speechSpec(settings: Record<string, unknown>) {
   return { common: { behavior: { synthesis: settings } } };
+}
+
+function generateElevenLabsSpeech(speed: number | undefined) {
+  const speech = resource("elevenlabs-speech", {
+    extends: "openclaw/base",
+    appliesTo: { providers: ["elevenlabs"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
+    spec: speechSpec({ ...synthesis, speed }),
+  });
+  files.set(new URL(elevenLabsSpeech[1], root).href, JSON.stringify(speech));
+  return generateModelProfileModules();
 }
 
 function generateAudio(
@@ -150,7 +170,7 @@ function generateAudio(
 }
 
 function generateStream(
-  source: typeof talk | typeof stt | typeof batch | typeof commit,
+  source: typeof talk | typeof stt | typeof inputOnly | typeof batch | typeof commit,
   settings: Record<string, unknown>,
   options: {
     parent?: Record<string, unknown>;
@@ -295,6 +315,24 @@ it.each([0.5, 1.25, 2])("emits speech speed %s within inclusive limits", async (
   ]);
   expect(outputs.get("extensions/openai/model-profiles/speech.generated.ts")).toContain(
     `export const OPENAI_SPEECH_DEFAULTS = { voice: "jade", speed: ${speed} } as const;`,
+  );
+});
+
+it("emits the ElevenLabs voice and speed from the registered speech profile", async () => {
+  expect(projectedDefaults(await generateModelProfileModules(), elevenLabsSpeech)).toEqual({
+    voice: "pMsXgVXv3BLzUgSXRplE",
+    speed: 1,
+  });
+});
+
+it.each([0.7, 1.2])("accepts ElevenLabs speed %s at the native limit", async (speed) => {
+  const outputs = await generateElevenLabsSpeech(speed);
+  expect(projectedDefaults(outputs, elevenLabsSpeech)).toEqual({ ...synthesis, speed });
+});
+
+it.each([undefined, 0.69, 1.21])("rejects invalid ElevenLabs speed %s", async (speed) => {
+  await expect(generateElevenLabsSpeech(speed)).rejects.toThrow(
+    "Missing or out-of-range speech speed for elevenlabs",
   );
 });
 
@@ -531,6 +569,7 @@ it("requires canonical resolved modes and valid numeric bounds", async () => {
 it.each([
   { source: talk, settings: realtime },
   { source: stt, settings: endpointing },
+  { source: inputOnly, settings: streamingInput },
   { source: batch, settings: batchPrompt },
   { source: commit, settings: commitStrategy },
 ])("checks manifest ownership, route and ancestry for case %#", async ({ source, settings }) => {
@@ -692,6 +731,33 @@ function projectedDefaults(outputs: Map<string, string>, source: ProfileSource):
   expect(generated.endsWith(suffix)).toBe(true);
   return JSON5.parse(generated.slice(prefix.length, -suffix.length));
 }
+
+it("projects only relay audio when the streaming provider owns segmentation", async () => {
+  const outputs = await generateStream(inputOnly, streamingInput);
+  expect(projectedDefaults(outputs, inputOnly)).toEqual({
+    inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
+  });
+});
+
+it.each([
+  { mode: "streaming" },
+  { ...streamingInput, inputAudio: { encoding: "pcm16", sampleRateHz: 24000, channels: 1 } },
+  { ...streamingInput, inputAudio: { encoding: "g711_ulaw", sampleRateHz: 16000, channels: 1 } },
+  { ...streamingInput, inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 2 } },
+  transcription,
+  { ...streamingInput, segmentation: endpointing.segmentation },
+  { ...streamingInput, language: "en" },
+])("rejects unsupported input or unconsumed streaming fields: %j", async (settings) => {
+  await expect(generateStream(inputOnly, settings)).rejects.toThrow("Unsupported audio defaults");
+});
+
+it("requires streaming mode and the complete input format to originate in the leaf", async () => {
+  for (const leaf of [{ mode: "streaming" }, { inputAudio: streamingInput.inputAudio }]) {
+    await expect(generateStream(inputOnly, leaf, { parent: streamingInput })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
+});
 
 it.each([
   'Keep punctuation and quoted words: "exact".',
