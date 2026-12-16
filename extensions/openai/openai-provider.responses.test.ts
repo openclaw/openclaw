@@ -236,7 +236,9 @@ describe("configured speed defaults", () => {
       });
       const before = params.length;
       const output = await stream(astra, { messages: [] }, { apiKey: "synthetic-test-key" });
-      expect((await output.result()).errorMessage).toContain("does not support Ultrafast");
+      const result = await output.result();
+      expect(result.errorMessage).toContain("does not support Ultrafast");
+      expect(result.errorType).toBe("invalid_request_error");
       expect(params).toHaveLength(before);
     }
   });

@@ -34,7 +34,7 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
     label: "Progress Card",
     description: [
       "Replace this session's durable progress card. Create one for substantial work with at least two real sequential steps.",
-      "Keep all remaining actionable steps in `plan` on each update, with at most one `in_progress`. Use `markdown` for the latest result, blocker, or next step.",
+      "Keep all remaining actionable steps in `plan` on each update, and mark every step that is running now as `in_progress`. Use `markdown` for the latest result, blocker, or next step.",
       'Lead with a bar only for observed completed and total counts. Prefer work units over plan phases. Label the outcome, e.g. `<progress aria-label="PRs reviewed · 12/30" value="12" max="30"></progress>`. Use short status if counts are unknown. Other HTML is stripped. Link known URLs.',
       "Keep working through verification. If a pause or blocker stops all work, omit `plan` and record the unfinished work, blocker, owner, and resume condition in Markdown.",
       "Update on meaningful changes. Clear with both fields empty. Limits are 8 KB of Markdown and 50 steps.",

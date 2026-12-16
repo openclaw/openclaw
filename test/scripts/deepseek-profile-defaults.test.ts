@@ -11,6 +11,7 @@ import { prepareCandidateModelProfile } from "../../src/agents/model-profile-sel
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 import { registerSingleProviderPlugin } from "../../src/plugin-sdk/plugin-test-runtime.js";
+import { buildOpenAICompatibleLiveModels } from "../../src/plugin-sdk/provider-catalog-live-runtime.js";
 import { discoverOpenClawPlugins } from "../../src/plugins/discovery.js";
 import { loadPluginManifestRegistryCore } from "../../src/plugins/manifest-registry.js";
 import { loadPluginManifest } from "../../src/plugins/manifest.js";
@@ -53,7 +54,12 @@ it("publishes the actual YAML default as unmarked catalog values", async () => {
       model: modelId,
       defaultThinkingLevel: "high",
     });
-    expect(catalog.models[0]?.compat).not.toHaveProperty("defaultThinkingLevel");
+    const packaged = expectDefined(
+      catalog.models.find((row) => row.id === modelId),
+      "Flash",
+    );
+    expect(packaged.compat?.defaultThinkingLevel).toBe("high");
+    expect(hasProfileDefaultOrigin(packaged.compat)).toBe(false);
     const before = structuredClone(manifest);
     const seeds = Array.from({ length: 100 }, (_, index) => ({ id: `seed-${index}` }));
     const published = await assembleModelCatalogBundle({
@@ -149,6 +155,55 @@ it("carries the admitted source through the registered catalog to generic thinki
       throw new Error("DeepSeek static catalog missing");
     }
     const row = result.provider.models.find((entry) => entry.id === modelId)!;
+    // The colon ties Flash and Vision on prefix length. A hyphen instead
+    // selects the Vision template. Neither preview is an admitted model.
+    const previews = [`${modelId}:preview`, `${modelId}-preview`];
+    const listed = [modelId, ...previews].map((id) => ({ id }));
+    const live = buildOpenAICompatibleLiveModels(listed, result.provider);
+    expect(live).toHaveLength(3);
+    for (const id of previews) {
+      const preview = expectDefined(
+        live.find((entry) => entry.id === id),
+        id,
+      );
+      expect(preview.compat).toMatchObject({
+        defaultThinkingLevel: "high",
+        supportsReasoningEffort: true,
+        maxTokensField: "max_tokens",
+      });
+      expect(preview.thinkingLevelMap).toEqual(row.thinkingLevelMap);
+      expect(hasProfileDefaultOrigin(preview.compat)).toBe(false);
+      const selected = resolveThinkingSelectionForModel({
+        provider: "deepseek",
+        model: id,
+        catalog: [{ ...preview, provider: "deepseek" }],
+        agentRuntime: "openclaw",
+        preparedModelProfile: prepareThinkingProfileFixture({
+          provider: "deepseek",
+          modelId: id,
+          wireModelId: id,
+          level: "low",
+        }),
+      });
+      expect(selected.level).toBe("high");
+      expect(selected).not.toHaveProperty("requestedProfileDefault");
+    }
+    const account = buildOpenAICompatibleLiveModels(
+      listed,
+      result.provider,
+      undefined,
+      undefined,
+      "account",
+    );
+    for (const rows of [live, account]) {
+      const exact = expectDefined(
+        rows.find((entry) => entry.id === modelId),
+        "exact Flash",
+      );
+      expect(captureProfileDefaultSources([exact.compat])[0]).toBe(
+        captureProfileDefaultSources([row.compat])[0],
+      );
+    }
     expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
     expect(captureProfileDefaultSources([row.compat])[0]).toBe(
       captureProfileDefaultSources([defaults.models[0]!.compat])[0],

@@ -758,6 +758,12 @@ let uiTestGroups =
         includePrExemptRuntimeTests:
           fullUiPullRequest || selectedTestTargets ? true : includePrExemptRuntimeTests,
         changedPaths: changedPaths ?? [],
+        ...(!uiOwnerScope.unit &&
+        !uiOwnerScope.mocked &&
+        !uiOwnerScope.realGateway &&
+        selectedTestTargets
+          ? { selectedTestTargets }
+          : {}),
         ...(uiE2eSelection ? { uiE2eFiles: uiE2eSelection.files } : {}),
       })
     : null;
@@ -771,12 +777,11 @@ if (selectedTestTargets) {
   if (!uiTestGroups) {
     throw new Error("Current PR CI requires UI target groups");
   }
-  const { controlUiE2eTestGlobs, isUiTestTarget, uiE2eRealGatewayTestFiles } = await import(
+  const { controlUiE2eTestGlobs, isUiTestTarget, isUiE2eRealGatewayTestFile } = await import(
     fromTarget("./test/vitest/vitest.ui-paths.mjs")
   );
-  const realGatewayTargets = new Set(uiE2eRealGatewayTestFiles);
   if (prUiCoverage) {
-    selectedTestTargets = selectedTestTargets.filter((file) => !realGatewayTargets.has(file));
+    selectedTestTargets = selectedTestTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   }
   const selected = new Set(selectedTestTargets);
   const selectedControlUiFiles = new Set(uiE2eSelection?.files);
@@ -798,10 +803,10 @@ if (selectedTestTargets) {
     e2e: narrowGroups(
       uiTestGroups.e2e,
       (file) =>
-        realGatewayTargets.has(file) ||
+        isUiE2eRealGatewayTestFile(file) ||
         controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)),
       (file) =>
-        realGatewayTargets.has(file)
+        isUiE2eRealGatewayTestFile(file)
           ? admitUiRealGateway && (uiOwnerScope.realGateway || selected.has(file))
           : uiE2eSelection
             ? selectedControlUiFiles.has(file)
@@ -810,13 +815,13 @@ if (selectedTestTargets) {
   };
   const uiTargets = uiTestGroups.ui.flatMap((group) => group.includePatterns);
   const e2eTargets = uiTestGroups.e2e.flatMap((group) => group.includePatterns);
-  const controlTargets = e2eTargets.filter((file) => !realGatewayTargets.has(file));
+  const controlTargets = e2eTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   runUiTests = uiTargets.length > 0;
   runControlUiE2e = controlTargets.length > 0;
   runBrowserExtensionE2e =
     uiOwnerScope.browser ||
     selected.has("extensions/browser/chrome-extension/bootstrap.chromium.test.ts");
-  runUiRealGateway = e2eTargets.some((file) => realGatewayTargets.has(file));
+  runUiRealGateway = e2eTargets.some((file) => isUiE2eRealGatewayTestFile(file));
   runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
   uiTestShardCount = Math.min(
     3,
@@ -1024,12 +1029,20 @@ if (runCheckPlan && proposedCheckScope?.types) {
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );
     const sourceOnlyFallback = compilerPaths.every((file) => file.startsWith("src/"));
+    const testPlannerInputs = new Set([
+      "scripts/lib/ci-node-test-capacity.mts",
+      "scripts/lib/ci-node-test-groups-codec.mts",
+      "scripts/lib/ci-node-test-inventory.mts",
+      "scripts/lib/ci-node-test-plan.mts",
+    ]);
     preserveFullChecks = !changedPaths.every((file) => {
       const facts = getChangedPathFacts(file);
       return (
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
+          (extensionLintMode === "affected" &&
+            (testPlannerInputs.has(file) || (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
@@ -1427,6 +1440,7 @@ if (
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
 const plannedUiRealGatewayShards =
+  runUiRealGateway &&
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
   typeof uiTestPlan.createUiRealGatewayTestShards === "function"
@@ -1556,6 +1570,7 @@ const nodeTestShards = targetNodeTestShards
           "test/scripts/bun-standalone-codegen.test.ts",
           "src/infra/update-retained-runtime-imports.process.test.ts",
           "src/agents/worktrees/filesystem-native.test.ts",
+          "src/process/terminal-pty-node.test.ts",
         ],
         (plan) =>
           plan.configs?.some((config) =>
@@ -1563,6 +1578,7 @@ const nodeTestShards = targetNodeTestShards
               goToolingConfig,
               "test/vitest/vitest.infra.config.ts",
               "test/vitest/vitest.agents-support.config.ts",
+              "test/vitest/vitest.process.config.ts",
             ].includes(config),
           ),
       );
@@ -1695,6 +1711,7 @@ const nodeTestShards = targetNodeTestShards
         shard,
         [
           "test/e2e/qa-lab/runtime/agent-sandboxed-exec-behavior.e2e.test.ts",
+          "test/e2e/qa-lab/runtime/managed-workspace-conflict-recovery.e2e.test.ts",
           "test/e2e/qa-lab/runtime/openclaw-sandbox-workspace-isolation.e2e.test.ts",
         ],
         (plan) => plan.configs?.includes("test/vitest/vitest.e2e.config.ts") ?? false,

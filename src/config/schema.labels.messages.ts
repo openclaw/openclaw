@@ -9,6 +9,7 @@ export const MESSAGE_FIELD_LABELS: Record<string, string> = {
   "messages.groupChat.historyLimit": "Group History Limit",
   "messages.groupChat.unmentionedInbound": "Group Unmentioned Inbound",
   "messages.groupChat.visibleReplies": "Group Visible Replies",
+  "messages.groupChat.providerErrorDetails": "Group Provider Error Details",
   "messages.queue": "Inbound Queue",
   "messages.queue.mode": "Queue Mode",
   "messages.queue.allowCollaborativeSteering": "Allow Collaborative Steering",

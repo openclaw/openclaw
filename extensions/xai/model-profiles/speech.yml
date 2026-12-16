@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: xai-speech
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/xai/speech-provider-metadata-factory.ts#L89
+      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/xai/speech-provider-metadata-factory.ts#L101
+      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+extends: openclaw/base
+appliesTo:
+  providers: [xai]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: eve

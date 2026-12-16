@@ -21,7 +21,7 @@ import {
   type NodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
 import { CI_PROOF_TEST_FILES, isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { refitTestTimings } from "../../scripts/lib/ci-test-timings-refit.mts";
@@ -448,10 +448,11 @@ describe("CI changed Node test plan", () => {
         expect(selectedFiles(bounded)).toContain(
           "src/commands/doctor-config-flow.session-store-owner.test.ts",
         );
+        const protectedFiles = getPrProtectedRuntimeTestFiles();
         expect(
           configOwners
             .flatMap((group) => group.includePatterns ?? [])
-            .every((file) => PR_PROTECTED_RUNTIME_TEST_FILES.includes(file)),
+            .every((file) => protectedFiles.includes(file)),
         ).toBe(true);
       } else {
         expect(configOwners).toHaveLength(0);
@@ -1287,11 +1288,14 @@ describe("CI changed Node test plan", () => {
               id,
               createdAt: "2026-09-12T00:00:00Z",
               completeInventory: false,
+              selectedInventory: true,
               logs: [
                 {
                   kind: "compact" as const,
                   labels: ["blacksmith-8vcpu-ubuntu-2404"],
                   text: [
+                    "2026-09-12T00:00:00Z OPENCLAW_VITEST_MAX_WORKERS: 2",
+                    `2026-09-12T00:00:00Z OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${encodeNodeTestGroups([group])}`,
                     `2026-09-12T00:00:00Z [shard:${group.timing_key}] begin`,
                     `2026-09-12T00:00:01Z [shard:${group.timing_key}] end (exit 0)`,
                   ].join("\n"),

@@ -289,22 +289,14 @@ describe("chat attachment read failures", () => {
       StubFileReader.heldReads[second]!();
       await h.done.promise;
       expect(h.attachments.map(({ fileName }) => fileName)).toEqual(["first.png", "second.png"]);
-      await waitForSolid(() =>
-        expect(
-          Array.from(preview.container.querySelectorAll(".chat-attachment-thumb img"), (image) =>
-            image.getAttribute("alt"),
-          ),
-        ).toEqual(["first.png", "second.png"]),
-      );
+      const thumbnailAlts = () =>
+        Array.from(preview.container.querySelectorAll(".chat-attachment-thumb img"), (image) =>
+          image.getAttribute("alt"),
+        );
+      await waitForSolid(() => expect(thumbnailAlts()).toEqual(["first.png", "second.png"]));
       renderedAttachments = [h.attachments[1]!];
       h.props.onAttachmentsChange(renderedAttachments);
-      await waitForSolid(() =>
-        expect(
-          Array.from(preview.container.querySelectorAll(".chat-attachment-thumb img"), (image) =>
-            image.getAttribute("alt"),
-          ),
-        ).toEqual(["second.png"]),
-      );
+      await waitForSolid(() => expect(thumbnailAlts()).toEqual(["second.png"]));
     },
   );
 
@@ -609,6 +601,10 @@ describe("chat attachment read failures", () => {
   );
 });
 
+function pastedText(id: string): ChatAttachment {
+  return { id, mimeType: "text/plain", fileName: "pasted-text-123.txt", origin: "paste" };
+}
+
 it("retains focused pasted-text actions when a peer read completes and uses current controls", async () => {
   vi.stubGlobal("FileReader", StubFileReader as unknown as typeof FileReader);
   StubFileReader.failNames = new Set();
@@ -616,13 +612,7 @@ it("retains focused pasted-text actions when a peer read completes and uses curr
   onTestFinished(() => {
     vi.unstubAllGlobals();
   });
-  const pasted: ChatAttachment = {
-    id: "pasted",
-    mimeType: "text/plain",
-    fileName: "pasted-text-123.txt",
-    origin: "paste",
-    dataUrl: "data:text/plain,Restored%20text",
-  };
+  const pasted = { ...pastedText("pasted"), dataUrl: "data:text/plain,Restored%20text" };
   const previousDraftChange = vi.fn();
   const currentDraftChange = vi.fn();
   const h = previewFixture(
@@ -638,14 +628,10 @@ it("retains focused pasted-text actions when a peer read completes and uses curr
       "Restored text",
     ),
   );
-  const restore = expectDefined(
-    container.querySelector<HTMLButtonElement>(".chat-attachment-text-action"),
-    "pasted text restore action",
-  );
-  const remove = expectDefined(
-    container.querySelector<HTMLButtonElement>(".chat-attachment-remove"),
-    "pasted text remove action",
-  );
+  const action = (selector: string, label: string) =>
+    expectDefined(container.querySelector<HTMLButtonElement>(selector), label);
+  const restore = action(".chat-attachment-text-action", "pasted text restore action");
+  const remove = action(".chat-attachment-remove", "pasted text remove action");
   restore.focus();
   expect(document.activeElement).toBe(restore);
   h.append([imageFile("peer.png", "hi")]);
@@ -684,14 +670,9 @@ it("keeps admission order when preview props lag completed attachment reads", as
   });
   StubFileReader.failNames = new Set();
   StubFileReader.heldReads = [];
-  const h = readFixture([], () =>
-    preview.update({ ...h.props, attachments: [], readRevision: {} }),
-  );
-  const preview = mountSolid(AttachmentPreview, {
-    ...h.props,
-    attachments: [],
-    readRevision: {},
-  });
+  const h = readFixture([], () => preview.update(view()));
+  const view = () => ({ ...h.props, attachments: [], readRevision: {} });
+  const preview = mountSolid(AttachmentPreview, view());
   onTestFinished(preview.dispose);
   StubFileReader.heldNames = new Set(["first.png", "second.png"]);
   h.append([imageFile("first.png", "one"), imageFile("second.png", "two")]);
@@ -706,12 +687,7 @@ it("keeps admission order when preview props lag completed attachment reads", as
 
 describe("attachment removal names", () => {
   it("removes only the chosen pasted-text card without changing the draft", async () => {
-    const pasted = ["first", "second"].map((id): ChatAttachment => ({
-      id,
-      mimeType: "text/plain",
-      fileName: "pasted-text-123.txt",
-      origin: "paste",
-    }));
+    const pasted = ["first", "second"].map(pastedText);
     const onDraftChange = vi.fn();
     const h = previewFixture(pasted, { draft: "Keep this draft", onDraftChange });
     const { container } = h;
