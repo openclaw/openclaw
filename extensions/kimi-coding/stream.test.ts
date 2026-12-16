@@ -186,6 +186,25 @@ describe("kimi tool-call markup wrapper", () => {
     });
   });
 
+  it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+    "keeps %s omission distinct from an explicit override on each API",
+    (modelId) => {
+      const stale = { reasoning_effort: "max", reasoning: { effort: "max" } };
+      expectPayload({ modelId }, budgetedThinking(1024), stale);
+      expectPayload({ modelId, thinkingLevel: "high" }, budgetedThinking(1024), stale, {
+        reasoning: "off",
+      });
+      expectPayload(
+        { modelId, thinkingLevel: "low", extraParams: { thinking: "off" } },
+        { thinking: { type: "disabled" } },
+        stale,
+      );
+      const direct = { modelId, api: "openai-completions" } as const;
+      expectPayload(direct, { thinking: { type: "disabled" } }, stale);
+      expectPayload({ ...direct, thinkingLevel: "low" }, { thinking: { type: "enabled" } }, stale);
+    },
+  );
+
   it.each(["k3", "k3[1m]", "kimi-k3"])("preserves omitted %s thinking by API", (modelId) => {
     expectPayload({ modelId }, { thinking: adaptiveThinking, output_config: { effort: "high" } });
     expectPayload({ modelId, api: "openai-completions" }, { thinking: { type: "disabled" } });

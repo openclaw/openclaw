@@ -17,6 +17,7 @@ import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash
 import { GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE } from "./google-gemini-3-7-flash.generated.js";
 import { GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE } from "./google-gemini-3-8-flash.generated.js";
 import { GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE } from "./google-gemini-4-argon.generated.js";
+import { KIMI_CODING_MODEL_PROFILE } from "./kimi-coding.generated.js";
 import { KIMI_K3_1_PRO_MODEL_PROFILE } from "./kimi-k3-1-pro.generated.js";
 import { KIMI_K3_256K_MODEL_PROFILE } from "./kimi-k3-256k.generated.js";
 import { KIMI_K3_MODEL_PROFILE } from "./kimi-k3.generated.js";
@@ -85,6 +86,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [KIMI_K3_256K_MODEL_PROFILE, { canonicalModelId: "k3-256k" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro-highspeed" }],
+  [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
+  [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding-highspeed" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE, { classId: "openclaw:baseten-deepseek-v4-1-flash" }],
   [BASETEN_GLM_52_MODEL_PROFILE, { classId: "openclaw:baseten-glm-5-2" }],
