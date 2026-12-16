@@ -49,7 +49,15 @@ function recordsContextHandoff(message: AgentMessage): boolean {
 }
 
 function recordsIdleHandoff(message: AgentMessage): boolean {
-  const handoff: unknown = openclawMeta(message)?.contextHandoff;
+  const meta = "__openclaw" in message ? message["__openclaw"] : undefined;
+  if (
+    !meta ||
+    typeof meta !== "object" ||
+    !Object.prototype.propertyIsEnumerable.call(meta, "contextHandoff")
+  ) {
+    return false;
+  }
+  const handoff: unknown = Reflect.get(meta, "contextHandoff");
   return Boolean(handoff && typeof handoff === "object" && Reflect.get(handoff, "idle") === true);
 }
 
@@ -166,9 +174,16 @@ function hasOtherRouteAnswer(
   answers: (message: AgentMessage) => boolean,
   start: number,
 ): boolean {
+  const separator = route.indexOf("/");
+  const provider = separator < 0 ? undefined : route.slice(0, separator);
+  const model = route.slice(separator + 1);
   for (let index = start; index < messages.length; index++) {
-    const replyRoute = messageRoute(messages[index]!);
-    if (replyRoute !== undefined && replyRoute !== route && answers(messages[index]!)) {
+    const message = messages[index]!;
+    if (message.role === "assistant" && message.provider === provider && message.model === model) {
+      continue;
+    }
+    const replyRoute = messageRoute(message);
+    if (replyRoute !== undefined && replyRoute !== route && answers(message)) {
       return true;
     }
   }
@@ -643,26 +658,33 @@ export function selectSwitchView(params: {
   // This route answered last, with a large prompt, and its cache has expired since.
   const coldLargeReturn = () => {
     const { idleReturn } = params;
+    if (
+      !idleReturn ||
+      (idleReturn.cacheExpiresAt !== undefined && params.now <= idleReturn.cacheExpiresAt)
+    ) {
+      return false;
+    }
     const last = messages.findLastIndex(
-      (message, index) =>
-        index < pendingStart && messageRoute(message) !== undefined && replayedAnswers(message),
+      (message, index) => index < pendingStart && message.role !== "user",
     );
     const reply = messages[last];
     // Only after a finished turn: a turn handed off to subagents resumes on their results. A
     // reply kept by a later compaction reports the prompt before it, not the history now sent.
     if (
-      !idleReturn ||
       reply?.role !== "assistant" ||
       reply.timestamp <= compactedAt ||
       messageRoute(reply) !== route ||
-      reply.stopReason !== "stop" ||
-      messages.slice(last + 1, pendingStart).some((message) => message.role !== "user")
+      reply.stopReason !== "stop"
     ) {
       return false;
     }
     // The final request's prompt, not the turn's billed total across its iterations.
     const promptTokens = deriveContextPromptTokens({ lastCallUsage: normalizeUsage(reply.usage) });
-    if (promptTokens === undefined || promptTokens < idleReturn.minPromptTokens) {
+    if (
+      promptTokens === undefined ||
+      promptTokens < idleReturn.minPromptTokens ||
+      !replayedAnswers(reply)
+    ) {
       return false;
     }
     const lifetimeMs = params.cacheLifetimeMs(

@@ -10,7 +10,20 @@ export type ProfileSource = readonly [
         classId?: string;
         speed?: readonly [number, number];
       }
-    | { provider: string; task: "transcription"; classId: string; segmentation?: "endpointing" }
+    | {
+        provider: string;
+        task: "transcription";
+        classId: string;
+        mode?: never;
+        segmentation?: "endpointing" | "commit-strategy";
+      }
+    | {
+        provider: string;
+        task: "transcription";
+        classId: string;
+        mode: "batch";
+        segmentation?: never;
+      }
     | { provider: string; task: "realtime"; classId: string; mode: "conversation" },
 ];
 
