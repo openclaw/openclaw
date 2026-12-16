@@ -23,6 +23,7 @@ import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import type { SerializedJsonArray } from "../serialized-json.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
+import { readChatHistoryPaginationKey } from "../session-history-tail.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import type { TitleMessage } from "../session-title-context.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
@@ -37,7 +38,10 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
-function titleMessages(input: unknown[] | SerializedJsonArray): TitleMessage[] {
+function titleMessages(
+  input: unknown[] | SerializedJsonArray,
+  seenUsers: Set<string>,
+): TitleMessage[] {
   const messages = Array.isArray(input) ? input : input.materialize();
   return messages.flatMap<TitleMessage>((value) => {
     const message = asOptionalRecord(value);
@@ -59,7 +63,19 @@ function titleMessages(input: unknown[] | SerializedJsonArray): TitleMessage[] {
     const text = (
       message.role === "assistant" ? stripAssistantInternalScaffolding(raw) : raw
     ).trim();
-    return text ? [{ role: message.role, text }] : [];
+    if (!text) {
+      return [];
+    }
+    if (message.role === "user") {
+      const id = readChatHistoryPaginationKey(message);
+      if (id) {
+        if (seenUsers.has(id)) {
+          return [];
+        }
+        seenUsers.add(id);
+      }
+    }
+    return [{ role: message.role, text }];
   });
 }
 
@@ -71,7 +87,8 @@ async function selectTitleHistory(
     return undefined;
   }
   const { totalMessages, nextOffset } = tail.responsePage;
-  const messages = titleMessages(tail.responsePage.messages);
+  const seenUsers = new Set<string>();
+  const messages = titleMessages(tail.responsePage.messages, seenUsers);
   if (!totalMessages || nextOffset === undefined) {
     return messages;
   }
@@ -95,15 +112,19 @@ async function selectTitleHistory(
     }
     return {
       next,
-      users: titleMessages(page.responsePage.messages).filter((message) => message.role === "user"),
+      users: titleMessages(page.responsePage.messages, seenUsers).filter(
+        (message) => message.role === "user",
+      ),
     };
   };
   let tailOffset = nextOffset;
-  while (tailOffset < totalMessages && !messages.some((message) => message.role === "user")) {
+  let recentUsers = messages.filter((message) => message.role === "user").length;
+  while (tailOffset < totalMessages && recentUsers < 8) {
     const page = await readOlder(tailOffset, 500);
     if (!page) {
       return undefined;
     }
+    recentUsers += page.users.length;
     messages.unshift(...page.users);
     tailOffset = page.next;
   }

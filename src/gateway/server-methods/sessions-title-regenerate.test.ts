@@ -227,6 +227,7 @@ it("keeps the latest change of direction between byte-limited opening and recent
         ...replies("large", 127, "花".repeat(8000)),
         { eventId: "switch", message: { role: "user", content: "Actually fix CSV export" } },
         ...replies("recent", 501, "Working"),
+        { eventId: "continue", message: { role: "user", content: "Continue" } },
       ],
     });
     expect(await rpc()).toMatchObject([true, suggestion]);
@@ -235,5 +236,28 @@ it("keeps the latest change of direction between byte-limited opening and recent
       messages
         .filter((message: { role: string }) => message.role === "user")
         .map((message: { text: string }) => message.text),
-    ).toEqual(["Plan a garden", "Check Android login", "Actually fix CSV export"]);
+    ).toEqual(["Plan a garden", "Check Android login", "Actually fix CSV export", "Continue"]);
+  }));
+
+it("does not duplicate the opener when hidden updates overlap opening pages", () =>
+  withTitleTest(async (rpc) => {
+    await appendTranscriptMessages(scope, {
+      messages: [
+        ...Array.from({ length: 198 }, (_, i) => ({
+          eventId: `hidden-${i}`,
+          message: { role: "assistant", content: "NO_REPLY" },
+        })),
+        { eventId: "explain", message: { role: "user", content: "Preserve CSV leading zeros" } },
+        ...Array.from({ length: 560 }, (_, i) => ({
+          eventId: `update-${i}`,
+          message: { role: i % 10 === 0 ? "user" : "assistant", content: `Update ${i}` },
+        })),
+      ],
+    });
+    expect(await rpc()).toMatchObject([true, suggestion]);
+    const messages = suggest.mock.calls[0]?.[0].messages;
+    expect(messages.slice(0, 2)).toEqual([
+      { role: "user", text: "Plan a garden" },
+      { role: "user", text: "Preserve CSV leading zeros" },
+    ]);
   }));
