@@ -8,6 +8,7 @@ import {
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_API_KEY,
+  isHostedOllamaCloud,
   isOllamaCloudOrigin,
 } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
@@ -38,10 +39,14 @@ export function createOllamaCloudAuthMethod() {
       );
       if (baseUrl && !isOllamaCloudOrigin(baseUrl)) {
         // A custom endpoint's key never goes to ollama.com. Without configured models, keep the
-        // default earlier releases chose there; the endpoint may still serve it.
+        // default earlier releases chose there; the endpoint may still serve it. Other ollama.com
+        // routes serve the hosted catalog, where that model is retired.
         const modelId =
           readConfiguredProviderCatalogEntries({ config, providerId: OLLAMA_CLOUD_PROVIDER_ID })[0]
-            ?.id ?? OLLAMA_CLOUD_RETIRED_MODELS[0].id;
+            ?.id ??
+          (isHostedOllamaCloud(baseUrl)
+            ? OLLAMA_CLOUD_DEFAULT_MODELS[0].id
+            : OLLAMA_CLOUD_RETIRED_MODELS[0].id);
         return `${OLLAMA_CLOUD_PROVIDER_ID}/${modelId}`;
       }
       return (

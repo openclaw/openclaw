@@ -265,20 +265,21 @@ describe("Ollama Cloud API key setup", () => {
   });
 
   it.each([
-    "http://127.0.0.1:19111",
-    "https://ollama-proxy.example/v1",
-    "https://ollama.com.proxy.example",
-    "http://ollama.com",
-    "https://ollama.com:8443",
-    "https://api.ollama.com",
-  ])("keeps the key for %s away from ollama.com", async (baseUrl) => {
+    ["http://127.0.0.1:19111", "minimax-m2.7"],
+    ["https://ollama-proxy.example/v1", "minimax-m2.7"],
+    ["https://ollama.com.proxy.example", "minimax-m2.7"],
+    // Other ollama.com routes still serve the hosted catalog, where M2.7 is retired.
+    ["http://ollama.com", "minimax-m3"],
+    ["https://ollama.com:8443", "minimax-m3"],
+    ["https://api.ollama.com", "minimax-m3"],
+  ])("keeps the key for %s away from ollama.com", async (baseUrl, modelId) => {
     const result = await cloudAuth.run(
       authContext({
         config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
         opts: { ollamaCloudApiKey: "custom-endpoint-key" },
       }),
     );
-    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m2.7" });
+    expect(result).toMatchObject({ defaultModel: `ollama-cloud/${modelId}` });
     expect(recommendedStarter).not.toHaveBeenCalled();
   });
 

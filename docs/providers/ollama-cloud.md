@@ -42,7 +42,8 @@ recommended Ollama Cloud list that your key can use. If that lookup can't run
 `ollama-cloud/minimax-m3`. When `models.providers.ollama-cloud.baseUrl` points
 to a server other than `https://ollama.com`, onboarding doesn't contact
 `ollama.com`: it uses the first model configured for `ollama-cloud`, or the
-earlier default `ollama-cloud/minimax-m2.7` if none is.
+earlier default `ollama-cloud/minimax-m2.7` if none is. Other `ollama.com`
+addresses, such as another port or scheme, fall back to `ollama-cloud/minimax-m3`.
 
 Any model Ollama Cloud serves works as soon as it's selected, including on the
 first run before OpenClaw has listed the account's models.
