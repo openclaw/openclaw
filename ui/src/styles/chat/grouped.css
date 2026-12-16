@@ -1615,7 +1615,6 @@ button.chat-reply-attribution__target:disabled {
   border-radius: 50%;
   background: transparent;
   color: var(--muted);
-  cursor: pointer;
 }
 
 .chat-dictation-receipt button:is(:hover, :focus-visible) {
