@@ -112,7 +112,7 @@ jobs:
       - name: Install runner tooling
         env:
           CI: "true"
-        run: pnpm install --filter openclaw --frozen-lockfile --prefer-offline --ignore-scripts
+        run: pnpm install --filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts
       - name: Setup Boat
         uses: ./.github/actions/setup-boat
       - name: Setup Crabbox
@@ -392,7 +392,7 @@ jobs:
         if: always()
         env:
           CI: "true"
-        run: pnpm install --filter openclaw --frozen-lockfile --prefer-offline --ignore-scripts
+        run: pnpm install --filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts
       - name: Setup Boat
         if: always()
         uses: ./.github/actions/setup-boat

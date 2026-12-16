@@ -110,7 +110,7 @@ it("passes matching role and same-run receipts to the existing lifecycle owner",
     expect(environment.with["install-deps"]).toBe("false");
     const install = workflow.requiredWorkflowStep(job.steps, "Install runner tooling");
     expect(install.run).toContain(
-      "--filter openclaw --frozen-lockfile --prefer-offline --ignore-scripts",
+      "--filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts",
     );
   }
   const recovery = workflow.requiredWorkflowStep(
