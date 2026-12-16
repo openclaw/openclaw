@@ -27,7 +27,7 @@ import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 
 type PromptObservabilityInput = Parameters<typeof observeEmbeddedAttemptPrompt>[0];
 
-async function observe(overrides: Partial<PromptObservabilityInput> = {}, skipped = false) {
+function observe(overrides: Partial<PromptObservabilityInput> = {}, skipped = false) {
   const sessionMessages: AgentMessage[] = [
     { role: "user", content: [{ type: "text", text: "history" }], timestamp: 1 },
   ];
@@ -68,15 +68,15 @@ async function observe(overrides: Partial<PromptObservabilityInput> = {}, skippe
     uncompactedEffectiveTools: [{ name: "visible-tool" }, { name: "deferred-tool" }],
     ...overrides,
   };
-  expect(await observeEmbeddedAttemptPrompt(input)).toEqual({ skipPromptSubmission: skipped });
+  expect(observeEmbeddedAttemptPrompt(input)).toEqual({ skipPromptSubmission: skipped });
   return input;
 }
 
 describe("observeEmbeddedAttemptPrompt", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("records the assembled prompt and dispatches a cloned llm_input snapshot", async () => {
-    const input = await observe();
+  it("records the assembled prompt boundary and dispatches a cloned llm_input snapshot", () => {
+    const input = observe();
     expect(hoisted.emitTrustedDiagnosticEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "context.assembled",
@@ -101,29 +101,20 @@ describe("observeEmbeddedAttemptPrompt", () => {
     );
   });
 
-  it("withholds llm_input when scheduled notice preparation fails", async () => {
-    const failure = new Error("Notice inbox is busy");
-    const beforePrompt = vi.fn<() => Promise<void>>().mockRejectedValue(failure);
-    await expect(observe({ beforePrompt })).rejects.toBe(failure);
-    expect(hoisted.runLlmInput).not.toHaveBeenCalled();
-  });
-
-  it("keeps an already-blocked prompt out of cache, trajectory, and hook dispatch", async () => {
-    const beforePrompt = vi.fn();
-    await observe({ skipPromptSubmission: true, beforePrompt }, true);
-    expect(beforePrompt).not.toHaveBeenCalled();
+  it("keeps an already-blocked prompt out of cache, trajectory, and hook dispatch", () => {
+    observe({ skipPromptSubmission: true }, true);
     expect(hoisted.recordStage).not.toHaveBeenCalled();
     expect(hoisted.recordTrajectoryEvent).not.toHaveBeenCalled();
     expect(hoisted.runLlmInput).not.toHaveBeenCalled();
   });
 
-  it("ignores unrecorded tool metadata", async () => {
+  it("ignores unrecorded tool metadata", () => {
     const tool = {
       get name(): string {
         throw new Error("unrecorded tool metadata must not be read");
       },
     };
-    await observe({
+    observe({
       effectiveTools: [tool],
       uncompactedEffectiveTools: [tool],
       trajectoryRecorder: null,

@@ -304,19 +304,31 @@ export async function runEmbeddedAttemptPromptPhase(
     }
 
     const prepareNotice = scheduledNoticePrompt(attempt.runId);
+    let noticeHandoff: Promise<void> | undefined;
     const reserveTokens = settingsManager.getCompactionReserveTokens();
     const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
     let state: PromptPreflightState = {
       contextBudgetStatus: promptState.contextBudgetStatus,
       promptError: terminal.promptError,
       promptErrorSource: terminal.promptErrorSource,
-      ...(await observeEmbeddedAttemptPrompt({
+      skipPromptSubmission: observeEmbeddedAttemptPrompt({
         ...promptContext,
-        beforePrompt: prepareNotice,
         cacheTrace,
         diagnosticTrace,
         hookAgentId: sessionAgentId,
-        hookRunner,
+        hookRunner:
+          prepareNotice && hookRunner
+            ? {
+                hasHooks: hookRunner.hasHooks,
+                runLlmInput(event, context) {
+                  noticeHandoff = prepareNotice();
+                  return noticeHandoff.then(
+                    () => hookRunner.runLlmInput(event, context),
+                    () => undefined,
+                  );
+                },
+              }
+            : hookRunner,
         isRawModelRun,
         runTrace,
         streamStrategy,
@@ -333,8 +345,11 @@ export async function runEmbeddedAttemptPromptPhase(
         sessionMessages: activeSession.messages,
         skipPromptSubmission,
         transcriptLeafId,
-      })),
+      }).skipPromptSubmission,
     };
+    if (noticeHandoff) {
+      await noticeHandoff;
+    }
     publishDispatchState(state);
 
     const fixedTokenPressure = state.skipPromptSubmission

@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -451,6 +454,29 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       "submit",
       "stop-steering",
     ]);
+  });
+
+  it("withholds llm_input and model submission when the notice handoff fails", async () => {
+    const { input, promptState } = createFixture();
+    const { observeEmbeddedAttemptPrompt } = await vi.importActual<
+      typeof import("./attempt-prompt-support.js")
+    >("./attempt-prompt-support.js");
+    mocks.observePrompt.mockImplementationOnce(observeEmbeddedAttemptPrompt);
+    const reader = vi.fn();
+    input.prepared.sessionRuntime.agentSession.hookRunner = createHookRunner(
+      createMockPluginRegistry([{ hookName: "llm_input", handler: reader }]),
+    );
+    const failure = new Error("Notice inbox is busy");
+    await withScheduledNoticePrompt(
+      input.attempt.runId,
+      () => Promise.reject(failure),
+      () => runEmbeddedAttemptPromptPhase(input, promptState),
+    );
+    expect(mocks.handlePromptError).toHaveBeenCalledWith(
+      expect.objectContaining({ error: failure }),
+    );
+    expect(reader).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).not.toHaveBeenCalled();
   });
 
   it("honors a tool-policy failure published during prompt assembly", async () => {
