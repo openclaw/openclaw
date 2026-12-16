@@ -83,6 +83,37 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it("keeps Discord parent and thread bindings ahead of the fallback bot", async ({ onTestFinished }) => {
+    const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+      pluginId: "discord",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setTestPlugin(discordPlugin, "discord", "bundled");
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    const parent = "100000000000000001";
+    const thread = "100000000000000002";
+    const other = "100000000000000003";
+    const cfg: OpenClawConfig = {
+      agents: { entries: { alpha: {} } },
+      channels: { discord: { accounts: { shared: {}, team: {}, topic: {} } } },
+      bindings: [
+        { agentId: "alpha", match: { channel: "discord", accountId: "shared" } },
+        { agentId: "alpha", match: { channel: "discord", accountId: "team", peer: { kind: "channel", id: parent } } },
+        { agentId: "alpha", match: { channel: "discord", accountId: "topic", peer: { kind: "channel", id: thread } } },
+      ],
+    };
+    const { prepareMessageRoute } = await import("./message-action-routing.js");
+    const select = async (target: string, threadId: string) =>
+      (await prepareMessageRoute({
+        input: { cfg, action: "send", params: {}, dryRun: true },
+        agentId: "alpha",
+        actionParams: { channel: "discord", target, threadId },
+      })).accountId;
+    expect(await select("channel:" + parent, thread)).toBe("topic");
+    expect(await select("channel:" + parent, other)).toBe("team");
+    expect(await select("channel:" + other, "100000000000000004")).toBe("shared");
+  });
+
   it("uses the effective topic to select the bound Telegram account before dispatch", async ({
     onTestFinished,
   }) => {

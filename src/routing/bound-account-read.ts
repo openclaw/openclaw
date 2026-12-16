@@ -36,7 +36,7 @@ export function resolveFirstBoundAccountId(params: {
   agentId: string;
   peerId?: string;
   exactPeerIdAliases?: string[];
-  parentPeerId?: string;
+  parentPeerIds?: ReadonlySet<string>;
   peerKind?: ChatType;
   groupSpace?: string | null;
   memberRoleIds?: string[];
@@ -101,7 +101,7 @@ export function resolveFirstBoundAccountId(params: {
       if (exactPeerIds.has(resolved.peerId)) {
         return resolved.accountId;
       }
-      if (resolved.peerId === params.parentPeerId) {
+      if (params.parentPeerIds?.has(resolved.peerId)) {
         parentPeerMatch ??= resolved.accountId;
       }
     } else {
