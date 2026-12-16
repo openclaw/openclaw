@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,10 +11,12 @@ import { createGunzip } from "node:zlib";
 import { inspectTarArchive } from "@openclaw/fs-safe/archive";
 import { root as openRoot } from "@openclaw/fs-safe/root";
 import { extractSync as extractTar, Parser, ReadEntry } from "tar/raw";
+import { parseDocument } from "yaml";
 import { coerceErrorMessage } from "./lib/error-format.mts";
 import { collectNpmPackInventory, compareNpmPackInventory } from "./lib/npm-pack-inventory.mts";
 import { assertNpmShrinkwrapDependencies } from "./lib/npm-shrinkwrap-dependencies.mjs";
 import { collectBundledDependencyErrors } from "./lib/package-bundled-dependencies.mts";
+import { PATCHED_MCP_NAME } from "./lib/package-bundled-mcp.mts";
 import { collectPackageDistImportErrors } from "./lib/package-dist-imports.mjs";
 import {
   comparePackageDistInventory,
@@ -29,6 +32,7 @@ import {
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
 } from "./lib/package-lifecycle-marker.mjs";
 import { collectForbiddenPackedPathErrors } from "./lib/packed-cargo-policy.mts";
+import { pnpmLockfileDocuments } from "./lib/pnpm-lockfile-documents.mjs";
 import { portableExtractionPathKey } from "./lib/portable-extraction-path.mts";
 import { isRecord } from "./lib/record-shared.mjs";
 import { listPackagedStaticExtensionAssetOutputs } from "./lib/static-extension-assets.mts";
@@ -461,6 +465,11 @@ async function scanTarball(archivePath: string): Promise<{
   };
 }
 
+const novemberSource = process.env.OPENCLAW_NOVEMBER_MCP;
+const [sourceSha, sourceVersion, sourceDigest] = novemberSource?.split(":") ?? [];
+if (novemberSource && !/^[a-f0-9]{40}:2026\.11\.3[45]:[a-f0-9]{64}$/u.test(novemberSource)) {
+  fail("Invalid November package binding");
+}
 const archiveRoot =
   cliArgs.extraction?.workspace ??
   fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-tarball-"));
@@ -478,25 +487,30 @@ try {
       mode: 0o400,
       maxBytes: 1024 ** 3,
     });
+  } else {
+    fs.chmodSync(archiveRoot, 0o700);
+    fs.copyFileSync(tarball, archiveSnapshot, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(archiveSnapshot, 0o400);
+  }
+  const expectedDigest = cliArgs.extraction?.sha256 ?? sourceDigest;
+  if (cliArgs.extraction || novemberSource) {
     const hash = createHash("sha256");
     for await (const chunk of fs.createReadStream(archiveSnapshot)) {
       hash.update(chunk);
     }
     if (
-      fs.statSync(archiveSnapshot).size !== cliArgs.extraction.bytes ||
-      hash.digest("hex") !== cliArgs.extraction.sha256
+      (cliArgs.extraction && fs.statSync(archiveSnapshot).size !== cliArgs.extraction.bytes) ||
+      hash.digest("hex") !== expectedDigest
     ) {
       throw new Error("Portable package snapshot digest/size mismatch");
     }
+  }
+  if (cliArgs.extraction) {
     await inspectTarArchive({
       archivePath: archiveSnapshot,
       timeoutMs: 120_000,
       limits: { maxEntries: 150_000, maxExtractedBytes: 2 * 1024 ** 3, maxArchiveBytes: 1024 ** 3 },
     });
-  } else {
-    fs.chmodSync(archiveRoot, 0o700);
-    fs.copyFileSync(tarball, archiveSnapshot, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(archiveSnapshot, 0o400);
   }
   ({ entries: normalized, files: tarFileEntries } = await scanTarball(archiveSnapshot));
   fs.mkdirSync(extractDir);
@@ -579,6 +593,52 @@ for (const requiredPrefix of REQUIRED_TARBALL_ENTRY_PREFIXES) {
     errors.push(`missing required tar entries under ${requiredPrefix}`);
   }
 }
+function verifyNovemberMcpSource(sha: string, pkg: PackageManifest) {
+  const git = (...args: string[]) =>
+    execFileSync("git", ["--no-replace-objects", ...args], { maxBuffer: 8 * 1024 * 1024 });
+  const blob = (file: string) => git("cat-file", "blob", `${sha}:${file}`);
+  const source: unknown = JSON.parse(blob("package.json").toString());
+  const build: unknown = JSON.parse(readTarEntry("dist/build-info.json"));
+  if (
+    git("rev-parse", "--verify", `${sha}^{commit}`).toString().trim() !== sha ||
+    !isRecord(build) ||
+    build.commit !== sha ||
+    !isRecord(source) ||
+    source.name !== "openclaw" ||
+    pkg.name !== source.name ||
+    pkg.version !== source.version ||
+    pkg.version !== sourceVersion ||
+    !isRecord(source.dependencies) ||
+    source.dependencies[PATCHED_MCP_NAME] !== "1.12.0" ||
+    !isRecord(pkg.dependencies) ||
+    pkg.dependencies[PATCHED_MCP_NAME] !== "1.12.0"
+  ) {
+    throw new Error("November package differs from selected source");
+  }
+  const key = `${PATCHED_MCP_NAME}@1.12.0`;
+  const patch = `patches/${key}.patch`;
+  const digest = createHash("sha256").update(blob(patch)).digest("hex");
+  if (digest !== "1512760e206b35bf417387b18d4c1a5d0f68e2ffeef994cb733c9e02ba4eba92") {
+    return false;
+  }
+  const workspace = parseDocument(blob("pnpm-workspace.yaml").toString());
+  const lock = parseDocument(pnpmLockfileDocuments(blob("pnpm-lock.yaml").toString()).dependencies);
+  const pin = ["importers", ".", "dependencies", PATCHED_MCP_NAME];
+  const resolution = `1.12.0(patch_hash=${digest})`;
+  if (
+    workspace.errors.length ||
+    lock.errors.length ||
+    workspace.getIn(["patchedDependencies", key]) !== patch ||
+    lock.getIn(["patchedDependencies", key]) !== digest ||
+    lock.getIn([...pin, "specifier"]) !== "1.12.0" ||
+    lock.getIn([...pin, "version"]) !== resolution ||
+    !lock.hasIn(["snapshots", `${PATCHED_MCP_NAME}@${resolution}`])
+  ) {
+    throw new Error("November source patch and lock disagree");
+  }
+  return true;
+}
+
 let packageVersion: string;
 let packageJson: PackageManifest | null = null;
 try {
@@ -588,6 +648,7 @@ try {
   errors.push(
     ...collectBundledDependencyErrors({
       packageJson,
+      originalMcp112: sourceSha ? verifyNovemberMcpSource(sourceSha, packageJson) : false,
       entries: entrySet,
       files: normalized,
       packageRoot: extractedPackageRoot,
@@ -595,7 +656,10 @@ try {
       requireBundledWorkspaceDeps: cliArgs.requireBundledWorkspaceDeps,
     }),
   );
-} catch {
+} catch (error) {
+  if (novemberSource) {
+    errors.push(coerceErrorMessage(error));
+  }
   packageVersion = "";
 }
 if (packageJson) {

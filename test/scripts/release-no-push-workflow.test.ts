@@ -568,6 +568,7 @@ describe("release validation no-push transport", () => {
   it.each([
     { name: "local validated package", imported: false, status: 0, calls: 0 },
     { name: "imported package", imported: true, status: 0, calls: 1 },
+    { name: "November import", imported: true, november: true, status: 0, calls: 1 },
     { name: "imported validator failure", imported: true, checkExit: 7, status: 7, calls: 1 },
     {
       name: "local source mismatch",
@@ -612,7 +613,7 @@ describe("release validation no-push transport", () => {
     const calls = join(root, "validator-calls");
     const output = join(root, "github-output");
     const source = "a".repeat(40);
-    const version = "2026.8.1";
+    const version = fixture.november ? "2026.11.34" : "2026.8.1";
     for (const directory of [
       artifacts,
       bin,
@@ -654,13 +655,16 @@ describe("release validation no-push transport", () => {
     );
     writeFileSync(
       join(root, ".release-harness/scripts/check-openclaw-package-tarball.mjs"),
-      'import fs from "node:fs"; fs.appendFileSync(process.env.VALIDATOR_CALLS, JSON.stringify(process.argv.slice(2)) + "\\n"); process.exit(Number(process.env.CHECK_EXIT));\n',
+      'import fs from "node:fs"; fs.appendFileSync(process.env.VALIDATOR_CALLS, JSON.stringify([process.env.OPENCLAW_NOVEMBER_MCP, ...process.argv.slice(2)]) + "\\n"); process.exit(Number(process.env.CHECK_EXIT));\n',
     );
     writeFileSync(
       join(bin, "pnpm"),
       '#!/usr/bin/env bash\n[[ "$1" == exec ]] || exit 98\nshift\nexec "$@"\n',
     );
     chmodSync(join(bin, "pnpm"), 0o755);
+    if (fixture.november) {
+      writeFileSync(join(bin, "git"), `#!/bin/sh\necho ${source}\n`, { mode: 0o755 });
+    }
     const result = runWorkflowShellScript(validate.run ?? "", {
       linuxWorkflow: true,
       cwd: root,
@@ -692,7 +696,9 @@ describe("release validation no-push transport", () => {
       expect(result.stderr).toContain(fixture.error);
     }
     expect(readFileSync(calls, "utf8")).toBe(
-      fixture.calls ? `${JSON.stringify([join(artifacts, "openclaw-current.tgz")])}\n` : "",
+      fixture.calls
+        ? `${JSON.stringify([fixture.november ? `${source}:${version}:${digest}` : null, join(artifacts, "openclaw-current.tgz")])}\n`
+        : "",
     );
     expect(readFileSync(output, "utf8")).toBe(
       fixture.status === 0

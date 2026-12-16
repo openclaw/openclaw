@@ -118,6 +118,10 @@ on:
         type: string
   workflow_call:
     inputs:
+      november_mcp_source:
+        description: Independently selected FRV source for November patch verification
+        type: string
+        default: ""
       ref:
         description: Public OpenClaw ref to validate (tag, branch, or full commit SHA)
         required: true
@@ -615,10 +619,16 @@ jobs:
           INPUT_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
           INPUT_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           INPUT_CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          NOVEMBER_SOURCE: ${{ inputs.november_mcp_source }}
           CANDIDATE_JSON: ${{ runner.temp }}/openclaw-cross-os-release-checks/prepare/candidate.json
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -n "${NOVEMBER_SOURCE:-}" && "$INPUT_CANDIDATE_VERSION" =~ ^2026\.11\.3[45]$ ]]; then
+            [[ "$NOVEMBER_SOURCE" =~ ^[a-f0-9]{40}$ && "$NOVEMBER_SOURCE" == "$INPUT_CANDIDATE_SOURCE_SHA" ]] || exit 1
+            git -C workflow fetch --no-tags --no-recurse-submodules --depth=1 --refetch --no-filter origin "$NOVEMBER_SOURCE"
+            export OPENCLAW_NOVEMBER_MCP="$NOVEMBER_SOURCE:$INPUT_CANDIDATE_VERSION:$INPUT_CANDIDATE_SHA256"
+          fi
           pnpm --dir workflow exec node --import tsx scripts/resolve-openclaw-package-candidate.mts \
             --source artifact \
             --artifact-dir "$INPUT_DIR" \

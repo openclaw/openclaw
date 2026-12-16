@@ -856,6 +856,13 @@ jobs:
             echo "Trusted release-check tooling does not match the workflow SHA." >&2
             exit 1
           fi
+          version="$(jq -er .package.version "$RUNNER_TEMP/prepared-npm-bundle.json")"
+          if [[ "$version" =~ ^2026\.11\.3[45]$ ]]; then
+            source_sha="$(jq -er .package.sourceSha "$RUNNER_TEMP/prepared-npm-bundle.json")"
+            [[ "$(git rev-parse HEAD)" == "$source_sha" ]] || exit 1
+            digest="$(jq -er .package.sha256 "$RUNNER_TEMP/prepared-npm-bundle.json")"
+            export OPENCLAW_NOVEMBER_MCP="$source_sha:$version:$digest"
+          fi
           TSX_TSCONFIG_PATH="$tooling_dir/tsconfig.json" \
             node --import "$tooling_dir/scripts/tsx.mjs" "$tooling_dir/scripts/release-check.ts" --tarball "$PREPARED_TARBALL_PATH"
           # Older packages without the separate AI dependency use the global-install contract.

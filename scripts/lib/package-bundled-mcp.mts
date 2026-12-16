@@ -28,6 +28,20 @@ function mcpFileHashes(hashes: {
   return files;
 }
 
+const MCP_112_COMMON = {
+  cli: "e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979",
+  main: "fc7e2ca9f850a71a015d42f771a4c96f7ee81e21fbcdbd5e1559ccdbac800a96",
+  snapshot: "21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963",
+  notices: "79e0eeaebdc9a605a3a2a51ecfe8da1e0f68df37416e405ba96dd4376a488e64",
+  page: "313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8",
+};
+const ORIGINAL_MCP_112 = mcpFileHashes({
+  ...MCP_112_COMMON,
+  thirdParty: "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
+  patchNotice: "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+  input: "7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567",
+});
+
 const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
   [
     "1.8.0",
@@ -80,11 +94,7 @@ const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
   [
     "1.12.0",
     mcpFileHashes({
-      cli: "e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979",
-      main: "fc7e2ca9f850a71a015d42f771a4c96f7ee81e21fbcdbd5e1559ccdbac800a96",
-      snapshot: "21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963",
-      notices: "79e0eeaebdc9a605a3a2a51ecfe8da1e0f68df37416e405ba96dd4376a488e64",
-      page: "313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8",
+      ...MCP_112_COMMON,
       thirdParty: "35630b597be9cc96fa9c35700e4a181ea844523bf4ecd400a3aac3c32928e747",
       patchNotice: "de34b51e24ddabd279d69288855f365d0116b52b000d3cea8d3ddafac14bd54b",
       input: "e670219eb9982e320e6e47c40e16fcb00edb5df47899f5a11e5558e23f19a5ee",
@@ -104,17 +114,23 @@ export function isSupportedPatchedMcpVersion(version: unknown): version is strin
 
 export function collectPatchedMcpArtifactErrors({
   declaredVersion = "1.12.0",
+  originalMcp112 = false,
   manifest,
   files,
   sha256,
 }: {
   declaredVersion?: unknown;
+  originalMcp112?: boolean;
   manifest: unknown;
   files: ReadonlySet<string>;
   sha256: (file: string) => string | undefined;
 }): string[] {
   const hashes =
-    typeof declaredVersion === "string" ? MCP_FILE_HASHES.get(declaredVersion) : undefined;
+    originalMcp112 && declaredVersion === "1.12.0"
+      ? ORIGINAL_MCP_112
+      : typeof declaredVersion === "string"
+        ? MCP_FILE_HASHES.get(declaredVersion)
+        : undefined;
   if (typeof declaredVersion !== "string" || !hashes) {
     return [
       `package.json dependencies.${PATCHED_MCP_NAME} must be pinned to a supported patched version`,

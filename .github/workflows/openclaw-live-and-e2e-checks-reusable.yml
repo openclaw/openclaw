@@ -3097,6 +3097,14 @@ jobs:
           if [[ -n "${EXPECTED_PACKAGE_FILE_NAME// }" || -n "${PREPARED_NPM_BUNDLE_JSON:-}" ]]; then
             echo "Validating Docker E2E package tarball: $target"
             validator=(bash -c 'cd .release-harness && pnpm exec node scripts/check-openclaw-package-tarball.mjs "$1"' --)
+            version="${EXPECTED_PACKAGE_VERSION:-$(jq -er .package.version <<< "$PREPARED_NPM_BUNDLE_JSON")}"
+            if [[ "$version" =~ ^2026\.11\.3[45]$ ]]; then
+              [[ "$(git rev-parse HEAD)" == "$SELECTED_SHA" ]] || exit 1
+              digest="${EXPECTED_PACKAGE_SHA256:-$(jq -er .package.sha256 <<< "$PREPARED_NPM_BUNDLE_JSON")}"
+              export OPENCLAW_NOVEMBER_MCP="$SELECTED_SHA:$version:$digest"
+              export TSX_TSCONFIG_PATH="$GITHUB_WORKSPACE/.release-harness/tsconfig.json"
+              validator=(node .release-harness/scripts/check-openclaw-package-tarball.mjs)
+            fi
             started_at="$(date +%s)"
             timeout --foreground 5m "${validator[@]}" "$GITHUB_WORKSPACE/$target"
             finished_at="$(date +%s)"

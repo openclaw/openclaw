@@ -612,6 +612,9 @@ async function resolveTrustedRepoRef(ref: string) {
   await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
 
   const selectedSha = await revParseTrustedInputRef(ref);
+  if (/^[a-f0-9]{40}$/iu.test(ref) && selectedSha !== ref.toLowerCase()) {
+    throw new Error("Resolved commit differs from the selected package source");
+  }
   const isMainAncestor = await run("git", [
     "merge-base",
     "--is-ancestor",
@@ -1423,6 +1426,17 @@ async function resolveCandidate(options: PackageCandidateOptions) {
     | { candidateVersion: string; manifestSha256: string; sourceSha: string }
     | undefined;
   let resolveError: unknown;
+  const november = process.env.OPENCLAW_NOVEMBER_MCP;
+  async function checkTarball() {
+    console.error(`Checking OpenClaw package tarball: ${target}`);
+    const checkStartedAt = Date.now();
+    await run("node", ["scripts/check-openclaw-package-tarball.mjs", target], {
+      timeoutMs: 5 * 60 * 1000,
+    });
+    console.error(
+      `OpenClaw package tarball check finished in ${Math.round((Date.now() - checkStartedAt) / 1000)}s`,
+    );
+  }
 
   try {
     if (options.source === "ref") {
@@ -1519,6 +1533,20 @@ async function resolveCandidate(options: PackageCandidateOptions) {
         `source must be one of: ref, npm, url, trusted-url, artifact. Got: ${options.source}`,
       );
     }
+    if (november) {
+      if (
+        options.source !== "artifact" ||
+        !options.packageSha256 ||
+        !packageBuildSourceSha ||
+        !november.startsWith(`${packageBuildSourceSha}:`) ||
+        !november.endsWith(`:${options.packageSha256}`)
+      ) {
+        throw new Error(
+          "November artifact requires an independent digest and matching build commit",
+        );
+      }
+      await checkTarball();
+    }
     if (options.pluginRegistryOutputDir && !pluginRegistrySource) {
       if (options.source !== "npm" && options.source !== "artifact") {
         throw new Error(
@@ -1563,14 +1591,9 @@ async function resolveCandidate(options: PackageCandidateOptions) {
 
   const artifactSha256 = typeof artifactMetadata.sha256 === "string" ? artifactMetadata.sha256 : "";
   const digest = await assertExpectedSha256(target, options.packageSha256 || artifactSha256);
-  console.error(`Checking OpenClaw package tarball: ${target}`);
-  const checkStartedAt = Date.now();
-  await run("node", ["scripts/check-openclaw-package-tarball.mjs", target], {
-    timeoutMs: 5 * 60 * 1000,
-  });
-  console.error(
-    `OpenClaw package tarball check finished in ${Math.round((Date.now() - checkStartedAt) / 1000)}s`,
-  );
+  if (!november) {
+    await checkTarball();
+  }
   const pkg = await readPackageJson(target);
   if (!packageSourceSha) {
     packageSourceSha = packageBuildSourceSha ?? (await readPackageBuildSourceSha(target));

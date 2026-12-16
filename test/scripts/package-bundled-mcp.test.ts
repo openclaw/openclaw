@@ -112,3 +112,28 @@ it.each([null, "toString"])("rejects unpinned or unknown declarations: %s", (dec
     "package.json dependencies.chrome-devtools-mcp must be pinned to a supported patched version",
   ]);
 });
+
+const originalHashes: Record<string, string> = {
+  ...currentHashes,
+  "build/src/third_party/index.js":
+    "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
+  "build/src/OPENCLAW_PATCH_NOTICE.md":
+    "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+  "build/src/tools/input.js": "7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567",
+};
+
+it("requires one complete 1.12.0 contract and never infers the original patch from package bytes", () => {
+  const original = { ...fixture(), sha256: (file: string) => originalHashes[file] };
+  expect(errors(original)).toHaveLength(3);
+  expect(errors({ ...original, originalMcp112: true })).toEqual([]);
+  expect(errors({ ...fixture(), originalMcp112: true })).toHaveLength(3);
+  for (const file of Object.keys(originalHashes)) {
+    const mixed = {
+      ...originalHashes,
+      [file]: currentHashes[file] === originalHashes[file] ? "0".repeat(64) : currentHashes[file],
+    };
+    expect(errors({ ...original, originalMcp112: true, sha256: (key) => mixed[key] })).toEqual([
+      `bundled chrome-devtools-mcp has unpatched or changed runtime entry ${file}`,
+    ]);
+  }
+});

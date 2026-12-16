@@ -150,6 +150,10 @@ on:
         type: string
   workflow_call:
     inputs:
+      november_mcp_source:
+        description: Independently selected FRV source for November patch verification
+        type: string
+        default: ""
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -816,6 +820,7 @@ jobs:
         env:
           SOURCE: ${{ inputs.source }}
           PACKAGE_REF: ${{ steps.known_source.outputs.sha || inputs.package_ref }}
+          NOVEMBER_SOURCE: ${{ inputs.november_mcp_source }}
           PACKAGE_SPEC: ${{ inputs.package_spec }}
           PACKAGE_URL: ${{ inputs.package_url }}
           PACKAGE_SHA256: ${{ inputs.package_sha256 }}
@@ -855,6 +860,11 @@ jobs:
               --required-plugin-packages-json '["@openclaw/codex"]'
           fi
 
+          if [[ -n "${NOVEMBER_SOURCE:-}" && "$PACKAGE_VERSION" =~ ^2026\.11\.3[45]$ ]]; then
+            [[ "$NOVEMBER_SOURCE" =~ ^[a-f0-9]{40}$ && "$NOVEMBER_SOURCE" == "$PACKAGE_SOURCE_SHA" ]] || exit 1
+            git -C . fetch --no-tags --no-recurse-submodules --depth=1 --refetch --no-filter origin "$NOVEMBER_SOURCE"
+            export OPENCLAW_NOVEMBER_MCP="$NOVEMBER_SOURCE:$PACKAGE_VERSION:$PACKAGE_SHA256"
+          fi
           node --import tsx scripts/resolve-openclaw-package-candidate.mts \
             --source "$SOURCE" \
             --package-ref "$PACKAGE_REF" \

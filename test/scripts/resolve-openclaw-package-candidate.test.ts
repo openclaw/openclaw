@@ -1209,6 +1209,45 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
     await expect(missing(fixture.nodeLog)).resolves.toBe(true);
   });
 
+  it("does not qualify November artifacts using their own digest or build metadata", async () => {
+    const commit = "a".repeat(40);
+    const fixture = await createArtifactFixture("november-artifact-", { buildInfo: { commit } });
+    const digest = await assertExpectedSha256ForTest(
+      path.join(fixture.artifactDir, "openclaw.tgz"),
+      "",
+    );
+    await writeFile(
+      path.join(fixture.artifactDir, "package-candidate.json"),
+      JSON.stringify({ sha256: digest }),
+    );
+    await withArtifactFixtureCommands(fixture, async () => {
+      for (const [sha, flags] of [
+        [commit, []],
+        ["b".repeat(40), ["--package-sha256", digest]],
+      ] as const) {
+        vi.stubEnv("OPENCLAW_NOVEMBER_MCP", `${sha}:2026.11.34:${digest}`);
+        try {
+          await expect(
+            main([
+              ...fixture.args,
+              ...flags,
+              "--output-dir",
+              path.join(fixture.dir, "out"),
+              "--plugin-registry-output-dir",
+              fixture.registryDir,
+              "--required-plugin-packages-json",
+              '["@openclaw/codex"]',
+            ]),
+          ).rejects.toThrow("independent digest and matching build commit");
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
+    });
+    await expect(missing(fixture.gitLog)).resolves.toBe(true);
+    await expect(missing(fixture.nodeLog)).resolves.toBe(true);
+  });
+
   it("validates the normalized artifact source SHA before registry preparation", async () => {
     const sourceSha = "66ce632b9b7c5c7fdd3e66c739687d51638ad6e2";
     const fixture = await createArtifactFixture("openclaw-artifact-registry-source-", {
