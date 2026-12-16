@@ -6,6 +6,7 @@ it("keeps Medium's default in published metadata and the installed cold catalog"
     pluginDir: "mistral",
     provider: "mistral",
     providerCatalogEntry: null,
+    installedProfile: { id: "openclaw/mistral-medium-3-5", alternate: "high" },
     profileFile: "model-profiles/medium-3-5.yml",
     modelId: "mistral-medium-3-5",
     expectedDefaults: {

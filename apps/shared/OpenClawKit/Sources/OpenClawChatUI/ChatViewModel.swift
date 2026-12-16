@@ -176,6 +176,10 @@ public final class OpenClawChatViewModel {
     var hasActiveSessionRunWithoutChatSnapshot = false
     var activeSessionRunIDs: [String] = []
     @ObservationIgnored var liveRunStateStorage: [String: ChatLiveRunState] = [:]
+    /// Runs stopped without output this client saw; their lifecycle stop says whether they had started.
+    @ObservationIgnored var unconfirmedStopRunIDs = Set<String>()
+    /// Runs whose settled tool steps stay until history records their calls.
+    @ObservationIgnored var stoppedToolRunIDs = Set<String>()
     var narration = ChatNarration() {
         didSet { self.narratedTranscript = nil }
     }
@@ -1484,6 +1488,8 @@ extension OpenClawChatViewModel {
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
         self.clearLiveRunStates()
+        self.unconfirmedStopRunIDs.removeAll()
+        self.stoppedToolRunIDs.removeAll()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

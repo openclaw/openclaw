@@ -21,6 +21,7 @@ import {
   serializeModelCatalogBundle,
   serializeVersionedModelCatalogBundle,
 } from "../../scripts/publish-model-catalog.mts";
+import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../src/config/types.plugins.js";
@@ -30,7 +31,10 @@ import { loadPluginManifestRegistryCore } from "../../src/plugins/manifest-regis
 import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.js";
 import { buildEffectiveManifestProviderConfig } from "../../src/plugins/provider-catalog.js";
-import { hasProfileDefaultOrigin } from "../../src/plugins/provider-manifest-defaults.js";
+import {
+  captureProfileDefaultSources,
+  hasProfileDefaultOrigin,
+} from "../../src/plugins/provider-manifest-defaults.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeJsonFile } from "../helpers/temp-repo.js";
 
@@ -42,6 +46,7 @@ type ProfileCatalog = {
   provider: string;
   modelId: string;
   providerCatalogEntry?: string | null;
+  installedProfile?: { id: string; alternate: "off" | "high" };
 };
 
 type ProfileRow = { id: string; compat?: { defaultThinkingLevel?: string } };
@@ -206,6 +211,7 @@ async function expectInstalledProfileDefault({
   pluginDir,
   provider: providerId,
   providerCatalogEntry,
+  installedProfile,
   modelId,
   level,
   checkInstalledRows,
@@ -270,13 +276,12 @@ async function expectInstalledProfileDefault({
       OPENCLAW_DISABLE_BUNDLED_SOURCE_OVERLAYS: "1",
       OPENCLAW_VERSION: hostVersion,
     };
-    const installRecords: Record<string, PluginInstallRecord> = {
-      [pluginId]: {
-        source: "npm",
-        spec,
-        installPath: installedRoot,
-      },
+    const installRecord: PluginInstallRecord = {
+      source: "npm",
+      spec,
+      installPath: installedRoot,
     };
+    const installRecords = { [pluginId]: installRecord };
     const config: OpenClawConfig = {
       plugins: { allow: [pluginId], entries: { [pluginId]: { enabled: true } } },
       models: { catalogRefresh: { enabled: false } },
@@ -294,7 +299,14 @@ async function expectInstalledProfileDefault({
       const [installed] = registry.plugins;
       assert(installed);
       expect(installed).toMatchObject({ id: pluginId, origin: "global", rootDir: installedRoot });
-      expect(installed.manifestModelDefaults).toBeUndefined();
+      if (installedProfile) {
+        expect(installed.trust?.reason).toBe("trusted-official");
+        expect(structuredClone(installed.manifestModelDefaults)).toStrictEqual({
+          [providerId]: { models: [{ id: modelId, compat: { defaultThinkingLevel: level } }] },
+        });
+      } else {
+        expect(installed.manifestModelDefaults).toBeUndefined();
+      }
       if (providerCatalogEntry === null) {
         expect(source.manifest.providerCatalogEntry).toBeUndefined();
         expect(published.manifest.providerCatalogEntry).toBeUndefined();
@@ -318,21 +330,84 @@ async function expectInstalledProfileDefault({
       const provider = buildEffectiveManifestProviderConfig(rows);
       expect(provider?.models.find((row) => row.id === target.id)?.compat).toEqual(target.compat);
       assert(provider);
-      checkInstalledRows(rows);
-      checkInstalledRows(provider.models);
       const declared = installed.modelCatalog?.providers?.[providerId];
       assert(declared);
-      expect(declared).toStrictEqual(source.manifest.modelCatalog?.providers?.[providerId]);
-      checkInstalledRows(declared.models);
-      expect(
-        resolveThinkingSelectionForModel({
+      expect(installedProfile ? structuredClone(declared) : declared).toStrictEqual(
+        source.manifest.modelCatalog?.providers?.[providerId],
+      );
+      for (const projection of [declared.models, rows, provider.models]) {
+        if (!installedProfile) {
+          checkInstalledRows(projection);
+          continue;
+        }
+        checkInstalledRows(structuredClone(projection));
+        for (const row of projection) {
+          if (row.id !== modelId) {
+            expect(Object.getOwnPropertySymbols(row.compat ?? {})).toEqual([]);
+            continue;
+          }
+          expect(captureProfileDefaultSources([row.compat])).toEqual([
+            {
+              profileId: installedProfile.id,
+              provider: providerId,
+              pluginId,
+              model: modelId,
+              defaultThinkingLevel: level,
+            },
+          ]);
+        }
+      }
+      const selection = {
+        provider: providerId,
+        model: target.id,
+        agentRuntime: "openclaw",
+        catalog: [...rows],
+        providerPolicySource: { providers: [] },
+      };
+      const fromCatalog = { requestedLevel: level, level, supported: true };
+      expect(resolveThinkingSelectionForModel(selection)).toStrictEqual(fromCatalog);
+      if (installedProfile) {
+        const alternate = installedProfile.alternate;
+        expect(alternate).not.toBe(level);
+        const preparedModelProfile = prepareThinkingProfileFixture({
           provider: providerId,
-          model: target.id,
-          agentRuntime: "openclaw",
-          catalog: [...rows],
-          providerPolicySource: { providers: [] },
-        }),
-      ).toEqual({ requestedLevel: level, level, supported: true });
+          modelId,
+          wireModelId: modelId,
+          level: alternate,
+        });
+        expect(
+          resolveThinkingSelectionForModel({ ...selection, preparedModelProfile }),
+        ).toStrictEqual({
+          requestedLevel: alternate,
+          level: alternate,
+          supported: true,
+          requestedProfileDefault: true,
+        });
+        for (const records of [{}, { [pluginId]: { ...installRecord, installPath: packageDir } }]) {
+          const untrusted = loadPluginManifestRegistryCore({
+            discovery,
+            env,
+            installRecords: records,
+            config,
+          });
+          const [fallback] = untrusted.plugins;
+          assert(fallback);
+          expect(fallback.manifestModelDefaults).toBeUndefined();
+          const planned = planEffectiveModelCatalogRows({
+            registry: untrusted,
+            config,
+            providerFilter: providerId,
+          });
+          checkInstalledRows(planned.rows);
+          expect(
+            resolveThinkingSelectionForModel({
+              ...selection,
+              catalog: [...planned.rows],
+              preparedModelProfile,
+            }),
+          ).toStrictEqual(fromCatalog);
+        }
+      }
       expect(Reflect.has(globalThis, activationKey)).toBe(false);
     });
   } finally {
