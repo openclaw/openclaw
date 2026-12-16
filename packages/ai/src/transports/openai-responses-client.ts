@@ -204,7 +204,6 @@ function createResponsesTransportExecutor(config: {
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
-        const persistentEndpoint = nativeEndpoint || hasPersistentReasoningRoute(model);
         const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
         const asyncToolExecutionEligible =
           nativeAstra &&
@@ -240,17 +239,12 @@ function createResponsesTransportExecutor(config: {
             delete params.top_p;
           }
           params = sanitizeResponsesImagePayload(params);
-          if (
-            !persistent &&
-            persistentEndpoint &&
-            Array.isArray(params.input) &&
-            params.input.some(isTimingItem)
-          ) {
+          if (!persistent && Array.isArray(params.input) && params.input.some(isTimingItem)) {
             params.input = params.input.filter((item) => !isTimingItem(item));
           }
           if (persistent) {
             if (
-              !persistentEndpoint ||
+              (!nativeEndpoint && !hasPersistentReasoningRoute(model)) ||
               params.model !== model.id ||
               params.previous_response_id ||
               params.multi_agent?.enabled ||

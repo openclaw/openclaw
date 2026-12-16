@@ -175,7 +175,7 @@ it.each([true, false])(
   },
 );
 
-it("replays an unstored ClawRouter Persistent tool turn and drops timing on fixed effort", async () => {
+it("replays an unstored ClawRouter Persistent tool turn and drops timing after capability removal", async () => {
   const astra = createModel({
     provider: "clawrouter",
     baseUrl: "https://clawrouter.example/v1",
@@ -227,7 +227,8 @@ it("replays an unstored ClawRouter Persistent tool turn and drops timing on fixe
         persistentReasoning,
       } satisfies OpenAIResponsesOptions;
       const headers = { "X-Request-ID": `run:model:${requests.length + 1}` };
-      return (await stream({ ...astra, headers }, { messages }, options)).result();
+      const params = persistentReasoning ? astra.params : undefined;
+      return (await stream({ ...astra, headers, params }, { messages }, options)).result();
     };
     const turn = new PersistentResponsesTurn();
     const first = await send(turn);
