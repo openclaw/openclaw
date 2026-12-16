@@ -386,7 +386,7 @@ internal class WearRealtimeTalkController(
       }
 
       "audioDone" -> {
-        updateProgressIfCurrent(owner, currentSessionId) { it.replyEnded(turnId) }
+        updateProgressIfCurrent(owner, currentSessionId) { it.replyEnded(turnId, completed = talkEvent?.get("type").asStringOrNull() == "turn.ended") }
       }
 
       "clear" -> {

@@ -1333,6 +1333,26 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `a newer silent turn completes before or after older playback drains`() =
+    runTest {
+      for (drainFirst in listOf(false, true)) {
+        val row = TransitionRow(this, "silent completion with drainFirst=$drainFirst")
+        assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
+        with(row) {
+          relay(relayAudio(turnId = "turn-a"), WearRealtimeTalkStatus.SPEAKING)
+          relay("""{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Question","final":true,"talkEvent":{"type":"transcript.done","turnId":"turn-b","final":true}}""", WearRealtimeTalkStatus.SPEAKING)
+          if (drainFirst) playbackEnds(WearRealtimeTalkStatus.THINKING)
+          val pendingStatus = if (drainFirst) WearRealtimeTalkStatus.THINKING else WearRealtimeTalkStatus.SPEAKING
+          relay("""{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.ended","turnId":"turn-a","final":true}}""", pendingStatus)
+          relay("""{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.cancelled","turnId":"turn-b","final":true}}""", pendingStatus)
+          relay("""{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.ended","turnId":"turn-b","final":true}}""", if (drainFirst) WearRealtimeTalkStatus.LISTENING else WearRealtimeTalkStatus.SPEAKING)
+          if (!drainFirst) playbackEnds(WearRealtimeTalkStatus.LISTENING)
+        }
+        assertTrue(row.controller.stop("watch-a"))
+      }
+    }
+
+  @Test
   fun `transcript ownership retains feedback for a newer or unidentified question`() =
     runTest {
       for ((turnId, keepsQuestion) in listOf("turn-a" to false, "turn-b" to true, null to true)) {
