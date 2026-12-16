@@ -37,7 +37,11 @@ import type {
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
-import { getTelegramTextParts, resolveTelegramReplyId, TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
+import {
+  getTelegramTextParts,
+  resolveTelegramReplyId,
+  TELEGRAM_GENERAL_TOPIC_ID,
+} from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
   buildTelegramNativeQuoteCandidate,
@@ -324,7 +328,10 @@ export const dispatchTelegramMessage = async (
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
   const labelConfig = isDmTopic
-    ? resolveAutoTopicLabelConfig(dispatchContext.groupConfig?.autoTopicLabel, telegramCfg.autoTopicLabel)
+    ? resolveAutoTopicLabelConfig(
+        dispatchContext.groupConfig?.autoTopicLabel,
+        telegramCfg.autoTopicLabel,
+      )
     : dispatchContext.isGroup &&
         dispatchContext.threadSpec.scope === "forum" &&
         dispatchContext.threadSpec.id != null &&
@@ -343,10 +350,15 @@ export const dispatchTelegramMessage = async (
           cfg,
           accountId: dispatchContext.accountId,
         });
-        topicNameBeforeLabel = (isDmTopic ? dispatchContext.ctxPayload.ThreadLabel : dispatchContext.ctxPayload.TopicName) ?? entry?.topicName;
+        topicNameBeforeLabel =
+          (isDmTopic
+            ? dispatchContext.ctxPayload.ThreadLabel
+            : dispatchContext.ctxPayload.TopicName) ?? entry?.topicName;
         const incoming = dispatchContext.topicNameSource;
         const intent =
-          isDmTopic && (!incoming || incoming === "quoted") && entry?.topicName === topicNameBeforeLabel
+          isDmTopic &&
+          (!incoming || incoming === "quoted") &&
+          entry?.topicName === topicNameBeforeLabel
             ? (entry?.topicNameSource ?? incoming)
             : incoming;
         shouldLabelTopic =
