@@ -13,6 +13,7 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class Connection {
   /** Remote endpoint id (lowercase hex), authenticated by the TLS handshake. */
   remoteId(): string
+  tlsExporterBinding(): Buffer
   /** Opens a bidirectional stream. */
   openBi(): Promise<{ send: SendStream, recv: RecvStream }>
   /** Accepts the next peer-opened bidirectional stream; rejects once the connection is closed. */
