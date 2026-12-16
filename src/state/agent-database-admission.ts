@@ -196,48 +196,9 @@ export function classifyAgentDatabaseFailure(
     cause: error,
   });
   const paths = corruptByState.get(key) ?? new Map<string, AgentDatabaseAdmissionRefusal>();
-  paths.set(resolved, refusal);
-  corruptByState.set(key, paths);
-  const owner = refusalsByState.get(key);
-  if (owner) {
-    owner.refusals = withCorruptionRefusals(key, owner.refusals);
-  }
+  corruptByState.set(key, paths.set(resolved, refusal));
   log.error(`Agent ${refusal.agentId} ${refusal.reason}. ${refusal.repairHint}`);
   return new AgentDatabaseAdmissionError(refusal);
-}
-
-export function withAgentDatabaseCorruptionOwner<T>(
-  agentId: string,
-  pathname: string,
-  options: AdmissionOptions,
-  run: () => T,
-): T {
-  const known = readAgentDatabaseCorruption(pathname, options);
-  if (known) {
-    throw known;
-  }
-  try {
-    return run();
-  } catch (error) {
-    throw classifyAgentDatabaseFailure(agentId, pathname, error, options);
-  }
-}
-
-export async function withAgentDatabaseCorruptionOwnerAsync<T>(
-  agentId: string,
-  pathname: string,
-  options: AdmissionOptions,
-  run: () => Promise<T>,
-): Promise<T> {
-  const known = readAgentDatabaseCorruption(pathname, options);
-  if (known) {
-    throw known;
-  }
-  try {
-    return await run();
-  } catch (error) {
-    throw classifyAgentDatabaseFailure(agentId, pathname, error, options);
-  }
 }
 
 function withCorruptionRefusals(
@@ -493,7 +454,7 @@ export function recordAgentDatabaseAdmissions(
       : refusal;
     byAgent.set(refusal.agentId, merged);
   }
-  refusalsByState.set(key, { source, refusals: withCorruptionRefusals(key, byAgent) });
+  refusalsByState.set(key, { source, refusals: byAgent });
 }
 
 export function hasAgentDatabaseAdmissions(options: AdmissionOptions = {}): boolean {

@@ -169,12 +169,8 @@ export async function rebuildDeferredPluginSessionSourceIndex(
                   "Changed transcript has no verified retained index to establish its session owner.",
                 );
               }
-              if (!params.integrityCheck) {
-                continue;
-              }
               await verifyDeferredSessionDatabase({
                 ...params,
-                integrityCheck: params.integrityCheck,
                 sources: [
                   ...(verifiedIndex && indexPath
                     ? [{ originalPath: verifiedIndex.path, path: indexPath }]

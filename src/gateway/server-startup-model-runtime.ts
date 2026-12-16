@@ -23,15 +23,11 @@ export async function hydrateConfiguredExternalCliAuth(params: {
         return separator > 0 ? [value.slice(0, separator)] : [];
       });
     const agentDir = scope.resolveAgentDir(cfg, agentId);
+    const refusal = admission.readAgentDatabaseAdmissionRefusal(agentId);
     if (
       providers.length === 0 ||
       hydratedDirs.has(agentDir) ||
-      admission
-        .listAgentDatabaseAdmissionRefusals()
-        .some(
-          (refusal) =>
-            refusal.agentId === agentId && admission.isAgentDatabaseCorruptionRefusal(refusal),
-        )
+      (refusal && admission.isAgentDatabaseCorruptionRefusal(refusal))
     ) {
       continue;
     }

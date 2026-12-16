@@ -242,6 +242,7 @@ it("protects retained history when replacement events are reordered", () =>
       env: state.env,
       agent: "main",
       mode: "recover",
+      integrityCheck: "quick",
     });
     expectIssue(recovered, {
       code: "retained_plugin_receipt_superseded",
