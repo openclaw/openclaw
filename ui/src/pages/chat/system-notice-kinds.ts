@@ -14,7 +14,6 @@ export type PendingInputStatus =
 
 type Notice = Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">;
 
-// These failures have no failed chat run to retry or retire.
 function failure(text: string, description: string): Notice {
   return { failure: true, text, description };
 }
@@ -178,13 +177,12 @@ export function restartNotice(text: string): Notice | undefined {
   return { text: text.split(/\n(?:Reason:|Run .*openclaw )/u)[0] ?? text };
 }
 
-// Older saved events carry the source but only a text payload. Never classify ordinary chat by its wording.
 export function eventNotice(
   source: string | undefined,
   text: string,
   itemId: string,
 ): Notice | { activity: AgentActivityItem } | undefined {
-  switch (source) {
+  switch (source ?? "") {
     case "plugin-command-schedule":
       return undefined;
     case "restart-sentinel":

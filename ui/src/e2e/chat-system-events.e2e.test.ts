@@ -286,7 +286,7 @@ suite.define(() => {
       const failures = thread.locator("openclaw-chat-run-failure-notice");
       await expect.poll(() => failures.count()).toBe(5);
       expect(await failures.locator("button").count()).toBe(0);
-      const text = await thread.innerText();
+      const text = await thread.textContent();
       expect(text).toContain("needs your input");
       expect(text).toContain("Send the missing images again.");
       expect(text).toContain("Open the helper’s chat in Codex");

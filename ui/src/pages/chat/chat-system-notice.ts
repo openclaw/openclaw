@@ -331,6 +331,14 @@ export function projectChatSystemNotice(
       ?.replace(/^\[System\] /u, "")
       .trim() ?? "";
   const fields = eventNotice(sourceTool, text, item.key);
+  if (sourceTool === "plugin" && !fields) {
+    return notice(message.timestamp, {
+      text: "",
+      startsTurn: true,
+      handoffBoundary: true,
+      ...optionalBoundaryIdentity(userTurnRunId(item.message)),
+    });
+  }
   if (sourceTool === "cli_harness_context" || !fields) {
     return notice(message.timestamp, { text: "", activityBoundary: true });
   }
