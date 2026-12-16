@@ -302,6 +302,7 @@ it("carries the admitted V4 Pro default through each catalog to the request", as
         profileId,
         pluginId: "deepseek",
         providerCatalogEntry: "./provider-discovery.ts",
+        packagedProviderCatalogEntry: "./dist/provider-discovery.js",
         provider: "deepseek",
         model: modelId,
         defaultThinkingLevel: "high",
