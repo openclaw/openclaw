@@ -1681,6 +1681,23 @@ describe("uninstallPlugin", () => {
     }
   });
 
+  it("keeps the shared root out of the recorded managed path fallback", () => {
+    const pluginId = "extensions";
+    const extensionsDir = path.join(tempDir, "extensions", "extensions");
+    const plan = planTestUninstall({
+      config: createPluginConfig({
+        installs: { [pluginId]: createNpmInstallRecord(pluginId, extensionsDir) },
+      }),
+      pluginId,
+      extensionsDir,
+    });
+
+    expect(plan).toMatchObject({
+      ok: true,
+      directoryRemoval: { target: path.join(extensionsDir, pluginId) },
+    });
+  });
+
   it("deletes managed ClawHub install directories", async () => {
     const installPath = resolvePluginInstallDir("clawpack-demo", stateExtensionsDir);
     await fs.mkdir(installPath, { recursive: true });
