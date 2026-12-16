@@ -113,6 +113,33 @@ it("falls through when a video provider returns an empty buffer", async () => {
   expect(result.attempts[0]?.model).toBe("vid-v1");
 });
 
+it("preserves the requested image role when falling back to the next candidate", async () => {
+  const requests: VideoGenerationRequest[] = [];
+  providers = [
+    rejectingProvider("strict", {
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+      generateVideo: async () => {
+        throw new Error('strict does not accept role "last_frame"');
+      },
+    }),
+    {
+      id: "flexible",
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+      generateVideo: async (req) => {
+        requests.push(req);
+        return videoResult(req.model);
+      },
+    },
+  ];
+  const result = await runGenerateVideo({
+    cfg: videoConfig({ primary: "strict/vid-v1", fallbacks: ["flexible/vid-v2"] }),
+    inputImages: [{ url: "https://example.com/last.png", role: "last_frame" }],
+  });
+  expect(result.provider).toBe("flexible");
+  expect(requests[0]?.inputImages?.map((image) => image.role)).toEqual(["last_frame"]);
+  expect(result.attempts[0]?.error).toContain("last_frame");
+});
+
 it("uses a provider URL when the same video asset has an empty buffer", async () => {
   providers = [
     assetProvider("url-provider", [

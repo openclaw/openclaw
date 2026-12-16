@@ -19,6 +19,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
+  normalizeOptionalLowercaseString,
   normalizeOptionalString,
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -331,6 +332,12 @@ export default definePluginEntry({
         if (imageCount > 1 || videoCount > 1) {
           throw new Error(
             "Runway video generation supports at most one input image or one input video.",
+          );
+        }
+        const imageRole = normalizeOptionalLowercaseString(req.inputImages?.[0]?.role);
+        if (imageRole && imageRole !== "first_frame") {
+          throw new Error(
+            `Runway image-to-video has unsupported image role "${req.inputImages?.[0]?.role ?? imageRole}".`,
           );
         }
         const endpoint =

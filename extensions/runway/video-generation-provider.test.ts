@@ -246,6 +246,33 @@ it.each([4, 6])("rejects %i seconds for legacy veo3 before egress", async (durat
   expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
 });
 
+it.each(["last_frame", "reference_image", "end_frame"] as const)(
+  "rejects an unsupported image role %s before upload or submission",
+  async (role) => {
+    await expect(
+      generateVideo({
+        inputImages: [{ buffer: Buffer.alloc(4 * 1024 * 1024, 0x75), mimeType: "image/png", role }],
+      }),
+    ).rejects.toThrow(`Runway image-to-video has unsupported image role "${role}".`);
+    expect(postJsonRequestMock).not.toHaveBeenCalled();
+    expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each([undefined, "", "first_frame", "FIRST_FRAME"] as const)(
+  "treats an image with role %s as the first frame",
+  async (role) => {
+    mockSuccessfulTask();
+    await generateVideo({
+      inputImages: [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png", role }],
+    });
+    const request = requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway");
+    expect(request.body).toMatchObject({
+      promptImage: "data:image/png;base64,cG5nLWJ5dGVz",
+    });
+  },
+);
+
 it("authenticates video generation with a resolved file SecretRef provider overlay", async () => {
   const sourceConfig = providerConfig({ source: "file", provider: "x", id: "/runway" });
   setRuntimeConfigSnapshot(providerConfig("runway-resolved-test-key"), sourceConfig);
