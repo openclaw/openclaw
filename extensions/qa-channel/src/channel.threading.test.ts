@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { qaChannelPlugin } from "../api.js";
+import { qaChannelSetupPlugin } from "./channel.setup.js";
 
 describe("qa-channel thread delivery contracts", () => {
+  it("advertises thread support during setup and runtime", () => {
+    expect(qaChannelSetupPlugin.capabilities.threads).toBe(true);
+    expect(qaChannelPlugin.capabilities.threads).toBe(true);
+  });
+
   it.each<{
     name: string;
     currentMessageId?: string;

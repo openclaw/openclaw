@@ -31,6 +31,7 @@ export function createQaChannelPluginBase(): QaChannelPluginBase {
     meta: qaChannelRuntimeMeta,
     capabilities: {
       chatTypes: ["direct", "group"],
+      threads: true,
     },
     reload: { configPrefixes: ["channels.qa-channel"] },
     configSchema: qaChannelPluginConfigSchema,
