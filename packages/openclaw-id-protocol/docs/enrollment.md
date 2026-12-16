@@ -111,7 +111,7 @@ older binding than the pin has seen. A verified unlink is final: the client clea
 opens no socket, does not retry and shows "This claw was unlinked by its owner." An unlink that
 does not verify is not final; the client keeps its pin and treats the claw as unavailable.
 
-The [v2 lost-host proposal](v2-proposal.md#unlink-a-lost-host) uses the external ownership
+The [v2 account Unlink proposal](v2-proposal.md#account-unlink) uses the external ownership
 key, not an owner device or a v1 recovery credential. It does not change local v1 unlink
 or its pinned-client checks.
 

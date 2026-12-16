@@ -11,44 +11,74 @@ Replace kits, approve devices and nodes again, and invite members again. Retire 
 and close existing v1 sessions at cutover. Never translate a v1 pin, signature, grant or
 session into v2 authority. An unsupported peer must update and enroll, not negotiate down.
 
-The claw belongs to the machine running its Gateway. A replacement Gateway host starts
-a new claw with a new identity and address. A phone or browser used to access the claw
-is a client, not its host. Neither an account nor a recovery kit can move the claw.
+After cutover, a claw belongs to the **complete, current installation**, not the hardware.
+Move the installation or restore a complete backup on another computer, VPS or container
+host without changing the claw ID, hostname, generation or current grants. Stop the old
+Gateway if possible, then start the restored one. There is no Move button, owner-approved migration,
+hardware check, reset or unlink step. A recovery kit alone cannot move a claw.
 
-Choose the operation by what the owner still trusts:
+Choose the action that matches the problem:
 
 - **Approve another device** when a trusted approver is available. Confirm the new device
   against the request on both ends. Grant only the approved scope; keep existing access.
 - **Recover client access** with a trusted kit when an approver is unavailable. Enroll a
-  client for the same owner or member on the existing Gateway. Use only the recovery
-  key, never the external ownership key. Recovery cannot authorize a reset. A member kit
-  cannot exceed current membership. Recovery does not neutralize a lost or copied kit.
-- **Reset all remote access** when trust is lost. Require a direct local owner connection
-  to the running Gateway and a one-time link code from the account that owns this claw.
-  Neither alone suffices. No old kit or working remote device required.
-- **Unlink a lost Gateway** from the account without contacting the old machine. Require the
-  verified owning account, explicit confirmation and an external owner proof for
-  [`unlink-lost-host`](#unlink-a-lost-host). This is the only account-side action for a
-  lost host. Retire the old address; do not transfer it,
-  issue a replacement root or let the old Gateway silently restore the link. Unlinking
-  cannot wipe the machine or promise that an offline Gateway has stopped running.
+  client for the same owner or member at the active Gateway. Use only the recovery key.
+  A member kit cannot exceed current membership. Recovery does not invalidate a copied kit.
+- **Reset all remote access** when trust is lost. Initiate at the Gateway and independently
+  approve the exact reset through the owning OpenClaw ID account. Neither step alone
+  suffices. No old kit or working remote client is required.
+- **[Unlink](#account-unlink)** from the account to retire the address permanently, for
+  any reason, whether the Gateway is online or offline. Do not unlink to move a claw.
 
-Before reset, name the claw and require explicit confirmation: **All remote devices,
-including yours, lose access. All members, owner and member kits, invites, pending approvals,
-nodes and remote sessions become invalid. Work relying on that access stops until authorized
-again. The claw keeps its address and data. Independent local work continues.** Saving a
-replacement kit is a separate acknowledgment, not consent to these consequences.
+## Portable identity and active registration
+
+The installation carries the Gateway's identity keys and durable trust state. Keep the
+external owner's kit separate. A data-only copy, the account, a kit, or an old binding
+alone cannot establish current authority. Moving an installation does not change keys
+or advance the trust generation. Signing upgrades and resets are separate operations.
+
+Discovery allows one renewable active registration per claw. Each Gateway run creates a
+fresh run identity outside the copied installation and backups. A copied registration
+or saved session cannot resume the old run. **The first valid registration wins.** Concurrent
+starts must resolve atomically. Only the current run can renew or release its registration;
+a delayed renewal, release or write from an earlier run cannot displace a later holder.
+Starting a second copy never evicts a live holder. Report that the claw is already active
+elsewhere, not that the second installation is local-only.
+
+After release or expiry, a contender may register only after proving the current binding
+and reconciling the current generation, membership revision and grant commitment with
+independently verified state. Check live grants and revocations before serving clients.
+A newer local or published change must not be silently overwritten. If the copies diverge,
+current authority cannot be established, or a reset is pending, block normal ID access
+until reconciled. Expiry during an interrupted reset must not let another copy take over
+with the retired state. An older backup cannot republish stale keys, restore a revoked grant,
+undo a reset or revive an unlinked claw. A lease never grants membership.
+
+Only the holder can serve OpenClaw ID clients or publish Gateway updates. Check that
+registration at admission, renewal, publication and before ID-dependent effects. Stop
+serving ID on release, on learning of supersession, or at expiry even while offline.
+Refuse ID admissions, end ID sessions under Gateway control and stop work relying on
+that authority. A returning run must register afresh. A disconnected run cannot learn
+of supersession immediately; never promise instant shutdown across a partition.
+
+This coordinates OpenClaw ID access, not all networking. It neither disables independently
+configured self-hosted access nor kills arbitrary external sessions. It is **not theft
+protection**: someone with a complete current copy may register first. Protect backups
+like the running installation. A valid key proves possession, not which computer is genuine.
 
 ## Proposed trust model
 
 The owner establishes an external root on the client, never on the Gateway. A client
 obtains its initial claw ID and root pin through local setup, a verified invitation or a
-trusted kit, never from an account lookup alone. The stable claw ID survives reset. A trust generation identifies one establishment
-of authority. Neither identifier is a signing key, fingerprint or algorithm. Pin the initial
-trust commitment for the generation, then verify the chain of jointly approved bindings.
-The Gateway owns the current grants and checks them at admission and use. A valid signature proves who signed, not that the signer
-still has permission. Node keys never confer operator rights.
+trusted kit, never from an account lookup alone. The stable claw ID survives reset.
+A trust generation identifies one establishment of authority. Neither identifier is a
+signing key, fingerprint or algorithm. Pin the initial trust commitment for the generation,
+then verify the chain of jointly approved bindings.
+The active Gateway owns the current grants and checks them at admission and use. A valid
+signature proves who signed, not that the signer still has permission. Node keys never
+confer operator rights.
 
+Single-holder coordination depends on Discovery serializing registration changes.
 Discovery checks account ownership for publication and mirrors signed state. It cannot
 confer membership or replace a client pin. Treat its responses and relay traffic as subject
 to replay, omission and reordering. Trust the host, client code and their update paths;
@@ -131,28 +161,37 @@ Never select a weaker profile from unverified input.
 
 ## Proposed reset and interruption behavior
 
-1. Serialize with unlink and other authority changes. Refuse tunnel or proxy requests.
-   Check local owner authority, code validity and the published predecessor before changing
-   trust. If unavailable or superseded, stop. Prepare the replacement kit on the owner's
-   client; send only public evidence. Confirm impact and kit saved against this exact plan.
-   Recheck at commit. Cancellation before commit preserves existing authority.
-2. Commit the new generation, keys, empty remote grants and pending publication in one
-   durable change. As at initial enrollment, the new root binding registers the replacement
-   owner recovery public key. It can enroll the first owner device, not open a session.
-   From commit onward reject all old grants, tokens, resumptions and queued approvals,
-   even if disconnect or cleanup fails. Close remote sessions and suspend dependent runs,
-   schedules and retries before further effects. Check the authority work depends on, not
-   where it executes. Never resume under local owner authority by default.
-3. Discovery conditionally replaces the exact predecessor, retires the old key and spends
-   the owning account's code atomically with publishing the new binding and snapshot.
-   Keep the code out of public evidence. A repeated operation with identical content
-   returns its recorded outcome; reuse with different content fails.
-4. After a crash or lost reply, read local operation status before starting another reset.
-   If committed, report **reset complete locally, publication pending** until confirmed.
-   Reconcile the exact successor before resubmitting; request a fresh code if needed.
-   A conflicting successor requires local reconciliation, never overwrite or roll back.
-   Keep remote access closed while pending. Re-enroll after publication. Local revocation
-   cannot erase copies of data or immediately update disconnected clients.
+1. Initiate from the local Control UI or the CLI running on the Gateway host, including
+   over SSH. A shell on the host can start the request, not approve it. Do not accept
+   initiation through an OpenClaw ID tunnel or proxy. The CLI displays a URL and a
+   short-lived code. Open the URL on a separate device and enter the code there.
+   The code identifies the pending request; it is not owner approval.
+2. On the independent OpenClaw ID surface, require the owning account to reauthenticate,
+   verify the named claw and hostname, and explicitly approve the exact reset. Show the
+   verified impact before confirmation: **All OpenClaw ID devices, including yours, lose
+   access. Members, kits, invites, pending approvals, nodes and ID sessions become invalid.
+   Work relying on those grants stops. The claw keeps its address and data. Independent
+   self-hosted access and work continue.** Saving the new kit is a separate acknowledgment.
+   Bind approval to the operation, exact predecessor and prepared successor, not just a
+   login, code, account or claw. Changed plans require new confirmation.
+3. Serialize with registration changes, unlink and other authority changes. Discovery
+   independently verifies the active holder, owning account, reauthentication, unexpired
+   approval and exact plan. The Gateway rechecks local initiation, holder, impact consent,
+   kit acknowledgment and predecessor before commit. If ID is unavailable, wait; never
+   bypass approval. Cancellation or failure before commit leaves trust unchanged. Normal
+   registration expiry still applies. Self-hosted operations do not depend on ID uptime.
+4. Commit the new generation, keys, sole fresh owner registration and pending publication
+   together. Reject old grants, tokens, resumptions and approvals immediately. Close ID
+   sessions under Gateway control and suspend affected runs, schedules and retries before
+   further effects. Never silently substitute local authority. Discovery must recheck and
+   consume approval atomically with conditional publication and retirement of the old key.
+   Do not put the short code or approval credentials in public evidence.
+5. After interruption, read the operation outcome before retrying. If committed locally,
+   report **reset complete locally, publication pending**. Keep ID access closed until
+   confirmed. Reconcile the exact successor by operation ID and reset digest. Resume only
+   with valid approval for that plan. If it expired, request fresh approval. Never roll
+   back to old grants, silently overwrite a conflict or treat a retry as a second reset.
+   Re-enroll after publication.
 
 ## Cross-language acceptance gate
 
@@ -174,28 +213,32 @@ in both directions. Include these cases, not just successful signature checks:
   proof, stale route or same-revision fork. No credentials released on failure.
 - Accept scoped approval and same-member recovery; reject replay, expired request, removed
   member kit, node-as-owner and stale revocation against a newly issued grant.
-- Recover a client on the original Gateway. Refuse a replacement host claiming the old
-  identity even with the account and kit. Unlink with the host offline, repeat safely,
-  and confirm that its return does not restore the link. New setup gets a new address.
-- Reject remote reset, missing confirmation, wrong account, unchanged keys and stale
-  predecessor. Valid reset preserves address and data, not pins or grants. Exercise every
-  revoked class, dependent work and an independent local schedule.
-- Interrupt before and after local commit and after publication before acknowledgment.
-  Check restart, duplicate submission, expired code and competing publication. Expect at
-  most one transition and no restoration of old authority after commit.
+- Move a complete installation after clean release. Restore after a crash and wait for
+  expiry. Race two current copies: only one holds registration. Reject a stale renewal,
+  release or publication. Stop ID service on holder loss, including expiry while offline.
+- Reject kit-only takeover, stale binding or grants, a revoked device after restore and
+  a copy predating reset or unlink. Test account Unlink online and offline for any reason.
+  Retry safely and confirm no copy restores the retired address.
+- Exercise local UI and host CLI initiation over SSH. Reject ID-tunnel initiation, a code
+  without independent reauthentication and approval, wrong account, changed plan, expired
+  request, unchanged keys and stale predecessor. Verify reset preserves address and data,
+  not pins or grants. Test dependent work and an independent self-hosted schedule.
+- Interrupt ID service before approval and after local commit. Verify the waiting and
+  publication-pending states, restart, duplicate submission and competing publication.
+  Expect at most one transition, no restored authority and no disruption to independent
+  self-hosted operations.
 
 ## Decisions still open
 
 - Choose provider implementations, signature profiles for other key classes, key exchange,
   channel binding and size limits. Identity signatures alone
   do not provide post-quantum transport confidentiality. Specify remaining canonical bytes and key IDs.
-- Choose kit replacement policy and proof of local human presence. Define how to keep
-  host identity out of portable backups and distinguish same-host restoration from a
-  new installation. A data restore is not authority to transfer the claw.
-- Decide whether to rotate iroh endpoints on reset and how to prove freshness after a
-  same-host restore. Missing predecessor evidence must not turn reset into a host move.
-- Decide between local-first commit above and a Discovery reservation before commit;
-  specify durable outcome lookup, code expiry and conflict resolution across both stores.
+- Specify registration lifetime, renewal timing, how a run proves it holds the current
+  registration, and how to reconcile divergent or incomplete backups without restoring
+  stale authority. Decide whether to rotate iroh endpoints on reset.
+- Specify kit replacement policy, reset approval expiry, durable outcome lookup and
+  conflict handling between Gateway and Discovery, including a reservation if needed.
+  These are implementation choices, not alternatives to independent owner approval.
 
 ## External ownership and signing upgrades (local proposal)
 
@@ -239,24 +282,28 @@ account and registration at commit. A signature is not a session or an operation
 
 For a planned upgrade require both this owner approval and independent current Gateway
 approval over the same predecessor and successor, with proof of the successor keys. Check
-same host, claw, generation, initial pin and owner. Advance signing key IDs and revisions
-without resetting grants, memberships, kit registrations or automations. Carry registrations
-forward to the new binding atomically; discard pending proofs bound to the old digest.
-Never accept a Gateway-only owner replacement or an owner-only host move. For future
-profiles specify new derivation labels and verification rules before use. Do not silently
+the active holder, claw, hostname, generation, initial pin and owner. Advance signing key
+IDs and revisions without resetting grants, memberships, kit registrations or automations.
+Carry registrations forward atomically; discard pending proofs bound to the old digest.
+Never accept a Gateway-only owner replacement. Portability requires no signing upgrade.
+For future profiles specify new derivation labels and verification rules before use. Do not silently
 change profile or reissue a kit. Full reset is a separate confirmed operation establishing
-a fresh generation and pin, not an upgrade. Publication, live state and reset authorization remain outside these proof helpers.
+a fresh generation and pin, not an upgrade. Publication, live state and reset authorization
+remain outside these proof helpers.
 
 `fixtures/v2/ownership.json` uses secret bytes 0 through 31, challenge bytes all 0x04,
 and SHA-256 of `synthetic gateway key` and `synthetic binding` as example inputs. Node
 HKDF, sorted JSON and WebCrypto generated the independent IDs and transcript digest.
 
-## Unlink a lost host
+## Account Unlink
 
-Unlink retires this claw ID and hostname permanently. It does not transfer the address,
-replace the root or Gateway, reset trust, erase data or prove the lost host has stopped.
-A replacement machine starts a new claw. No live Gateway signature is needed for this
-operation. The machine-signed [v1 unlink](discovery.md#unlinking) is unchanged.
+Offer **Unlink** in the account for any reason, online or offline. No live Gateway
+signature is needed. The action permanently retires the claw ID and hostname and ends
+its active registration. No copy can register again under that address. This is not a
+migration step, reset, transfer or remote wipe. It cannot prove that a computer stopped
+running or end unrelated access. The machine-signed [v1 unlink](discovery.md#unlinking)
+is unchanged. Keep `unlink-lost-host` as the signed intent for compatibility with the
+existing proof and fixture; it is not a user-facing label or a condition on the reason.
 
 Use the existing `OwnershipChallenge`, not a new statement or v1 signer. Before requesting
 proof, Discovery independently authenticates the owning account, checks the selected claw
@@ -295,7 +342,7 @@ A valid signature proves **intent**, not account authentication, confirmation or
 unlink. Reject an absent, stale or mismatched proof. At commit recheck the account,
 confirmation, expiry, unused challenge and exact current binding. Serialize with publication,
 upgrade and reset; consume the challenge and retire the address atomically. Refuse any
-later attempt by the old Gateway to restore the link. Reconcile a lost response against
+later attempt by any copy to restore the link. Reconcile a lost response against
 the recorded outcome, not by authorizing a second operation with an old signature.
 
 A pinned client that missed a signing upgrade must first verify each intervening joint
@@ -355,10 +402,10 @@ Call the plan's `verify(text, verifier)` on exact JCS text of `{binding, owner, 
 plus `currentOwner` and `currentGateway` for an upgrade. All four proof fields are
 signatures, not challenges. Accept the prepared binding only after verification and
 local authorization. Setup is not a replacement route. A valid chain proves key and
-hostname continuity, **not physical host continuity**. A copied key can sign elsewhere.
-Require independent same-host evidence and protected local key custody before committing
-an upgrade; fail closed if unavailable. A lost host permits unlink, not transfer. Full
-reset needs its separate local confirmation, account code and fresh generation.
+hostname continuity, not physical host continuity. Check the active registration and
+current authority before committing an upgrade. Restoring a complete current installation
+needs no upgrade. Full reset requires separate initiation, independent owner approval and
+a fresh generation.
 
 ## Canonical grant snapshot (local proposal)
 
@@ -520,13 +567,13 @@ byte limits before parsing; do not raise the general 80 KiB limit.
 ## Full reset evidence (local proposal)
 
 A reset is neither setup over an existing record nor a signing upgrade. It requires the
-local approval and owning-account confirmation described above. Never ask for the old
-owner kit. The Gateway and Discovery independently load `current = {binding, bindingDigest,
+host-side initiation and independent owning-account approval described above. Never ask
+for the old owner kit. The Gateway and Discovery independently load `current = {binding, bindingDigest,
 checkpoint, route}`: the pinned binding, its digest, latest Discovery checkpoint and
 server route checkpoint. Refuse missing or divergent state; never infer it from the
 submitted proof. The Gateway must also pin its exact local recovery-store predecessor.
 
-1. On the original host generate a fresh Gateway key. On the independent owner client
+1. On the active installation generate a fresh Gateway key. On the independent owner client
    call `issueOwnerKit` for the same claw and account, new generation and new Gateway key
    ID. Derive the public recovery key from that same kit and confirm it was saved. Never
    send the kit or private keys to the Gateway. The client checks its own keys, pin and
@@ -542,8 +589,8 @@ submitted proof. The Gateway must also pin its exact local recovery-store predec
    the client generated a fresh secret.
 3. Each participant reconstructs `plan = await prepareClawReset({current, successor,
    operationId, challenge, audience})` with the confirmed plan, a unique operation ID,
-   fresh public 32-byte challenge and expected verifier. **Never use an account code
-   as a challenge or operation ID.** Keep it out of the transcript, receipt and logs.
+   fresh public 32-byte challenge and expected verifier. **Never use the short-lived
+   pairing code as a challenge or operation ID.** Keep it out of the transcript, receipt and logs.
    The new generation starts at binding and owner key revision zero with the same claw,
    hostname and owner account and a newly computed initial pin.
 4. The successor Gateway signs the new generation's first publication, empty projection
@@ -566,13 +613,13 @@ submitted proof. The Gateway must also pin its exact local recovery-store predec
    errors or null. The returned successor checkpoints and server key are evidence only.
    No setup, upgrade, unlink or recovery signature substitutes for reset evidence.
 
-Recheck direct local owner admission, impact consent, same-machine evidence and the
-exact predecessor under the Gateway writer. Discovery independently requires the current
-owning account's one-time code and checks and consumes it atomically with conditional
-publication. Serialize against unlink, revoke previous access and reconcile retries by
-operation ID and reset digest as described above. A copied Gateway key is not physical
-host continuity. No proof grants a session, moves a claw or lets a pinned client silently
-follow a reset. Endpoint rotation policy is unchanged.
+Recheck host-side initiation, impact consent, current registration and the exact
+predecessor under the Gateway writer. Discovery independently enforces owning-account
+reauthentication and explicit approval of this exact operation and reset digest, not
+possession of the CLI code. Recheck and consume the approval with conditional publication.
+Serialize against unlink and reconcile retries as described above. No proof grants a
+session, replaces active registration or lets a pinned client silently follow a reset.
+Endpoint rotation policy is unchanged.
 
 ## Client recovery kit codec (local proposal)
 
@@ -600,14 +647,14 @@ context, no prehash) with the codec's 32-byte output as the key generation seed.
 key is only for client recovery. It is not the root, a host binding, a reset credential or
 a session opener. No active wire version changes.
 
-On the original pinned Gateway, authenticate the account, check the current grant and
-create a short-lived pending request for the new browser pair. Supply these eight
+On the active Gateway, verify the current pinned binding, authenticate the account and
+check the live grant. Create a short-lived pending request for the new browser pair. Supply these eight
 `ClientRecoveryEnrollment` fields from trusted state, not the submitted proof:
 
 - The five kit identity fields and the registered `recoveryKey`.
 - `challenge`: a fresh, unpredictable, single-use 32-byte Gateway nonce.
 - `requestDigest`: SHA-256 of the exact approved enrollment request. Its canonical bytes
-  must commit to the original Gateway binding, operation ID, predecessor revision and
+  must commit to the current verified Gateway binding, operation ID, predecessor revision and
   digest, subject and grant incarnation, scope, new device pair, challenge and expiry.
   Both sides must independently check those inputs before signing or accepting.
 
@@ -646,13 +693,15 @@ Only the independent reset approval owner can supply the confirmed successor and
 predecessor. A local reset stores the replacement public owner registration, no devices,
 and the pending operation and predecessor together. Treat missing, changed or pending
 `clientRecovery.status()` as unavailable for dependent operations. Only confirmation
-of the same operation, binding, revision and digest reopens enrollment. This is the
-local state transition, not a code verifier, root custodian or Discovery publisher.
+of the same operation, binding, revision and digest permits enrollment to reopen on the
+active holder. This is the
+local state transition, not an account approval verifier, root custodian or Discovery publisher.
 No trust source is installed by default; no v1 records are converted.
 
-Only a direct local operator can preview a reset. For v2 the trusted inventory owner’s
-`resetInventory(binding, nowMs)` supplies the verified hostname and complete current
-member, device, node, open invitation and pending approval totals for that binding.
+A local UI or host CLI operator (including over SSH) can initiate a reset preview.
+For v2 the trusted inventory owner’s `resetInventory(binding, nowMs)` supplies the verified
+hostname and complete current member, device, node, open invitation and pending approval
+totals for that binding.
 A missing projection or unavailable field is `null`, not zero. The separate `recovery`
 counts cover only registered kits matching current grant incarnations, their paired
 devices within current scope and unexpired pending requests. Never add these counts
@@ -683,10 +732,11 @@ accountId, rootPin, recoveryKey, challenge, requestDigest}`. The kit signs UTF-8
 
 `verifyClientRecoveryEnrollment(expected, pendingKeys, proof, verifier)` checks all three
 signatures. Reject duplicate JSON fields at decode. Verification is stateless: at commit,
-atomically recheck the unexpired pending request, account, original binding, generation,
-registration and current membership and scope, consume the challenge once and enroll only
-that pair. Invalidate registrations on removal even after rejoin. Notify owners on use.
-Require normal channel admission separately. No proof transfers the claw.
+atomically recheck the unexpired request, account, active Gateway registration, exact
+binding, generation, recovery key registration and current membership and scope. Consume
+the challenge once and enroll only that pair. Invalidate registrations on removal even
+after rejoin. Notify owners on use.
+Require normal channel admission separately. Client recovery cannot claim an active registration.
 
 `nativeRecoveryMlDsa87` requires WebCrypto ML-DSA-87 `raw-seed` import, non-extractable
 signing, `getPublicKey` and public JWK export. Tested on Node 26, not a browser support
