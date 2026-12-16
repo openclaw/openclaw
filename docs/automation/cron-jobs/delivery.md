@@ -293,7 +293,7 @@ The scheduler holds the first alert or repair request while it retries provider 
 
 The hold covers at most three retries. If one succeeds, nothing is sent. If all three fail, the normal alert or repair follows with the failure count. The hold never applies when there is no next run, such as a disabled job, a finished one-shot, or a schedule with no future slot. It also does not delay the alert after an owner repair request.
 
-If setup is still stopping after cancellation, the normal alert or repair policy applies without waiting for retries. OpenClaw blocks another attempt until the original one stops. Jobs with a trigger also use the normal notification threshold for setup timeouts because the next trigger check may not run the agent. Execution timeouts, script failures, and command-job timeouts keep their normal threshold.
+If setup is still stopping after cancellation, the normal alert or repair policy applies without waiting for retries. OpenClaw blocks another attempt until the original one stops. The normal setup failure threshold also applies when a trigger or an empty scratch check can skip the agent, or when a recurring retry falls outside active hours. A timed one-shot keeps its pending attempt until the window opens. Execution timeouts, script failures, and command-job timeouts keep their normal threshold.
 
 Script setup refreshes retired tools after a plugin reload before execution begins. If that recovery fails, the alert explains that tools could not be refreshed and the script did not run, then points to automation history and plugin status. A monitor that could not run has no new evidence about the system it monitors.
 

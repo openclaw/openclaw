@@ -412,6 +412,28 @@ describe("CronService failure repair", () => {
       await cron.run(jobId, "due");
     };
 
+    it.each([
+      ["recurring outside the window", hourly.schedule, "10:01", 1],
+      ["recurring inside the window", hourly.schedule, "10:02", 0],
+      ["deferred one-shot", { kind: "at", at: new Date(runningAtMs).toISOString() }, "10:01", 0],
+    ] as const)("checks the selected setup retry time: %s", (_name, schedule, end, repairs) => {
+      const { job, deferredNotifications } = applyError(
+        {
+          schedule,
+          activeHours: { start: "09:00", end, timezone: "UTC" },
+        },
+        {
+          error: "cron: agent setup timed out before runner start",
+          errorClassification: { kind: "reason", reason: "timeout" },
+          failureNotificationDetail: { kind: "scheduler-setup-timeout", settled: true },
+        },
+      );
+      expect(job.state.nextRunAtMs).toBe(runningAtMs + 61_000);
+      expect(deferredNotifications.map((notice) => notice.kind)).toEqual(
+        repairs ? ["failure-repair"] : [],
+      );
+    });
+
     it(
       "alerts immediately when setup times out after an owner repair request",
       repairCase(async (f) => {

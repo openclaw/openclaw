@@ -1,3 +1,4 @@
+import { isCronWithinActiveHours } from "../active-hours.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { type CronRetryOn, resolveCronExecutionRetryHint } from "../retry-hint.js";
@@ -107,6 +108,8 @@ export function holdsFailureNotificationForRetry(
   job: CronJob,
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
   category: CronRetryOn | undefined,
+  retryAtMs: number,
+  userTimezone?: string,
 ): boolean {
   if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
     return result.failureNotificationDetail.catalogUnavailable;
@@ -115,7 +118,14 @@ export function holdsFailureNotificationForRetry(
     return false;
   }
   if (result.failureNotificationDetail?.kind === "scheduler-setup-timeout") {
-    return result.failureNotificationDetail.settled && !job.trigger;
+    return (
+      result.failureNotificationDetail.settled &&
+      !job.trigger &&
+      job.payload.kind === "agentTurn" &&
+      !job.payload.skipIfScratchEmpty &&
+      (job.schedule.kind === "at" ||
+        isCronWithinActiveHours(job.activeHours, retryAtMs, userTimezone))
+    );
   }
   return (
     category !== "timeout" ||

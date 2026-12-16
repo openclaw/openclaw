@@ -254,7 +254,7 @@ export function applyJobResult(
     job.deleteAfterRun === true &&
     completionStatus === "succeeded";
   let terminalOneShot = false;
-  let pendingTransientRetry = false;
+  let pendingRetry: ReturnType<typeof resolveTransientCronRetryDecision> | undefined;
   const applyReplaySchedule = () => {
     const nextRunAtMs = job.state.autoDisabled ? undefined : opts.replaySchedule?.nextRunAtMs;
     job.state.nextRunAtMs = nextRunAtMs === undefined ? undefined : scheduleNextRun(nextRunAtMs);
@@ -287,7 +287,16 @@ export function applyJobResult(
         result,
         completionStatus,
         terminalOneShot,
-        pendingTransientRetry,
+        pendingTransientRetry:
+          pendingRetry !== undefined &&
+          job.state.nextRunAtMs !== undefined &&
+          holdsFailureNotificationForRetry(
+            job,
+            result,
+            pendingRetry.retryCategory,
+            job.state.nextRunAtMs,
+            state.deps.resolveUserTimezone?.(),
+          ),
         previousAlertNotDelivered,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
@@ -399,9 +408,7 @@ export function applyJobResult(
           const backoffAtMs = result.endedAt + retryDecision.backoffMs;
           if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
             sameOccurrence = true;
-            pendingTransientRetry =
-              retryFloorMs <= backoffAtMs &&
-              holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
+            pendingRetry = retryFloorMs <= backoffAtMs ? retryDecision : undefined;
             state.deps.log.info(
               {
                 jobId: job.id,
@@ -476,11 +483,12 @@ export function applyJobResult(
         executionStarted: result.executionStarted,
         consecutiveErrors: job.state.consecutiveErrors,
       });
-      const holdsForRetry =
+      const quickRetry =
         retryDecision.retryable &&
         retryDecision.backoffMs !== undefined &&
-        retryFloorMs <= result.endedAt + retryDecision.backoffMs &&
-        holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
+        retryFloorMs <= result.endedAt + retryDecision.backoffMs
+          ? retryDecision
+          : undefined;
       let normalNext: number | undefined;
       let normalNextComputed = false;
       const computeNormalNext = () => {
@@ -513,7 +521,7 @@ export function applyJobResult(
             if (opts.eventPlan && !job.pacing) {
               opts.eventPlan.nextOccurrenceAtMs = normalNext;
             }
-            pendingTransientRetry = holdsForRetry;
+            pendingRetry = quickRetry;
             state.deps.log.info(
               {
                 jobId: job.id,
@@ -555,7 +563,7 @@ export function applyJobResult(
           : normalNext !== undefined
             ? Math.max(normalNext, backoffNext)
             : backoffNext;
-      pendingTransientRetry = holdsForRetry && job.state.nextRunAtMs !== undefined;
+      pendingRetry = quickRetry;
       state.deps.log.info(
         {
           jobId: job.id,
