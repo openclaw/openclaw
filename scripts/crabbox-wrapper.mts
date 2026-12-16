@@ -2685,7 +2685,7 @@ function sshTransportOwnerOptions() {
   if (status === 124) {
     return null;
   }
-  if (!/^usage: crabbox __ssh-transport-owner\b/mu.test(text)) {
+  if (!/^usage: crabbox __ssh-transport-owner\b/imu.test(text)) {
     return undefined;
   }
   return new Set(

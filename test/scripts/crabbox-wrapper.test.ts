@@ -247,7 +247,7 @@ async function main() {
   }
   if (args[0] === "__ssh-transport-owner") {
     if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_UNSUPPORTED === "1") { process.stderr.write("unexpected argument __ssh-transport-owner\n"); process.exit(2); }
-    if (args[1] === "--help") { process.stderr.write("usage: crabbox __ssh-transport-owner [provider and target flags]\n  -provider string\n  -static-host string\n"); process.exit(2); }
+    if (args[1] === "--help") { process.stdout.write("Usage: crabbox __ssh-transport-owner [provider and target flags]\n  -provider string\n    \tprovider\n  -static-host string\n    \tstatic host\n"); return; }
     if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH) fs.writeFileSync(process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH, JSON.stringify({ args: args.slice(1), cwd: process.cwd() }));
     const dir = fs.mkdtempSync("/tmp/cbx-transport-");
     const server = require("node:net").createServer((socket) => {
