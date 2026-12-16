@@ -185,6 +185,16 @@ function observeWriteAdmission<T>(
   );
 }
 
+export function hasOpenClawAgentExclusiveWriteAdmission(pathname: string): boolean {
+  if (!isActiveStoreWriter(admission.queues, pathname)) {
+    return false;
+  }
+  if (admission.queues.get(pathname)?.holder?.worker) {
+    throw new Error("Cannot borrow an active agent database worker reservation");
+  }
+  return true;
+}
+
 export function runOpenClawAgentWriteAdmission<T>(
   options: OpenClawAgentDatabaseOptions,
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,

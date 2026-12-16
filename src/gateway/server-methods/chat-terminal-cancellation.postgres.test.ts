@@ -43,6 +43,7 @@ it
   .for([
     "disjoint",
     "trajectory",
+    "trajectory-nested",
     "trajectory-same-session",
     "trajectory-maintenance",
     "same-session",
@@ -62,6 +63,7 @@ it
   async (mode, { signal, annotate }) => {
     const trajectoryMode =
       mode === "trajectory" ||
+      mode === "trajectory-nested" ||
       mode === "trajectory-same-session" ||
       mode === "trajectory-maintenance";
     await using cleanup = new AsyncDisposableStack();
@@ -153,6 +155,14 @@ it
     let previewFaultArmed = false;
     const terminalScope = new AsyncLocalStorage<boolean>();
     const retentionScope = new AsyncLocalStorage<boolean>();
+    const nestedTrajectoryScope = new AsyncLocalStorage<boolean>();
+    const trajectoryWriteScope = new AsyncLocalStorage<boolean>();
+    const fifoScope = new AsyncLocalStorage<"trajectory" | "terminal">();
+    const fifoTasks: { trajectory?: object; terminal?: object } = {};
+    const commitOrder: string[] = [];
+    const fifoMode = mode === "trajectory-same-session" || mode === "trajectory-maintenance";
+    const nestedQueueAbort = new AbortController();
+    let nestedQueueWitness: { keys: readonly string[]; holder: string | undefined } | undefined;
     const retentionCalls: Array<{
       sessionId: string;
       pendingBefore: boolean;
@@ -187,6 +197,21 @@ it
           for (const task of params.queues.get(params.storePath)?.pending ?? []) {
             if (!before.has(task)) {
               queueTasks.set(task, { label: params.label, callers });
+              const fifo = fifoScope.getStore();
+              if (fifoMode && fifo && params.resource) {
+                expect(fifoTasks[fifo]).toBeUndefined();
+                fifoTasks[fifo] = task;
+              }
+              if (nestedTrajectoryScope.getStore() && params.resource) {
+                nestedQueueWitness = {
+                  keys: params.keys ?? [],
+                  holder: agentDatabaseWriteAdmissionState.queues.get(params.storePath)?.holder
+                    ?.operation,
+                };
+                nestedQueueAbort.abort(
+                  new Error("Nested trajectory write self-enqueued behind its direct owner"),
+                );
+              }
             }
           }
           return result;
@@ -227,6 +252,25 @@ it
           if (trajectoryMode && retentionScope.getStore()) {
             const timing = (args[2] ??= {});
             retentionAdmissions.push({ priority: args[4], timing });
+          }
+          if (
+            trajectoryWriteScope.getStore() &&
+            args[2]?.operationLabel === "trajectory.runtime.append"
+          ) {
+            const run = args[1];
+            args[1] = async () => {
+              const result = await run();
+              if (fifoMode) {
+                expect(observeTrajectoryCommit).toBeTypeOf("function");
+                await observeTrajectoryCommit!();
+                commitOrder.push("trajectory");
+              }
+              return result;
+            };
+            return fifoScope.run("trajectory", () => admitWrite<T>(...args));
+          }
+          if (terminalScope.getStore() && args[7]?.kind === "terminal-cancellation") {
+            return fifoScope.run("terminal", () => admitWrite<T>(...args));
           }
           return admitWrite<T>(...args);
         }),
@@ -287,6 +331,10 @@ it
             onCommitted(entry, ...rest) {
               appliedCounts.set(operationId, (appliedCounts.get(operationId) ?? 0) + 1);
               if (cancellation) {
+                if (fifoMode) {
+                  expect(commitOrder).toEqual(["trajectory"]);
+                  commitOrder.push("terminal");
+                }
                 committed.push(entry.lastRunId ?? "");
               }
               committedEvents.push({
@@ -601,6 +649,21 @@ it
       type: "terminal-flush",
       ts: new Date().toISOString(),
     });
+    const observeTrajectoryCommit = async () => {
+      const rows = await observe(
+        async (c) =>
+          (
+            await c.query<{ event: unknown }>(
+              "SELECT event_json::jsonb AS event FROM " +
+                schema +
+                ".trajectory_runtime_events WHERE session_id=$1 AND run_id=$2 AND event_json::jsonb->>'type'=$3",
+              [a, runId, trajectoryEvent.type],
+            )
+          ).rows,
+      );
+      expect(rows).toEqual([{ event: trajectoryEvent }]);
+      expect(committed).toEqual([]);
+    };
     let trajectoryFlush: Promise<void> | undefined;
     let trajectoryFlushed = false;
     const describeQueue = () => {
@@ -692,20 +755,107 @@ it
           .rows[0]!.pid;
       }
     }
-    if (trajectoryMode) {
+    if (mode === "trajectory-nested") {
+      expect(trajectory).toBeTruthy();
+      trajectory!.write(trajectoryEvent, JSON.stringify(trajectoryEvent));
+      const order: string[] = [];
+      let follower: Promise<void> | undefined;
+      try {
+        await watch(
+          runOpenClawAgentWriteAdmission({ agentId: "main", path: file }, async () => {
+            follower = watch(
+              detachedOwner.runInDetachedAsyncContext(() =>
+                runOpenClawAgentWriteAdmission({ agentId: "main", path: file }, async () => {
+                  order.push("follower");
+                }),
+              ),
+            );
+            trajectoryFlush = watch(
+              nestedTrajectoryScope.run(true, () =>
+                trajectory!.flush().then(() => {
+                  trajectoryFlushed = true;
+                }),
+              ),
+            );
+            try {
+              await withinTest(trajectoryFlush, AbortSignal.any([signal, nestedQueueAbort.signal]));
+              const rows = await observe(
+                async (c) =>
+                  (
+                    await c.query<{ event: unknown }>(
+                      "SELECT event_json::jsonb AS event FROM " +
+                        schema +
+                        ".trajectory_runtime_events WHERE session_id=$1 AND run_id=$2 AND event_json::jsonb->>'type'=$3",
+                      [a, runId, trajectoryEvent.type],
+                    )
+                  ).rows,
+              );
+              expect(rows).toEqual([{ event: trajectoryEvent }]);
+              order.push("nested-committed");
+              expect(order).toEqual(["nested-committed"]);
+              await annotate(
+                JSON.stringify({
+                  phase: "nested-trajectory-before-owner-release",
+                  rows: rows.length,
+                  trajectoryFlushed,
+                  order,
+                }),
+              );
+            } catch (error) {
+              await annotate(
+                JSON.stringify({
+                  phase: "nested-trajectory-self-wait",
+                  witness: nestedQueueWitness,
+                  trajectoryFlushed,
+                  order,
+                }),
+              );
+              throw error;
+            }
+          }),
+        );
+      } catch (error) {
+        await Promise.allSettled([trajectoryFlush, follower]);
+        const cancellation = await Promise.allSettled([
+          rpc("chat.abort", { sessionKey: target, runId, userInitiated: true }),
+        ]);
+        await annotate(
+          JSON.stringify({
+            phase: "nested-trajectory-after-owner-release",
+            trajectoryFlushed,
+            order,
+            cancelled: cancellation[0]?.status,
+          }),
+        );
+        throw error;
+      }
+      await follower;
+      expect(order).toEqual(["nested-committed", "follower"]);
+      expect(nestedQueueWitness).toBeUndefined();
+    }
+    if (trajectoryMode && mode !== "trajectory-nested") {
       expect(trajectory).toBeTruthy();
       trajectory!.write(trajectoryEvent, JSON.stringify(trajectoryEvent));
       trajectoryFlush = watch(
-        trajectory!.flush().then(() => {
-          trajectoryFlushed = true;
-        }),
+        trajectoryWriteScope.run(true, () =>
+          trajectory!.flush().then(() => {
+            trajectoryFlushed = true;
+          }),
+        ),
       );
       // Admission or completion must be observed before cancellation is submitted.
       await expect
         .poll(
           () =>
-            trajectoryFlushed ||
-            (agentDatabaseWriteAdmissionState.queues.get(file)?.pending.length ?? 0) > 0,
+            fifoMode
+              ? Boolean(
+                  fifoTasks.trajectory &&
+                  agentDatabaseWriteAdmissionState.queues
+                    .get(file)
+                    ?.pending.some((task) => task === fifoTasks.trajectory),
+                )
+              : trajectoryFlushed ||
+                (agentDatabaseWriteAdmissionState.queues.get(file)?.pending.length ?? 0) > 0,
           { timeout: 8_000 },
         )
         .toBe(true);
@@ -796,12 +946,32 @@ it
       await expect
         .poll(
           () =>
-            agentDatabaseWriteAdmissionState.queues
-              .get(file)
-              ?.pending.some((t) => t.keys?.has("pg-session-id:" + a)),
+            fifoMode
+              ? Boolean(
+                  fifoTasks.terminal &&
+                  agentDatabaseWriteAdmissionState.queues
+                    .get(file)
+                    ?.pending.some((task) => task === fifoTasks.terminal),
+                )
+              : agentDatabaseWriteAdmissionState.queues
+                  .get(file)
+                  ?.pending.some((t) => t.keys?.has("pg-session-id:" + a)),
           { timeout: 8_000 },
         )
         .toBe(true);
+      if (fifoMode) {
+        const queuedTasks = agentDatabaseWriteAdmissionState.queues.get(file)!.pending;
+        expect(fifoTasks.trajectory).toBeDefined();
+        expect(fifoTasks.terminal).toBeDefined();
+        expect(fifoTasks.trajectory).not.toBe(fifoTasks.terminal);
+        expect(
+          queuedTasks.findIndex((task) => task === fifoTasks.trajectory),
+        ).toBeGreaterThanOrEqual(0);
+        expect(queuedTasks.findIndex((task) => task === fifoTasks.trajectory)).toBeLessThan(
+          queuedTasks.findIndex((task) => task === fifoTasks.terminal),
+        );
+        expect(commitOrder).toEqual([]);
+      }
       expect(replied).toBe(false);
       expect(committed).toEqual([]);
       expect(await row()).toMatchObject({ id: a, writer: runId, status: null });
@@ -913,6 +1083,10 @@ it
     if (trajectoryMode) {
       await trajectoryFlush;
       expect(trajectoryFlushed).toBe(true);
+      if (fifoMode) {
+        expect(commitOrder).toEqual(["trajectory", "terminal"]);
+        await annotate(JSON.stringify({ phase: "trajectory-terminal-fifo", commitOrder }));
+      }
       const trajectoryRows = await observe(
         async (c) =>
           (

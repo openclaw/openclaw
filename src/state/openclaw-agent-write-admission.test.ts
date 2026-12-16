@@ -21,8 +21,10 @@ import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { trackWorkerRequest } from "../infra/worker-request-diagnostics.js";
 import * as logging from "../logging/logger.js";
+import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
 import { createNodeEvalArgs } from "../test-utils/node-process.js";
 import {
+  hasOpenClawAgentExclusiveWriteAdmission,
   runOpenClawAgentWorkerWrite as workerWrite,
   runOpenClawAgentBoardReadAdmission as boardRead,
   runOpenClawAgentPathWriteAdmission as pathWrite,
@@ -886,3 +888,34 @@ it.each(["ok", "error"] as const)(
     }
   },
 );
+
+it("recognizes only the current exclusive writer without borrowing a worker", async () => {
+  const { options } = makeFixture();
+  expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(false);
+  await write(options, async () => {
+    expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(true);
+    expect(hasOpenClawAgentExclusiveWriteAdmission(options.path + ".other")).toBe(false);
+    expect(
+      runOutsideStoreWriterContext(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)),
+    ).toBe(false);
+    await workerWrite(options, async () => {
+      expect(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)).toThrow(
+        "Cannot borrow an active agent database worker reservation",
+      );
+    });
+    expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(true);
+  });
+  expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(false);
+});
+
+it("does not expand an inherited keyed read into exclusive writer authority", async () => {
+  const { options } = makeFixture();
+  await boardRead(options, async () => {
+    expect(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)).toThrow(
+      "Cannot expand an active store writer's keys",
+    );
+    expect(
+      runOutsideStoreWriterContext(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)),
+    ).toBe(false);
+  });
+});

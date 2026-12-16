@@ -34,7 +34,10 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../state/openclaw-agent-execution-admission-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
+import {
+  hasOpenClawAgentExclusiveWriteAdmission,
+  runOpenClawAgentWorkerWrite,
+} from "../state/openclaw-agent-write-admission.js";
 import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
 import { createMemoryTrajectoryRuntimeSink } from "./runtime-store-memory.js";
@@ -396,7 +399,11 @@ async function runSqliteTrajectoryRuntimeWrite(
       getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres" &&
       target.sessionKey &&
       parseAgentSessionKey(target.sessionKey)?.agentId === options.agentId &&
-      resolveSqliteSessionKey(target.sessionKey, options.agentId) === target.sessionKey
+      resolveSqliteSessionKey(target.sessionKey, options.agentId) === target.sessionKey &&
+      !(
+        execution.fileIdentity &&
+        hasOpenClawAgentExclusiveWriteAdmission(execution.fileIdentity.nativeLocation)
+      )
     ) {
       const lane = execution.reserveSessionLane?.();
       if (lane) {
