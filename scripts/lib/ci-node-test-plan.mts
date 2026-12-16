@@ -246,7 +246,14 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
       for (const job of context.fullPlan?.(config) ?? []) {
         for (const group of job.groups ??
           ("configs" in job ? [{ ...job, shard_name: job.shardName }] : [])) {
-          const merged = { ...group, env: { ...job.env, ...group.env } };
+          const merged = {
+            ...group,
+            env: {
+              OPENCLAW_E2E_USE_PREBUILT_DIST: job.pretestBuildMode === "private-qa" ? "1" : "",
+              ...job.env,
+              ...group.env,
+            },
+          };
           if (merged.configs.includes(config) && profileFor(config, merged) === profile) {
             matchingGroups.push(merged);
           }
@@ -284,9 +291,13 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
     revision: context.revision,
     policy: context.runtimePolicy,
     entries: group.configs.flatMap((config) => {
+      const selections = project(config, group, targets);
+      if (!selections?.some((selection) => selection && selection.files.length > 0)) {
+        return [];
+      }
       const profile = profileFor(config, group);
       prepareBaseline(config, profile);
-      return (project(config, group, targets) ?? []).flatMap((selection) => {
+      return selections.flatMap((selection) => {
         if (!selection || selection.files.length === 0) {
           return [];
         }
@@ -2958,13 +2969,24 @@ export function createNodeTestShardBundles(
 export function createNodeTestShardBundles(options?: NodeTestPlanOptions): NodeTestShard[];
 export function createNodeTestShardBundles(
   options: NodeTestPlanOptions = {},
-): NodeTestShard[] | CompactNodeTestShard[] {
+): Array<NodeTestShard | CompactNodeTestShard> {
+  return createNodeTestShardBundlesImpl(options);
+}
+
+function createNodeTestShardBundlesImpl(
+  options: NodeTestPlanOptions,
+  projectSelectedOwners = false,
+  preparedSource?: NodeTestShard[],
+): Array<NodeTestShard | CompactNodeTestShard> {
   if (options.runnerBackend === "boat") {
-    const jobs = createNodeTestShardBundles({ ...options, runnerBackend: "hybrid" });
+    const jobs = createNodeTestShardBundlesImpl(
+      { ...options, runnerBackend: "hybrid" },
+      projectSelectedOwners,
+    );
     const compact = options.compactMode !== undefined || options.compact === true;
-    return routeBoatNodeTestJobs(
+    return routeBoatNodeTestJobs<NodeTestShard | CompactNodeTestShard>(
       jobs,
-      compact
+      compact && !projectSelectedOwners
         ? Math.min(
             COMPACT_NODE_TEST_JOB_CAP,
             (options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP) +
@@ -2978,15 +3000,16 @@ export function createNodeTestShardBundles(
   if (compactMode !== undefined) {
     return applyNativeSoloTimings(
       createCompactNodeTestShardBundles(
-        createNodeTestShards({ ...options, includeReleaseOnlyToolingShards: true }),
-        { ...options, compactMode },
+        preparedSource ??
+          createNodeTestShards({ ...options, includeReleaseOnlyToolingShards: true }),
+        { ...options, compactMode, projectSelectedOwners },
         compactMode,
       ),
       options.runnerBackend,
     );
   }
 
-  const shards = createNodeTestShards(options);
+  const shards = preparedSource ?? createNodeTestShards(options);
   const unbundled: NodeTestShard[] = [];
   const groups = new Map<
     string,
@@ -3118,6 +3141,76 @@ export function createNodeTestShardBundles(
       ? packHostedReleaseShards(full.flatMap(splitHostedReleaseShard))
       : full
   ).toSorted(compareFullNodeTestAdmissionOrder);
+}
+
+export function createNodeTestVolumeBaseline(options: NodeTestPlanOptions) {
+  type Jobs = ReturnType<typeof createNodeTestShardBundlesImpl>;
+  const projections = new Map<string, Jobs>();
+  let complete: { jobs: Jobs } | { error: unknown } | undefined;
+  return (requestedConfig: string): Jobs => {
+    const cached = projections.get(requestedConfig);
+    if (cached) {
+      return cached;
+    }
+    const scopedOptions = { ...options, requestedConfig };
+    const compactMode = options.compactMode ?? (options.compact ? "pull-request" : undefined);
+    if (
+      compactMode &&
+      (options.runnerBackend === undefined ||
+        options.runnerBackend === "blacksmith" ||
+        options.runnerBackend === "hybrid")
+    ) {
+      const source = createNodeTestShards({
+        ...scopedOptions,
+        includeReleaseOnlyToolingShards: true,
+      });
+      if (source.every((shard) => !shard.pretestBuildMode)) {
+        const scoped = createNodeTestShardBundlesImpl(scopedOptions, true, source);
+        if (
+          scoped.every(
+            (job) => !job.pretestBuildMode && job.groups?.every((group) => !group.pretestBuildMode),
+          ) &&
+          (options.runnerBackend !== "hybrid" ||
+            scoped.every((job) =>
+              job.groups?.every(
+                (group) =>
+                  !group.requiresDist &&
+                  !isExclusiveCompactGroup(group) &&
+                  [
+                    DEFAULT_NODE_TEST_RUNNER,
+                    BUNDLED_NODE_TEST_RUNNER,
+                    EXTRA_LARGE_NODE_TEST_RUNNER,
+                  ].includes(group.runner),
+              ),
+            ))
+        ) {
+          projections.set(requestedConfig, scoped);
+          return scoped;
+        }
+      }
+    }
+    if (!complete) {
+      try {
+        complete = {
+          jobs: createNodeTestShardBundlesImpl({ ...options, requestedConfig: undefined }, true),
+        };
+      } catch (error) {
+        complete = { error };
+      }
+    }
+    if ("error" in complete) {
+      throw complete.error;
+    }
+    const projected = complete.jobs.flatMap((job): Jobs => {
+      if (!job.groups) {
+        return "configs" in job && job.configs.includes(requestedConfig) ? [job] : [];
+      }
+      const groups = job.groups.filter((group) => group.configs.includes(requestedConfig));
+      return groups.length ? [{ ...job, groups }] : [];
+    });
+    projections.set(requestedConfig, projected);
+    return projected;
+  };
 }
 
 const HOSTED_RELEASE_JOB_SECONDS = 720;
@@ -4682,6 +4775,7 @@ export function packCompactNodeTestJobsToCapacity(
 function routeRunsOnJobs(
   jobs: CompactNodeTestShard[],
   compactNodeJobCap: number,
+  projectSelectedOwners = false,
 ): CompactNodeTestShard[] {
   const cronGroups: NodeTestShardGroup[] = [];
   const cronTimeouts: number[] = [];
@@ -4740,7 +4834,7 @@ function routeRunsOnJobs(
     COMPACT_NODE_TEST_JOB_CAP,
     compactNodeJobCap + routed.filter((job) => job.requiresDist).length,
   );
-  if (routed.length > jobCap) {
+  if (!projectSelectedOwners && routed.length > jobCap) {
     throw new Error(
       `compact runson node test plan exceeds ${jobCap} jobs (${routed.length} planned)`,
     );
@@ -4775,6 +4869,7 @@ function createCompactNodeTestShardBundles(
         prioritizeSerialGateway,
       ),
       options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP,
+      options.projectSelectedOwners,
     );
   }
   const fullHostedInventory =

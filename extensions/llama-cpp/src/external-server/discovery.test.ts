@@ -24,7 +24,10 @@ function withDiscovery(
   }, run);
 }
 
-const result = (id: string) => ({ kind: "success", models: [{ config: { id } }] });
+const result = (id: string) => ({
+  kind: "success",
+  models: [{ config: { id, compat: { toolSchemaProfile: "llamacpp" } } }],
+});
 
 it.each([
   ["<!doctype html><html></html>", true],

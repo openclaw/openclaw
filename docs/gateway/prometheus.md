@@ -1098,6 +1098,40 @@ predate collection. Counters restart when collection resumes after the last
 exporter stops. A pending clear that predates collection ages from collection
 start. Claims, leases and pending clears overlap; do not add them together.
 
+### Agent cleanup settlement
+
+A cleanup deadline lets the caller move on. It does not cancel the operation.
+Use these process-local metrics to distinguish work still running after a
+deadline from sessions waiting to release their transcript.
+
+| Metric                                          | Meaning                                                                                         |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `openclaw_agent_cleanup_pending`                | Cleanup operations that have started but not settled, including those past deadline, by `step`. |
+| `openclaw_agent_cleanup_oldest_pending_seconds` | Age since the oldest pending operation started, by `step`, or zero when empty.                  |
+| `openclaw_agent_cleanup_timeouts_total`         | Deadlines reached before settlement, by `step`.                                                 |
+| `openclaw_agent_cleanup_late_settlements_total` | Operations that settled after timeout, by `step` and `outcome` (`success` or `rejection`).      |
+| `openclaw_agent_cleanup_waiting_sessions`       | Embedded sessions waiting for transcript release, by `reason`.                                  |
+| `openclaw_agent_cleanup_waiting_messages`       | Sum of in-memory message counts at entry to each current wait, by `reason`.                     |
+
+For each step, subtract both late settlement totals from timeouts to count
+operations still outstanding past deadline. Collection covers steps using the
+agent cleanup deadline, not direct cleanup calls without a deadline. The fixed
+`step` values are `openclaw-trajectory-flush`, `embedded-abort-settle`,
+`sessions_yield-abort-settle`, `embedded-tool-preparation`, `bundle-mcp-retire`,
+`transport-lease-dispose`, `context-engine-dispose`, `context-engine-turn-settlement`,
+`memory-search-managers`, `cron-script-mcp-retire`, and `other`. Each step tracks
+up to 256 individual start times. Additional concurrent operations share the
+first overflow start until that group settles, so age can be an upper bound.
+Counts remain exact.
+
+`transcript_drain` starts when the teardown budget expires before the drain
+callback runs. `streaming_idle` starts once drain and disposal are complete but
+the agent is still streaming. A session can move from drain to idle, never both
+at once. Message counts are snapshots, not bytes, and do not track edits during
+a wait. These metrics record observed callbacks, not heap reachability or proof
+of a leak. Only operations and waits that start while collection is active count.
+The last exporter stopping resets collection.
+
 ### Turn object retention
 
 The Gateway tracks selected turn allocations by object kind and fixed harness,
