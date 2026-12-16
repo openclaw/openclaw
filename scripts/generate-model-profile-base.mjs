@@ -375,6 +375,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "BASETEN_BINARY_TEMPLATE",
+    "extensions/baseten/model-profiles/binary-template.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-binary-template",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
