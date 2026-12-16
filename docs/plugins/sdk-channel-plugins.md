@@ -930,16 +930,25 @@ Discovery checks each operation against the account's enabled actions.
 A reply mode, a binding or a channel's ordinary send action alone cannot
 advertise thread support.
 
-For a channel that sends to a parent and a root message ID, keep the ID
-opaque. Validate it using the platform's own rules before returning a route.
-With `threadAddressing: "address"`, return a complete native thread target
-when the platform embeds the ID in the destination.
+Choose `threading.threadAddressing` by how a normal reply affects placement.
+
+- Use `"address"` (the default) when the destination already identifies the
+  thread. This includes a parent plus a separate thread ID and a native
+  channel that represents the thread. A quoted message alone does not move
+  delivery into its own thread.
+- Use `"message"` when replying to a message enters its thread. The provider
+  can supply the root ID during message lookup.
+
+Keep IDs opaque in core. Validate them using the platform's rules in
+`resolveTarget`. Return a complete target when the platform embeds the ID
+in the address. For a separate thread field, a plugin can declare the
+following route.
 
 ```ts
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 
 const threading = {
-  threadAddressing: "message",
+  threadAddressing: "address",
   operations: {
     reply: {
       action: "send",
