@@ -12,6 +12,7 @@ import { runEmbeddedAgentEntry } from "./run-entry.js";
 import {
   makeResult as makeBaseResult,
   createDirectHarness,
+  fallbackAttemptOptions,
   initialAttemptOptions,
   makeResult,
   type FallbackRunnerParams,
@@ -239,6 +240,72 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
     });
     await result.settleSessionOverride();
     expect(reconcile).not.toHaveBeenCalled();
+  });
+
+  async function runWithBackup(params: FallbackRunnerParams) {
+    if (params.fallbacksOverride?.length === 0) {
+      return runFallback(params);
+    }
+    const primary = await params.run(params.provider, params.model, initialAttemptOptions(params));
+    const classify = (result: EmbeddedAgentRunResult, provider: string, model: string) =>
+      params.classifyResult?.({ result, provider, model, attempt: 1, total: 2 });
+    if (!(await classify(primary, params.provider, params.model))) {
+      return {
+        outcome: "completed" as const,
+        result: primary,
+        provider: params.provider,
+        model: params.model,
+        attempts: [],
+      };
+    }
+    const backup = await params.run("anthropic", "claude-sonnet-4-6", {
+      ...fallbackAttemptOptions(params, "unknown"),
+    });
+    const backupFailed = await classify(backup, "anthropic", "claude-sonnet-4-6");
+    return {
+      outcome: backupFailed ? ("exhausted" as const) : ("completed" as const),
+      result: backup,
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      attempts: [],
+    };
+  }
+
+  it("tries the configured fallback first and keeps its answer", async () => {
+    runWithModelFallback.mockImplementation(runWithBackup);
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model) =>
+      provider === "openai" ? makeRefusalResult(provider, model) : makeResult({ provider, model }),
+    );
+    const result = await runEntry(runCandidate);
+    expect(runCandidate.mock.calls.map(([provider]) => provider)).toEqual(["openai", "anthropic"]);
+    expect(result.model).toBe("claude-sonnet-4-6");
+  });
+
+  it("escalates the original model when the configured fallback fails", async () => {
+    runWithModelFallback.mockImplementation(runWithBackup);
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model, options) => {
+      if (provider === "openai") {
+        return options.cyberAccessProgram === "daybreak_blue"
+          ? makeResult({ provider, model })
+          : makeRefusalResult(provider, model);
+      }
+      const failed = makeResult({ provider, model });
+      failed.meta.error = { kind: "incomplete_turn", message: "backup failed", fallbackSafe: true };
+      return failed;
+    });
+    const result = await runEntry(runCandidate);
+    expect(
+      runCandidate.mock.calls.map(([provider, model, options]) => [
+        provider,
+        model,
+        options.cyberAccessProgram,
+      ]),
+    ).toEqual([
+      ["openai", "gpt-5.6", undefined],
+      ["anthropic", "claude-sonnet-4-6", undefined],
+      ["openai", "gpt-5.6", "daybreak_blue"],
+    ]);
+    expect(result.model).toBe("gpt-5.6");
   });
 
   it("propagates a retry's terminal stop", async () => {

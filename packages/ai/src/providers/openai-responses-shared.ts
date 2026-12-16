@@ -360,6 +360,17 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         timestamp: Date.now(),
         details: { provider: "openai", category: "misalignment", ...(review ? { review } : {}) },
       });
+    } else if (
+      params.model.provider === "openai" &&
+      params.model.api === "openai-responses" &&
+      isRecord(rawError) &&
+      rawError.code === "cyber_policy"
+    ) {
+      appendAssistantMessageDiagnostic(output, {
+        type: "provider_refusal",
+        timestamp: Date.now(),
+        details: { provider: "openai", category: "cyber" },
+      });
     }
     failTransportStream({
       stream,

@@ -478,7 +478,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                   provider: agentMeta?.provider ?? provider,
                   result,
                 });
-              if (runOptions.captureCyberRefusal) {
+              if (runOptions.captureCyberRefusal && !isFallbackRetry) {
                 const refusal = agentMeta?.providerRefusal;
                 capturedCyberRefusal =
                   cyberRefusal &&
@@ -656,12 +656,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const originalErrorTranscript = assistantErrorTranscript.snapshot();
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
-    const finalResult = originalFallbackResult.result.result;
     if (
-      !isReplaySafeEmbeddedOpenAiCyberRefusal({
-        provider: finalResult.meta.agentMeta?.provider ?? "",
-        result: finalResult,
-      })
+      originalFallbackResult.outcome !== "exhausted" ||
+      originalFallbackResult.result.result.meta.aborted === true
     ) {
       capturedCyberRefusal = undefined;
     }

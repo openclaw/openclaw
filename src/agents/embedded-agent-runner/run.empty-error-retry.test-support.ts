@@ -209,7 +209,7 @@ describe("runEmbeddedAgent silent-error retry", () => {
     });
   });
 
-  it("stops after one provider policy refusal without a format failure", async () => {
+  it("stops after one provider policy refusal and hands it to the configured fallback", async () => {
     useOpenAIPlatformAuthFixture();
     const refusal = makeAssistantMessageFixture({
       api: "openai-responses",
@@ -219,6 +219,13 @@ describe("runEmbeddedAgent silent-error retry", () => {
       errorCode: "cyber_policy",
       errorType: "invalid_request",
       errorMessage: "This content was flagged for possible cybersecurity risk.",
+      diagnostics: [
+        {
+          type: "provider_refusal",
+          timestamp: 1,
+          details: { provider: "openai", category: "cyber" },
+        },
+      ],
     });
     mockedRunEmbeddedAttempt.mockResolvedValue(
       makeAttemptResult({
@@ -236,7 +243,9 @@ describe("runEmbeddedAgent silent-error retry", () => {
       code: "cyber_policy",
       fallbackSafe: false,
     });
-    expect(classifyEmbeddedAgentRunResultForModelFallback({ ...openai, result })).toBeNull();
+    expect(classifyEmbeddedAgentRunResultForModelFallback({ ...openai, result })).toMatchObject({
+      code: "PROVIDER_REFUSAL",
+    });
   });
 
   describe("current-assistant provenance", () => {
