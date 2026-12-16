@@ -64,6 +64,9 @@ export async function discoverLlamaServer(params: {
   return {
     kind: "success" as const,
     endpoint,
+    ...(result.matchedLocalListener && result.health === "ready"
+      ? { readyApp: true as const }
+      : {}),
     models: result.rows.flatMap(({ model, props }) => {
       const mapped = mapLlamaServerModel(
         model,

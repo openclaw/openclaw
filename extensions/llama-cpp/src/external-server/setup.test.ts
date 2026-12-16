@@ -598,46 +598,100 @@ it("detects and rechecks Llama without changing installed llama.cpp or its prima
   expectAuthUnchanged();
 });
 
-it("leaves missing-model setup incomplete, then succeeds after the app owns the download", async () => {
-  const method = createLlamaServerAuthMethod(LLAMA_APP_SERVER);
-  const note = vi.fn();
+function appSetupContext() {
   const unexpected = (): never => {
     throw new Error("Unexpected setup interaction");
   };
-  const config: ProviderAuthContext["config"] = {};
+  const prompter = {
+    ...prompterFor(""),
+    note: vi.fn(),
+    intro: unexpected,
+    outro: unexpected,
+    select: vi.fn(),
+    multiselect: unexpected,
+    progress: unexpected,
+  };
   const ctx: ProviderAuthContext = {
-    config,
+    config: {},
     env: {},
     runtime: runtime(),
-    isRemote: false,
-    prompter: {
-      ...prompterFor(""),
-      note,
-      intro: unexpected,
-      outro: unexpected,
-      select: unexpected,
-      multiselect: unexpected,
-      progress: unexpected,
-    },
+    isRemote: true,
+    prompter,
     openUrl: unexpected,
     oauth: { createVpsAwareHandlers: unexpected },
   };
-  const empty = successfulDiscovery("http://127.0.0.1:9931");
-  empty.models = [];
-  discoverMock.mockResolvedValue(empty);
-  await expect(method.run(ctx)).rejects.toThrow("Choose and download a model in Llama, then retry");
-  expect(note).toHaveBeenCalledWith(
-    expect.stringContaining("OpenClaw does not install"),
-    "Connect Llama",
-  );
-  expect(config).toEqual({});
-  expectAuthUnchanged();
-  discoverMock.mockResolvedValue(successfulDiscovery("http://127.0.0.1:9931"));
-  ctx.prompter = { ...ctx.prompter, ...prompterFor("") };
+  return { ctx, prompter };
+}
+
+const idleApp = {
+  ...successfulDiscovery(LLAMA_APP_SERVER.defaultOrigin),
+  models: [],
+  readyApp: true,
+};
+
+it("keeps Llama setup open until a chat model is installed and confirmed", async () => {
+  const { ctx, prompter } = appSetupContext();
+  const method = createLlamaServerAuthMethod(LLAMA_APP_SERVER);
+  const installed = successfulDiscovery(LLAMA_APP_SERVER.defaultOrigin);
+  installed.models[0]!.status = "unloaded";
+  discoverMock
+    .mockResolvedValueOnce({ ...idleApp, readyApp: false })
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce({ ...installed, readyApp: true });
+  prompter.select.mockResolvedValueOnce("retry").mockResolvedValueOnce("retry");
+  prompter.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const result = await method.run(ctx);
+  expect(prompter.text).toHaveBeenCalledTimes(1);
+  expect(prompter.note).not.toHaveBeenCalledWith(
+    expect.stringContaining("Get Llama"),
+    expect.anything(),
+  );
+  expect(prompter.select).toHaveBeenCalledTimes(2);
+  expect(prompter.select.mock.calls[0]?.[0]).toMatchObject({
+    message: expect.stringContaining("Gateway"),
+    options: [{ label: "Check again" }, { label: "Cancel setup" }],
+  });
+  expect(prompter.confirm).toHaveBeenLastCalledWith({
+    message: expect.stringContaining(MODEL_ID),
+    initialValue: false,
+  });
+  expect(discoverMock.mock.calls.slice(1).map(([input]) => input.requireAppListener)).toEqual([
+    true,
+    true,
+    true,
+  ]);
   expect(result.defaultModel).toBe("llama-app/" + MODEL_ID);
   expect(result.configPatch?.models?.providers?.["llama-app"]?.models).toEqual([]);
-  expect(config).toEqual({});
+  expect(ctx.config).toEqual({});
+});
+
+it.each(["cancel", "retry"])(
+  "leaves Llama credentials alone on %s without model consent",
+  async (answer) => {
+    const { ctx, prompter } = appSetupContext();
+    discoverMock
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce({ ...successfulDiscovery(), readyApp: true });
+    prompter.select.mockResolvedValueOnce(answer);
+    await expect(createLlamaServerAuthMethod(LLAMA_APP_SERVER).run(ctx)).rejects.toMatchObject({
+      name: "WizardCancelledError",
+    });
+    expect(discoverMock).toHaveBeenCalledTimes(answer === "cancel" ? 2 : 3);
+    expectAuthUnchanged();
+    expect(ctx.config).toEqual({});
+  },
+);
+
+it("does not infer an installed app from an empty compatible server", async () => {
+  const { ctx, prompter } = appSetupContext();
+  discoverMock.mockResolvedValue({ ...idleApp, readyApp: false });
+  await expect(createLlamaServerAuthMethod(LLAMA_APP_SERVER).run(ctx)).rejects.toThrow(
+    "No Llama server text models",
+  );
+  expect(prompter.select).not.toHaveBeenCalled();
+  expectAuthUnchanged();
 });
 
 it("cancels the Llama connection prompt without discovery or credential mutation", async () => {

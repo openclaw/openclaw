@@ -1,0 +1,86 @@
+import { randomUUID } from "node:crypto";
+import { expectDefined } from "@openclaw/normalization-core";
+import { expect, it, vi } from "vitest";
+import * as http from "../../infra/net/fetch-guard.js";
+import * as ports from "../../infra/ports-inspect.js";
+import { capturePluginRegistration } from "../../plugins/captured-registration.js";
+import * as registry from "../../plugins/setup-registry.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTempHomeEnv } from "../../test-utils/temp-home.js";
+import { whenAdmittedWizardSessionSettled } from "./setup-admission.js";
+import {
+  answerWizard,
+  callWizardNext,
+  invoke,
+  makeContext,
+} from "./system-agent-setup.test-support.js";
+
+it("guides the Llama prepare wizard through a user-owned download before model consent", async () => {
+  const home = await createTempHomeEnv("llama-prepare-");
+  const { context, wizardSessions } = makeContext();
+  const sessionId = randomUUID();
+  try {
+    const plugin = await loadBundledPluginFacade<{
+      default: Parameters<typeof capturePluginRegistration>[0];
+    }>({ pluginId: "llama-cpp", artifactBasename: "index.ts" });
+    const provider = expectDefined(
+      capturePluginRegistration(plugin.default).providers.find(({ id }) => id === "llama-app"),
+      "Llama provider",
+    );
+    using setup = vi.spyOn(registry, "resolvePluginSetupProviderCore").mockReturnValue(provider);
+    using listener = vi.spyOn(ports, "localListenerHasArgument").mockResolvedValue(true);
+    const data: unknown[] = [];
+    using fetch = vi.spyOn(http, "fetchWithSsrFGuard").mockImplementation(async ({ url }) => ({
+      finalUrl: url,
+      release: async () => {},
+      response: url.endsWith("/health")
+        ? Response.json({ status: "ok" })
+        : Response.json({ object: "list", data }),
+    }));
+    await invoke("openclaw.setup.prepare.start", context, { sessionId, authChoice: "llama-app" });
+    let frame = await callWizardNext(context, { sessionId });
+    expect(frame).toMatchObject({ step: { type: "note", title: "Connect Llama" } });
+    frame = await answerWizard(context, sessionId, frame);
+    expect(frame.step?.type).toBe("text");
+    frame = await answerWizard(context, sessionId, frame, "");
+    expect(frame.step?.type).toBe("confirm");
+    frame = await answerWizard(context, sessionId, frame, false);
+    expect(frame).toMatchObject({
+      step: {
+        type: "select",
+        message: expect.stringContaining("download"),
+        options: [{ label: "Check again" }, { label: "Cancel setup" }],
+      },
+    });
+    expect(setup).toHaveBeenCalled();
+    expect(listener).toHaveBeenCalledWith(
+      expect.any(URL),
+      expect.objectContaining({ flag: "--models-preset" }),
+      expect.anything(),
+    );
+    data.push({
+      id: "cold-chat",
+      status: { value: "unloaded" },
+      architecture: { output_modalities: ["text"] },
+    });
+    frame = await answerWizard(context, sessionId, frame, "retry");
+    expect(frame).toMatchObject({
+      step: { type: "confirm", message: expect.stringContaining("cold-chat"), initialValue: false },
+    });
+    expect(await answerWizard(context, sessionId, frame, false)).toMatchObject({
+      done: true,
+      status: "cancelled",
+    });
+    for (const [request] of fetch.mock.calls) {
+      expect(request.url).toMatch(/^http:\/\/127\.0\.0\.1:9931\/(health|models)$/);
+      expect(request.init?.method ?? "GET").toBe("GET");
+    }
+  } finally {
+    const session = wizardSessions.get(sessionId);
+    if (session) {
+      session.cancel();
+      await whenAdmittedWizardSessionSettled(session);
+    }
+    await home.restore();
+  }
+}, 30000);

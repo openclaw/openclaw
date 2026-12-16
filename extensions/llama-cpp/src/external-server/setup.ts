@@ -24,6 +24,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyProviderConnectionConfig } from "openclaw/plugin-sdk/provider-onboard";
 import { applyProviderDefaultModel } from "openclaw/plugin-sdk/provider-setup";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { buildLlamaCppAuthProfileRemovalPatch } from "../auth-config.js";
 import { hasLlamaServerAuthorizationHeader } from "./auth-policy.js";
 import { resolveLlamaServerProviderHeaders, resolveLlamaServerRuntimeApiKey } from "./auth.js";
@@ -454,25 +455,71 @@ export async function runLlamaServerSetup(
     }
   }
 
-  const discovery = await discoverLlamaServer({
-    server,
-    baseUrl: endpoint.inferenceBaseUrl,
-    apiKey,
-    headers,
-    allowPrivateNetwork: existing?.request?.allowPrivateNetwork,
-    signal: ctx.signal,
-    useRuntimeDefaults: false,
-  });
+  const discover = (requireAppListener = false) =>
+    discoverLlamaServer({
+      server,
+      baseUrl: endpoint.inferenceBaseUrl,
+      apiKey,
+      headers,
+      allowPrivateNetwork: existing?.request?.allowPrivateNetwork,
+      signal: ctx.signal,
+      useRuntimeDefaults: false,
+      requireAppListener,
+    });
+  let discovery = await discover();
   if (discovery.kind !== "success") {
     throw new Error(describeDiscoveryFailure(discovery, server));
   }
-  const modelId = selectSetupModelId(discovery);
+  let modelId = selectSetupModelId(discovery);
+  if (!modelId && server.id === LLAMA_APP_SERVER.id) {
+    const app = await discover(true);
+    if (app.kind === "success" && app.readyApp) {
+      discovery = app;
+      modelId = selectSetupModelId(discovery);
+      while (!modelId) {
+        const choice = await ctx.prompter.select({
+          message: [
+            "No chat model is ready yet. Open Llama on the Gateway computer.",
+            process.platform === "win32"
+              ? "Choose a chat model in Llama."
+              : "In the menu bar, open Llama and look under Recommended for your Mac or Browse models.",
+            "Check the size first. Selecting a recommendation starts the download. Wait for it to finish, then check again.",
+          ].join(" "),
+          options: [
+            { value: "retry", label: "Check again" },
+            { value: "cancel", label: "Cancel setup" },
+          ],
+        });
+        if (choice !== "retry") {
+          throw new WizardCancelledError();
+        }
+        ctx.signal?.throwIfAborted();
+        discovery = await discover(true);
+        if (discovery.kind !== "success") {
+          throw new Error(describeDiscoveryFailure(discovery, server));
+        }
+        if (!discovery.readyApp) {
+          throw new Error("Llama is not ready. Wait for it to start, then retry setup.");
+        }
+        modelId = selectSetupModelId(discovery);
+      }
+      if (
+        !(await ctx.prompter.confirm({
+          message: `Use ${modelId} for chat with OpenClaw?`,
+          initialValue: false,
+        }))
+      ) {
+        throw new WizardCancelledError();
+      }
+      ctx.signal?.throwIfAborted();
+    }
+  }
   if (!modelId) {
     throw new Error(
       `No ${serverName} text models were found at ${discovery.endpoint.origin}.` +
         (server.id === LLAMA_CPP_SERVER.id
           ? ""
-          : " Choose and download a model in Llama, then retry."),
+          : " Check the server address and available chat models, then retry."),
     );
   }
   if (persistence.kind === "remove") {

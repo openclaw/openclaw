@@ -38,6 +38,17 @@ openclaw onboard --auth-choice llama-app
 Accept the default URL and answer No when asked whether the server requires an
 API key.
 
+If setup identifies Llama on the Gateway computer but finds no usable chat
+model, leave setup open. On that computer, open Llama from the Mac menu bar.
+Review the model size under **Recommended for your Mac** before you select a
+chat model. Selecting a recommendation starts the download. If no recommendation
+appears, choose **Browse models**. On Windows, choose a chat model in Llama.
+
+After the download finishes, choose **Check again** in OpenClaw. Confirm the
+model name to continue, or cancel setup. OpenClaw does not start or cancel
+Llama downloads. If the Gateway runs elsewhere, use Llama on the Gateway
+computer, not the Mac you are connecting from.
+
 Model references use the `llama-app/` prefix with the model's ID in the app:
 
 ```bash
