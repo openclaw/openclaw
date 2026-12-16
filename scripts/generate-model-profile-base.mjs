@@ -373,6 +373,32 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
   ],
   [
+    "OLLAMA_CLOUD_THINKING",
+    "extensions/ollama/model-profiles/cloud-thinking.yml",
+    {
+      provider: "ollama-cloud",
+      canonicalModelId: [
+        "kimi-k2.6",
+        "kimi-k2.7-code",
+        "kimi-k3",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro:0813",
+        "gemma4",
+        "gemma4:31b",
+        "glm-5.2",
+        "gpt-oss:120b",
+        "gpt-oss:20b",
+        "minimax-m2.7",
+        "minimax-m3",
+        "nemotron-3-nano:30b",
+        "nemotron-3-super",
+        "nemotron-3-ultra",
+      ],
+      defaultThinkingLevels: ["off", "low", "medium", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "ZAI_GLM_BINARY",
     "extensions/zai/model-profiles/glm-binary.yml",
     {

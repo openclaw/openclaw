@@ -36,6 +36,7 @@ import { MISTRAL_ZAI_GLM_53_MODEL_PROFILE } from "./mistral-zai-glm-5-3.generate
 import { MOONSHOT_KIMI_K2_7_CODE_MODEL_PROFILE } from "./moonshot-kimi-k2-7-code.generated.js";
 import { MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE } from "./moonshot-kimi-k3-1-pro.generated.js";
 import { MOONSHOT_KIMI_K3_MODEL_PROFILE } from "./moonshot-kimi-k3.generated.js";
+import { OLLAMA_CLOUD_THINKING_MODEL_PROFILE } from "./ollama-cloud-thinking.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
 import { OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE } from "./openrouter-deepseek-v4.generated.js";
@@ -100,6 +101,21 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro-highspeed" }],
   [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
   [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding-highspeed" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.6" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.7-code" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k3" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro:0813" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gemma4" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gemma4:31b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gpt-oss:120b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gpt-oss:20b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "minimax-m2.7" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "minimax-m3" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "nemotron-3-nano:30b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "nemotron-3-super" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "nemotron-3-ultra" }],
   [ZAI_GLM_BINARY_MODEL_PROFILE, { canonicalModelId: "glm-5-turbo" }],
   [ZAI_GLM_BINARY_MODEL_PROFILE, { canonicalModelId: "glm-5v-turbo" }],
   [ZAI_GLM_BINARY_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],

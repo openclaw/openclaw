@@ -243,6 +243,9 @@ docs/reference/database-schemas/versioning.md	101
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
 docs/reference/prompt-caching.md	137
+docs/reference/scripts/merge-recovery.md	38
+docs/reference/scripts/pr-preparation.md	45
+docs/reference/scripts/pr-tooling.md	83
 docs/reference/session-management-compaction/maintenance.md	41
 docs/reference/team-immutable-update-design.md	60
 docs/reference/transcript-hygiene.md	35
