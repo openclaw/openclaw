@@ -21,6 +21,7 @@ import { findDeclaredCronJob } from "../store/job-mutations.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
+import { cronFailureAlertRoutingPatched } from "./delivery-merge.js";
 import { prepareCronAccountRetargeting } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
@@ -305,8 +306,9 @@ async function updateLoadedJob(params: {
   await ensureLoadedForOperation(state);
   const job = findJobOrThrow(state, id);
   const now = state.deps.nowMs();
-  const retargetRequested = cronPatchTouchesDeliveryResolution(patch);
-  const configuredChannels = retargetRequested
+  const retargetRequested =
+    cronPatchTouchesDeliveryResolution(patch) || cronFailureAlertRoutingPatched(patch.failureAlert);
+  const configuredChannels = cronPatchTouchesDeliveryResolution(patch)
     ? await resolveConfiguredChannelsForValidation(state)
     : undefined;
   await precondition?.(structuredClone(job), now);

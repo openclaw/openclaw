@@ -37,6 +37,7 @@ import {
   assertCronScriptToolScopes,
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
+import { cronFailureAlertRoutingPatched } from "../../cron/service/delivery-merge.js";
 import {
   prepareCronAccountRetargeting,
   resolveFailureAlert,
@@ -172,7 +173,9 @@ export async function assertValidCronUpdatePatch(params: {
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
-  if (cronPatchTouchesDeliveryResolution(params.patch)) {
+  const failureAlertPatch = params.patch.failureAlert;
+  const failureAlertRoutingPatched = cronFailureAlertRoutingPatched(failureAlertPatch);
+  if (cronPatchTouchesDeliveryResolution(params.patch) || failureAlertRoutingPatched) {
     const retargetAccounts = await prepareCronAccountRetargeting(
       {
         deps: {
@@ -210,10 +213,6 @@ export async function assertValidCronUpdatePatch(params: {
       delivery: effectiveDelivery,
     });
   }
-  const failureAlertPatch = params.patch.failureAlert;
-  const failureAlertRoutingPatched =
-    failureAlertPatch &&
-    ("channel" in failureAlertPatch || "to" in failureAlertPatch || "mode" in failureAlertPatch);
   const currentAlert = resolveFailureAlert(alertDeps, params.currentJob);
   const nextAlert = resolveFailureAlert(alertDeps, { ...nextJob, delivery: effectiveDelivery });
   const alertNewlyEnabled = currentAlert === null && nextAlert !== null;

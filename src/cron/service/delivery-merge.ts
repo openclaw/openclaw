@@ -12,6 +12,12 @@ import type {
   CronFailureAlertPatch,
 } from "../types.js";
 
+export function cronFailureAlertRoutingPatched(
+  patch: CronFailureAlertPatch | false | null | undefined,
+): boolean {
+  return Boolean(patch && ("channel" in patch || "to" in patch || "mode" in patch));
+}
+
 export function clearRetargetedCronDeliveryAccount(
   delivery: CronDelivery | CronFailureAlert | false | undefined,
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
