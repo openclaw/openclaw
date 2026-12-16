@@ -253,7 +253,7 @@ if (violations.length > 0) {
   for (const violation of violations) {
     console.error(`- ${violation}`);
   }
-  process.exit(1);
+  process.exitCode = 1;
+} else {
+  console.log("deprecated API usage guard passed");
 }
-
-console.log("deprecated API usage guard passed");

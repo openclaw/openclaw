@@ -89,6 +89,7 @@ it("reports SDK import syntax without widening the public bans", () => {
       `const text = 'require("${sdk}")';`,
       `import "${sdk}-extra";`,
     ].join("\n"),
+    "extensions/probe/escaped.ts": String.raw`import "openclaw/plugin-sdk/agent\u002druntime";`,
     "src/ignored.test.ts": `import "${sdk}";`,
   });
   const run = () =>
@@ -106,13 +107,21 @@ it("reports SDK import syntax without widening the public bans", () => {
     );
   const result = run();
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain(`${sdk} removal-pending advisory value=4 type=5`);
+  expect(result.stdout).toContain(`${sdk} removal-pending advisory value=5 type=5`);
   expect(result.stdout).toContain(`${inbound} deprecated restricted value=0 type=0`);
   expect(result.stdout).toContain(`extensions/probe/usage.ts:4 type ${sdk}`);
   expect(result.stdout).toContain(`extensions/probe/usage.ts:6 value ${sdk}`);
-  writeFixtureFiles(root, { "packages/banned.ts": `import "${inbound}";` });
+  expect(result.stdout).toContain(`extensions/probe/escaped.ts:1 value ${sdk}`);
+
+  const referencesBeyondPipeBuffer = 8192;
+  writeFixtureFiles(root, {
+    "packages/banned.ts": `import "${inbound}";`,
+    "packages/bulk.ts": `import "${sdk}";\n`.repeat(referencesBeyondPipeBuffer),
+  });
   const failed = run();
   expect(failed.status).toBe(1);
+  expect(failed.stdout.match(/^packages\/bulk\.ts:/gm)).toHaveLength(referencesBeyondPipeBuffer);
+  expect(failed.stdout).not.toContain("guard passed");
   expect(failed.stdout).toContain(`${inbound} deprecated restricted value=1 type=0`);
   expect(failed.stderr).toContain("plugin-sdk-compat-subpaths: packages/banned.ts:1");
 });

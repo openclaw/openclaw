@@ -39,7 +39,8 @@ export function createSdkImportReport() {
 
   return {
     add(fileName: string, text: string) {
-      if (!paths.some((path) => text.includes(path))) {
+      const mayContainEscapedSpecifier = text.includes("\\");
+      if (!mayContainEscapedSpecifier && !paths.some((path) => text.includes(path))) {
         return;
       }
       batch.push({ fileName, text });
