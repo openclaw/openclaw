@@ -723,6 +723,28 @@ describe("Picker", () => {
     }
   });
 
+  it("keeps optional badges after the copy and before the selection controls", async () => {
+    const p = await mount({
+      value: "voice",
+      options: [
+        { value: "voice", label: "Voice", description: "Ready", badgeText: "Local" },
+        { value: "", label: "Default" },
+      ],
+    });
+    expect(p.trigger.getAttribute("aria-label")).toBe("Model: Voice · Local");
+    await p.open();
+    const [voice, plain] = p.rows();
+    const labelLeft = (row: HTMLElement) =>
+      row.querySelector(".picker-select__label")!.getBoundingClientRect().left;
+    expect(labelLeft(voice!)).toBe(labelLeft(plain!));
+    expect(plain!.querySelector(".picker-select__badge")).toBeNull();
+    for (const row of [voice!, p.trigger]) {
+      const badge = row.querySelector(".picker-select__copy + .picker-select__badge");
+      expect(badge?.textContent).toBe("Local");
+      expect(badge?.nextElementSibling).toBe(row.lastElementChild);
+    }
+  });
+
   it("retains label styles, tooltips, and open effects", async () => {
     const onOpen = vi.fn();
     const p = await mount({
