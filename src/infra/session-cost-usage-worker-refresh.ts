@@ -764,6 +764,9 @@ export async function rescanJsonlQuarterLatency(
       params.checkProgress,
     );
   const nearest = await find(undefined);
+  if (nearest === undefined) {
+    return false;
+  }
   if (await scanJsonlLatencyFrom(params, nearest)) {
     return true;
   }
