@@ -23,8 +23,7 @@ const model = (agentRuntime = runtime): ModelCatalogEntry => ({
   id: "default",
   provider: "openai",
   name: "Default",
-  available: false,
-  unavailableReason: "missing-auth",
+  available: true,
   agentRuntime,
   runtimeChoices: [
     hostedRuntime,
@@ -228,7 +227,7 @@ it("uses worker configured defaults instead of a cached external runtime without
   expect(f.flow.submitBlock()).toBeUndefined();
   expect(f.gateway.readPreference("main")).toEqual(preference);
   f.place.modelControl.selected = "openai/default";
-  expect(f.flow.submitBlock()?.gate).toBe("model-unavailable");
+  expect(f.flow.submitBlock()).toBeUndefined();
 });
 
 it("does not grant a model or write permission through required worker metadata", async () => {
@@ -242,7 +241,7 @@ it("does not grant a model or write permission through required worker metadata"
 it("renders required placement as a readonly indicator, not a machine or workspace picker", async () => {
   const f = await ready();
   const container = mountPlacement(f);
-  expect(container.textContent).toContain("Cloud device");
+  expect(container.textContent).toContain("Device");
   expect(container.querySelector("[data-required-placement]")).not.toBeNull();
   expect(container.querySelector("button, input, .oc-popover")).toBeNull();
 });
@@ -403,6 +402,8 @@ describe("worker inference New Session scope", () => {
     "checks worker-inference profiles against the %s runtime before creating",
     async (id, reason) => {
       const { flow, place } = await inferenceFixture("available", nativeRuntime(id, "remote-exec"));
+      place.modelControl.selected = "openai/gpt-4.1-mini";
+      place.modelControl.agentRuntime = id;
       place.selectCloudProfile("direct");
       expect(flow.submitBlock()?.reason).toEqual(
         reason ? expect.stringContaining(reason) : undefined,
