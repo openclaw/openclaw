@@ -64,9 +64,9 @@ async function fixture(all = true) {
   await repository.configureIdentity();
   const backup = (databases = all ? [global, agent] : [agent]) =>
     createGitBackup({ repositoryPath, stateDir, databases, all });
-  const updateAgent = () =>
+  const updateAgent = (value = "updated") =>
     withDatabase(agent.path, (source) =>
-      source.exec("UPDATE payload SET value = 'updated' WHERE id = 1"),
+      source.prepare("UPDATE payload SET value = ? WHERE id = 1").run(value),
     );
   const restore = (name: string, identity: GitBackupIdentity = agent.identity, ref?: string) =>
     restoreGitBackupRef({
@@ -89,7 +89,8 @@ it("preserves optional LFS passthrough and refuses converted files before refres
       await git("config", "--unset", "filter.lfs.clean");
 
       const rules = "agents/main/.gitattributes";
-      await write(rules, "tables/*.jsonl filter=lfs\n");
+      await write(rules, "tables/*.jsonl filter=lfs ident\n");
+      await write(".git/info/attributes", "*.jsonl -ident\n");
       await commit("Track agent tables", rules);
       await git("rm", rules);
       await expect(backup()).resolves.toMatchObject({ noChanges: true });
@@ -97,7 +98,7 @@ it("preserves optional LFS passthrough and refuses converted files before refres
       const previous = await fs.readFile(repoFile(table), "utf8");
       expect(await git("show", `HEAD:${table}`)).toBe(previous.trim());
       const head = await git("rev-parse", "HEAD");
-      updateAgent();
+      updateAgent("$Id: abc $");
 
       await git("config", "filter.lfs.required", "true");
       await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
@@ -115,7 +116,7 @@ it("preserves optional LFS passthrough and refuses converted files before refres
       const result = await backup();
       expect(result.commit).toBeTruthy();
       const stored = await git("show", `HEAD:${table}`);
-      expect(stored).toContain("updated");
+      expect(stored).toContain("$Id: abc $");
       expect(stored).toBe((await fs.readFile(repoFile(table), "utf8")).trim());
       expect(await git("diff", "--cached", "--name-only")).toBe(rules);
     },

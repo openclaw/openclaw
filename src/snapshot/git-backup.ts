@@ -272,7 +272,10 @@ async function stageLfsBackupFiles(
   const timeoutMs = await backupPathTimeout(stagingRoot, matches);
   await withGitObjectStoreTransport(repositoryPath, requireGit, async (gitDir, objects) => {
     await fs.mkdir(path.join(gitDir, "info"), { recursive: true });
-    await fs.writeFile(path.join(gitDir, "info", "attributes"), "* filter=lfs -text\n");
+    await fs.writeFile(
+      path.join(gitDir, "info", "attributes"),
+      "* filter=lfs -text -ident !working-tree-encoding\n",
+    );
     const args = [`--git-dir=${gitDir}`, `--work-tree=${stagingRoot}`];
     await requireGit(stagingRoot, [...args, "update-index", "--add", "-z", "--stdin"], {
       env: appendGitConfig(
