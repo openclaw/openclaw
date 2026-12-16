@@ -95,19 +95,21 @@ function loadSlackSocketModeUndici(): SlackSocketModeUndici {
  *
  * Reuse the Web API dispatcher when both transports load the same undici copy;
  * its custom proxy routing supports Socket Mode's CONNECT handshake. Otherwise
- * build one from Socket Mode's copy. Without a proxy env, preserve the default
- * direct connection.
+ * build one from Socket Mode's copy, including for direct connections.
  */
 function resolveSlackSocketModeDispatcher(
   webApi: SlackProxyDispatcher | undefined,
 ): SlackSocketModeDispatcher | undefined {
   const options = resolveEnvHttpProxyAgentOptions();
-  if (!options) {
-    return undefined;
-  }
   // Loading the matching runtime is part of the Socket Mode compatibility
   // contract. Do not silently bypass a configured proxy if packaging breaks it.
   const { EnvHttpProxyAgent } = loadSlackSocketModeUndici();
+  if (!options) {
+    // Socket Mode's default connector offers h2. A Slack edge can negotiate h2
+    // without supporting extended CONNECT, so every reconnect fails even while
+    // Web API probes pass. Use the HTTP/1.1 WebSocket upgrade on this path only.
+    return new EnvHttpProxyAgent({ ...DIRECT_SLACK_DISPATCHER_OPTIONS, allowH2: false });
+  }
   if (webApi instanceof EnvHttpProxyAgent) {
     return webApi;
   }
