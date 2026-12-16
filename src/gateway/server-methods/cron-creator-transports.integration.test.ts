@@ -467,7 +467,7 @@ it("edits the requester’s personal automations from any conversation without b
       expect(
         await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: uiJob.id }),
       ).toMatchObject({
-        details: { ok: true, enqueued: true },
+        details: { ok: true, enqueued: true, run: { status: "ok" } },
       });
       expect(
         await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "runs", jobId: uiJob.id }),
