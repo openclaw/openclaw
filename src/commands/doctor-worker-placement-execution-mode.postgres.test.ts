@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
+import {
+  installDatabaseProcessRole,
+  withEngineStoreAdmission,
+} from "../infra/database-engine/admission-scope.js";
 import {
   mixedAgentConnection,
   useMixedAgentPair,
@@ -15,7 +18,7 @@ import {
 type Tables = Pick<DB, "worker_session_placements" | "worker_environments">;
 
 function kysely() {
-  const { db } = openOpenClawStateDatabase();
+  const { db } = withEngineStoreAdmission(() => openOpenClawStateDatabase());
   return { db, query: getNodeSqliteKysely<Tables>(db) };
 }
 
