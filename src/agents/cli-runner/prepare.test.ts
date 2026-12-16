@@ -3661,9 +3661,14 @@ describe("prepareCliRunContext", () => {
       sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
       prompt,
     };
-    const fresh = await fixture.prepare(child);
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: prompt, idempotencyKey: "fork-opening" },
+      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+    });
+    await recorder.persistApproved();
+    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
     expect(fresh.openClawHistoryPrompt).toContain("AMBER-HERON-731");
-    expect(fresh.openClawHistoryPrompt).toContain(prompt);
+    expect(fresh.openClawHistoryPrompt?.split(prompt)).toHaveLength(2);
 
     const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
     expect(resumed.openClawHistoryPrompt).toBeUndefined();
