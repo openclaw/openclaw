@@ -1,11 +1,98 @@
 import { parseJsonPreservingUnsafeIntegers } from "@openclaw/ai/transports";
+import type { TypeBoxValidationError } from "@openclaw/normalization-core/json-schema";
 import { Type } from "typebox";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
-import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
+import { validateJsonSchemaValueDetailed } from "../../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
 import type { SwarmStructuredOutputState } from "../subagents/registry/subagent-registry.types.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
+
+function resolveDecodedJsonTypes(value: unknown): readonly string[] {
+  if (value === null) {
+    return ["null"];
+  }
+  if (Array.isArray(value)) {
+    return ["array"];
+  }
+  switch (typeof value) {
+    case "object":
+      return ["object"];
+    case "boolean":
+      return ["boolean"];
+    case "number":
+      return Number.isInteger(value) ? ["number", "integer"] : ["number"];
+    default:
+      return [];
+  }
+}
+
+function isNonStringRootTypeError(error: TypeBoxValidationError): boolean {
+  if (error.keyword !== "type" || (error.instancePath ?? "") !== "") {
+    return false;
+  }
+  const rawType = error.params?.type;
+  const expected = Array.isArray(rawType)
+    ? rawType.filter((entry): entry is string => typeof entry === "string")
+    : typeof rawType === "string"
+      ? [rawType]
+      : [];
+  return expected.length > 0 && !expected.includes("string");
+}
+
+function shouldPreferDecodedValidationErrors(
+  rawErrors: readonly TypeBoxValidationError[],
+  decodedValue: unknown,
+): boolean {
+  const decodedTypes = resolveDecodedJsonTypes(decodedValue);
+  if (decodedTypes.length === 0 || rawErrors.length === 0) {
+    return false;
+  }
+  let matchedDecodedRootType = false;
+  for (const [index, error] of rawErrors.entries()) {
+    if (isNonStringRootTypeError(error)) {
+      const rawType = error.params?.type;
+      const expected = Array.isArray(rawType) ? rawType : [rawType];
+      if (expected.some((type) => decodedTypes.includes(type as string))) {
+        matchedDecodedRootType = true;
+      }
+      continue;
+    }
+    if (
+      (error.instancePath ?? "") !== "" ||
+      error.schemaPath !== "#" ||
+      (error.keyword !== "anyOf" &&
+        !(
+          error.keyword === "oneOf" &&
+          Array.isArray(error.params?.passingSchemas) &&
+          error.params.passingSchemas.length === 0
+        ))
+    ) {
+      return false;
+    }
+    const directBranchPath = new RegExp(`^#/${error.keyword}/\\d+$`, "u");
+    let childCount = 0;
+    for (let i = 0; i < index; i += 1) {
+      const child = rawErrors[i];
+      if (!child?.schemaPath?.startsWith(`#/${error.keyword}/`)) {
+        continue;
+      }
+      if (!directBranchPath.test(child.schemaPath) || !isNonStringRootTypeError(child)) {
+        return false;
+      }
+      childCount += 1;
+      const childType = child.params?.type;
+      const expected = Array.isArray(childType) ? childType : [childType];
+      if (expected.some((type) => decodedTypes.includes(type as string))) {
+        matchedDecodedRootType = true;
+      }
+    }
+    if (childCount === 0) {
+      return false;
+    }
+  }
+  return matchedDecodedRootType;
+}
 
 const states = new Map<string, SwarmStructuredOutputState>();
 const pendingExecutions = new KeyedAsyncQueue();
@@ -70,21 +157,25 @@ export function createStructuredOutputTool(params: {
             error: `structured_output retry budget exhausted: this call was not evaluated and the run completes without a structured result. Last validation error: ${prior.schemaError}`,
           });
         }
-        let validation: ReturnType<typeof validateJsonSchemaValue>;
+        let validation: ReturnType<typeof validateJsonSchemaValueDetailed>;
         try {
           const input = {
             schema: params.schema as JsonSchemaObject,
             cacheKey: `swarm-structured-output:${params.runId}`,
             value: (args as { result: unknown }).result,
           };
-          validation = validateJsonSchemaValue(input);
+          validation = validateJsonSchemaValueDetailed(input);
           if (!validation.ok && typeof input.value === "string") {
             try {
-              const decoded = validateJsonSchemaValue({
+              const decodedValue = parseJsonPreservingUnsafeIntegers(input.value);
+              const decoded = validateJsonSchemaValueDetailed({
                 ...input,
-                value: parseJsonPreservingUnsafeIntegers(input.value),
+                value: decodedValue,
               });
-              if (decoded.ok) {
+              if (
+                decoded.ok ||
+                shouldPreferDecodedValidationErrors(validation.rawErrors, decodedValue)
+              ) {
                 validation = decoded;
               }
             } catch {}
