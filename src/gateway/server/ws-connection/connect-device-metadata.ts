@@ -45,9 +45,10 @@ function isSetupCodeMobileBootstrapClient(
 }
 
 /**
- * Ohr v7 Android voice client. The explicit Ohr app marker plus the signed
- * Android platform/family and node-host id distinguish it from other Android
- * node hosts, so `--voice-node` does not become a blanket Android allowance.
+ * Ohr v7 Android voice client. The explicit Ohr app marker plus the Android
+ * platform/family and node-host id (device-proof metadata where signed) distinguish
+ * it from other Android node hosts, so `--voice-node` does not become a blanket
+ * Android allowance.
  * These fields are only an eligibility check: the roles and scopes still come
  * from the host-issued, device-bound `voice-node` bootstrap profile.
  */

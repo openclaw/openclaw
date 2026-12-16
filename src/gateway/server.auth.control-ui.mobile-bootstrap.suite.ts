@@ -148,6 +148,10 @@ export function registerControlUiMobileBootstrapSuite(): void {
     displayName: "Ohr (Echtzeit-Begleiter)",
   } satisfies ConnectParams["client"];
   const OHR_VOICE_USER_AGENT = "ohr-talk/0.7.0";
+  const bootstrapHeadersForIp = (ip: string) => ({
+    ...REMOTE_BOOTSTRAP_HEADERS,
+    "x-forwarded-for": ip,
+  });
 
   const issueNodeSetup = async () => {
     const { decodePairingSetupCode } = await import("../pairing/setup-code.js");
@@ -368,6 +372,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       client: embeddedVoiceClient,
       operatorClient: embeddedVoiceClient,
       userAgent: undefined as string | undefined,
+      remoteIp: undefined as string | undefined,
       allowed: true,
     },
     {
@@ -376,6 +381,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       client: ohrAndroidVoiceClient,
       operatorClient: ohrAndroidVoiceClient,
       userAgent: OHR_VOICE_USER_AGENT,
+      remoteIp: "10.0.0.210",
       allowed: true,
     },
     {
@@ -384,6 +390,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       client: watchVoiceClient,
       operatorClient: { ...watchVoiceClient, platform: "watchOS 11.6.0" },
       userAgent: undefined as string | undefined,
+      remoteIp: undefined as string | undefined,
       allowed: true,
     },
     {
@@ -392,6 +399,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       client: watchVoiceClient,
       operatorClient: { ...watchVoiceClient, platform: "iOS 26.4.0" },
       userAgent: undefined as string | undefined,
+      remoteIp: undefined as string | undefined,
       allowed: false,
     },
     {
@@ -400,11 +408,13 @@ export function registerControlUiMobileBootstrapSuite(): void {
       client: watchVoiceClient,
       operatorClient: { ...watchVoiceClient, deviceFamily: "iPhone" },
       userAgent: undefined as string | undefined,
+      remoteIp: undefined as string | undefined,
       allowed: false,
     },
   ])(
     "voice-node $name enforces reconnect metadata and Talk access",
-    async ({ watchHttp, client, operatorClient, userAgent, allowed }, { signal }) => {
+    async ({ watchHttp, client, operatorClient, userAgent, remoteIp, allowed }, { signal }) => {
+      const remoteHeaders = remoteIp ? bootstrapHeadersForIp(remoteIp) : REMOTE_BOOTSTRAP_HEADERS;
       const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
       const { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } =
         await import("../shared/device-bootstrap-profile.js");
@@ -459,7 +469,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
           const issued = await issueDeviceBootstrapToken({
             profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
           });
-          const wsBootstrap = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+          const wsBootstrap = await openWs(port, remoteHeaders);
           sockets.push(wsBootstrap);
           const initial = await connectReq(wsBootstrap, {
             skipDefaultAuth: true,
@@ -508,7 +518,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
         expect(paired?.roles).toEqual(["node", "operator"]);
         expect(paired?.approvedScopes).toEqual(["operator.read", "operator.talk"]);
 
-        const wsNode = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+        const wsNode = await openWs(port, remoteHeaders);
         sockets.push(wsNode);
         const nodeReconnect = await connectReq(wsNode, {
           skipDefaultAuth: true,
@@ -529,7 +539,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
         expect(nodeReconnect.ok).toBe(true);
         wsNode.close();
 
-        const wsOperator = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+        const wsOperator = await openWs(port, remoteHeaders);
         sockets.push(wsOperator);
         const operatorReconnect = await connectReq(wsOperator, {
           skipDefaultAuth: true,
@@ -580,52 +590,59 @@ export function registerControlUiMobileBootstrapSuite(): void {
       label: "Android node-host without the Ohr app marker",
       client: ohrAndroidVoiceClient,
       userAgent: undefined,
+      remoteIp: "10.0.0.201",
     },
     {
       label: "Android node-host with a foreign app marker",
       client: ohrAndroidVoiceClient,
       userAgent: "node-host/0.7.0",
+      remoteIp: "10.0.0.202",
     },
     {
       label: "official Android app with the Ohr app marker",
       client: { ...ohrAndroidVoiceClient, id: "openclaw-android" },
       userAgent: OHR_VOICE_USER_AGENT,
+      remoteIp: "10.0.0.203",
     },
     {
       label: "iOS node-host with the Ohr app marker",
       client: { ...ohrAndroidVoiceClient, platform: "ios", deviceFamily: "iPhone" },
       userAgent: OHR_VOICE_USER_AGENT,
+      remoteIp: "10.0.0.204",
     },
-  ])("voice-node setup rejects a foreign client: $label", async ({ client, userAgent }) => {
-    const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
-    const { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } =
-      await import("../shared/device-bootstrap-profile.js");
-    const { getPairedDevice } = await import("../infra/device-pairing.js");
-    const { identityPath, identity } =
-      await createOperatorIdentityFixture("openclaw-voice-foreign-");
-    const issued = await issueDeviceBootstrapToken({
-      profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
-    });
-    const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
-    try {
-      const result = await connectReq(ws, {
-        skipDefaultAuth: true,
-        bootstrapToken: issued.token,
-        role: "node",
-        scopes: [],
-        client,
-        userAgent,
-        deviceIdentityPath: identityPath,
+  ])(
+    "voice-node setup rejects a foreign client: $label",
+    async ({ client, userAgent, remoteIp }) => {
+      const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
+      const { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } =
+        await import("../shared/device-bootstrap-profile.js");
+      const { getPairedDevice } = await import("../infra/device-pairing.js");
+      const { identityPath, identity } =
+        await createOperatorIdentityFixture("openclaw-voice-foreign-");
+      const issued = await issueDeviceBootstrapToken({
+        profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
       });
-      expect(result.ok).toBe(false);
-      expect(result.error?.details).toMatchObject({
-        code: ConnectErrorDetailCodes.PAIRING_REQUIRED,
-      });
-      expect(await getPairedDevice(identity.deviceId)).toBeNull();
-    } finally {
-      ws.close();
-    }
-  });
+      const ws = await openWs(port, bootstrapHeadersForIp(remoteIp));
+      try {
+        const result = await connectReq(ws, {
+          skipDefaultAuth: true,
+          bootstrapToken: issued.token,
+          role: "node",
+          scopes: [],
+          client,
+          userAgent,
+          deviceIdentityPath: identityPath,
+        });
+        expect(result.ok).toBe(false);
+        expect(result.error?.details).toMatchObject({
+          code: ConnectErrorDetailCodes.PAIRING_REQUIRED,
+        });
+        expect(await getPairedDevice(identity.deviceId)).toBeNull();
+      } finally {
+        ws.close();
+      }
+    },
+  );
 
   test("Ohr setup needs the voice-node profile: node-only setup grants no operator token", async () => {
     const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
@@ -638,7 +655,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
     const issued = await issueDeviceBootstrapToken({
       profile: NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
     });
-    const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    const ws = await openWs(port, bootstrapHeadersForIp("10.0.0.211"));
     try {
       const initial = await connectReq(ws, {
         skipDefaultAuth: true,
@@ -664,9 +681,17 @@ export function registerControlUiMobileBootstrapSuite(): void {
   });
 
   test.each([
-    { label: "limited mobile", key: "PAIRING_SETUP_BOOTSTRAP_PROFILE" as const },
-    { label: "full mobile", key: "FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE" as const },
-  ])("Ohr setup is rejected under the wrong $label profile", async ({ label, key }) => {
+    {
+      label: "limited mobile",
+      key: "PAIRING_SETUP_BOOTSTRAP_PROFILE" as const,
+      remoteIp: "10.0.0.205",
+    },
+    {
+      label: "full mobile",
+      key: "FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE" as const,
+      remoteIp: "10.0.0.206",
+    },
+  ])("Ohr setup is rejected under the wrong $label profile", async ({ label, key, remoteIp }) => {
     const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
     const profiles = await import("../shared/device-bootstrap-profile.js");
     const { getPairedDevice } = await import("../infra/device-pairing.js");
@@ -674,7 +699,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       `openclaw-voice-ohr-wrong-profile-${label.replaceAll(" ", "-")}-`,
     );
     const issued = await issueDeviceBootstrapToken({ profile: profiles[key] });
-    const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    const ws = await openWs(port, bootstrapHeadersForIp(remoteIp));
     try {
       const initial = await connectReq(ws, {
         skipDefaultAuth: true,
@@ -705,7 +730,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
     const issued = await issueDeviceBootstrapToken({
       profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
     });
-    const firstWs = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    const firstWs = await openWs(port, bootstrapHeadersForIp("10.0.0.212"));
     try {
       const paired = await connectReq(firstWs, {
         skipDefaultAuth: true,
@@ -721,7 +746,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
     } finally {
       firstWs.close();
     }
-    const replayWs = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+    const replayWs = await openWs(port, bootstrapHeadersForIp("10.0.0.207"));
     try {
       const replayed = await connectReq(replayWs, {
         skipDefaultAuth: true,
@@ -1081,7 +1106,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       },
       limited: true,
     });
-    expect(initial.ok).toBe(true);
+    expect(initial.ok, JSON.stringify(initial.error)).toBe(true);
     const payload = initial.payload as
       | {
           auth?: {
@@ -1148,7 +1173,7 @@ export function registerControlUiMobileBootstrapSuite(): void {
       identityFixture,
     });
     expect(upgraded.identity.deviceId).toBe(limited.identity.deviceId);
-    expect(upgraded.initial.ok).toBe(true);
+    expect(upgraded.initial.ok, JSON.stringify(upgraded.initial.error)).toBe(true);
 
     const payload = upgraded.initial.payload as
       | {
