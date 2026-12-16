@@ -9,6 +9,12 @@ import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
 const npmView = vi.hoisted(() => vi.fn());
+const resolveExecutablePath = vi.hoisted(() => vi.fn((): string | undefined => "/usr/bin/npm"));
+
+vi.mock("../infra/executable-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/executable-path.js")>()),
+  resolveExecutablePath,
+}));
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
@@ -23,8 +29,8 @@ vi.mock("../process/exec.js", async (importOriginal) => {
   };
 });
 
-// Registry metadata must come from npm, never from a direct fetch.
-useMockHttp();
+// Registry metadata comes from npm; a direct fetch is only the fallback when npm is missing.
+const http = useMockHttp();
 
 const viewReturns = (version: string) =>
   npmView.mockResolvedValue({
@@ -40,6 +46,20 @@ it("reads release metadata through npm so configured mirrors and credentials app
     engines: { node: ">=24" },
   });
   expect(npmView).toHaveBeenCalledWith(expect.arrayContaining(["view", "openclaw@latest"]));
+});
+
+it("reads the public registry directly when npm is not installed", async () => {
+  npmView.mockClear();
+  resolveExecutablePath.mockReturnValueOnce(undefined);
+  http.intercept({
+    url: "https://registry.npmjs.org/openclaw/latest",
+    reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },
+  });
+  await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
+    spec: "openclaw@2026.12.4",
+    engines: { node: ">=24" },
+  });
+  expect(npmView).not.toHaveBeenCalled();
 });
 
 it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ", "latest"])(

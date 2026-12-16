@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
+import { resolveExecutablePath } from "../infra/executable-path.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
@@ -238,12 +239,14 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    // npm view reads the registry, scopes and credentials that npm pack installs from.
-    const npm: NpmMetadataCommandRunner = (argv, options) =>
-      runCommandWithTimeout(resolveNpmCommand(argv.slice(1)), options);
+    // npm view honors npm pack's registry and auth; hosts without npm read the public registry.
+    const runCommand: NpmMetadataCommandRunner | undefined =
+      process.versions.bun || resolveExecutablePath("npm")
+        ? (argv, options) => runCommandWithTimeout(resolveNpmCommand(argv.slice(1)), options)
+        : undefined;
     const selected = params.tag
-      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand: npm })
-      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand: npm });
+      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })
+      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand });
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");
     }
