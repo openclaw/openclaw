@@ -578,26 +578,60 @@ it("stops observing opaque receipts when existing warm subscriptions expire", as
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
-it("admits a delayed exact start under warm backing and retains its completion ownership", async () => {
-  const fixture = await createSubmissionFixture();
-  const { client, runtime, holds, submissionStore } = fixture;
-  await releaseCodexAppServerLiveThread(client.client, "parent-thread");
-  expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(true);
-  await fixture.submit("turn-b");
-  await client.notify(turnStartedNotification("turn-b"));
-  const runId = "codex-thread:child-thread:turn:turn-b";
-  expect(await submissionStore.read()).toHaveLength(1);
-  expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
-  expect(holds.client).toBe(1);
-  expect(holds.parent).toBe(1);
-  await expect(releaseCodexAppServerLiveThread(client.client, "child-thread")).resolves.toBe(false);
-  await client.finishTurn("turn-b", { id: "b", type: "agentMessage", text: "result B" });
-  await vi.waitFor(async () => expect(await submissionStore.read()).toEqual([]));
-  expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ childSessionKey: runId, result: "result B" }),
-  );
-  expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
-});
+it.each(["notification", "history"])(
+  "admits a delayed exact start from %s and retains completion ownership",
+  async (source) => {
+    const fixture = await createSubmissionFixture();
+    const { client, runtime, holds, submissionStore } = fixture;
+    await releaseCodexAppServerLiveThread(client.client, "parent-thread");
+    expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(true);
+    if (source === "history") {
+      vi.useFakeTimers({ shouldClearNativeTimers: true });
+    }
+    await fixture.submit("turn-b");
+    if (source === "notification") {
+      await client.notify(turnStartedNotification("turn-b"));
+    } else {
+      const { thread } = threadRead({ threadStatus: "active" });
+      client.setThreadRead("child-thread", {
+        thread: { ...thread, historyMode: "paginated", turns: [] },
+      });
+      client.setThreadTurns("child-thread", {
+        data: [
+          { id: "turn-b", status: "inProgress", items: [] },
+          { id: "turn-a", status: "completed", items: [] },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(client.request).toHaveBeenCalledWith(
+        "thread/turns/list",
+        expect.objectContaining({
+          threadId: "child-thread",
+          itemsView: "notLoaded",
+          sortDirection: "desc",
+        }),
+        expect.anything(),
+      );
+      expect(client.request.mock.calls.some(([method]) => method === "thread/items/list")).toBe(
+        false,
+      );
+    }
+    const runId = "codex-thread:child-thread:turn:turn-b";
+    expect(await submissionStore.read()).toHaveLength(1);
+    expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
+    expect(holds.client).toBe(1);
+    expect(holds.parent).toBe(1);
+    await expect(releaseCodexAppServerLiveThread(client.client, "child-thread")).resolves.toBe(
+      false,
+    );
+    await client.finishTurn("turn-b", { id: "b", type: "agentMessage", text: "result B" });
+    await vi.waitFor(async () => expect(await submissionStore.read()).toEqual([]));
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ childSessionKey: runId, result: "result B" }),
+    );
+    expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
+  },
+);
 
 const initialRunId = "codex-thread:child-thread";
 const followupRunId = "codex-thread:child-thread:turn:turn-b";

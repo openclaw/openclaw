@@ -31,6 +31,7 @@ import type {
   CodexNativeSubagentSubmissionAcknowledgement,
 } from "./native-subagent-submission.js";
 import { isJsonObject, type JsonObject, type CodexServerNotification } from "./protocol.js";
+import { CodexThreadHistory } from "./thread-history.js";
 
 type SubmissionCustody = {
   completionCustody?: AgentHarnessCompletionCustody;
@@ -445,30 +446,30 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!this.dependencies.prepareReceiver(state, childThreadId)) {
       return undefined;
     }
-    const response = await this.dependencies.client.request(
-      "thread/read",
-      { threadId: receipt.childThreadId, includeTurns: true },
-      { timeoutMs: 30_000 },
+    const history = new CodexThreadHistory(this.dependencies.client, childThreadId, () =>
+      this.isObserving(state, custody),
     );
-    if (!this.isObserving(state, custody)) {
-      return undefined;
-    }
-    const thread = isJsonObject(response.thread) ? response.thread : undefined;
+    const thread = await history.readThread();
     if (
-      readString(thread, "id") !== receipt.childThreadId ||
+      !this.isObserving(state, custody) ||
       readThreadParentThreadId(thread) !== this.nativeParentThreadId(state, childThreadId)
     ) {
       return undefined;
     }
-    const turns = (Array.isArray(thread?.turns) ? thread.turns : []).flatMap((turn) =>
-      isJsonObject(turn) ? [turn] : [],
-    );
-    const turn = findCodexNativeSuccessorTurn(
+    const turns = await history.turns(thread, [
+      receipt.predecessorNativeTurnId,
+      receipt.submissionId,
+    ]);
+    const successor = findCodexNativeSuccessorTurn(
       turns,
       receipt.predecessorNativeTurnId,
       receipt.submissionId,
     );
-    if (!turn) {
+    if (!successor || !this.isObserving(state, custody)) {
+      return undefined;
+    }
+    const turn = await history.withItems(thread, successor);
+    if (!isJsonObject(turn) || !this.isObserving(state, custody)) {
       return undefined;
     }
     const previous = this.dependencies.currentChild(childThreadId);

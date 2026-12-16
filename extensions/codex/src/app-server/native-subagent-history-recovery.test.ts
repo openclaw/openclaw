@@ -1,0 +1,123 @@
+import { describe, expect, it, onTestFinished } from "vitest";
+import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures.js";
+import { CodexNativeSubagentHistoryRecovery } from "./native-subagent-history-recovery.js";
+
+const childThreadId = "child";
+const assignment = { childThreadId, nativeTurnId: "second", runId: "run" };
+const options = { resumeInterrupted: false, predecessorNativeTurnId: "first" };
+const first = { id: "first", status: "completed", items: [] };
+const second = { id: "second", status: "completed", items: [] };
+const thread = { id: childThreadId, parentThreadId: "parent", status: { type: "idle" } };
+function message(id: string, text: string, phase = "final_answer") {
+  return { turnId: "second", item: { id, type: "agentMessage", phase, text } };
+}
+
+function recovery(read: Parameters<typeof createFakeCodexAppServerClient>[0]) {
+  const { client, request, close } = createFakeCodexAppServerClient(read);
+  onTestFinished(() => close());
+  return { request, owner: new CodexNativeSubagentHistoryRecovery(client, new Map(), new Map()) };
+}
+
+describe("native child history", () => {
+  it("matches a successor across pages and reads only that turn's final answer", async () => {
+    const { owner, request } = recovery(async (method, params) => {
+      const cursor = (params as { cursor?: string }).cursor;
+      if (method === "thread/read") {
+        return { thread: { ...thread, historyMode: "paginated" } };
+      }
+      if (method === "thread/turns/list") {
+        return cursor
+          ? { data: [first], nextCursor: "older" }
+          : {
+              data: [{ id: "third", status: "inProgress", items: [] }, second],
+              nextCursor: "previous",
+            };
+      }
+      if (method === "thread/items/list") {
+        return cursor
+          ? { data: [message("b", "answer"), message("a", "stale")] }
+          : { data: [message("c", "note", "commentary")], nextCursor: "items" };
+      }
+      throw new Error(method);
+    });
+    await expect(owner.read(assignment, options)).resolves.toMatchObject({
+      parentThreadId: "parent",
+      nativeTurnId: "second",
+      nativeTurnState: "completed",
+      completion: { status: "succeeded", result: "answer" },
+    });
+    const turns = {
+      threadId: childThreadId,
+      itemsView: "notLoaded",
+      sortDirection: "desc",
+      limit: expect.any(Number),
+    };
+    const items = {
+      threadId: childThreadId,
+      turnId: "second",
+      sortDirection: "desc",
+      limit: expect.any(Number),
+    };
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ["thread/read", { threadId: childThreadId, includeTurns: false }],
+      ["thread/turns/list", turns],
+      ["thread/turns/list", { ...turns, cursor: "previous" }],
+      ["thread/items/list", items],
+      ["thread/items/list", { ...items, cursor: "items" }],
+    ]);
+  });
+
+  it.each(["inProgress", "interrupted"])(
+    "resumes an %s successor without loading items",
+    async (status) => {
+      const { owner, request } = recovery(async (method) =>
+        method === "thread/read"
+          ? { thread: { ...thread, historyMode: "paginated" } }
+          : { data: [{ ...second, status }, first] },
+      );
+      await expect(owner.read(assignment, options)).resolves.toMatchObject({
+        nativeTurnId: "second",
+        nativeTurnState: status === "inProgress" ? "active" : "interrupted",
+        resumable: status === "interrupted",
+      });
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["repeated cursor", "wrong turn", "second page failure"])(
+    "does not deliver partial history on %s",
+    async (failure) => {
+      const { owner } = recovery(async (method, params) => {
+        if (method === "thread/read") {
+          return { thread: { ...thread, historyMode: "paginated" } };
+        }
+        if (method === "thread/turns/list") {
+          return { data: [second, first] };
+        }
+        if (failure === "wrong turn") {
+          return { data: [{ ...message("m", "wrong"), turnId: "first" }] };
+        }
+        if (failure === "second page failure" && (params as { cursor?: string }).cursor) {
+          throw new Error("unavailable");
+        }
+        return { data: [message("a", "unverified", "commentary")], nextCursor: "same" };
+      });
+      await expect(owner.read(assignment, options)).rejects.toThrow();
+    },
+  );
+
+  it("uses the legacy read for a peer without a history mode", async () => {
+    const { owner, request } = recovery(async (_method, params) => ({
+      thread: (params as { includeTurns: boolean }).includeTurns
+        ? { ...thread, turns: [first, { ...second, items: [message("a", "legacy").item] }] }
+        : thread,
+    }));
+    await expect(owner.read(assignment, options)).resolves.toMatchObject({
+      completion: { result: "legacy" },
+    });
+    expect(request.mock.calls.map(([, params]) => params)).toEqual([
+      { threadId: childThreadId, includeTurns: false },
+      { threadId: childThreadId, includeTurns: true },
+    ]);
+  });
+});

@@ -21,6 +21,7 @@ import type {
 } from "./native-subagent-monitor-types.js";
 import type { CodexTurn, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
+import { CodexThreadHistory } from "./thread-history.js";
 
 const THREAD_READ_TIMEOUT_MS = 30_000;
 
@@ -31,24 +32,15 @@ export class CodexNativeSubagentHistoryRecovery {
     private readonly children: ReadonlyMap<string, ChildState>,
   ) {}
 
-  private requestThreadRead(childThreadId: string, includeTurns: boolean) {
-    return this.client.request(
-      "thread/read",
-      {
-        threadId: childThreadId,
-        includeTurns,
-      },
-      {
-        timeoutMs: THREAD_READ_TIMEOUT_MS,
-      },
-    );
-  }
-
   async isNativeChildThread(threadId: string): Promise<boolean> {
     if (this.knownChildren.has(threadId)) {
       return true;
     }
-    const response = await this.requestThreadRead(threadId, false);
+    const response = await this.client.request(
+      "thread/read",
+      { threadId, includeTurns: false },
+      { timeoutMs: THREAD_READ_TIMEOUT_MS },
+    );
     return response.thread.id === threadId && Boolean(readThreadParentThreadId(response.thread));
   }
 
@@ -63,14 +55,17 @@ export class CodexNativeSubagentHistoryRecovery {
   ): Promise<ThreadRecovery> {
     const { childThreadId } = assignment;
     const { recordedCompletion } = options;
-    const response = await this.requestThreadRead(childThreadId, true).catch(() =>
-      this.requestThreadRead(childThreadId, false),
+    const history = new CodexThreadHistory(this.client, childThreadId);
+    const thread = await history.readThread();
+    const pendingTurnIds = new Set(
+      this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
     );
-    const thread = isJsonObject(response.thread) ? response.thread : undefined;
-    if (!thread || readString(thread, "id")?.trim() !== childThreadId) {
-      return { resumable: false, threadState: "unavailable", observedPendingTurns: [] };
-    }
-    const rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
+    const needFirst = options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion;
+    const rawTurns = await history.turns(
+      thread,
+      [options.predecessorNativeTurnId, assignment.nativeTurnId, ...pendingTurnIds],
+      needFirst,
+    );
     if (options.predecessorNativeTurnId) {
       const turns = rawTurns.filter(isJsonObject);
       if (
@@ -84,7 +79,7 @@ export class CodexNativeSubagentHistoryRecovery {
       }
     }
     let initialTurnId: string | undefined;
-    if (options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion) {
+    if (needFirst) {
       const forkedFromId = readString(thread, "forkedFromId");
       initialTurnId = forkedFromId
         ? undefined
@@ -102,9 +97,6 @@ export class CodexNativeSubagentHistoryRecovery {
       }
     }
     const turnId = assignment.nativeTurnId ?? initialTurnId;
-    const pendingTurnIds = new Set(
-      this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
-    );
     const unresolvedAssignment = options.resumeInterrupted && !turnId && pendingTurnIds.size > 0;
     const observedPendingTurns: ThreadRecovery["observedPendingTurns"] = [];
     for (const turn of rawTurns) {
@@ -141,7 +133,7 @@ export class CodexNativeSubagentHistoryRecovery {
       }
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
-      recovery = readTurnRecovery(turn, childThreadId);
+      recovery = readTurnRecovery(await history.withItems(thread, turn), childThreadId);
       threadState = turnStatus === "inprogress" ? "active" : turnStatus ? "other" : "unavailable";
     } else if (threadStatus === "active") {
       const turn = rawTurns.at(-1);
@@ -150,25 +142,33 @@ export class CodexNativeSubagentHistoryRecovery {
         recovery.nativeTurnState = "active";
       }
     } else if (threadStatus !== "systemerror") {
-      recovery = readTurnRecovery(rawTurns.findLast(isJsonObject), childThreadId);
+      recovery = readTurnRecovery(
+        await history.withItems(thread, rawTurns.findLast(isJsonObject)),
+        childThreadId,
+      );
     }
     if (
       !unresolvedAssignment &&
       threadStatus === "systemerror" &&
       (!turnId || (threadState === "unavailable" && !recovery.completion))
     ) {
-      const turnsResponse = await this.client
-        .request(
-          "thread/turns/list",
-          { threadId: childThreadId, limit: 1, sortDirection: "desc", itemsView: "full" },
-          { timeoutMs: THREAD_READ_TIMEOUT_MS },
-        )
-        .catch(() => undefined);
-      const data =
-        isJsonObject(turnsResponse) && Array.isArray(turnsResponse.data) ? turnsResponse.data : [];
-      const latestTurn = isJsonObject(data[0]) ? data[0] : undefined;
+      const paginated = thread.historyMode === "paginated";
+      const latest = paginated
+        ? rawTurns.at(-1)
+        : (
+            await this.client
+              .request(
+                "thread/turns/list",
+                { threadId: childThreadId, limit: 1, sortDirection: "desc", itemsView: "full" },
+                { timeoutMs: THREAD_READ_TIMEOUT_MS },
+              )
+              .catch(() => undefined)
+          )?.data?.[0];
+      const candidate =
+        latest?.status === "failed" && !turnId ? await history.withItems(thread, latest) : latest;
+      const latestTurn = isJsonObject(candidate) ? candidate : undefined;
       const latestTurnId = readString(latestTurn, "id");
-      if (latestTurnId && pendingTurnIds.has(latestTurnId)) {
+      if (!paginated && latestTurnId && pendingTurnIds.has(latestTurnId)) {
         observedPendingTurns.push({ turnId: latestTurnId, state: readNativeTurnState(latestTurn) });
       }
       const latestTurnStatus = normalizeIdentifier(readString(latestTurn, "status"));
