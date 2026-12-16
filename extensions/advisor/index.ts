@@ -254,10 +254,12 @@ export default definePluginEntry({
         since: continuation?.since ?? Date.now(),
         lastCorrection: continuation?.lastCorrection,
         pending: new Set(),
-        active: true,
+        active: Boolean(continuation),
       };
       sessions.set(sessionKey, next);
-      scheduleDeadline(run, next);
+      if (next.active) {
+        scheduleDeadline(run, next);
+      }
     }
 
     api.on(
@@ -302,16 +304,21 @@ export default definePluginEntry({
         }
         const phase = event.data.phase;
         const session = sessions.get(run.sessionKey);
-        if (!session?.active) {
+        if (!session) {
           return;
         }
         if (event.stream === "lifecycle" && (phase === "end" || phase === "error")) {
           if (event.data.aborted === true) {
             forget("run_aborted", run.sessionKey);
           } else {
+            session.retire();
             cancelReview(session, "run_end");
           }
           return;
+        }
+        if (!session.active) {
+          session.active = true;
+          scheduleDeadline(run, session);
         }
         if (event.stream === "tool" && (phase === "start" || phase === "result")) {
           const toolCallId = event.data.toolCallId;

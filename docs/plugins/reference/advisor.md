@@ -61,8 +61,9 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 ```
 
 - `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
-  of work in an active run. Advisor schedules the deadline when a user request
-  or linked exec completion is admitted, without waiting for a tool call.
+  of work in an active run. Advisor starts timing at user admission and schedules
+  the review on the first run event. A reply handled before the run starts
+  does not schedule a review. Linked exec completions resume the timer immediately.
   Short runs linked by exec completions share the deadline.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
   many tool calls in a conversation.

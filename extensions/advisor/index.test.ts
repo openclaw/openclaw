@@ -376,3 +376,16 @@ it("continues a delayed sibling completion from an intermediate turn of the same
   await run.resume("sibling", "middle");
   await run.tool(1, "sibling");
 });
+
+it("does not review an idle conversation when a later hook handles the user reply", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.admit("claimed");
+  await run.clock.advanceBy(20 * 60_000);
+  await run.flush();
+  await run.resume("stale", "run-1");
+  await run.tool(0, "stale");
+  await run.clock.advanceBy(20 * 60_000);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+});
