@@ -28,7 +28,6 @@ type AnnouncementPart = {
   key: string;
   text: string;
   attachments?: readonly string[];
-  spokenAttachments?: readonly string[];
   failures?: readonly string[];
 };
 
@@ -62,6 +61,36 @@ function spokenProse(text: string | null | undefined): string {
   return text ? splitMediaOutput(text, { extractAudioDirectives: false }).text.trim() : "";
 }
 
+const withoutDirectivesCache = new WeakMap<object, unknown>();
+
+function withoutMediaDirectives(message: unknown): unknown {
+  const record = asOptionalRecord(message);
+  if (!record) {
+    return message;
+  }
+  const cached = withoutDirectivesCache.get(record);
+  if (cached) {
+    return cached;
+  }
+  const content = record.content;
+  const stripped = {
+    ...record,
+    content:
+      typeof content === "string"
+        ? spokenProse(content)
+        : Array.isArray(content)
+          ? content.map((block) => {
+              const item = asOptionalRecord(block);
+              return item && typeof item.text === "string"
+                ? { ...item, text: spokenProse(item.text) }
+                : block;
+            })
+          : content,
+  };
+  withoutDirectivesCache.set(record, stripped);
+  return stripped;
+}
+
 function assistantMessageAttachmentLabels(message: unknown): string[] {
   const { orderedContent, supplementalImages, supplementalAttachments } = projectMessageMedia(
     message,
@@ -85,7 +114,7 @@ function assistantMessageAttachmentLabels(message: unknown): string[] {
   ];
 }
 
-function boundedAnnouncement(
+function composeAnnouncement(
   failures: readonly string[],
   labels: readonly string[],
   prose = "",
@@ -119,17 +148,17 @@ type MessageAnnouncement = Omit<AnnouncementPart, "key">;
 function assistantMessageAnnouncement(message: unknown): MessageAnnouncement | null {
   const attachments = assistantMessageAttachmentLabels(message);
   const failures = assistantMessageAttachmentFailures(message);
-  const { text, spokenAttachments } = boundedAnnouncement(
-    failures,
-    attachments,
-    spokenProse(extractTextCached(message)),
-  );
-  return text ? { text, attachments, spokenAttachments, failures } : null;
+  const text = extractTextCached(withoutMediaDirectives(message))?.trim() ?? "";
+  return text || attachments.length || failures.length ? { text, attachments, failures } : null;
 }
 
 function assistantMessageFailureAnnouncement(message: unknown): MessageAnnouncement | null {
-  const text = assistantMessageAttachmentFailures(message).join(" ");
-  return text ? { text } : null;
+  const failures = assistantMessageAttachmentFailures(message);
+  return failures.length ? { text: "", failures } : null;
+}
+
+function isEmptyAnnouncement(part: AnnouncementPart): boolean {
+  return !part.text && !part.attachments?.length && !part.failures?.length;
 }
 
 function unspokenNames(names: readonly string[], spoken: ReadonlyMap<string, number>): string[] {
@@ -163,10 +192,10 @@ export function latestTranscriptAnnouncement(
   items: readonly ChatRenderItem[],
   liveItem?: ChatRenderItem,
 ): AnnouncementPart | null {
-  const announcement = (key: string, text: string, spoken?: MessageAnnouncement) => ({
+  const announcement = (key: string, spoken: MessageAnnouncement): AnnouncementPart => ({
     ...spoken,
     key,
-    text: truncateUtf16Safe(text, ANNOUNCEMENT_MAX_CHARS),
+    text: truncateUtf16Safe(spoken.text, ANNOUNCEMENT_MAX_CHARS),
   });
   for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
     const base = items[itemIndex];
@@ -180,7 +209,7 @@ export function latestTranscriptAnnouncement(
         const owner = item.outcome.actionOwner;
         const spoken = owner ? assistantMessageAnnouncement(owner.message) : null;
         if (owner && spoken) {
-          return announcement(owner.key, spoken.text, spoken);
+          return announcement(owner.key, spoken);
         }
         messageAnnouncement = assistantMessageFailureAnnouncement;
       }
@@ -195,7 +224,7 @@ export function latestTranscriptAnnouncement(
             (streamPart) => streamPart.kind === "stream" && streamPart.text.trim(),
           );
           if (text?.kind === "stream") {
-            return announcement(text.key, spokenProse(text.text));
+            return announcement(text.key, { text: spokenProse(text.text) });
           }
         }
         continue;
@@ -206,7 +235,7 @@ export function latestTranscriptAnnouncement(
           const text =
             readInterSessionSummary(source?.message) ?? extractTextCached(source?.message);
           if (source && text) {
-            return announcement(source.key, text);
+            return announcement(source.key, { text });
           }
         }
         if (isSessionActivityGroup(group)) {
@@ -222,10 +251,9 @@ export function latestTranscriptAnnouncement(
                 : "chat.messages.interSessionUpdates",
             { count: String(count) },
           );
-          return announcement(
-            group.messages.at(-1)?.key ?? group.key,
-            source ? `${label} ${source}` : label,
-          );
+          return announcement(group.messages.at(-1)?.key ?? group.key, {
+            text: source ? `${label} ${source}` : label,
+          });
         }
         if (group.role.toLowerCase() !== "assistant") {
           continue;
@@ -234,7 +262,7 @@ export function latestTranscriptAnnouncement(
           const source = group.messages[index];
           const spoken = messageAnnouncement(source?.message);
           if (spoken) {
-            return announcement(source?.key ?? group.key, spoken.text, spoken);
+            return announcement(source?.key ?? group.key, spoken);
           }
         }
       }
@@ -271,7 +299,7 @@ export class TranscriptAnnouncementState {
     const messages = announcement?.messages ?? [];
     this.lastMessage = messages.at(-1);
     const latest = announcement?.reply;
-    const holding = Boolean(latest && !latest.text);
+    const holding = Boolean(latest && isEmptyAnnouncement(latest));
     const reply = holding ? undefined : latest;
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
@@ -330,8 +358,8 @@ export class TranscriptAnnouncementState {
         ? attempt.text
         : newFallback && !alreadyAnnounced && fallback.text;
       const update = newReply
-        ? { text: reply.text, spokenAttachments: reply.spokenAttachments ?? [] }
-        : boundedAnnouncement([], newAttachments);
+        ? composeAnnouncement(reply.failures ?? [], reply.attachments ?? [], reply.text)
+        : composeAnnouncement([], newAttachments);
       if (newReply) {
         this.spokenAttachments = new Map();
       }

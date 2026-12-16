@@ -688,6 +688,16 @@ describe("chat transcript rendering", () => {
       expect(spoken?.length).toBeLessThanOrEqual(500);
     });
 
+    it("strips a directive the display parses in its own block between fence blocks", async () => {
+      const [spoken] = await announce([
+        { type: "text", text: "Here is the report.\n```" },
+        { type: "text", text: "MEDIA:/tmp/report.pdf" },
+        { type: "text", text: "```" },
+      ]);
+      expect(spoken).toMatch(/^Attached file: report\.pdf Here is the report\./u);
+      expect(spoken).not.toContain("/tmp/report.pdf");
+    });
+
     it("names a file once removed failures leave room for it", async () => {
       const failure = (index: number) => ({
         type: "attachment_error",
