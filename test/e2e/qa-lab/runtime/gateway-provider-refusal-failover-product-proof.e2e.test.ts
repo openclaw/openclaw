@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
+import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
 import { anthropicTextTurn } from "../../../anthropic-text-turn.test-support.js";
 import { closeHttpServer } from "../../../helpers/gateway-integration-fixtures.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -17,6 +18,12 @@ import {
 const PRIMARY = "claude-opus-4-8";
 const FALLBACK = "claude-sonnet-4-6";
 const FALLBACK_ANSWER = "Here is the stability summary for batch 7.";
+const OLDEST_SEED = "seed-alpha";
+const REFUSED_PROMPT = "Summarize the stability data for batch 7.";
+
+function seedAnswer(marker: string): string {
+  return `${marker} ${"Stability log entry. ".repeat(2_000)}`;
+}
 
 function bioRefusal(): string {
   return [
@@ -32,28 +39,48 @@ function bioRefusal(): string {
     .join("");
 }
 
+type ProviderRequest = {
+  model: string;
+  bytes: number;
+  hasOldestSeed: boolean;
+  hasRefusedPrompt: boolean;
+};
+
 async function startClassifierRefusingProvider() {
   const models: string[] = [];
+  const requests: ProviderRequest[] = [];
   const server = createServer((request, response) => {
     void (async () => {
       let body = "";
       for await (const chunk of request) {
         body += chunk;
       }
-      const model = (JSON.parse(body) as { model?: unknown }).model;
-      models.push(String(model));
+      const parsed = JSON.parse(body) as { model?: unknown; messages?: unknown[] };
+      const model = String(parsed.model);
+      const lastUser = JSON.stringify(parsed.messages?.at(-1) ?? "");
+      const seed = /seed-[a-z]+/.exec(lastUser)?.[0];
+      models.push(model);
+      requests.push({
+        model,
+        bytes: Buffer.byteLength(body),
+        hasOldestSeed: body.includes(OLDEST_SEED),
+        hasRefusedPrompt: body.includes(REFUSED_PROMPT),
+      });
       response.writeHead(200, { "content-type": "text/event-stream" });
+      const id = `msg_${randomUUID()}`;
       response.end(
-        model === PRIMARY
-          ? bioRefusal()
-          : anthropicTextTurn(String(model), FALLBACK_ANSWER, `msg_${randomUUID()}`, 3, 9),
+        seed
+          ? anthropicTextTurn(model, seedAnswer(seed), id, 3, 9)
+          : model === PRIMARY
+            ? bioRefusal()
+            : anthropicTextTurn(model, FALLBACK_ANSWER, id, 3, 9),
       );
     })().catch((error: unknown) => {
       response.writeHead(500).end(error instanceof Error ? error.message : String(error));
     });
   });
   const baseUrl = await listenLoopback(server, "refusal provider did not bind a loopback port");
-  return { baseUrl, models, stop: () => closeHttpServer(server) };
+  return { baseUrl, models, requests, stop: () => closeHttpServer(server) };
 }
 
 it("answers a classifier refusal from the configured fallback and keeps the session there", async () => {
@@ -103,22 +130,50 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
           refusalNoticeShown: texts.some((text) =>
             text.includes("provider safety filter declined"),
           ),
+          dividerReasons: (history.messages ?? []).flatMap((message) => {
+            const notice = readModelFallbackNotice(message);
+            return notice ? [notice.reason ?? null] : [];
+          }),
         };
         console.log(`[refusal-failover] ${JSON.stringify(observed)}`);
         return observed;
       };
 
-      const first = await turn("Summarize the stability data for batch 7.");
+      const seeded = [
+        await turn(`Record the ${OLDEST_SEED} stability log.`),
+        await turn("Record the seed-bravo stability log."),
+      ];
+      const switchStart = provider.requests.length;
+      const first = await turn(REFUSED_PROMPT);
+      const [refusedRequest, fallbackRequest] = provider.requests.slice(switchStart);
+      const handoff = {
+        primarySentOldestSeed: refusedRequest?.hasOldestSeed,
+        fallbackSentOldestSeed: fallbackRequest?.hasOldestSeed,
+        fallbackSentRefusedPrompt: fallbackRequest?.hasRefusedPrompt,
+        primaryBytes: refusedRequest?.bytes,
+        fallbackBytes: fallbackRequest?.bytes,
+      };
+      console.log(`[refusal-failover] handoff ${JSON.stringify(handoff)}`);
       const second = await turn("And batch 8?");
 
+      expect(seeded.map((seed) => seed.models)).toEqual([[PRIMARY], [PRIMARY]]);
       expect(first.models).toEqual([PRIMARY, FALLBACK]);
+      expect(handoff.primarySentOldestSeed).toBe(true);
+      expect(handoff.fallbackSentOldestSeed).toBe(false);
+      expect(handoff.fallbackSentRefusedPrompt).toBe(true);
+      expect(handoff.fallbackBytes).toBeLessThan(handoff.primaryBytes ?? 0);
       expect(first.status).toBe("ok");
       expect(first.fallbackAnswerShown).toBe(true);
       expect(first.refusalNoticeShown).toBe(true);
+      expect(first.dividerReasons).toEqual(["provider safety filter declined"]);
       expect(second.models).toEqual([FALLBACK]);
       expect(second.status).toBe("ok");
+      expect(second.dividerReasons).toEqual([
+        "provider safety filter declined",
+        "provider safety filter declined",
+      ]);
     },
     () => stopQaGatewayFixture(gatewayOwner),
     () => provider.stop(),
   );
-}, 90_000);
+}, 150_000);

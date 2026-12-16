@@ -164,7 +164,7 @@ export async function persistModelFallbackTranscriptNotice(
                 ...(notice.requestedFastMode !== undefined
                   ? { requestedFastMode: notice.requestedFastMode }
                   : {}),
-                ...(reason ? { reason } : {}),
+                ...(reason ? { reason: notice.reasonLabel ?? reason } : {}),
               },
       }),
     );

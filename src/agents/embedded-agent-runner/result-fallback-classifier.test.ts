@@ -164,19 +164,25 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   });
 
-  it("classifies a replay-safe embedded OpenAI cyber refusal for policy failover", () => {
-    expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "openai",
-        model: "gpt-general",
-        result: cyberRefusalResult(),
-      }),
-    ).toMatchObject({
-      reason: "unknown",
-      code: "OPENAI_CYBER_POLICY_REFUSAL",
-      preserveResultOnExhaustion: true,
-    });
-  });
+  it.each(["openai", "anthropic"])(
+    "sends a replay-safe %s cyber refusal to the configured fallback",
+    (provider) => {
+      const result = cyberRefusalResult();
+      result.meta.agentMeta.provider = provider;
+      result.meta.agentMeta.providerRefusal.provider = provider;
+      expect(
+        classifyEmbeddedAgentRunResultForModelFallback({
+          provider,
+          model: "gpt-general",
+          result,
+        }),
+      ).toMatchObject({
+        reason: "unknown",
+        code: "PROVIDER_REFUSAL",
+        preserveResultOnExhaustion: true,
+      });
+    },
+  );
 
   it("keeps an explicit misalignment refusal terminal despite a fallback-safe error projection", () => {
     const result = cyberRefusalResult();

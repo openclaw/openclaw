@@ -71,6 +71,7 @@ import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.j
 import { takeStickySessionFallback } from "./model-fallback-sticky.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
+  isProviderRefusalFallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
@@ -455,6 +456,9 @@ async function runWithModelFallbackInternal<T>(
             stage: isPrimary ? "initial" : "fallback",
             selectionChanged,
             fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
+            ...(!isPrimary && isProviderRefusalFallbackAttempt(attempts.at(-1) ?? {})
+              ? { fallbackAfterRefusal: true as const }
+              : {}),
           },
         },
         deferSessionSuspension: hasRemainingCandidate,

@@ -217,35 +217,39 @@ function refusalRecoveryOff(): OpenClawConfig {
   };
 }
 
-it("answers a safety-classifier refusal with the next model and keeps the session there", async () => {
-  mockPrimaryFailureThenFallbackSuccess(safetyRefusal("bio"));
+it.each(["bio", "cyber"])(
+  "answers a %s safety-classifier refusal with the next model and keeps the session there",
+  async (category) => {
+    mockPrimaryFailureThenFallbackSuccess(safetyRefusal(category));
+    const sessionId = `session:refusal-${category}`;
 
-  const { run } = await runCommand("refusal-sticky", {
-    runId: "run:refusal-1",
-    sessionId: "session:refusal",
-  });
+    const { run } = await runCommand("refusal-sticky", {
+      runId: `run:refusal-${category}-1`,
+      sessionId,
+    });
 
-  expect(providedBy()).toEqual(["openai", "groq"]);
-  expect(payloadTexts(run)).toEqual(["fallback ok"]);
+    expect(providedBy()).toEqual(["openai", "groq"]);
+    expect(payloadTexts(run)).toEqual(["fallback ok"]);
 
-  runEmbeddedAttemptMock.mockClear();
-  const next = await runCommand("refusal-sticky", {
-    runId: "run:refusal-2",
-    sessionId: "session:refusal",
-  });
+    runEmbeddedAttemptMock.mockClear();
+    const next = await runCommand("refusal-sticky", {
+      runId: `run:refusal-${category}-2`,
+      sessionId,
+    });
 
-  expect(providedBy()).toEqual(["groq"]);
-  expect(payloadTexts(next.run)).toEqual(["fallback ok"]);
+    expect(providedBy()).toEqual(["groq"]);
+    expect(payloadTexts(next.run)).toEqual(["fallback ok"]);
 
-  runEmbeddedAttemptMock.mockClear();
-  await runCommand("refusal-sticky", {
-    runId: "run:refusal-3",
-    sessionId: "session:refusal",
-    config: refusalRecoveryOff(),
-  });
+    runEmbeddedAttemptMock.mockClear();
+    await runCommand("refusal-sticky", {
+      runId: `run:refusal-${category}-3`,
+      sessionId,
+      config: refusalRecoveryOff(),
+    });
 
-  expect(providedBy()).toEqual(["openai"]);
-});
+    expect(providedBy()).toEqual(["openai"]);
+  },
+);
 
 it.each([
   { label: "reasoning_extraction", category: "reasoning_extraction", options: {} },

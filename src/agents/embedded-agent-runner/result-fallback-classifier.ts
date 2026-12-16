@@ -13,11 +13,7 @@ import {
   hasCommittedOutboundDeliveryEvidence,
   hasVisibleAgentPayload,
 } from "./delivery-evidence.js";
-import {
-  EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
-  isReplaySafeEmbeddedOpenAiCyberRefusal,
-  isReplaySafeEmbeddedProviderRefusal,
-} from "./embedded-cyber-failover.js";
+import { isReplaySafeEmbeddedProviderRefusal } from "./embedded-cyber-failover.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 function isEmbeddedAgentRunResult(value: unknown): value is EmbeddedAgentRunResult {
@@ -169,20 +165,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       reason: "context_overflow",
       rawError: terminalError.message,
       preserveResultOnExhaustion: true,
-    };
-  }
-  if (
-    isReplaySafeEmbeddedOpenAiCyberRefusal({
-      provider: params.provider,
-      result: params.result,
-    })
-  ) {
-    return {
-      message: `${params.provider}/${params.model} was refused by OpenAI cyber policy`,
-      reason: "unknown",
-      code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
-      preserveResultOnExhaustion: true,
-      preserveResultPriority: 100,
     };
   }
   if (isReplaySafeEmbeddedProviderRefusal(params.result)) {

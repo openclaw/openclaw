@@ -817,8 +817,13 @@ Anthropic has a recommended model for that refusal category.
    executed).
 4. If the recommended model declines as well, OpenClaw continues with the next
    configured fallback model through
-   [safety refusal failover](/concepts/model-failover#safety-refusal-failover).
-   Without a configured fallback, the turn surfaces the refusal as an error.
+   [safety refusal failover](/concepts/model-failover#safety-refusal-failover),
+   for `bio`, `cyber` and other classifier categories except
+   `reasoning_extraction`. This is the project owner's policy: a configured
+   fallback answers when the selected model will not. The fallback gets the
+   bounded history handoff, not the whole transcript. Without a configured
+   fallback, or when every fallback declines, the turn surfaces the refusal as
+   an error.
 
 The fallback happens at the Anthropic API level, so the serving model does not
 need to be in your configured OpenClaw fallback chain.

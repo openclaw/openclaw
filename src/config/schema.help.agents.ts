@@ -91,7 +91,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",
   "agents.defaults.embeddedAgent.cyberFailover":
-    "Automatic recovery from replay-safe provider safety refusals in the embedded runtime: same-model Daybreak escalation for OpenAI cyber-policy refusals, and the next configured fallback model for other safety-classifier refusals.",
+    "Automatic recovery from replay-safe provider safety refusals in the embedded runtime: the next configured fallback model for safety-classifier refusals (bio and cyber included), then same-model Daybreak escalation for an OpenAI cyber-policy refusal no fallback answered.",
   "agents.defaults.embeddedAgent.cyberFailover.mode":
     'Enable automatic refusal recovery ("auto", default) or keep provider refusals terminal ("off").',
   "agents.defaults.embeddedAgent.cyberFailover.cooloffMs":

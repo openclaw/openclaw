@@ -211,9 +211,9 @@ user turn and the prompt prefix already sent to the primary model.
 
 ## Automatic cyber-policy escalation
 
-A structured OpenAI cyber-policy refusal can trigger one **Access configuration retry**:
+A structured OpenAI cyber-policy refusal first goes through [safety refusal failover](#safety-refusal-failover), like any other safety-classifier refusal. When no configured fallback answers (none is configured, or every one declines or fails), it can trigger one **Access configuration retry**:
 OpenClaw keeps the same model, provider, runtime, account, effort, and speed, and retries
-with `access_programs: { cyber: "daybreak_blue" }`. This is not model failover and does
+with `access_programs: { cyber: "daybreak_blue" }`. This retry is not model failover and does
 not require a different model or a nonempty model fallback list. An exact model pin
 therefore remains in force.
 
@@ -589,7 +589,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - context overflow after committed tool effects or delivered replies that cannot safely be replayed
     - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting. Chat shows how many tokens the request needs and how many the provider allows. In an established chat, `/new` or `/reset` clears the accumulated conversation from the next request. If the first turn already exceeds the limit, choose a model or provider with a higher limit instead
     - a final unknown error when there are no candidates left
-    - provider refusals that are not replay-safe or are excluded from [safety refusal failover](#safety-refusal-failover): `reasoning_extraction`, misalignment precautions, a refusal the model wrote itself, and OpenAI cyber-policy refusals on the `openai` provider, which use [Access escalation](#automatic-cyber-policy-escalation) instead
+    - provider refusals that are not replay-safe or are excluded from [safety refusal failover](#safety-refusal-failover): `reasoning_extraction`, misalignment precautions, and a refusal the model wrote itself
 
   </Tab>
 </Tabs>
@@ -598,16 +598,17 @@ Successful context-overflow fallback records the answering model and the overflo
 
 ### Safety refusal failover
 
-A provider safety classifier can decline a benign request, for example pharmaceutical work tripping an Anthropic `bio` refusal. The declined content stays in the conversation, so retrying the same model declines again. Anthropic's [refusals and fallback guide](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback) recommends retrying on another model and staying there for the conversation.
+A provider safety classifier can decline a benign request, for example pharmaceutical work tripping an Anthropic `bio` refusal, or defensive security work tripping a `cyber` refusal. The declined content stays in the conversation, so retrying the same model declines again. Anthropic's [refusals and fallback guide](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback) recommends retrying on another model and staying there for the conversation.
 
-When a provider reports a structured safety refusal, OpenClaw tries the next configured fallback model in the same turn. This applies to any provider whose transport records the refusal category, including Anthropic Messages through proxies and Bedrock. The turn must be replay-safe: it ran on the OpenClaw runtime, made no non-replayable tool call, and delivered no reply or partial output. The user sees the fallback's reply with a notice such as `↪️ Model Fallback: openai/gpt-5.5 (selected anthropic/claude-opus-5-5; provider safety filter declined)` in private chats. The transcript records the same switch.
+When a provider reports a structured safety refusal, including `bio` and `cyber` from Anthropic and OpenAI cyber-policy refusals, OpenClaw tries the next configured fallback model in the same turn. This is the project owner's policy: a configured fallback exists to answer when the selected model will not. This applies to any provider whose transport records the refusal category, including Anthropic Messages through proxies and Bedrock. The turn must be replay-safe: it ran on the OpenClaw runtime, made no non-replayable tool call, and delivered no reply or partial output. The fallback receives the same bounded [context handoff](#history-after-a-switch) as any other model switch rather than the whole transcript, and the declined request itself is sent whole. The user sees the fallback's reply with a notice such as `↪️ Model Fallback: openai/gpt-5.5 (selected anthropic/claude-opus-5-5; provider safety filter declined)` in private chats. The transcript records the same switch.
 
 The session then keeps starting on the model that answered (see [session stickiness](#session-fallback-stickiness)). If every fallback declines, or none is configured, the refusal is shown as before. These do not fail over:
 
 - `reasoning_extraction`, which needs a different prompt rather than a different model
 - misalignment precautions (see below)
 - a refusal the model wrote itself, such as an OpenAI Responses `refusal` part
-- OpenAI cyber-policy refusals on the `openai` provider, which use [Access escalation](#automatic-cyber-policy-escalation)
+
+An OpenAI cyber-policy refusal that no configured fallback answers can still use [Access escalation](#automatic-cyber-policy-escalation) on the selected model.
 
 `agents.defaults.embeddedAgent.cyberFailover.mode: "off"` keeps every provider refusal terminal. For Anthropic direct API-key requests, Anthropic first tries its own [in-request refusal fallback](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5). A refusal that remains after that step continues to the configured chain.
 

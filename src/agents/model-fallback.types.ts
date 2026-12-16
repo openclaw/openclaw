@@ -9,6 +9,18 @@ export const PROVIDER_REFUSAL_FAILOVER_LABEL = "provider safety filter declined"
 
 export type ModelCandidate = ProviderModelRef;
 
+/** A safety refusal, or a later turn starting on the fallback that answered one. */
+export function isProviderRefusalFallbackAttempt(attempt: {
+  code?: string;
+  error?: string;
+}): boolean {
+  return (
+    attempt.code === PROVIDER_REFUSAL_FAILOVER_CODE ||
+    (attempt.code === MODEL_FALLBACK_SKIPPED_CODE &&
+      attempt.error?.includes(PROVIDER_REFUSAL_FAILOVER_LABEL) === true)
+  );
+}
+
 export type ModelFallbackAvailability =
   | { kind: "active"; models: string[]; source: "explicit" | "inherited" }
   | { kind: "none_configured"; source: "explicit" | "inherited" }
@@ -42,6 +54,8 @@ export type ModelFallbackAttemptProvenance = {
   stage: "initial" | "fallback";
   selectionChanged?: boolean;
   fallbackReason?: FailoverReason;
+  /** The previous candidate was passed over because of a provider safety refusal. */
+  fallbackAfterRefusal?: true;
 };
 
 export type ModelFallbackResultClassification =

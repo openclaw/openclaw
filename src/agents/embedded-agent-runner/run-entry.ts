@@ -49,6 +49,7 @@ import {
   didEmbeddedCyberFailoverTargetCommitWork,
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isEmbeddedCyberFailoverTargetUsable,
+  isReplaySafeEmbeddedOpenAiCyberRefusal,
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
@@ -306,7 +307,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       | { provider: string; model: string; authProfileId?: string }
       | undefined;
     const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
-    let refusedModel: string | undefined;
     const runFallbackSearch = async (
       selection: EmbeddedAgentRunEntryParams<T>["selection"],
       runOptions: {
@@ -430,7 +430,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 ? hookSelection
                 : undefined;
           candidateIndex += 1;
-          const priorRefusedModel = refusedModel;
           let contextEngineTurnCandidate: ContextEngineTurnAttemptFacts | undefined;
           let classified:
             | { result: EmbeddedAgentRunResult; value: ModelFallbackResultClassification }
@@ -468,18 +467,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 classification.code === PROVIDER_REFUSAL_FAILOVER_CODE;
               const allowedClassification =
                 refusalFailover && cyberFailover.mode === "off" ? undefined : classification;
-              refusedModel =
-                refusalFailover && allowedClassification
-                  ? modelKey(agentMeta?.provider ?? provider, agentMeta?.model ?? model)
-                  : undefined;
               const effectiveClassification =
                 params.behavior.kind === "followup-delivery"
                   ? preserveFollowupResultForDelivery(allowedClassification)
                   : allowedClassification;
               const cyberRefusal =
-                effectiveClassification &&
-                "code" in effectiveClassification &&
-                effectiveClassification.code === EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE;
+                Boolean(effectiveClassification) &&
+                refusalFailover &&
+                isReplaySafeEmbeddedOpenAiCyberRefusal({
+                  provider: agentMeta?.provider ?? provider,
+                  result,
+                });
               if (runOptions.captureCyberRefusal) {
                 const refusal = agentMeta?.providerRefusal;
                 capturedCyberRefusal =
@@ -494,13 +492,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       }
                     : undefined;
               }
-              classified = {
-                result,
-                value:
-                  runOptions.captureCyberRefusal && cyberRefusal
-                    ? undefined
-                    : effectiveClassification,
-              };
+              classified = { result, value: effectiveClassification };
             }
             return classified.value;
           };
@@ -638,7 +630,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       to: actual,
                       backup,
                       reason: route.fallbackReason,
-                      ...(from === priorRefusedModel
+                      ...(route.fallbackAfterRefusal
                         ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
                         : {}),
                       position: ++transition,
@@ -664,6 +656,15 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const originalErrorTranscript = assistantErrorTranscript.snapshot();
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
+    const finalResult = originalFallbackResult.result.result;
+    if (
+      !isReplaySafeEmbeddedOpenAiCyberRefusal({
+        provider: finalResult.meta.agentMeta?.provider ?? "",
+        result: finalResult,
+      })
+    ) {
+      capturedCyberRefusal = undefined;
+    }
     const target =
       capturedCyberRefusal && cyberFailover.mode === "auto" ? capturedCyberRefusal : null;
     const authProfileId =
@@ -726,7 +727,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           fallbackResult = {
             ...targetFallbackResult,
             attempts: [
-              ...originalFallbackResult.attempts,
+              ...originalFallbackResult.attempts.filter(
+                (attempt) =>
+                  attempt.code !== PROVIDER_REFUSAL_FAILOVER_CODE ||
+                  attempt.provider !== capturedCyberRefusal.provider ||
+                  attempt.model !== capturedCyberRefusal.model,
+              ),
               {
                 provider: capturedCyberRefusal.provider,
                 model: capturedCyberRefusal.model,
