@@ -3,6 +3,8 @@ import {
   errorShape,
   validateUpdateRunParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { readConfigFileSnapshot } from "../../config/config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../../infra/install-owner.js";
 import { resolveOcmUpdateManager } from "../../infra/ocm-update-client.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
@@ -93,26 +95,10 @@ export async function admitGatewayUpdateRequest(
     );
     return null;
   }
-  const run = await manager.start(authority.assertCurrent, {
-    requested: params.channel,
-    configured: normalizeUpdateChannel(context.getRuntimeConfig().update?.channel),
-  });
-  if (!run) {
-    const message =
-      "OCM cannot apply the selected update channel while preserving this installation type.";
-    if (!params.channel) {
-      throw new Error(message);
-    }
-    // An explicit switch needs a definitive no-run response to restore the saved channel.
-    respond(true, {
-      runId: null,
-      ok: false,
-      code: "ocm-channel-unsupported",
-      message,
-      result: { status: "skipped", reason: "ocm-channel-unsupported" },
-    });
-    return null;
-  }
+  const run = await manager.start(
+    authority.assertCurrent,
+    await readSavedUpdateChannel(context.getRuntimeConfig()),
+  );
   respond(true, {
     runId: run.runId,
     ok: run.status === "running" || run.status === "succeeded" || run.status === "skipped",
@@ -129,6 +115,13 @@ export async function admitGatewayUpdateRequest(
     message: "OCM owns this update. Use the Update status view to follow its progress and result.",
   });
   return null;
+}
+
+// `openclaw update --channel` saves the channel just before update.run, often before the
+// config watcher reloads the runtime snapshot, so read the saved file.
+export async function readSavedUpdateChannel(runtimeConfig: OpenClawConfig) {
+  const snapshot = await readConfigFileSnapshot();
+  return normalizeUpdateChannel((snapshot.valid ? snapshot.config : runtimeConfig).update?.channel);
 }
 
 const IMMUTABLE_UPDATE_GUIDANCE =

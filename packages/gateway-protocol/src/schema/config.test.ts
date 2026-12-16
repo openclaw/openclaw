@@ -150,15 +150,6 @@ describe("update protocol schemas", () => {
     ).toBe(true);
   });
 
-  it("accepts only release channels on update.run", () => {
-    for (const channel of ["stable", "extended-stable", "beta", "dev"]) {
-      expect(validateUpdateRunParams({ channel })).toBe(true);
-    }
-    for (const channel of ["latest", "nightly", "", null]) {
-      expect(validateUpdateRunParams({ channel })).toBe(false);
-    }
-  });
-
   it("accepts optional admitted update requester identity and rejects extra authority", () => {
     const requester = { channel: "slack", accountId: "primary", senderId: "owner" };
     expect(Value.Check(UpdateRunParamsSchema, {})).toBe(true);

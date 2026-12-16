@@ -1108,13 +1108,6 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | `--accept-capabilities`                          | Accept each plugin's reviewed capability changes during post-update sync. This acknowledges the exact staged capability surface; it does not disable capability checks or establish future trust.                                                                                                                                                                                                |
 | `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`, where it applies to copies only; `update wizard` follows the selected update path.                                                                                                                             |
 
-If the running Gateway lacks the `update-run-channel-v1` capability, the CLI
-refuses `--channel` before saving the setting or starting an update. This also
-applies when the flag repeats the saved channel. Run `openclaw update` without
-the flag to update on the current channel. Once a compatible Gateway is serving,
-retry the command with `--channel`. Restarting the same older Gateway binary
-does not add this capability.
-
 Invalid `--channel` values are quoted as JSON strings in diagnostics, including
 escaped quotes, newlines, and control characters. This applies to `update`,
 `update repair`, and `update finalize`, in both human and `--json` output.

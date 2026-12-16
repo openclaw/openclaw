@@ -19,7 +19,6 @@ import {
   recordUpdateRunPhaseAsync,
 } from "../../infra/update-run-write.async.js";
 import { resolveUnmanagedUpdateInstallReason } from "../../infra/update-runner-install-surface.js";
-import { getUpdateSchedule } from "../../infra/update-status-state.js";
 import { prepareUpdate } from "../../update/run.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -31,7 +30,7 @@ import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-pl
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "../events.js";
 import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
-import { admitGatewayUpdateRequest } from "./update-admission.js";
+import { admitGatewayUpdateRequest, readSavedUpdateChannel } from "./update-admission.js";
 import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
 import { updateReportHandler } from "./update-report.js";
 import { updateStatusHandlers } from "./update-status.js";
@@ -95,16 +94,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
-  const controller = currentUpdateCheckLifecycle().campaign;
-  if (
-    params.channel &&
-    controller &&
-    controller.getState()?.state !== "applying" &&
-    getUpdateSchedule()?.channel !== params.channel
-  ) {
-    controller.clear();
-  }
-  const adoption = controller?.adopt(
+  const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
   );
   if (adoption?.status === "mismatch" || adoption?.status === "applying") {
@@ -125,6 +115,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const campaign = adoption?.status === "adopted" ? adoption : undefined;
+  const channel = await readSavedUpdateChannel(config);
   const sha =
     params.target?.upstreamSha ??
     (campaign?.target.kind === "git" ? campaign.target.upstreamSha : undefined);
@@ -152,7 +143,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ...(tag ? { target: { kind: "package", version: tag } } : {}),
   });
   if (campaign) {
-    controller?.bindRun(campaign.campaignId, run.runId);
+    currentUpdateCheckLifecycle().campaign?.bindRun(campaign.campaignId, run.runId);
   }
   if (noticeInApp) {
     context.broadcast?.(GATEWAY_EVENT_UPDATE_RUN_CHANGED, {
@@ -189,7 +180,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   void runUpdateInBackground(run.runId, {
     root,
     installKind: installed.status.installKind,
-    channel: params.channel ?? normalizeUpdateChannel(config.update?.channel),
+    channel,
     git: installed.status.git,
     sha,
     tag,

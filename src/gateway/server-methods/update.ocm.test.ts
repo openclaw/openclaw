@@ -149,60 +149,6 @@ async function withManager(
   }
 }
 
-it("hands the requested release channel to OCM before a config reload", async () => {
-  await withManager(async () => {
-    await invokeUpdateRun({ channel: "stable" }, vi.fn(), { update: { channel: "beta" } });
-    const start = exec.mock.calls.find(([, args]) => args[2] === "start");
-    expect(start?.[1]).toEqual(expect.arrayContaining(["--channel", "stable"]));
-  });
-});
-
-it.each([
-  { binding: "launcher", selectors: ["channel"], channel: "beta" },
-  { binding: "runtime", selectors: ["version"], channel: "beta" },
-  { binding: "runtime", selectors: ["channel"], channel: "dev" },
-  { binding: "runtime", selectors: ["channel"], channel: "extended-stable" },
-])(
-  "refuses an unsupported $channel selection for $binding before starting a job",
-  async ({ binding, selectors, channel }) => {
-    await withManager(async ({ capability }) => {
-      capability.bindingKind = binding;
-      capability.operations = [binding === "launcher" ? "source-upgrade" : "packaged-upgrade"];
-      capability.selectors = selectors;
-      const respond = vi.fn();
-      await invokeUpdateRun({ channel }, respond, { update: { channel: "stable" } });
-      expect(respond).toHaveBeenCalledWith(true, {
-        runId: null,
-        ok: false,
-        code: "ocm-channel-unsupported",
-        message: expect.stringContaining("OCM cannot apply the selected update channel"),
-        result: { status: "skipped", reason: "ocm-channel-unsupported" },
-      });
-      expect(exec.mock.calls.some(([, args]) => args[2] === "start")).toBe(false);
-      expect(listUpdateRuns()).toEqual([]);
-    });
-  },
-);
-
-it.each([
-  { channel: "dev", selectors: ["channel"] },
-  { channel: "extended-stable", selectors: ["channel"] },
-  { channel: "stable", selectors: ["version"] },
-] as const)(
-  "explains a configured $channel refusal to callers without a channel",
-  async ({ channel, selectors }) => {
-    await withManager(async ({ capability }) => {
-      capability.selectors = selectors;
-      const respond = vi.fn();
-      await expect(invokeUpdateRun({}, respond, { update: { channel } })).rejects.toThrow(
-        "OCM cannot apply the selected update channel while preserving this installation type.",
-      );
-      expect(respond).not.toHaveBeenCalled();
-      expect(exec.mock.calls.some(([, args]) => args[2] === "start")).toBe(false);
-    });
-  },
-);
-
 it.each([
   { binding: "runtime", outcome: "up-to-date", status: "skipped" },
   { binding: "launcher", outcome: "source-updated", status: "succeeded" },
@@ -226,7 +172,9 @@ it.each([
         job.result = result;
       }
       const respond = vi.fn();
-      await invokeUpdateRun({}, respond, { update: { channel: "beta" } });
+      // `update --channel beta` saved the file; the runtime snapshot has not reloaded yet.
+      await fs.writeFile(resolveConfigPath(), JSON.stringify({ update: { channel: "beta" } }));
+      await invokeUpdateRun({}, respond, { update: { channel: "stable" } });
       expect(respond).toHaveBeenCalledWith(
         true,
         expect.objectContaining({ runId: `ocm:${job.id}`, ok: true }),

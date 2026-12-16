@@ -260,19 +260,14 @@ export async function resolveOcmUpdateManager() {
     canStart:
       kind !== null &&
       capability.operations.includes(kind === "package" ? "packaged-upgrade" : "source-upgrade"),
-    async start(
-      assertCurrent: () => void,
-      channels: { requested?: UpdateChannel; configured: UpdateChannel | null },
-    ) {
-      const channel = channels.requested ?? (kind === "package" ? channels.configured : null);
-      // OCM's channel selector only resolves stable and beta for package installs.
+    async start(assertCurrent: () => void, channel?: UpdateChannel | null) {
       if (
-        channel &&
-        (kind !== "package" ||
-          (channel !== "stable" && channel !== "beta") ||
-          !capability.selectors.includes("channel"))
+        (kind === "package" && channel === "dev") ||
+        (channel && kind === "package" && !capability.selectors.includes("channel"))
       ) {
-        return null;
+        throw new Error(
+          "OCM cannot apply the selected update channel while preserving this installation type.",
+        );
       }
       const id = randomUUID();
       assertCurrent();
@@ -285,7 +280,7 @@ export async function resolveOcmUpdateManager() {
             id,
             "--if-binding",
             `${capability.bindingKind}:${capability.bindingName}`,
-            ...(channel ? ["--channel", channel] : []),
+            ...(channel && kind === "package" ? ["--channel", channel] : []),
           ]),
           id,
         );

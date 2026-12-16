@@ -379,27 +379,19 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   requireUpdateBudget(deadline);
   const channelChanged = Boolean(channel && channel !== opts.storedChannel);
   let channelWritten = false;
-  let channelWrite: ReturnType<typeof writeUpdateChannel> | undefined;
   const saveChannel = async () => {
     if (channelChanged) {
-      channelWrite ??= writeUpdateChannel(channel);
-      await channelWrite;
+      await writeUpdateChannel(channel);
       channelWritten = true;
     }
   };
-  let request =
-    opts.restart && !prepareLocally
-      ? await requestGatewayUpdate(
-          target,
-          opts,
-          deadline,
-          undefined,
-          channelChanged ? saveChannel : undefined,
-        )
-      : null;
-  if (!request && !opts.firstDevSwitch && !opts.gitTag) {
+  if (!opts.firstDevSwitch && !opts.gitTag) {
     await saveChannel();
   }
+  let request =
+    opts.restart && !prepareLocally
+      ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
+      : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
@@ -577,7 +569,7 @@ async function requestGatewayUpdate(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   consentRetry?: UpdateRunRecord,
-  saveChannel?: () => Promise<void>,
+  restoreChannel = false,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
   const requestDeadline = consentRetry
     ? {
@@ -599,11 +591,7 @@ async function requestGatewayUpdate(
   }
   const checkout = await resolveUpdateInstallationIdentity(opts.runningRoot);
   const params: UpdateRunParams = target ? { target } : {};
-  if (opts.channel) {
-    params.channel = opts.channel;
-  }
   let supportsConsent = false;
-  let supportsChannel = false;
   try {
     const response = await callGatewayBeforeDeadline<{
       runId: string | null;
@@ -614,24 +602,15 @@ async function requestGatewayUpdate(
       method: "update.run",
       params,
       onHelloOk: (hello) => {
-        const { capabilities } = hello.features;
-        supportsChannel = capabilities?.includes(GATEWAY_SERVER_CAPS.UPDATE_RUN_CHANNEL) ?? false;
         supportsConsent =
-          capabilities?.includes(GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY) ?? false;
+          hello.features.capabilities?.includes(GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY) ??
+          false;
         if (supportsConsent) {
           params.checkout = checkout;
           params.acceptCapabilities = opts.acceptCapabilities;
         }
       },
-      prepareDispatchCurrent: async () => {
-        if (opts.channel && !supportsChannel) {
-          throw new Error(
-            `The active Gateway does not support --channel. Run \`${formatCliCommand("openclaw update")}\` without --channel to update on the current channel. Retry the switch once a compatible Gateway is serving.`,
-          );
-        }
-        await saveChannel?.();
-        await releaseOpenClawStateDatabaseCustody();
-      },
+      prepareDispatchCurrent: releaseOpenClawStateDatabaseCustody,
       assertDispatchCurrent: () => {
         if (opts.timeoutMs !== undefined) {
           params.timeoutMs = requireUpdateBudget(requestDeadline);
@@ -645,7 +624,7 @@ async function requestGatewayUpdate(
       timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
-      if (saveChannel) {
+      if (restoreChannel && !consentRetry) {
         await writeUpdateChannel(opts.storedChannel);
       }
       throw new Error(response.message ?? "The Gateway refused the update.");

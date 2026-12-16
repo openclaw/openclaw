@@ -8,7 +8,6 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
-import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import {
   buildMinimalGatewayHelloOkPayload,
   closeMinimalGatewayServer,
@@ -48,7 +47,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       restartMethod?: "update.run" | "gateway.restart.request";
       handleRequest?: (request: WireRequest) => boolean;
       supportsConsent?: () => boolean;
-      supportsChannel?: boolean;
     },
     run: (peer: {
       update: (options?: Partial<ReleaseUpdateOptions>) => ReturnType<typeof runReleaseUpdateCli>;
@@ -120,12 +118,9 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
             tokens.push(params?.auth?.token);
             const hello = buildMinimalGatewayHelloOkPayload();
             Object.assign(hello.features, {
-              capabilities: [
-                ...(options.supportsConsent?.()
-                  ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY]
-                  : []),
-                ...(options.supportsChannel ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CHANNEL] : []),
-              ],
+              capabilities: options.supportsConsent?.()
+                ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY]
+                : [],
             });
             sendMinimalGatewayResponse(ws, id, hello);
           } else {
@@ -230,50 +225,28 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     );
   });
 
-  it.each(["stable", "beta"] as const)(
-    "explains how to upgrade an older Gateway before dispatch (saved=%s)",
-    async (storedChannel) => {
-      await fs.rm(path.join(context().root, ".git"), { recursive: true });
-      await withWireGateway({}, async (peer) => {
-        await expect(peer.update({ channel: "beta", storedChannel })).rejects.toThrow(
-          /Run `openclaw update` without --channel.*compatible Gateway/,
+  it("does not start a local update when the dispatched Gateway request loses its connection", async () => {
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method === "update.run") {
+            request.ws.close();
+            return true;
+          }
+          return false;
+        },
+      },
+      async (peer) => {
+        await expect(peer.update()).rejects.toThrow(
+          "The update did not finish in time. Run `openclaw update status` to see it.",
         );
-        expect(mutateConfigFileWithRetry).not.toHaveBeenCalled();
-        expect(peer.requests).toEqual([]);
+        expect(peer.requests).toEqual(["update.run"]);
+        expect(peer.json).toEqual([]);
         expect(context().createRun).not.toHaveBeenCalled();
         expect(context().prepared).toEqual([]);
-      });
-    },
-  );
-
-  it.each([undefined, "stable"] as const)(
-    "does not retry a dispatched update after losing its acknowledgement (channel=%s)",
-    async (channel) => {
-      await fs.rm(path.join(context().root, ".git"), { recursive: true });
-      await withWireGateway(
-        {
-          supportsChannel: Boolean(channel),
-          handleRequest: (request) => {
-            if (request.method === "update.run") {
-              request.ws.close();
-              return true;
-            }
-            return false;
-          },
-        },
-        async (peer) => {
-          await expect(peer.update({ channel, storedChannel: "beta" })).rejects.toThrow(
-            "The update did not finish in time. Run `openclaw update status` to see it.",
-          );
-          expect(peer.requests).toEqual(["update.run"]);
-          expect(peer.receipts[0]?.params).toEqual(channel ? { channel } : {});
-          expect(peer.json).toEqual([]);
-          expect(context().createRun).not.toHaveBeenCalled();
-          expect(context().prepared).toEqual([]);
-        },
-      );
-    },
-  );
+      },
+    );
+  });
 
   it.for([
     { scenario: "acknowledgement", json: true },

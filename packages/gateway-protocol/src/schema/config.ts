@@ -219,14 +219,12 @@ export const UpdateScheduleStateSchema = closedObject({
   ),
 });
 
-const UpdateChannelSchema = stringLiteralUnion(["stable", "extended-stable", "beta", "dev"]);
-
 export const UpdateStatusResultSchema = closedObject({
   sentinel: Type.Unknown(),
   updateAvailable: Type.Union([UpdateAvailableSchema, Type.Null()]),
   activeRun: Type.Optional(UpdateRunRecordSchema),
   lastRun: Type.Optional(UpdateRunRecordSchema),
-  effectiveChannel: Type.Optional(UpdateChannelSchema),
+  effectiveChannel: Type.Optional(stringLiteralUnion(["stable", "extended-stable", "beta", "dev"])),
   schedule: Type.Optional(UpdateScheduleStateSchema),
 });
 
@@ -238,7 +236,6 @@ export const UpdateHoldResultSchema = closedObject({
 });
 
 export const UpdateRunParamsSchema = closedObject({
-  channel: Type.Optional(UpdateChannelSchema),
   acceptCapabilities: Type.Optional(Type.Boolean()),
   checkout: Type.Optional(
     Type.Union([
