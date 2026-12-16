@@ -249,6 +249,14 @@ async function stageLfsBackupFiles(
   if (firstMatch === undefined) {
     return [];
   }
+  const required = await requireGit(
+    repositoryPath,
+    ["config", "--bool", "--default=false", "--get", "filter.lfs.required"],
+    { env },
+  );
+  if (required === "true") {
+    refuseLfsBackup(firstMatch);
+  }
   const drivers: [string, string][] = [];
   for (const key of ["filter.lfs.process", "filter.lfs.clean"]) {
     const command = await requireGit(repositoryPath, ["config", "--default=", "--get", key], {
@@ -260,14 +268,6 @@ async function stageLfsBackupFiles(
   }
   if (!drivers.length) {
     return [];
-  }
-  const required = await requireGit(
-    repositoryPath,
-    ["config", "--bool", "--default=false", "--get", "filter.lfs.required"],
-    { env },
-  );
-  if (required === "true") {
-    refuseLfsBackup(firstMatch);
   }
   const timeoutMs = await backupPathTimeout(stagingRoot, matches);
   await withGitObjectStoreTransport(repositoryPath, requireGit, async (gitDir, objects) => {

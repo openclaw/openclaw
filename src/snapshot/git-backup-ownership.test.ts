@@ -100,9 +100,9 @@ it("preserves optional LFS passthrough and refuses converted files before refres
       updateAgent();
 
       await git("config", "filter.lfs.required", "true");
-      await git("config", "filter.lfs.process", "git-lfs filter-process");
       await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
-      await git("config", "--unset", "filter.lfs.process");
+      expect(await git("rev-parse", "HEAD")).toBe(head);
+      await expectContents(repoFile(table), previous);
 
       await git("config", "filter.lfs.required", "false");
       await git("config", "filter.lfs.clean", "git hash-object --stdin");
