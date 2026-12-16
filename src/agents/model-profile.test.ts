@@ -350,15 +350,32 @@ describe("OpenClaw model profiles", () => {
       { ...context, providerId: "minimax-portal" },
       { ...context, runtime: "codex" },
       { ...context, canonicalModelId: "MiniMax-M3.1-Flash-Preview" },
-      { ...context, canonicalModelId: "MiniMax-M3" },
+      { ...context, canonicalModelId: "MiniMax-M3-preview" },
       { ...context, canonicalModelId: "minimax-m3.1-flash" },
     ]) {
       expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
     }
   });
 
+  it("binds the direct MiniMax M3 even when its wire identity is shared with Flash", () => {
+    const { resolved } = resolveBuiltInModelProfile({
+      ...selectedContext,
+      providerId: "minimax",
+      canonicalModelId: "MiniMax-M3",
+      wireModelId: "proxy/selected-flash",
+    });
+    expect(resolved.profileId).toBe("openclaw/minimax-m3");
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "adaptive" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId: "openclaw/minimax-m3",
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+  });
+
   it.each(["flash", "max"])(
-    "binds Qwen 3.8 %s only to its direct embedded canonical identity",
+    "binds Qwen 3.8 %s separately for direct and Token Plan canonical identities",
     (variant) => {
       const profileId = `openclaw/qwen-3-8-${variant}`;
       const context = {
@@ -387,7 +404,7 @@ describe("OpenClaw model profiles", () => {
       });
       const tokenPlan = { ...context, providerId: "qwen-token-plan" };
       expect(resolveBuiltInModelProfile(tokenPlan).resolved.profileId).toBe(
-        variant === "flash" ? "openclaw/qwen-token-plan-qwen-3-8-flash" : baseProfileId,
+        `openclaw/qwen-token-plan-qwen-3-8-${variant}`,
       );
       for (const other of [
         { ...context, canonicalModelId: "qwen4-max-preview" },

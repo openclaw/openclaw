@@ -17,6 +17,7 @@ export type ProfileDefaultSource = Readonly<{
   providerCatalogEntry?: string;
   provider: string;
   model: string;
+  scope?: "catalog";
   defaultThinkingLevel: string;
 }>;
 

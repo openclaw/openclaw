@@ -235,6 +235,7 @@ it("carries the admitted source through the registered catalog to generic thinki
         providerCatalogEntry: "./provider-discovery.ts",
         provider: "deepseek",
         model: modelId,
+        ...(modelId === "deepseek-v4-pro" ? { scope: "catalog" } : {}),
         defaultThinkingLevel: "high",
       });
       const selection = resolveThinkingSelectionForModel({

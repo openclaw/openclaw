@@ -3625,6 +3625,40 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  @Config(qualifiers = "w227dp-h227dp-round-hdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun inputAfterClearingAnUnconfirmedCopySendsANewMessage() {
+    for (dictate in listOf(true, false)) {
+      withFlow { flow ->
+        flow.observeMainActivity(WearLaunchTarget.Chat)
+        flow.scrollAppTo(3)
+        flow.clickAppAction("Type")
+        flow.sendFails = true
+        flow.sendErrorCode = "UNAVAILABLE"
+        flow.completeInput(dictate = false, text = "Original")
+        val original = checkNotNull((flow.state.draftNotice as WearDraftNotice.Unconfirmed).attempt)
+        assertTrue(flow.state.connected)
+        assertEquals(original.idempotencyKey, flow.state.pendingReply?.runId)
+        flow.clickAppAction("Edit as a new message", inDialog = true)
+        val field = checkNotNull(flow.editableDraft(inDialog = true))
+        assertEquals(true, field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("")))
+        flow.vm.closeDraftCopy()
+        flow.vm.dismissDraftNotice()
+        flow.warmLaunch(WearLaunchTarget.Voice)
+        flow.launchVoiceInput(dictate)
+        flow.sendFails = false
+        flow.completeInput(dictate, "Different message")
+        flow.captureApp("input-after-clear-$dictate", inDialog = flow.state.draftNotice != null)
+        assertEquals(listOf("Original", "Different message"), flow.sentMessages)
+        assertEquals(2, flow.sentRunIds.distinct().size)
+        assertEquals(listOf(original.sessionKey, original.sessionKey), flow.sentSessionKeys)
+        assertEquals(original.gatewayRoute, flow.sentGatewayRoute)
+        assertNull(flow.state.draftNotice)
+      }
+    }
+  }
+
+  @Test
   fun recreationKeepsOnlyCompleteBudgetedDraftsIncludingTheUncertainRetry() =
     withFlow { flow ->
       flow.recreateViewModel()
@@ -4024,9 +4058,12 @@ class WearChatEventFlowTest {
       assertTrue("The receipt opens Chat without following the other gateway", hasAppText("CHAT"))
     }
 
-    fun captureApp(name: String) {
+    fun captureApp(
+      name: String,
+      inDialog: Boolean = false,
+    ) {
       val directory = System.getenv("WEAR_NAVIGATION_PROOF_DIR") ?: return
-      val root = checkNotNull(replyObserver).get().window.decorView
+      val root = if (inDialog) WindowInspector.getGlobalWindowViews().last { it.visibility == View.VISIBLE } else checkNotNull(replyObserver).get().window.decorView
       check(root.width > 0 && root.height > 0)
       val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
       root.draw(Canvas(bitmap))

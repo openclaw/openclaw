@@ -19,6 +19,8 @@ import {
   captureProfileDefaultBindings,
   captureProfileDefaultSources,
   copyProfileDefaultOrigin,
+  hasProfileDefaultOrigin,
+  isCatalogOnlyProfileDefault,
   prepareProviderManifestModelDefaults,
   readProviderManifestModelDefaults,
   restoreProfileDefaultBindings,
@@ -422,6 +424,8 @@ describe("manifest profile default source", () => {
   it("roundtrips the winning source across input and output clones without model matching", () => {
     const input = row();
     const sources = captureProfileDefaultSources([input.compat]);
+    expect(sources[0]).not.toHaveProperty("scope");
+    expect(isCatalogOnlyProfileDefault(input.compat)).toBe(false);
     const received = structuredClone({
       sources,
       row: input,
@@ -440,9 +444,66 @@ describe("manifest profile default source", () => {
     });
     restoreProfileDefaultBindings(sources, returned.bindings);
     expect(captureProfileDefaultSources([returned.row.compat])[0]).toBe(sources[0]);
+    expect(isCatalogOnlyProfileDefault(returned.row.compat)).toBe(false);
     expect(returned.row.compat?.supportsTools).toBe(true);
     expect(returned.row.compat?.defaultThinkingLevel).toBe("high");
   });
+
+  it.each(["bundled", "global", "config"] as const)(
+    "retains the manifest-only %s default scope through catalog and worker projections",
+    (origin) => {
+      const catalogOnly = origin !== "bundled";
+      const prepared = prepare({
+        ...manifestOnly,
+        origin,
+        officialProviders: ["fixture"],
+        modelCatalog: {
+          providers: {
+            fixture: { models: [{ id: "model", compat: { defaultThinkingLevel: "low" } }] },
+          },
+        },
+      });
+      const input = planManifestModelCatalogRows({
+        registry: { plugins: [{ id: "static-owner", modelCatalog: prepared.modelCatalog }] },
+      }).rows[0]!;
+      const sources = captureProfileDefaultSources([input.compat]);
+      expect(sources).toStrictEqual([
+        {
+          profileId: "fixture/static",
+          pluginId: "static-owner",
+          provider: "fixture",
+          model: "model",
+          defaultThinkingLevel: "low",
+          ...(catalogOnly ? { scope: "catalog" } : {}),
+        },
+      ]);
+      expect(hasProfileDefaultOrigin(input.compat)).toBe(true);
+      expect(isCatalogOnlyProfileDefault(input.compat)).toBe(catalogOnly);
+      expect(isCatalogOnlyProfileDefault({ defaultThinkingLevel: "low" })).toBe(false);
+      const received = structuredClone({
+        sources,
+        row: input,
+        bindings: captureProfileDefaultBindings([input.compat], sources),
+      });
+      expect(hasProfileDefaultOrigin(received.row.compat)).toBe(false);
+      restoreProfileDefaultBindings(received.sources, received.bindings);
+      const output = overlayCatalogMetadata(received.row, {
+        ...received.row,
+        compat: { supportsTools: true },
+      });
+      const returned = structuredClone({
+        row: output,
+        bindings: captureProfileDefaultBindings([output.compat], received.sources),
+      });
+      restoreProfileDefaultBindings(sources, returned.bindings);
+      expect(captureProfileDefaultSources([returned.row.compat])[0]).toBe(sources[0]);
+      expect(isCatalogOnlyProfileDefault(returned.row.compat)).toBe(catalogOnly);
+      expect(returned.row.compat).toMatchObject({
+        defaultThinkingLevel: "low",
+        supportsTools: true,
+      });
+    },
+  );
 
   it("captures metadata and configured targets at the actual worker intake", async () => {
     const prepared = prepare();

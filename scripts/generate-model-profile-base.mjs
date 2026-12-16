@@ -31,6 +31,16 @@ const profileSources = /** @type {const} */ ([
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   [
+    "GOOGLE_BATCH_TRANSCRIPTION",
+    "extensions/google/model-profiles/batch-transcription.yml",
+    {
+      provider: "google",
+      task: "transcription",
+      classId: "openclaw:google-batch-transcription",
+      mode: "batch",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
@@ -73,9 +83,19 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   [
+    "ELEVENLABS_REALTIME_TRANSCRIPTION",
+    "extensions/elevenlabs/model-profiles/realtime-transcription.yml",
+    {
+      provider: "elevenlabs",
+      task: "transcription",
+      classId: "openclaw:elevenlabs-realtime-transcription",
+      segmentation: "commit-strategy",
+    },
+  ],
+  [
     "ELEVENLABS_SPEECH",
     "extensions/elevenlabs/model-profiles/speech.yml",
-    { provider: "elevenlabs", task: "speech-synthesis" },
+    { provider: "elevenlabs", task: "speech-synthesis", speed: [0.7, 1.2] },
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
   [
@@ -94,6 +114,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_REALTIME_TRANSCRIPTION",
+    "extensions/mistral/model-profiles/realtime-transcription.yml",
+    {
+      provider: "mistral",
+      task: "transcription",
+      classId: "openclaw:mistral-realtime-transcription",
+      segmentation: "provider",
+    },
+  ],
+  [
     "AMAZON_BEDROCK_CLAUDE",
     "extensions/amazon-bedrock/model-profiles/claude.yml",
     {
@@ -109,12 +139,18 @@ const profileSources = /** @type {const} */ ([
     "extensions/vydra/model-profiles/speech.yml",
     { provider: "vydra", task: "speech-synthesis" },
   ],
+  [
+    "MINIMAX_SPEECH",
+    "extensions/minimax/model-profiles/speech.yml",
+    { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
     "extensions/microsoft/model-profiles/speech.yml",
     { provider: "microsoft", task: "speech-synthesis" },
   ],
+  ["MINIMAX_M3", "extensions/minimax/model-profiles/m3.yml"],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "DEEPINFRA_ANTHROPIC",
@@ -140,7 +176,7 @@ const profileSources = /** @type {const} */ ([
   [
     "DEEPSEEK_V4_PRO",
     "extensions/deepseek/model-profiles/v4-pro.yml",
-    { provider: "deepseek", model: "deepseek-v4-pro" },
+    { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
@@ -148,6 +184,16 @@ const profileSources = /** @type {const} */ ([
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
   ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
+  [
+    "XAI_REALTIME_CONVERSATION",
+    "extensions/xai/model-profiles/realtime-conversation.yml",
+    {
+      provider: "xai",
+      task: "realtime",
+      classId: "openclaw:xai-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
   [
@@ -156,6 +202,7 @@ const profileSources = /** @type {const} */ ([
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
   [
@@ -197,12 +244,13 @@ function audioContract(association) {
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
-function serverVadDefaults(vad) {
+function serverVadDefaults(vad, includeInterruptResponse = false) {
   return {
     mode: "server-vad",
     threshold: vad?.threshold,
     prefixPaddingMs: vad?.prefixPaddingMs,
     silenceDurationMs: vad?.silenceDurationMs,
+    ...(includeInterruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
   };
 }
 
@@ -212,10 +260,24 @@ function serverVadDefaults(vad) {
  */
 function projectAudioDefaults(association, behavior) {
   if (association.task === "speech-synthesis") {
-    const { voice, speed } = behavior?.synthesis ?? {};
+    const { voice, speed, language, outputFormat } = behavior?.synthesis ?? {};
+    if (association.language && (!language || language.trim() !== language)) {
+      throw new Error(`Missing or invalid speech language for ${association.provider}`);
+    }
+    if (
+      association.outputFormats &&
+      (!outputFormat || !association.outputFormats.includes(outputFormat))
+    ) {
+      throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
+    }
+    const defaults = {
+      voice,
+      ...(association.language ? { language } : {}),
+      ...(association.outputFormats ? { outputFormat } : {}),
+    };
     const range = association.speed;
     if (range === undefined) {
-      return { section: "synthesis", defaults: { voice } };
+      return { section: "synthesis", defaults };
     }
     if (
       !Array.isArray(range) ||
@@ -230,16 +292,28 @@ function projectAudioDefaults(association, behavior) {
     if (speed === undefined || speed < range[0] || speed > range[1]) {
       throw new Error(`Missing or out-of-range speech speed for ${association.provider}`);
     }
-    return { section: "synthesis", defaults: { voice, speed } };
+    return { section: "synthesis", defaults: { ...defaults, speed } };
   }
   if (association.task === "realtime" && association.mode === "conversation") {
-    const { voice, turnDetection } = behavior?.realtime ?? {};
+    const { voice, inputTranscriptionModel, turnDetection } = behavior?.realtime ?? {};
+    if (
+      association.inputTranscriptionModel &&
+      (!inputTranscriptionModel || inputTranscriptionModel.trim() !== inputTranscriptionModel)
+    ) {
+      throw new Error(`Missing or invalid input transcription model for ${association.provider}`);
+    }
+    if (association.interruptResponse && turnDetection?.interruptResponse === undefined) {
+      throw new Error(`Missing realtime interruption policy for ${association.provider}`);
+    }
     return {
       section: "realtime",
       mode: association.mode,
       defaults: {
         ...(voice === undefined ? {} : { voice }),
-        ...(turnDetection ? { turnDetection: serverVadDefaults(turnDetection) } : {}),
+        ...(association.inputTranscriptionModel ? { inputTranscriptionModel } : {}),
+        ...(turnDetection
+          ? { turnDetection: serverVadDefaults(turnDetection, association.interruptResponse) }
+          : {}),
       },
     };
   }
@@ -274,12 +348,16 @@ function projectAudioDefaults(association, behavior) {
         defaults: { segmentation: { mode: "endpointing", endpointingMs } },
       };
     }
+    const inputAudio = { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 };
+    if (association.segmentation === "provider") {
+      return { section: "transcription", mode: "streaming", defaults: { inputAudio } };
+    }
     if (association.segmentation === undefined) {
       return {
         section: "transcription",
         mode: "streaming",
         defaults: {
-          inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
+          inputAudio,
           segmentation: serverVadDefaults(
             segmentation?.mode === "server-vad" ? segmentation : undefined,
           ),
@@ -582,6 +660,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         providerCatalogEntry,
         provider,
         model,
+        scope: manifestDefault.scope,
         defaultThinkingLevel,
       });
       const [row] = rows;
