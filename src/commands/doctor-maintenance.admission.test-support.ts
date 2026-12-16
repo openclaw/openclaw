@@ -106,12 +106,16 @@ export function setupDoctorAdmissionFixture() {
       native.close();
       fs.writeFileSync(path.join(root, 'sqlite-open-guard-' + process.pid + '.json'),
         JSON.stringify({ pid: process.pid, entry: process.argv[1], databasePath: expected }));
-      process.on('message', (message) => {
-        if (message && typeof message === 'object' && Array.isArray(message.args)) {
-          fs.appendFileSync(path.join(root, 'sqlite-readonly-requests-' + process.pid + '.jsonl'),
-            JSON.stringify(message.args) + '\\n');
-        }
-      });
+      // A preload listener can drain another child's bootstrap before its entrypoint runs.
+      const marker = process.argv.indexOf('--openclaw-sqlite-readonly-child');
+      if (marker > 0 && process.argv[marker + 1] === 'session') {
+        process.on('message', (message) => {
+          if (message && typeof message === 'object' && Array.isArray(message.args)) {
+            fs.appendFileSync(path.join(root, 'sqlite-readonly-requests-' + process.pid + '.jsonl'),
+              JSON.stringify(message.args) + '\\n');
+          }
+        });
+      }
     `,
     );
     const childEnv = withRuntimePreload(
