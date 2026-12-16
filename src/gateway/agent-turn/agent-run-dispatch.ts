@@ -484,7 +484,6 @@ export function dispatchAgentRunFromGateway(params: {
             idempotencyKey: `worker-review:${params.runId}`,
             assertCurrent: () => {
               assertCurrent();
-              review.assertCurrent();
               assertMediaCurrent?.();
             },
           });

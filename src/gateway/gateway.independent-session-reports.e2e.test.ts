@@ -250,11 +250,12 @@ it.each(["", "Approved chart."])(
   },
 );
 
-it("continues a delegated worker conversation after the owner turn finishes", async () => {
+it("continues after the owner turn and replies after the worker chat is archived", async () => {
   const marker = "PROVENANCE_SOURCE_worker_continuation";
   const coordinator = "agent:research:dashboard:worker-continuation";
   const release = Promise.withResolvers<void>();
   let worker: string | undefined;
+  let workerSessionId: string | undefined;
   let sent = false;
   let followed = false;
   let delivery: unknown;
@@ -317,6 +318,11 @@ it("continues a delegated worker conversation after the owner turn finishes", as
           return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
         }
         newRoot = result ?? { error: output };
+        await gateway.client.request("sessions.patch", {
+          key: worker,
+          expectedSessionId: workerSessionId,
+          archived: true,
+        });
         answers.push("final");
         return { text: "The revised draft passed review." };
       }
@@ -339,7 +345,9 @@ it("continues a delegated worker conversation after the owner turn finishes", as
         };
       }
       if (!worker && typeof result?.sessionKey === "string") {
+        assert(typeof result.sessionId === "string");
         worker = result.sessionKey;
+        workerSessionId = result.sessionId;
       }
       if (!worker) {
         return { tool: { name: "sessions_create", args: { agentId: "main" } } };
@@ -423,6 +431,7 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   }
   assert(worker);
   const entry = loadSessionEntry({ agentId: "main", sessionKey: worker });
+  expect(entry?.archivedAt).toBeTypeOf("number");
   expect(entry?.parentSessionKey).toBeUndefined();
   expect(entry?.permissionMode).toBe("read-only");
 }, 60000);

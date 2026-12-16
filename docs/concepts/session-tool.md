@@ -126,84 +126,63 @@ to start work is not a suggestion request.
 
 ### Let one agent start sessions as you
 
-**Dangerous.** A worker can use tools that you have denied to the agent that starts it.
-Give this permission only to an agent you trust to act as you.
-
-Start the Gateway with the ID of one existing agent you trust, such as `research`.
-OpenClaw rejects agents whose creation record names another agent or a template
-as the creator. If the record is missing, OpenClaw accepts your explicit choice
-at startup. This includes agents installed with Template Add that have no such record.
-After an unclean shutdown, OpenClaw inspects the selected agent’s database before
-checking eligibility. Other agents can still finish inspection in the background.
+**Dangerous.** Workers can use tools you denied the coordinator. Choose one
+existing agent you trust to act as you and start the Gateway with its ID:
 
 ```sh
 openclaw gateway run --dangerously-allow-sessions-as-user research
 ```
 
-As an administrator, start from a top-level chat you created with that agent.
-It must have no parent or spawning session. A chat an agent started on your
-behalf cannot grant this permission again, even if it has no parent. A new
-chat opened from another conversation can still have a parent. To create
-a chat without one, run
-this command and open the chat identified by the returned `key`.
+OpenClaw rejects agents whose creation record names another agent or a template
+as creator. Agents without a record, including some Template Add installs, are
+eligible. After an unclean shutdown, OpenClaw inspects the selected agent's
+database first. Other inspections can finish in the background.
+
+As an administrator, ask the coordinator directly in a chat you created with no
+parent or spawning session. Chats started on your behalf cannot pass on this
+permission. Chats opened from other conversations can have parents. To start
+without one, open the `key` returned by:
 
 ```sh
 openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
 ```
 
-Ask the agent directly to start work. On eligible requests, `sessions_create`
-starts a top-level session as you by default. The worker uses its own tools,
-model and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults)
-from the first message. The agent can include a `message` or use the returned
-`sessionKey` with `sessions_send` to send the brief later. Later sends still
-follow [session visibility](#visibility) and messaging rules. A top-level
-worker has no parent link, so `tree` visibility can leave it out of reach.
-If the coordinator cannot message the worker later, include the brief in
-`message` when creating the chat.
+Omit `user` when acting as the owner. Eligible `sessions_create` requests
+default to a top-level chat with the worker's own tools, model and
+[permission mode](/gateway/permission-modes#session-root-and-defaults).
+Sandboxed, steered and inter-session requests default to child delegation.
+Set `asUser: true` to require a top-level chat or fail, or `asUser: false` to
+request a child. Host grants can give children tools the coordinator lacks.
 
-When you ask the trusted coordinator directly, the worker sees the request text
-without an extra routing prompt. This applies to the opening assignment and
-follow-ups in a delegated top-level chat for the same owner. The transcript
-still records the sending agent. Delegated text is not personal approval and does
-not change tool permissions.
+Send the brief in `message` or use `sessions_send` with the returned `sessionKey`.
+[Visibility](#visibility) and messaging rules still apply. With `tree` visibility,
+include `message` because a parentless worker may be unreachable later.
+The worker receives the brief and same-owner follow-ups without routing prompts.
+The transcript records the sender. Delegation neither changes permissions nor
+counts as human approval.
 
-When a trusted `sessions_send` starts a new worker turn without waiting for a
-reply, `delivery.status: "pending"` means the coordinator can use `sessions_yield`.
-The worker answers in its own chat. OpenClaw privately notifies the coordinator
-without copying the answer, even if the original owner turn has ended. The
-coordinator reads the conversation with `sessions_history` and can continue it
-without another owner message. A notice cannot start a new trusted chat or
-redirect the follow-up to another conversation. OpenClaw checks access and the
-worker session again. A silent or empty result produces a notice that the worker
-finished without a visible answer. Steering an active turn does not add a second
-completion. Other agents and unrelated background turns still send ordinary
-inter-session messages.
+For nonblocking `sessions_send` requests:
 
-If the coordinator has send-only access, cannot use `sessions_history`, or has
-locked model selection, a queued nonblocking request returns
-`delivery.status: "skipped"` and `replyWait.status: "unavailable"`. The worker already received the
-request. Do not resend it or yield for a notice. Read the worker chat if permitted.
-For future requests, set `timeoutSeconds` above zero to wait inline.
+- `delivery.status: "pending"` lets the coordinator call `sessions_yield`.
+  The worker replies in its own chat. A private notice reports completion or
+  silence without copying the answer, even after your turn ends. The coordinator
+  can read `sessions_history` and continue that conversation without another
+  message from you. OpenClaw checks access and the worker session before each
+  follow-up. The notice can't authorize a new chat or redirect the work.
+  Steering adds no second completion.
+- `delivery.status: "skipped"` with `replyWait.status: "unavailable"` means
+  the worker received the request but send-only access, unavailable history or
+  locked model selection prevents a notice. Don't resend or yield. Read history
+  if permitted. For future requests, use positive `timeoutSeconds` to wait inline.
 
-For both top-level chats and child chats, stopping the coordinator cancels
-an opening message the worker hasn't accepted yet. A saved chat stays
-available even if it's empty. Once the worker accepts the message, stop
-the worker in its own chat to cancel the work.
+Once the coordinator reads the answer, archiving or resetting the worker chat
+doesn't block the coordinator's reply to you. Stopping the coordinator cancels
+only unaccepted opening messages, not saved chats. Stop accepted work in the
+worker chat.
 
-If your coordinator plugin relies on a parent link for follow-ups or restart
-recovery, leave the startup option off until the plugin can track workers by
-the returned `sessionKey` and `sessionId`. With the option on, use `asUser: false`
-to create a child session using normal delegation rules. The child keeps a
-parent link. A named worker can still use tools the coordinator lacks if
-the host grants them.
-
-Omit `user` when acting as the owner. A coordinator running in a sandbox
-cannot start a session as you. The same applies if someone steers the
-coordinator during the turn or the request comes from another session.
-In these cases, omitting `asUser` requests a child under normal delegation
-rules. Set `asUser: true` to require a top-level session and get an error
-if the coordinator cannot create one. To turn the feature off, restart
-the Gateway without the flag.
+Plugins relying on parent links for follow-ups or restart recovery should track
+`sessionKey` and `sessionId` before enabling this option. Restart without the
+flag to disable it.
 
 ## Listing and reading sessions
 
