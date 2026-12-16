@@ -384,7 +384,11 @@ it("applies the settings migrations of updated plugins and survives one that fai
   await withOpenClawTestState(
     {
       label: "convergence-settings-migration",
-      env: { PROBE_TOKEN: "resolved-token", OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      env: {
+        PROBE_TOKEN: "resolved-token",
+        PROBE_PATH: "/resolved-path",
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      },
     },
     async (state) => {
       const installPlugin = (pluginId: string, normalizer: string): PluginInstallRecord => {
@@ -406,6 +410,7 @@ it("applies the settings migrations of updated plugins and survives one that fai
         const settings = config.plugins.entries["${pluginId}"].config;
         if (settings.oldToken === undefined) return { config, changes: [] };
         settings.token = settings.oldToken;
+        if (!settings.path.startsWith("/")) settings.path = "/" + settings.path;
         delete settings.oldToken;
         return { config, changes: ["Moved the token."] };`;
       const records = {
@@ -414,16 +419,19 @@ it("applies the settings migrations of updated plugins and survives one that fai
         renamed: installPlugin("renamed", moveToken("renamed")),
         updated: installPlugin("updated", moveToken("updated")),
       };
-      const config = (token: string) => ({
+      const config = (oldToken: string, webPath: string) => ({
         plugins: {
           allow: Object.keys(records),
           entries: Object.fromEntries(
-            Object.keys(records).map((id) => [id, { enabled: true, config: { oldToken: token } }]),
+            Object.keys(records).map((id) => [
+              id,
+              { enabled: true, config: { oldToken, path: webPath } },
+            ]),
           ),
         },
       });
-      const cfg = config("resolved-token");
-      await state.writeConfig(config("${PROBE_TOKEN}"));
+      const cfg = config("resolved-token", "/resolved-path");
+      await state.writeConfig(config("${PROBE_TOKEN}", "${PROBE_PATH}"));
       await seedInstalledPluginIndex(
         {
           broken: { ...records.broken, version: "1.0.0" },
@@ -442,10 +450,10 @@ it("applies the settings migrations of updated plugins and survives one that fai
       });
 
       expect(result.config.plugins?.entries).toEqual({
-        broken: { enabled: true, config: { oldToken: "${PROBE_TOKEN}" } },
-        current: { enabled: true, config: { oldToken: "${PROBE_TOKEN}" } },
-        renamed: { enabled: true, config: { token: "${PROBE_TOKEN}" } },
-        updated: { enabled: true, config: { token: "${PROBE_TOKEN}" } },
+        broken: { enabled: true, config: { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
+        current: { enabled: true, config: { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
+        renamed: { enabled: true, config: { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
+        updated: { enabled: true, config: { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
       });
       expect(result.configChanges).toEqual([
         'Updated the settings of plugin "renamed" for its new version.',

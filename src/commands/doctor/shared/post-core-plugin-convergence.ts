@@ -223,28 +223,30 @@ async function runPostCorePluginConvergenceWithLease(
   notices.push(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
-  // A new install whose required settings are absent stays off, as with
-  // `openclaw plugins install`; otherwise the next start refuses the saved config.
   let config = recovered.config;
   const configChanges = [...recovered.changes];
+  const migrateSettings = async (installOwners: string[]) => {
+    const { snapshot } = await readConfigFileSnapshotForWrite({
+      skipPluginValidation: true,
+      observe: false,
+    });
+    await using migration = await preparePluginUpdateConfigMigration({
+      config: recovered.config,
+      snapshot,
+      installRecords: records,
+      installOwners,
+      assertCurrent: () => beforePersistentEffect?.(),
+    });
+    return migration.config;
+  };
+  const migratedPluginIds: string[] = [];
   for (const pluginId of recordsBeforeRepair ? Object.keys(records) : []) {
     if (isDeepStrictEqual(records[pluginId], recordsBeforeRepair?.[pluginId])) {
       continue;
     }
     try {
-      const { snapshot } = await readConfigFileSnapshotForWrite({
-        skipPluginValidation: true,
-        observe: false,
-      });
-      await using migration = await preparePluginUpdateConfigMigration({
-        config,
-        snapshot,
-        installRecords: records,
-        installOwners: [pluginId],
-        assertCurrent: () => beforePersistentEffect?.(),
-      });
-      if (migration.config !== config) {
-        config = migration.config;
+      if ((await migrateSettings([pluginId])) !== recovered.config) {
+        migratedPluginIds.push(pluginId);
         configChanges.push(`Updated the settings of plugin "${pluginId}" for its new version.`);
       }
     } catch (error) {
@@ -253,6 +255,11 @@ async function runPostCorePluginConvergenceWithLease(
       warnings.push({ ...convergenceNotice(message, []), kind: "repair", pluginId });
     }
   }
+  if (migratedPluginIds.length > 0) {
+    config = await migrateSettings(migratedPluginIds);
+  }
+  // A new install whose required settings are absent stays off, as with
+  // `openclaw plugins install`; otherwise the next start refuses the saved config.
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );
