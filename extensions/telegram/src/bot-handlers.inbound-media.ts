@@ -345,7 +345,7 @@ export function createTelegramInboundMedia({
       const botUsername = primary.ctx.me?.username;
       const assembleCaptions = (messages: readonly Message[]) => {
         const captionParts = messages.filter((msg) => getTelegramTextParts(msg).text.trim());
-        if (captionParts.length > 1) {
+        if (captionParts.length > 1 && !messages.some((msg) => msg.forward_origin)) {
           const commandCaptionIndex = captionParts.findIndex((msg) =>
             hasControlCommand(getTelegramTextParts(msg).text, entry.authorizationCfg, {
               botUsername,

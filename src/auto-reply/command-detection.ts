@@ -54,7 +54,7 @@ export async function hasExecutableCommand(
   if (
     isAbortRequestText(body, options) ||
     isBangCommandInput(body) ||
-    hasNormalizedControlCommand(body, cfg)
+    hasControlCommand(prepared, cfg, options)
   ) {
     return true;
   }

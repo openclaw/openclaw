@@ -666,6 +666,19 @@ describe("Telegram durable ingress coalescing", () => {
       editFirst: true,
     },
     {
+      kind: "multiline control album",
+      captions: ["/restart", "Keep this"],
+      edited: "Monday",
+      expected: "/restart\nKeep this",
+      editFirst: true,
+    },
+    {
+      kind: "forwarded command album",
+      captions: ["First caption", "Second caption"],
+      edited: "/think high",
+      expected: "First caption\n/think high",
+    },
+    {
       kind: "album directive",
       captions: ["/etc/openclaw", "Please review"],
       edited: "Please review /think high",
@@ -687,6 +700,14 @@ describe("Telegram durable ingress coalescing", () => {
         ? textUpdate({ updateId: 731 + index, messageId: 1 + index, text: caption })
         : photoUpdate({ updateId: 731 + index, messageId: 1 + index, caption }),
     );
+    if (testCase.kind === "forwarded command album") {
+      for (const update of updates) {
+        Object.assign(update.message, {
+          forward_origin: forwardedPhotoUpdate({ updateId: 731, messageId: 1 }).message
+            .forward_origin,
+        });
+      }
+    }
     const edited = updates[testCase.editFirst ? 0 : 1]!.message;
     monitor.start();
     try {
@@ -710,7 +731,12 @@ describe("Telegram durable ingress coalescing", () => {
       await vi.advanceTimersByTimeAsync(300);
       const turn = await withinTest(dispatched, signal);
       await monitor.waitForDeferredClaims();
-      expect(turn.CommandBody).toBe(testCase.expected);
+      if (testCase.kind === "forwarded command album") {
+        expect(turn.CommandInterpretationSuppressed).toBe(true);
+        expect(turn.media).toHaveLength(2);
+      } else {
+        expect(turn.CommandBody).toBe(testCase.expected);
+      }
       expect(turn.RawBody).toBe(testCase.expected);
       expect(runtimeErrors).toEqual([]);
     } finally {
