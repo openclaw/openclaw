@@ -390,11 +390,12 @@ export function startGatewayConfigReloader(
     await checkpoint();
     let publishedSource: { rollback: () => Promise<void>; commit?: () => void } | undefined;
     const unchanged = changedPaths.length === 0 && !pluginLifecycle;
+    const runtimeConfig = unchanged ? currentConfig : nextConfig;
     const publishSource =
       unchanged && opts.onEffectiveConfigUnchanged
         ? async () => {
             publishedSource ??= await opts.onEffectiveConfigUnchanged!(
-              nextConfig,
+              runtimeConfig,
               ownership,
               nextSourceConfig,
             );
@@ -429,7 +430,7 @@ export function startGatewayConfigReloader(
         });
       try {
         await opts.onConfigAccepted?.(
-          committedRuntimeConfig ?? nextConfig,
+          committedRuntimeConfig ?? runtimeConfig,
           ownership,
           nextSourceConfig,
           { runtimeApplied, ...(publishSource ? { publishSource } : {}) },
@@ -459,7 +460,7 @@ export function startGatewayConfigReloader(
           lastSourceOnly = undefined;
         }
         if (!committedRuntimeConfig) {
-          publishRuntimeBaseline(nextConfig, nextSettings);
+          publishRuntimeBaseline(runtimeConfig, nextSettings);
         }
         commitPublishedRuntimeEnv();
       } catch (error) {
