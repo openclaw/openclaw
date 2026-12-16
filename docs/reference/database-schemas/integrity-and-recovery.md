@@ -1611,39 +1611,19 @@ continue to be attempted. A different error, or a failure after a successful
 health-state write, is reported again. Suppressing duplicates does not resolve
 the underlying database error.
 
-### A database file is corrupt
-
-One owner classifies SQLite corruption (`SQLITE_CORRUPT`, `SQLITE_NOTADB`, and
-their extended codes) for agent databases. The first failed open records the
-path, logs one `[state/agent-database]` line with the repair command, and
-refuses with a typed agent-database error. Later opens of the same path in that
-process get the same refusal without re-reading the file.
-
-A corrupt agent database takes down only that agent. The Gateway keeps running,
-startup and update steps skip the damaged agent, `/readyz` stays ready, and turns
-for that agent fail with the repair command. `openclaw update check-release`
-skips the same agent, so its result matches activation. To recover, stop the
-Gateway, back up the database with its `-wal` and `-shm` files, and run
-`openclaw doctor --session-sqlite recover --session-sqlite-agent <id>`.
-
-A corrupt shared state database (`openclaw.sqlite`) deliberately stops startup
-with exit code 78. There is no degraded or maintenance mode. The message names
-the file and the next step: if only indexes are damaged, `openclaw doctor --fix`
-rebuilds them (see below). Otherwise restore a verified backup;
-`openclaw backup restore <archive> --target <fresh-directory>` stages the
-archive without overwriting live state, and you then move the database into
-place.
-
 ### A database is quarantined after integrity verification failed
 
 A recorded corruption refusal makes opens fail fast instead of rescanning. Restore the database from a backup or repair it, then run `openclaw doctor --fix` to clear the quarantine record. Doctor reports an explicit error if the quarantine record itself cannot be cleared; rerun it until it reports clean.
 
-If an agent database cannot be repaired by `doctor --fix`, stop the Gateway, back up
-the database and its SQLite sidecars, and run
-`openclaw doctor --session-sqlite recover --session-sqlite-agent <id>` against the
-same state/config. Recovery repairs supported index corruption or preserves the
-damaged file set with a `.corrupt-<timestamp>` suffix. Restore a verified backup if
-you need the previous sessions. See [SQLite maintenance](/cli/doctor/sqlite-maintenance).
+A corrupt agent database disables only that agent, including for update checks;
+the Gateway stays ready. Stop the Gateway, back up the database and sidecars, then run
+`openclaw doctor --session-sqlite recover --session-sqlite-agent <id>`, which
+repairs index damage or keeps the files as `.corrupt-<timestamp>`.
+See [SQLite maintenance](/cli/doctor/sqlite-maintenance).
+
+A corrupt shared `openclaw.sqlite` deliberately stops startup (exit 78): run
+`openclaw doctor --fix` for index-only damage, otherwise restore
+with `openclaw backup restore <archive> --target <dir>`.
 
 Media migration uses the schema admission integrity check first. Healthy agent
 databases do not repeat that full-file scan inside an immediate repair transaction.

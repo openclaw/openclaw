@@ -140,7 +140,10 @@ export async function discoverDatabases(
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
     const pathname = path.resolve(inputPath);
-    if (targets.some((target) => target.path === pathname)) {
+    if (
+      targets.some((target) => target.path === pathname) ||
+      (agentId && readAgentDatabaseCorruption(pathname, { env }))
+    ) {
       return;
     }
     const stat = fs.statSync(pathname, { throwIfNoEntry: false });

@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import {
@@ -169,11 +170,13 @@ it("skips a corrupt agent store with one typed refusal instead of failing the in
     db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
   }
   fs.writeFileSync(corrupt, Buffer.alloc(8192, 0x5a));
-  const discover = () => discoverDatabases(root, {}, env);
+  const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const corruptOpens = () => opens.mock.calls.filter(([file]) => file === corrupt).length;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const { targets } = await discover();
+    const { targets } = await discoverDatabases(root, {}, env);
     expect(targets.map((target) => target.path)).toContain(healthy);
     expect(targets.map((target) => target.path)).not.toContain(corrupt);
+    expect(corruptOpens()).toBe(1);
   }
   const refusals = listAgentDatabaseAdmissionRefusals({ env });
   expect(refusals).toEqual([
