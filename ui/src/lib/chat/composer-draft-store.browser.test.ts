@@ -312,6 +312,60 @@ async function expireDraft(scope: Parameters<typeof store.read>[0]) {
   database.close();
 }
 
+it("round-trips card recipients and strips invalid or file-owned metadata on hydration", async () => {
+  const scope = {
+    gatewayOwner: namespace + ":card-mentions",
+    recoveryScope: "card-owner",
+    scopeKey: "chat:v3:agent:main:card-mentions",
+  };
+  const mentions = [{ profileId: "profile-alex", start: 3, end: 8 }];
+  const source = {
+    id: "card-mentions",
+    origin: "paste" as const,
+    mimeType: "text/plain",
+    fileName: "pasted-text-1.txt",
+    dataUrl: "data:text/plain;charset=utf-8," + encodeURIComponent("😀 @Alex review this"),
+    mentions,
+  };
+  onTestFinished(() => releaseChatAttachmentPayloads([source]));
+  const attachments = chatPersistence.captureDurableChatAttachments([source]);
+  expect(attachments).not.toBeNull();
+  await expect(
+    draftApi.writeDurableComposerDraft(
+      scope,
+      { revision: 1, text: "Review", attachments: attachments! },
+      { expectedRevision: 0, writeId: "card-mentions" },
+    ),
+  ).resolves.toEqual({ status: "persisted", revision: 1, writeId: "card-mentions" });
+  const stored = await draftApi.readDurableComposerDraft(scope);
+  expect(stored.status).toBe("found");
+  if (stored.status !== "found") {
+    throw new Error("Saved card draft was not found");
+  }
+  expect(stored.draft.attachments[0]?.mentions).toEqual(mentions);
+  const card = stored.draft.attachments[0]!;
+  const restored = await chatPersistence.hydrateDurableComposerAttachments([
+    card,
+    { ...card, mentions: [{ ...mentions[0]!, access: "send" }] },
+    { ...card, mentions: [{ ...mentions[0]!, start: 4 }] },
+    { ...card, mentions: [{ ...mentions[0]!, end: 999 }] },
+    { ...card, origin: "file" },
+  ]);
+  onTestFinished(() => releaseChatAttachmentPayloads(restored));
+  expect(restored.map((attachment) => attachment.mentions)).toEqual([
+    mentions,
+    mentions,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(
+    await draftApi.readDurableComposerDraft({ ...scope, recoveryScope: "other-owner" }),
+  ).toEqual({
+    status: "not-found",
+  });
+});
+
 it("does not reuse a cached composer owner while reconnect authentication is unresolved", async () => {
   const draftStore = store;
   const client = { recoveryScope: "credential-a", recoveryScopeReady: true };

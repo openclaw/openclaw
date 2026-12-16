@@ -1,8 +1,10 @@
 import type { ApplicationContext } from "../../app/context.ts";
+import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
-import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { MAX_HUMAN_MENTIONS, trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { buildChatApiAttachments } from "../chat/attachment-api.ts";
@@ -14,6 +16,8 @@ import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 import type { DraftStartupResumption } from "./draft-session-startup.ts";
 import type { PendingSessionPlacementRecoveryState } from "./session-placement-recovery-state.ts";
+
+registerChatComposerEnglish();
 
 function quoteSelectionAttachments(
   submitted: { text: string; mentions?: readonly HumanMention[] },
@@ -65,10 +69,18 @@ export function prepareDraftSubmission(
     trimHumanMentions(draft.message, draft.mentions),
     draft.attachmentDraft.attachments,
   );
-  const body = foldPastedTextAttachments(quoted.text, draft.attachmentDraft.attachments);
+  const body = foldPastedTextAttachments(
+    quoted.text,
+    draft.attachmentDraft.attachments,
+    quoted.mentions,
+  );
+  if (!startup && !pendingPlacement && body.mentions.length > MAX_HUMAN_MENTIONS) {
+    showToast({ severity: "error", message: t("chat.mentions.limit") });
+    return null;
+  }
   const message = startup?.params.message ?? (pendingPlacement ? pending.message : body.text);
   const mentions = (
-    startup ? startup.params.mentions : pendingPlacement ? pending.mentions : quoted.mentions
+    startup ? startup.params.mentions : pendingPlacement ? pending.mentions : body.mentions
   )?.map(({ profileId, start, end, access }) => ({
     profileId,
     start,

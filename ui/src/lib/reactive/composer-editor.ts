@@ -9,6 +9,7 @@ import { listen } from "./listener.ts";
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
+  getReservedMentionCount?: () => number,
 ) {
   const application = useOptionalApplication();
   return elementRef<HTMLTextAreaElement>((node) => {
@@ -51,6 +52,7 @@ export function createReferenceComposerBinding(
             forTransfer,
             editingSkillValue,
             previousInput,
+            getReservedMentionCount,
           );
           if (editor) {
             entryHistory = previousInput = undefined;

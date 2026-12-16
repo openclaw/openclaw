@@ -18,6 +18,7 @@ export function mountReferenceComposerEditor(
   forTransfer = false,
   editingValue?: string,
   previousInput?: ComposerMentionSnapshot,
+  getReservedMentionCount?: () => number,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editingValue === input.value ? input.selectionStart : undefined;
@@ -40,5 +41,6 @@ export function mountReferenceComposerEditor(
         : nativeHistory,
     avatarUrls,
     [composerSkillExtension(input), composerSessionExtension(input, application?.basePath ?? "")],
+    getReservedMentionCount,
   );
 }

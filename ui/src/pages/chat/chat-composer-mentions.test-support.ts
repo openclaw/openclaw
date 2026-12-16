@@ -223,6 +223,7 @@ export function composerFixture(
     abort,
     slashCommand,
     value: () => ({ draft, mentions }),
+    attachments: () => attachmentDraft.attachments,
     expectValue: (expectedDraft: string, expectedMentions: readonly HumanMention[] = []) =>
       expect({ draft, mentions }).toEqual({ draft: expectedDraft, mentions: expectedMentions }),
     mentionAccess: () => mentionAccess,

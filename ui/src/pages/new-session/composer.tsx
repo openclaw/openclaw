@@ -66,6 +66,7 @@ import {
   prepareComposerWidthEdge,
 } from "../chat/components/chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "../chat/components/chat-lazy-boundary.tsx";
+import { countPastedTextMentions } from "../chat/pasted-text-card.ts";
 import { NewSessionPlusMenu, StartControl } from "./composer-capability-controls.tsx";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { createComposerPlaceholder } from "./composer-placeholder.ts";
@@ -117,6 +118,9 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     getDraft: skillMenuHost.getDraft,
     getTextarea: skillMenuHost.getTextarea,
     getMentions: () => options.getMentions?.() ?? options.mentions ?? [],
+    getMentionCount: () =>
+      (options.getMentions?.() ?? options.mentions ?? []).length +
+      countPastedTextMentions(attachmentDraft.attachments),
     commitDraft: options.onInput,
   };
   const handleComposerKeydown = (event: KeyboardEvent) => {
@@ -221,6 +225,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     getAttachments: () => attachmentDraft.attachments,
     draft: options.message,
     getDraft: () => options.message,
+    getMentions: () => options.getMentions?.() ?? options.mentions ?? [],
     onAttachmentsChange: (attachments: typeof attachmentDraft.attachments) => {
       if (!options.submitting && !options.messageLocked) {
         attachmentDraft.replace(attachments);
@@ -309,6 +314,7 @@ function NewSessionComposerInput(props: {
   const editorRef = createReferenceComposerBinding(
     () => props.options.getMentions?.() ?? props.options.mentions ?? [],
     textarea.mentionMenu.selectedAvatarUrls,
+    () => countPastedTextMentions(props.options.attachmentDraft.attachments),
   );
   let field: HTMLTextAreaElement | undefined;
   let releaseInput: (() => void) | undefined;

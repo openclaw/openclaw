@@ -8,6 +8,7 @@ import type {
 } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
 import { generateAttachmentId, getChatAttachmentBlob } from "./attachment-payload-store.ts";
+import { isPastedTextAttachment, readPastedTextMentions } from "./pasted-text-card.ts";
 
 export type DurableChatComposerSnapshot = Omit<
   DurableComposerDraft,
@@ -68,6 +69,9 @@ export function captureDurableChatAttachments(
       blob,
       mimeType: attachment.mimeType,
       ...(attachment.origin ? { origin: attachment.origin } : {}),
+      ...(isPastedTextAttachment(attachment) && attachment.mentions?.length
+        ? { mentions: attachment.mentions }
+        : {}),
       ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
       ...(typeof attachment.sizeBytes === "number" ? { sizeBytes: attachment.sizeBytes } : {}),
       ...(attachment.browserAnnotation ? { browserAnnotation: attachment.browserAnnotation } : {}),
@@ -84,18 +88,23 @@ export async function hydrateDurableComposerAttachments(
   stored: readonly DurableComposerDraftAttachment[],
 ): Promise<ChatAttachment[]> {
   const restored = await Promise.all(
-    stored.map(async ({ blob, selectionAnnotation, ...metadata }) => {
+    stored.map(async ({ blob, selectionAnnotation, mentions, ...metadata }) => {
       if (metadata.workContext !== undefined && !readChatWorkContext(metadata.workContext)) {
         return undefined;
       }
       const annotation = readChatSelectionAnnotation(selectionAnnotation);
       const source =
         blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
-      return {
+      const attachment: ChatAttachment = {
         ...metadata,
         id: generateAttachmentId(),
         ...(annotation ? { selectionAnnotation: annotation } : {}),
         dataUrl: await readBlobAsDataUrl(source),
+      };
+      const restoredMentions = readPastedTextMentions({ ...attachment, mentions });
+      return {
+        ...attachment,
+        ...(restoredMentions.length ? { mentions: restoredMentions } : {}),
       };
     }),
   );

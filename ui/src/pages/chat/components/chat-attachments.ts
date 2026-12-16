@@ -2,6 +2,7 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { readHumanMentionClipboard } from "../../../lib/chat/human-mention-clipboard.ts";
+import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { readComposerEditor } from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
@@ -10,6 +11,7 @@ import {
   generateAttachmentId,
   registerChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
+import { countPastedTextMentions } from "../pasted-text-card.ts";
 import { admitAttachmentFiles, chatAttachmentBatchBytes } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { currentAttachments } from "./chat-attachment-draft.ts";
@@ -221,22 +223,49 @@ export function handleChatAttachmentPaste(
   if (imageFiles.length === 0) {
     const field = e.target instanceof HTMLTextAreaElement && !e.target.readOnly ? e.target : null;
     const selected = field ? field.selectionEnd - field.selectionStart : 0;
+    const draft = props.getDraft?.() ?? props.draft ?? "";
     if (
       options.imagesOnly ||
       !text ||
       text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
-      (props.getDraft?.() ?? props.draft ?? "").length <= selected ||
-      readHumanMentionClipboard(e.clipboardData)
+      draft.length <= selected
     ) {
       recoverDroppedTextPaste(e, text ?? "");
       return;
     }
     e.preventDefault();
+    const inlineMentions = props.getMentions?.() ?? props.mentions ?? [];
+    const retainedMentions =
+      field && selected > 0
+        ? updateHumanMentions(
+            draft,
+            draft.slice(0, field.selectionStart) + draft.slice(field.selectionEnd),
+            inlineMentions,
+            {
+              value: draft,
+              start: field.selectionStart,
+              end: field.selectionEnd,
+              inputType: "deleteContentBackward",
+            },
+          )
+        : inlineMentions;
+    const room = Math.max(
+      0,
+      MAX_HUMAN_MENTIONS -
+        retainedMentions.length -
+        countPastedTextMentions(currentAttachments(props)),
+    );
+    const mentions = readHumanMentionClipboard(e.clipboardData)
+      ?.mentions.slice(0, room)
+      .map(({ profileId, start, end }) => ({ profileId, start, end }));
     if (field && selected > 0) {
       deleteSelection(field);
     }
     const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
-    const attachment = chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste");
+    const attachment = {
+      ...chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste"),
+      ...(mentions?.length ? { mentions } : {}),
+    };
     props.onAttachmentsChange([...currentAttachments(props), attachment]);
     return;
   }

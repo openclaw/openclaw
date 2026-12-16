@@ -7,6 +7,7 @@ import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
+import { countPastedTextMentions } from "../pasted-text-card.ts";
 import { handleChatAttachmentPaste } from "./chat-attachments.ts";
 import {
   handleTextareaOverflowInteraction,
@@ -50,6 +51,7 @@ export function renderComposerTextarea(
   const editorRef = createReferenceComposerBinding(
     () => composer.getMentions?.() ?? composer.mentions ?? [],
     ownerState.mentionMenu.selectedAvatarUrls,
+    () => countPastedTextMentions(composer.getAttachments?.() ?? composer.attachments ?? []),
   );
   const textareaRef = elementRef<HTMLTextAreaElement>((node) => {
     element = node;

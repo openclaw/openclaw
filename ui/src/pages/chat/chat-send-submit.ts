@@ -11,7 +11,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
-import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { MAX_HUMAN_MENTIONS, trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
@@ -137,8 +137,12 @@ export async function handleSendChat(
   const attachmentsToSend = snapshotChatAttachments(
     fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
   );
-  const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
-  const submitted = trimHumanMentions(draft.text, draftMentions);
+  const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend, draftMentions);
+  if (draft.mentions.length > MAX_HUMAN_MENTIONS) {
+    setChatError(host, t("chat.mentions.limit"));
+    return undefined;
+  }
+  const submitted = trimHumanMentions(draft.text, draft.mentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
   const createdAt = performance.timeOrigin + submittedAtMs;
@@ -180,7 +184,7 @@ export async function handleSendChat(
     return undefined;
   }
   if (intent) {
-    if (draftMentions?.length) {
+    if (draft.mentions.length) {
       setChatError(host, t("chat.mentions.unsupported"));
       return undefined;
     }

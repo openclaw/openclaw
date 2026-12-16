@@ -14,7 +14,7 @@ import {
   isModelIndependentChatCommand,
   parseSlashCommand,
 } from "../../../lib/chat/commands.ts";
-import { updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import * as composerInput from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
@@ -27,6 +27,7 @@ import type {
   ComposerMicrophoneOwner,
   MicrophonePickerProps,
 } from "../composer-microphone-picker.ts";
+import { countPastedTextMentions } from "../pasted-text-card.ts";
 import { createComposerDictationOptions } from "./chat-composer-dictation-options.ts";
 import {
   adjustTextareaHeight,
@@ -162,10 +163,15 @@ export function createChatComposerContext(
   const mentionDirectory =
     props.connected && canCompose && !mentionsUnsupported ? props.mentionDirectory : undefined;
   const getMentions = () => props.getMentions?.() ?? props.mentions ?? [];
+  const getMentionCount = () =>
+    getMentions().length +
+    countPastedTextMentions(props.getAttachments?.() ?? props.attachments ?? []);
   const mentionError =
-    getMentions().length > 0 && (mentionsUnsupported || visibleDraft.trimStart().startsWith("/"))
-      ? t("chat.mentions.unsupported")
-      : null;
+    getMentionCount() > MAX_HUMAN_MENTIONS
+      ? t("chat.mentions.limit")
+      : getMentionCount() > 0 && (mentionsUnsupported || visibleDraft.trimStart().startsWith("/"))
+        ? t("chat.mentions.unsupported")
+        : null;
   const shareTypingSelection = (target: HTMLTextAreaElement) => {
     props.onTypingChange?.(
       Boolean(target.value.trim()),
@@ -215,6 +221,7 @@ export function createChatComposerContext(
     paneId: props.paneId,
     getDraft: skillMenuHost.getDraft,
     getMentions,
+    getMentionCount,
     getTextarea: skillMenuHost.getTextarea,
     commitDraft: commitMenuDraft,
   };
@@ -244,7 +251,8 @@ export function createChatComposerContext(
         (props.getAttachments?.() ?? props.attachments ?? []).length === 0 &&
         isModelIndependentChatCommand(draft))) &&
     (!props.submitDisabledReason || (!goalComposer.active && canSubmitBeforeChatHistory(draft))) &&
-    !(getMentions().length > 0 && (mentionsUnsupported || draft.trimStart().startsWith("/"))) &&
+    getMentionCount() <= MAX_HUMAN_MENTIONS &&
+    !(getMentionCount() > 0 && (mentionsUnsupported || draft.trimStart().startsWith("/"))) &&
     !goalComposer.pending &&
     state.dictation?.locksComposer !== true &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&

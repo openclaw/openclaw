@@ -233,6 +233,7 @@ export function mountMentionComposerEditor(
   nativeHistory?: ComposerMentionSnapshot,
   avatarUrls?: ReadonlyMap<string, string>,
   extensions: Extension = [],
+  getReservedMentionCount?: () => number,
 ) {
   const initialHistory =
     nativeHistory && precedesSelection(nativeHistory.value, input.value)
@@ -358,7 +359,10 @@ export function mountMentionComposerEditor(
           return null;
         }
         const kept = readEditorMentions(transaction.startState, transaction.changes);
-        const admitted = pasted.slice(0, Math.max(0, MAX_HUMAN_MENTIONS - kept.length));
+        const admitted = pasted.slice(
+          0,
+          Math.max(0, MAX_HUMAN_MENTIONS - kept.length - (getReservedMentionCount?.() ?? 0)),
+        );
         return {
           effects: restoreMentions.of(
             [...kept, ...admitted].toSorted((left, right) => left.start - right.start),

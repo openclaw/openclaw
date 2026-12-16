@@ -216,7 +216,11 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
         target = { start, end, value: current, query: "" };
       }
     }
-    if (!target || current !== target.value || host.getMentions().length >= MAX_HUMAN_MENTIONS) {
+    if (
+      !target ||
+      current !== target.value ||
+      (host.getMentionCount?.() ?? host.getMentions().length) >= MAX_HUMAN_MENTIONS
+    ) {
       return false;
     }
     const label = `@${person.displayName}`;

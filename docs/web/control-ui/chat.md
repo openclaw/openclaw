@@ -1338,9 +1338,9 @@ dismiss it.
 
 Pastes over 1,000 characters appear as cards when the draft contains unselected
 text. They replace selected text; replacing the whole draft stays in the text
-field. Text copied or cut with selected person chips also stays in the field,
-preserving recipients. Cards are only a composer view: Send appends their exact
-text to your message, like **Show in text field**, without uploading a file.
+field. Cards keep selected people from copied or cut text and show their names.
+Send appends the card’s text and recipients to your message without uploading a
+file. **Show in text field** restores both for editing; removing the card removes both.
 
 The card label shows the first 30 characters of a plain-text excerpt, with HTML
 and Markdown formatting removed. Pasted-text attachments sent by earlier clients

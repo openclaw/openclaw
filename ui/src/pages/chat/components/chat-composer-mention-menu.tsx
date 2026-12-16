@@ -32,7 +32,8 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
     const search = menu().state.search;
     return search?.kind === "ready" ? search.result : undefined;
   };
-  const limited = () => host().getMentions().length >= MAX_HUMAN_MENTIONS;
+  const limited = () =>
+    (host().getMentionCount?.() ?? host().getMentions().length) >= MAX_HUMAN_MENTIONS;
   const loading = () => menu().state.search?.kind === "loading";
   const error = () => {
     const search = menu().state.search;

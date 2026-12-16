@@ -15,6 +15,7 @@ import {
   makeRequestMock,
 } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
+import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -30,29 +31,89 @@ const pasteCard = (text: string): ChatAttachment => ({
 });
 const recipient = (profileId: string, start = 0) => ({ profileId, start, end: start + 5 });
 
-it("appends a pasted-text card after the draft without shifting recipients", async () => {
-  const pasted = "  indented paste @Other\n".repeat(80);
+it("freezes folded card recipients through send and retry without shifting inline recipients", async () => {
+  const pasted = "  😀 @Jo note\n" + "More context\n".repeat(80);
+  const cardMention = { profileId: "profile-jo", start: 5, end: 8, access: "send" as const };
+  const sendRequest = vi
+    .fn()
+    .mockResolvedValueOnce({ status: "timeout" })
+    .mockResolvedValue({ status: "started" });
   const host = makeChatHost({
-    chatMessage: "@Alex please review",
-    chatMentions: [recipient("profile-alex")],
+    chatMessage: "  @Alex please review \n",
+    chatMentions: [recipient("profile-alex", 2)],
     chatAttachments: [
       createBrowserAnnotationAttachment("mention", "@Other context"),
-      pasteCard(pasted),
+      { ...pasteCard(pasted), mentions: [cardMention] },
+      {
+        ...pasteCard("@Alex final note  "),
+        id: "second-card",
+        mentions: [recipient("profile-second-alex")],
+      },
       createStagedAttachment("paste-sibling"),
     ],
-    requestHandlers: { "chat.send": { status: "started" } },
+    requestHandlers: { "chat.send": sendRequest },
   });
   await handleSendChat(host);
-  const expected = `@Other context\n\n@Alex please review\n\n${pasted.trimEnd()}`;
+  const expected = `@Other context\n\n@Alex please review\n\n${pasted.trimEnd()}\n\n@Alex final note`;
+  const mentions = [
+    recipient("profile-alex", expected.indexOf("@Alex")),
+    { profileId: "profile-jo", start: expected.indexOf("@Jo"), end: expected.indexOf("@Jo") + 3 },
+    recipient("profile-second-alex", expected.lastIndexOf("@Alex")),
+  ];
   const payload = findChatSendPayload(host);
-  expect(payload).toMatchObject({
-    message: expected,
-    mentions: [recipient("profile-alex", expected.indexOf("@Alex"))],
-  });
+  expect(payload).toMatchObject({ message: expected, mentions });
   expect(payload.attachments).toEqual([
     expect.objectContaining({ type: "image" }),
     expect.objectContaining({ fileName: "brief.pdf" }),
   ]);
+  expect(host.chatQueue[0]).toMatchObject({ sendState: "failed", text: expected, mentions });
+  cardMention.profileId = "not-the-submitted-recipient";
+  host.chatMessage = "A different draft";
+  await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+  expect(
+    sendRequest.mock.calls.map(([params]) => ({
+      message: params.message,
+      mentions: params.mentions,
+    })),
+  ).toEqual([
+    { message: expected, mentions },
+    { message: expected, mentions },
+  ]);
+  expect(host.chatMessage).toBe("A different draft");
+});
+
+it("refuses excess combined recipients without consuming the draft or cards", async () => {
+  const card = {
+    ...pasteCard(Array.from({ length: 10 }, () => "@Alex").join(" ")),
+    mentions: Array.from({ length: 10 }, (_, index) => recipient(`profile-${index}`, index * 6)),
+  };
+  const host = makeChatHost({
+    chatMessage: "@Alex review",
+    chatMentions: [recipient("profile-inline")],
+    chatAttachments: [card],
+    requestHandlers: {},
+  });
+  await handleSendChat(host);
+  expect(host.request).not.toHaveBeenCalled();
+  expect(host.chatError).toBe("You can mention up to 10 people per message.");
+  expect(host.chatMessage).toBe("@Alex review");
+  expect(host.chatAttachments).toEqual([card]);
+  expect(host.chatMentions).toEqual([recipient("profile-inline")]);
+});
+
+it("refuses card recipients for a goal intent", async () => {
+  const card = { ...pasteCard("@Alex help"), mentions: [recipient("profile-alex")] };
+  const host = makeChatHost({
+    chatMessage: "A goal",
+    chatAttachments: [card],
+    requestHandlers: {},
+  });
+  await handleSendChat(host, undefined, {
+    intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 },
+  });
+  expect(host.request).not.toHaveBeenCalled();
+  expect(host.chatError).toBeTruthy();
+  expect(host.chatAttachments).toEqual([card]);
 });
 
 it("keeps a pasted-text card in /steer arguments instead of uploading it", async () => {

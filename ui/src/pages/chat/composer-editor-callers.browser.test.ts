@@ -447,7 +447,7 @@ describe.each(["chat", "new-session"] as const)(
       });
     });
 
-    it("keeps recipients when a long paragraph is cut and pasted beside an introduction", async () => {
+    it("keeps recipients in a pasted-text card and restores them with its text", async () => {
       const intro = "Please review this draft.\n";
       const paragraph =
         "The review notes should stay with the selected person. ".repeat(24) + "@Alex";
@@ -460,21 +460,52 @@ describe.each(["chat", "new-session"] as const)(
       focusComposerInput(input);
       selectComposerInput(input, intro.length, draft.length);
       const clipboard = new DataTransfer();
-      const transfer = (type: "cut" | "paste") =>
+      const transfer = (type: "cut" | "paste", data = clipboard) =>
         f
           .query("[data-composer-editor]")!
           .dispatchEvent(
-            new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: clipboard }),
+            new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data }),
           );
       transfer("cut");
       f.refresh();
       f.expectValue(intro, []);
       transfer("paste");
       f.refresh();
-      await expect.poll(() => f.value()).toEqual({ draft, mentions: selected });
-      expect(f.query(".chat-attachment-thumb")).toBeNull();
+      f.expectValue(intro, []);
+      expect(f.attachments()).toMatchObject([
+        {
+          origin: "paste",
+          mentions: [mention("alex-one", paragraph.length - 5, paragraph.length)],
+        },
+      ]);
+      await expect
+        .poll(() => f.query(".chat-attachment-recipients")?.textContent)
+        .toContain("Alex");
+      const crowded = new DataTransfer();
+      crowded.setData("text/plain", "@Bob ".repeat(10).trimEnd());
+      crowded.setData(
+        "application/x-openclaw-mentions",
+        JSON.stringify(
+          Array.from({ length: 10 }, (_, index) =>
+            mention(`bob-${index}`, index * 5, index * 5 + 4),
+          ),
+        ),
+      );
+      transfer("paste", crowded);
+      f.refresh();
+      expect(f.value().mentions).toHaveLength(9);
+      expect(f.attachments()[0]?.mentions).toHaveLength(1);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      f.expectValue(intro, []);
+      f.query<HTMLButtonElement>(".chat-attachment-text-action")!.click();
+      f.refresh();
+      const restored = intro.trimEnd() + "\n\n" + paragraph;
+      const restoredMentions = [mention("alex-one", restored.length - 5, restored.length)];
+      await expect.poll(() => f.value()).toEqual({ draft: restored, mentions: restoredMentions });
+      expect(f.attachments()).toEqual([]);
       f.key("Enter");
-      expect(f.send).toHaveBeenCalledWith({ draft, mentions: selected });
+      expect(f.send).toHaveBeenCalledWith({ draft: restored, mentions: restoredMentions });
     });
 
     it("edits like a textarea and keeps owner clears and over-limit pastes safe", async () => {

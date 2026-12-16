@@ -8,7 +8,7 @@ import {
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import { sessionPlacementDispatchParams } from "../../lib/sessions/session-placement-startup.ts";
 import type { ChatAttachmentReadLifecycle } from "../chat/components/chat-attachment-reads.ts";
-import { isPastedTextAttachment } from "../chat/pasted-text-card.ts";
+import { countPastedTextMentions, isPastedTextAttachment } from "../chat/pasted-text-card.ts";
 import * as catalog from "./catalog-target.ts";
 import { isWorktreeNameValid, type NewSessionVisibility } from "./create-params.ts";
 import type { DraftRepositoryState } from "./discovery.ts";
@@ -171,7 +171,7 @@ export function resolveNewSessionSubmitBlock(
   const kind = catalog.isTarget(snapshot.data) ? "terminal" : "session";
   const pendingPlacementActive = Boolean(draft.pendingPlacement.sessionKey);
   if (
-    draft.mentions.length > 0 &&
+    draft.mentions.length + countPastedTextMentions(draft.attachmentDraft.attachments) > 0 &&
     (kind === "terminal" ||
       draft.visibility === "incognito" ||
       draft.message.trimStart().startsWith("/"))

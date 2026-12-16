@@ -23,6 +23,7 @@ export type HumanMentionMenuHost = {
   paneId: string;
   getDraft: () => string;
   getMentions: () => readonly HumanMention[];
+  getMentionCount?: () => number;
   getTextarea: () => HTMLTextAreaElement | null;
   commitDraft: (value: string, mentions: readonly HumanMention[]) => void;
 };
@@ -329,7 +330,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     return (
       directory?.inviteNew === true &&
       draft.search?.kind === "ready" &&
-      host.getMentions().length < MAX_HUMAN_MENTIONS
+      (host.getMentionCount?.() ?? host.getMentions().length) < MAX_HUMAN_MENTIONS
     );
   }
 

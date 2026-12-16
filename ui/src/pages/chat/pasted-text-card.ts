@@ -1,5 +1,6 @@
 import { base64ToBytes } from "../../lib/bytes-base64.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 
 export function isPastedTextAttachment(
@@ -33,6 +34,30 @@ export function readPastedText(attachment: ChatAttachment): string | null {
   return dataUrl ? readTextFromDataUrl(dataUrl) : null;
 }
 
+function readCardMentions(attachment: ChatAttachment, text: string): readonly HumanMention[] {
+  return (readHumanMentions(text, attachment.mentions) ?? []).map(({ profileId, start, end }) => ({
+    profileId,
+    start,
+    end,
+  }));
+}
+
+export function readPastedTextMentions(attachment: ChatAttachment): readonly HumanMention[] {
+  if (!isPastedTextAttachment(attachment) || !attachment.mentions?.length) {
+    return [];
+  }
+  const text = readPastedText(attachment);
+  return text === null ? [] : readCardMentions(attachment, text);
+}
+
+export function countPastedTextMentions(attachments: readonly ChatAttachment[]): number {
+  return attachments.reduce(
+    (count, attachment) =>
+      count + (isPastedTextAttachment(attachment) ? (attachment.mentions?.length ?? 0) : 0),
+    0,
+  );
+}
+
 export function appendPastedTextToDraft(draft: string, text: string): string {
   if (!draft.trim()) {
     return text;
@@ -43,16 +68,33 @@ export function appendPastedTextToDraft(draft: string, text: string): string {
 export function foldPastedTextAttachments<T extends ChatAttachment>(
   message: string,
   attachments: readonly T[],
-): { text: string; attachments: T[] } {
+  mentions: readonly HumanMention[] = [],
+): { text: string; attachments: T[]; mentions: readonly HumanMention[] } {
   let text = message;
+  let foldedMentions = mentions;
   const remaining: T[] = [];
   for (const attachment of attachments) {
     const pasted = isPastedTextAttachment(attachment) ? readPastedText(attachment) : null;
     if (pasted === null) {
       remaining.push(attachment);
     } else {
-      text = appendPastedTextToDraft(text, pasted);
+      const next = appendPastedTextToDraft(text, pasted);
+      const offset = next.length - pasted.length;
+      foldedMentions = [
+        ...updateHumanMentions(text, next, foldedMentions, {
+          value: text,
+          start: offset === 0 ? 0 : offset - 2,
+          end: text.length,
+          inputType: "insertFromPaste",
+        }),
+        ...readCardMentions(attachment, pasted).map((mention) => ({
+          profileId: mention.profileId,
+          start: mention.start + offset,
+          end: mention.end + offset,
+        })),
+      ];
+      text = next;
     }
   }
-  return { text, attachments: remaining };
+  return { text, attachments: remaining, mentions: foldedMentions };
 }
