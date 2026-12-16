@@ -2,6 +2,7 @@ import { Type, type Static } from "typebox";
 import { GatewayAgentRuntimeSchema } from "../../../packages/gateway-protocol/src/schema/model-runtime-options.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { truncateUtf16WithEllipsis } from "../../shared/text-truncate.js";
 import { resolveModelAgentRuntimeMetadata } from "../agent-runtime-metadata.js";
 import { listAgentEntries, listAgentIds } from "../agent-scope-config.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
@@ -26,6 +27,7 @@ const AgentsListOutputSchema = Type.Object(
         {
           id: Type.String(),
           name: Type.Optional(Type.String()),
+          description: Type.Optional(Type.String()),
           configured: Type.Boolean(),
           model: Type.Optional(Type.String()),
           agentRuntime: Type.Optional(
@@ -74,13 +76,9 @@ export function createAgentsListTool(opts?: {
 
       const configuredAgents = listAgentEntries(cfg);
       const configuredIds = listAgentIds(cfg);
-      const configuredNameMap = new Map<string, string>();
-      for (const entry of configuredAgents) {
-        const name = resolveAgentEntryDisplayName(entry);
-        if (name) {
-          configuredNameMap.set(normalizeAgentId(entry.id), name);
-        }
-      }
+      const agentsById = new Map(
+        configuredAgents.map((agent) => [normalizeAgentId(agent.id), agent]),
+      );
 
       const allowed = resolveSubagentAllowedTargetIds({
         requesterAgentId,
@@ -94,11 +92,16 @@ export function createAgentsListTool(opts?: {
       const ordered = all.includes(requesterAgentId) ? [requesterAgentId, ...rest] : rest;
       const agents: AgentListEntry[] = ordered.map((id) => {
         const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
+        const agent = agentsById.get(id);
+        const description = agent?.description?.replace(/\s+/gu, " ").trim();
         const entry: AgentListEntry = {
           id,
-          name: configuredNameMap.get(id),
+          name: agent ? resolveAgentEntryDisplayName(agent) : undefined,
           configured: configuredIds.includes(id),
         };
+        if (description) {
+          entry.description = truncateUtf16WithEllipsis(description, 180);
+        }
         if (resolvedModel) {
           entry.model = `${resolvedModel.provider}/${resolvedModel.model}`;
           entry.agentRuntime = resolveModelAgentRuntimeMetadata({
