@@ -48,7 +48,7 @@ const state = resolveGlobalSingleton<{ metrics?: ReturnType<typeof createMetrics
 export function beginCleanupStep(step: string) {
   const metrics = state.metrics;
   if (!metrics) {
-    return;
+    return undefined;
   }
   const counts = metrics.byStep.get(step) ?? metrics.byStep.get("other")!;
   counts.pending++;
@@ -88,7 +88,7 @@ export function beginTranscriptWait(
 ) {
   const counts = state.metrics?.[reason];
   if (!counts) {
-    return;
+    return undefined;
   }
   counts.sessions++;
   counts.messages += messages;
@@ -105,7 +105,7 @@ export function collectAgentCleanupMetrics() {
   return {
     read: () => {
       if (stopped) {
-        return;
+        return undefined;
       }
       const now = performance.now();
       return {
