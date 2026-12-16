@@ -23,15 +23,15 @@ import {
   fullSuiteVitestShards,
 } from "../../test/vitest/vitest.test-shards.mjs";
 import { toolingIsolatedTestFiles } from "../../test/vitest/vitest.tooling-isolated-paths.mjs";
-import { uiIsolatedTestFiles } from "../../test/vitest/vitest.ui-isolated-paths.mjs";
+import { getUiIsolatedTestFiles } from "../../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
   controlUiE2eTestGlobs,
   isPluginControlUiPath,
   isUiBrowserTestFile,
   resolveUiTypeScriptPath,
   uiTypeScriptPathGlob,
-  uiTimingTestFiles,
-  uiE2eRealGatewayTestFiles,
+  getUiTimingTestFiles,
+  isUiE2eRealGatewayTestFile,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import {
   getUnitFastIsolatedTestFiles,
@@ -1416,7 +1416,7 @@ export function resolveUiE2ePrTestSelection(
     .filter(
       (file) =>
         controlUiE2eTestGlobs.some((glob) => matchesGlob(file, glob)) &&
-        !uiE2eRealGatewayTestFiles.includes(file),
+        !isUiE2eRealGatewayTestFile(file, cwd),
     );
   const full = (reason: string) => ({
     mode: "full" as const,
@@ -2026,7 +2026,7 @@ function createCoreUnitSrcSecuritySplitShards(): NodeTestSplitShard[] {
 
 function createCoreRuntimeMediaUiSplitShards(): NodeTestSplitShard[] {
   const unitFastFiles = new Set(getUnitFastTestFiles());
-  const separateUiFiles = new Set([...uiIsolatedTestFiles, ...uiTimingTestFiles]);
+  const separateUiFiles = new Set([...getUiIsolatedTestFiles(), ...getUiTimingTestFiles()]);
   const files = [
     ...listTrackedTestFiles("ui/src"),
     ...listTrackedTestFiles("extensions").filter(isPluginControlUiPath),
