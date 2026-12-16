@@ -622,7 +622,7 @@
   "contracts": {
     "decisionProviders": ["openai"],
     "speechProviders": ["openai"],
-    "realtimeTranscriptionProviders": ["openai"],
+    "realtimeTranscriptionProviders": ["openai", "openai-compatible"],
     "realtimeVoiceProviders": ["openai"],
     "embeddingProviders": ["openai"],
     "mediaUnderstandingProviders": ["openai"],

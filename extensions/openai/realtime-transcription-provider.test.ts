@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openAIRealtimeHost } from "./realtime-host.js";
 import { createOpenAIRealtimeClientSecret } from "./realtime-provider-shared.js";
+import { buildOpenAICompatibleTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 import { buildOpenAIRealtimeTranscriptionProvider } from "./realtime-transcription-provider.js";
 import {
   createTranscriptionSession,
@@ -134,6 +135,88 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
     socketHarness.close();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it("streams only to an explicitly selected compatible endpoint without hosted credentials", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "hosted-only");
+    vi.stubEnv("OPENAI_COMPATIBLE_TRANSCRIPTION_URL", "ws://127.0.0.1:8080/v1/realtime");
+    vi.stubEnv("OPENAI_COMPATIBLE_TRANSCRIPTION_MODEL", "local-asr");
+    vi.stubEnv("OPENAI_COMPATIBLE_TRANSCRIPTION_API_KEY", "");
+    const provider = buildOpenAICompatibleTranscriptionProvider(openAIRealtimeHost);
+    const providerConfig = { apiKey: "not-an-endpoint-key" };
+    expect(await provider.isConfiguredAsync?.({ providerConfig, selectedExplicitly: false })).toBe(
+      false,
+    );
+    expect(await provider.isConfiguredAsync?.({ providerConfig, selectedExplicitly: true })).toBe(
+      true,
+    );
+    const onPartial = vi.fn();
+    const onTranscript = vi.fn();
+    const session = provider.createSession({ providerConfig, onPartial, onTranscript });
+    const socket = await connectFakeSession(session);
+    expect(socket.url).toBe("ws://127.0.0.1:8080/v1/realtime");
+    expect(socket.headers).toEqual({});
+    expect(providerAuthMocks.resolveProviderAuthProfileApiKey).not.toHaveBeenCalled();
+    expect(parseSent(socket)[0]).toMatchObject({
+      type: "session.update",
+      session: {
+        type: "transcription",
+        audio: {
+          input: {
+            format: { type: "audio/pcm", rate: 24000 },
+            transcription: { model: "local-asr" },
+            turn_detection: null,
+          },
+        },
+      },
+    });
+    session.sendAudio(Buffer.alloc(1600, 0xff));
+    const frame = socket.sent[1];
+    if (!frame) {
+      throw new Error("Missing audio frame");
+    }
+    const audio = JSON.parse(frame).audio;
+    expect(Buffer.from(audio, "base64").length).toBeGreaterThan(9500);
+    emitDelta(socket, "one", "Test");
+    expect(onPartial).toHaveBeenCalledWith("Test");
+    session.close();
+    expect(parseSent(socket).at(-1)).toEqual({ type: "input_audio_buffer.commit" });
+    emitCommitted(socket, "one", null);
+    emitCompleted(socket, "one", "Testing.");
+    expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Testing.");
+    expect(socket.closed).toBe(true);
+  });
+
+  it.each([
+    "",
+    "bad-url",
+    "ws://remote.example/v1/realtime",
+    "wss://user:pass@remote.example/",
+    "wss://remote.example/?token=example",
+  ])("refuses an unsafe or missing compatible endpoint: %s", async (url) => {
+    vi.stubEnv("OPENAI_COMPATIBLE_TRANSCRIPTION_URL", url);
+    vi.stubEnv("OPENAI_COMPATIBLE_TRANSCRIPTION_MODEL", "local-asr");
+    const provider = buildOpenAICompatibleTranscriptionProvider(openAIRealtimeHost);
+    expect(
+      await provider.isConfiguredAsync?.({ providerConfig: {}, selectedExplicitly: true }),
+    ).toBe(false);
+    expect(() => provider.createSession({ providerConfig: {} })).toThrow(
+      "OPENAI_COMPATIBLE_TRANSCRIPTION_URL",
+    );
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("uses only the dedicated key on a compatible server", async () => {
+    vi.stubEnv(
+      "OPENAI_COMPATIBLE_TRANSCRIPTION_URL",
+      "wss://asr.example/v1/realtime?intent=transcription",
+    );
+    vi.stubEnv("OPENAI_COMPATIBLE_TRANSCRIPTION_MODEL", "local-asr");
+    vi.stubEnv("OPENAI_COMPATIBLE_TRANSCRIPTION_API_KEY", "local-only");
+    const provider = buildOpenAICompatibleTranscriptionProvider(openAIRealtimeHost);
+    const socket = await connectFakeSession(provider.createSession({ providerConfig: {} }));
+    expect(socket.url).toBe("wss://asr.example/v1/realtime?intent=transcription");
+    expect(socket.headers).toEqual({ Authorization: "Bearer local-only" });
   });
 
   it.each([
