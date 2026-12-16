@@ -157,19 +157,22 @@ export async function preflight(params: {
     }
     let engine = params.target.engines?.node;
     if (params.target.kind === "package" && !params.target.engines) {
-      reason = "target-metadata-unavailable";
-      const metadata = await runCommandWithTimeout(
-        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
-        { env, timeoutMs: 30_000, killProcessTree: true },
-      );
-      if (metadata.code !== 0) {
-        return refuse(
-          reason,
-          metadata.stderr.slice(-8192) || "Could not read the target's Node requirements.",
+      // Best effort: this lookup duplicates the engines the downloaded package
+      // declares, and the runtime preflight checks those before install. A
+      // slow or failing registry must not refuse an otherwise good release.
+      let metadata: Awaited<ReturnType<typeof runCommandWithTimeout>> | undefined;
+      try {
+        metadata = await runCommandWithTimeout(
+          resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
+          { env, timeoutMs: 30_000, killProcessTree: true },
         );
+      } catch {
+        metadata = undefined;
       }
-      const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
-      engine = parsed.node;
+      if (metadata?.code === 0) {
+        const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
+        engine = parsed.node;
+      }
     }
     if (bun) {
       reason = "bun-runtime-unsupported";

@@ -1,0 +1,2 @@
+# Exact net regression-test lines for #224298: update must not refuse when the registry engines lookup fails.
+75
