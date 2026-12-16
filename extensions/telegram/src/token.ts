@@ -82,6 +82,7 @@ function resolveRuntimeTokenValue(params: {
   cfg?: Pick<OpenClawConfig, "secrets">;
   value: unknown;
   path: string;
+  inactiveSurface?: boolean;
 }): RuntimeTokenValueResolution {
   const resolved = resolveSecretInputString({
     value: params.value,
@@ -102,6 +103,11 @@ function resolveRuntimeTokenValue(params: {
       ? { status: "available", value: envValue }
       : { status: "configured_unavailable" };
   }
+  // The runtime snapshot leaves non-env refs on disabled accounts unresolved
+  // (an inactive surface), so a strict read here would fail every reader.
+  if (params.inactiveSurface) {
+    return { status: "configured_unavailable" };
+  }
   resolveSecretInputString({
     value: params.value,
     path: params.path,
@@ -114,6 +120,8 @@ function resolveRuntimeTokenValue(params: {
 type ResolveTelegramTokenOpts = {
   envToken?: string | null;
   accountId?: string | null;
+  /** Set for a disabled account: an unresolved non-env SecretRef reads as unavailable. */
+  inactiveSurface?: boolean;
   logMissingFile?: (message: string) => void;
 };
 
@@ -153,6 +161,7 @@ export function resolveTelegramToken(
       cfg,
       value: config?.botToken,
       path: `${path}.botToken`,
+      inactiveSurface: opts.inactiveSurface,
     });
     if (token.status === "available") {
       return { token: token.value, source: "config" };
