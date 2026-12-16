@@ -103,15 +103,15 @@ it("lists Gateway-side processes for an OpenClaw session placed on a remote host
         }),
       } as never,
     });
-    const respond = vi.fn();
-    await handleGatewayRequest({
-      req: { type: "req", id: "list", method: "sessions.processes.list", params: { key } },
-      context,
-      client: roleClient("write", "remote-process-owner"),
-      respond,
-      isWebchatConnect: () => false,
-      extraHandlers: sessionProcessHandlers,
-    });
+    const respond = await dispatchAuthorizationRequest(
+      "sessions.processes.list",
+      { key },
+      {
+        context,
+        client: roleClient("write", "remote-process-owner"),
+        extraHandlers: sessionProcessHandlers,
+      },
+    );
     expect(respond).toHaveBeenCalledWith(
       true,
       expect.objectContaining({

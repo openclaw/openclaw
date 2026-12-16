@@ -7,7 +7,6 @@ import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifeti
 import { writeJsonFile } from "../../../helpers/temp-repo.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 import {
-  approvePairing,
   createChildEnv,
   readNode,
   startNodeProcess,
@@ -217,7 +216,13 @@ it.skipIf(process.platform === "win32")(
           if ((await readNode(gateway, otherNodeId))?.approvalState === "approved") {
             return;
           }
-          await approvePairing(gateway, "node", otherNodeId);
+          const { pending } = (await gateway.call("node.pair.list", {})) as {
+            pending?: Array<{ requestId?: string; nodeId?: string }>;
+          };
+          const requestId = pending?.find((entry) => entry.nodeId === otherNodeId)?.requestId;
+          if (requestId) {
+            await gateway.call("node.pair.approve", { requestId }).catch(() => undefined);
+          }
           expect((await readNode(gateway, otherNodeId))?.approvalState).toBe("approved");
         }, WAIT_OPTIONS);
         await waitForNode(gateway, otherNodeId);
