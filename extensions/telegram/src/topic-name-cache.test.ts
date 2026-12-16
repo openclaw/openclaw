@@ -67,7 +67,7 @@ describe("topic-name-cache", () => {
       threadId: 7,
     });
     expect(recovered.topicName).toBeUndefined();
-    expect(recovered.implicitName).toBeUndefined();
+    expect(recovered.implicitName).toBe(false);
     expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
   });
 

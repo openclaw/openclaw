@@ -95,10 +95,12 @@ describe("registerMessageThreadCommands", () => {
   });
 
   it("selects the configured channel before adapting replies and normalizes attachment paths", async () => {
-    const plugin = getChannelPlugin("topic-chat");
-    if (!plugin) {
-      throw new Error("missing test plugin");
-    }
+    // A scoped inspection does not install custom IDs in the process-wide channel catalog.
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "telegram" }),
+      outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
+      actions: getChannelPlugin("topic-chat")?.actions,
+    };
     setActivePluginRegistry(createTestRegistry([]));
     const release = vi.fn(async () => {});
     const inspection = vi
@@ -108,7 +110,7 @@ describe("registerMessageThreadCommands", () => {
         release,
       });
     try {
-      await createMessageCliProgram("topic-chat").parseAsync(
+      await createMessageCliProgram(plugin.id).parseAsync(
         [
           "message",
           "thread",
@@ -196,7 +198,7 @@ describe("registerMessageThreadCommands", () => {
         target,
         [remapped ? "name" : "threadName"]: "Build Updates",
       });
-      expect(call?.channel).toBe(channel);
+      expect(call?.channel).toBe(channel ?? (remapped ? "topic-chat" : undefined));
       expect(call).not.toHaveProperty(remapped ? "threadName" : "name");
       if (withMessage) {
         expect(call?.message).toBe("hello");

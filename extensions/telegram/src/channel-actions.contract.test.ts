@@ -236,7 +236,7 @@ describe("telegram actions contract", () => {
     }
     expect(edit("-1001:topic:77")).toEqual({
       action: "topic-edit",
-      args: { target: "-1001", threadId: 77, iconCustomEmojiId: "" },
+      args: { target: "-1001:topic:77", threadId: 77, iconCustomEmojiId: "" },
     });
   });
 

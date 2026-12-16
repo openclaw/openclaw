@@ -15,11 +15,11 @@ How forum topics map to sessions, agents, and ACP bindings.
 List the topic IDs configured for one Telegram account. Replace `work` with the account ID.
 
 ```bash
-openclaw directory groups list --channel telegram --account work --query=-1001:
-openclaw directory peers list --channel telegram --account work --query ":topic:"
+openclaw directory groups list --channel telegram --account work --query=topics:-1001
+openclaw directory peers list --channel telegram --account work --query=topics:456
 ```
 
-Replace `-1001` with a configured group ID and keep the trailing colon. OpenClaw calls
+Replace `-1001` with a configured group ID and `456` with a private chat ID. OpenClaw calls
 `getChat` for that chat to distinguish forum topics (`:topic:`) from channel inboxes
 (`:direct-topic:`). The second command reads private bot topics from configuration.
 Use the returned address, such as `-1001:topic:23`, as the message target.

@@ -304,7 +304,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       if (!readStringValue(args.threadName) && args.iconCustomEmojiId === undefined) {
         throw new Error("Provide --thread-name or --icon-custom-emoji-id to edit a topic.");
       }
-      return { action, args: { ...args, target: target.chatId, threadId: target.messageThreadId } };
+      return { action, args: { ...args, threadId: target.messageThreadId } };
     }
     if (action !== "thread-create") {
       return { action, args };

@@ -28,20 +28,16 @@ export async function resolveTelegramForumTopicMetadata(params: {
   if (created?.name) {
     await recordCreation(created, msg.from?.id);
   }
-  // Seed a cold cache from the creation message before applying a newer icon or status edit.
   const reply = msg.reply_to_message;
   const replyCreated = reply?.forum_topic_created;
-  // A historical implicit DM name may predate a manual rename. Only a live
-  // creation can establish naming intent after the cached title has expired.
-  if (
-    reply &&
-    replyCreated?.name &&
-    !(msg.chat.type === "private" && replyCreated.is_name_implicit)
-  ) {
-    const replyCreatorUserId = reply.message_id === threadId ? reply.from?.id : undefined;
-    const topic = await getTopicMetadata(chatId, threadId, scope);
-    if (!topic || (topic.creatorUserId === undefined && replyCreatorUserId !== undefined)) {
-      await recordCreation(replyCreated, replyCreatorUserId);
+  const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
+  const current = replyCreated ? await getTopicMetadata(chatId, threadId, scope) : undefined;
+  let topic = current;
+  if (reply && replyCreated?.name && !historicalImplicit) {
+    const creator = reply.message_id === threadId ? reply.from?.id : undefined;
+    if (!current || (current.creatorUserId === undefined && creator !== undefined)) {
+      await recordCreation(replyCreated, creator);
+      topic = undefined;
     }
   }
   const edited = msg.forum_topic_edited;
@@ -52,12 +48,14 @@ export async function resolveTelegramForumTopicMetadata(params: {
       : undefined;
   if (patch) {
     await updateTopicMetadata(chatId, threadId, patch, scope);
+    topic = undefined;
   }
 
-  const topic = await getTopicMetadata(chatId, threadId, scope);
+  topic ??= await getTopicMetadata(chatId, threadId, scope);
   return {
     topicName: topic?.name,
-    implicitName: topic?.implicitName,
+    // A historical implicit title does not establish the current naming intent after eviction.
+    implicitName: topic?.implicitName ?? (historicalImplicit ? false : undefined),
     creatorUserId: topic?.creatorUserId,
   };
 }

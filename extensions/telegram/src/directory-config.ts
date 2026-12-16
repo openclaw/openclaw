@@ -36,19 +36,11 @@ function configuredTopicIds(config: TelegramAccountConfig, chatId: string) {
   });
 }
 
-function configuredPrivateTargets(config: TelegramAccountConfig) {
-  const chats = Object.keys(config.direct ?? {}).filter((key) => {
-    const id = parseStrictPositiveInteger(key);
-    return id !== undefined && String(id) === key && config.direct?.[key]?.enabled !== false;
-  });
-  return [
-    chats,
-    chats.flatMap((chatId) =>
-      configuredTopicIds(config, chatId).map((id) =>
-        buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
-      ),
-    ),
-  ];
+// Directory search also resolves send targets by substring. Keep topic searches
+// disjoint from deliverable addresses so a missing suffix never selects a child.
+function topicQuery(params: DirectoryConfigParams) {
+  const chatId = params.query?.trim().match(/^topics:(-?[1-9]\d*)$/i)?.[1];
+  return chatId && parseStrictInteger(chatId) !== undefined ? chatId : undefined;
 }
 
 function normalizeDirectoryPeer(entry: string) {
@@ -62,17 +54,32 @@ function normalizeDirectoryPeer(entry: string) {
   return /^-?\d+$/.test(trimmed) || trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
 }
 
-export const listTelegramDirectoryPeersFromConfig =
-  createResolvedDirectoryEntriesLister<TelegramAccountConfig>({
-    kind: "user",
-    resolveAccount: resolveTelegramDirectoryConfig,
-    resolveSources: (config) => [
-      mapAllowFromEntries(config.allowFrom).map(normalizeDirectoryPeer),
-      Object.keys(config.dms ?? {}).map(normalizeDirectoryPeer),
-      ...configuredPrivateTargets(config),
-    ],
-    normalizeId: (entry) => entry,
-  });
+const listPeers = createResolvedDirectoryEntriesLister<TelegramAccountConfig>({
+  kind: "user",
+  resolveAccount: resolveTelegramDirectoryConfig,
+  resolveSources: (config) => [
+    mapAllowFromEntries(config.allowFrom).map(normalizeDirectoryPeer),
+    Object.keys(config.dms ?? {}).map(normalizeDirectoryPeer),
+    Object.keys(config.direct ?? {}).filter((key) => {
+      const id = parseStrictPositiveInteger(key);
+      return id !== undefined && String(id) === key && config.direct?.[key]?.enabled !== false;
+    }),
+  ],
+  normalizeId: (entry) => entry,
+});
+
+export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConfigParams) {
+  const chatId = topicQuery(params);
+  if (!chatId || chatId.startsWith("-")) {
+    return listPeers(params);
+  }
+  return configuredTopicIds(resolveTelegramDirectoryConfig(params.cfg, params.accountId), chatId)
+    .slice(0, params.limit ?? undefined)
+    .map((id) => ({
+      kind: "user" as const,
+      id: buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
+    }));
+}
 
 export const listTelegramDirectoryGroupsFromConfig =
   createResolvedDirectoryEntriesLister<TelegramAccountConfig>({
@@ -85,9 +92,8 @@ export const listTelegramDirectoryGroupsFromConfig =
 export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigParams) {
   // Only an explicit chat query may trigger a lookup. A negative ID alone cannot
   // distinguish a forum from a channel inbox, and the two use different wire fields.
-  const query = params.query?.trim().toLowerCase();
-  const chatId = query?.match(/^(-[1-9]\d*):/)?.[1];
-  if (!query || !chatId || parseStrictInteger(chatId) === undefined) {
+  const chatId = topicQuery(params);
+  if (!chatId?.startsWith("-")) {
     return listTelegramDirectoryGroupsFromConfig(params);
   }
   const config = resolveTelegramDirectoryConfig(params.cfg, params.accountId);
@@ -110,7 +116,6 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   const scope = chat.is_direct_messages ? "direct-messages" : "forum";
   return ids
     .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
-    .filter((id) => id.includes(query))
     .slice(0, params.limit ?? undefined)
     .map((id) => ({ kind: "group" as const, id }));
 }

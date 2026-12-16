@@ -65,17 +65,22 @@ describe("Telegram directory contract", () => {
     const work = { cfg, accountId: "work" };
     await expect(listTelegramDirectoryPeersFromConfig(work)).resolves.toEqual([
       { kind: "user", id: "456" },
-      { kind: "user", id: "456:topic:77" },
     ]);
+    await expect(
+      listTelegramDirectoryPeersFromConfig({ ...work, query: "456:topic:" }),
+    ).resolves.toEqual([]);
+    await expect(
+      listTelegramDirectoryPeersFromConfig({ ...work, query: "topics:456" }),
+    ).resolves.toEqual([{ kind: "user", id: "456:topic:77" }]);
     await expect(listTelegramDirectoryGroupsFromConfig(work)).resolves.toEqual([
       { kind: "group", id: "-1001" },
       { kind: "group", id: "-1002" },
     ]);
-    for (const query of ["-1002:", "-1003:", ":topic:"]) {
+    for (const query of ["topics:-1002", "topics:-1003", "-1001:", "-1001:topic:", ":topic:"]) {
       await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([]);
     }
     expect(http.requests).toHaveLength(0);
-    const query = "-1001:";
+    const query = "topics:-1001";
     http.responseFor = () => ({ id: -1001, type: "supergroup", is_forum: true });
     await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([
       { kind: "group", id: "-1001:topic:23" },

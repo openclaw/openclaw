@@ -167,7 +167,7 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
   const { channel } = resolveMessageSecretScope(args);
   if (channel) {
     const request = getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({ action, args });
-    if (request && !request.args.channel && request.args.target !== args.target) {
+    if (request && !request.args.channel) {
       return { action: request.action, args: { ...request.args, channel } };
     }
     return request ?? { action, args };
