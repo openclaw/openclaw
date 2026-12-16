@@ -436,6 +436,7 @@ export function BrowserPanelChrome(
   async function closeTab(id: string) {
     await props.controller.closeTab(id);
   }
+  const loginSite = () => URL.parse(props.controller.view?.url ?? "")?.host ?? "";
   const loginHere = () =>
     props.controller.login &&
     !props.controller.login.waitingFor &&
@@ -547,18 +548,17 @@ export function BrowserPanelChrome(
           ) : (
             <div>
               <strong>
-                {t("browser.signIn")} ·{" "}
-                {props.controller.view?.url && URL.parse(props.controller.view.url)?.host}
+                {loginSite() ? t("browser.signInTo", { site: loginSite() }) : t("browser.signIn")}
               </strong>
-              <span>
-                {t(
-                  props.controller.controlling
-                    ? "browser.signInRelease"
-                    : props.controller.login?.releaseElsewhere
-                      ? "browser.signInReleaseOther"
-                      : "browser.signInAccess",
-                )}
-              </span>
+              {props.controller.controlling || props.controller.login?.releaseElsewhere ? (
+                <span>
+                  {t(
+                    props.controller.controlling
+                      ? "browser.signInRelease"
+                      : "browser.signInReleaseOther",
+                  )}
+                </span>
+              ) : null}
             </div>
           )}
           <button

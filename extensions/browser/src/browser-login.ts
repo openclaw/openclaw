@@ -140,22 +140,10 @@ export async function requestBrowserLogin(params: {
       controller.abort();
     }
   }
-  let opened = true;
   try {
-    const { callGatewayTool } = await import("openclaw/plugin-sdk/agent-harness-runtime");
-    await callGatewayTool(
-      "ui.command",
-      {},
-      {
-        sessionKey,
-        agentId,
-        command: { kind: "panel", panel: "browser", open: true },
-      },
-      { signal },
-    );
+    runtime.gatewayEvents?.emit("login_requested", sessionKey, { scope: "operator.admin" });
   } catch {
-    signal?.throwIfAborted();
-    opened = false;
+    logger.warn("Could not show the sign-in request in chat.");
   }
   return {
     status: "login_requested",
@@ -164,9 +152,7 @@ export async function requestBrowserLogin(params: {
     label: tab.label,
     profile,
     message: [
-      opened
-        ? "Sign-in requested in the Browser panel."
-        : "Ask the user to open the Browser panel in this chat to sign in.",
+      "Sign-in requested in the private card in this conversation. Never ask for a password or code in a message.",
       "Do other work now. Use an explicit targetId for any other tab. Do not read, poll or use the sign-in tab until you receive the Browser sign-in completed event. If only sign-in remains, end your turn. OpenClaw will wake you when the user hands the tab back.",
     ].join(" "),
   };
@@ -182,6 +168,9 @@ export async function finishBrowserLogin(
   const login = browserLoginForSession(sessionKey, runtime);
   if (!login || login.id !== id || (login.closed && !cancelled) || !runtime.system) {
     throw new Error("This sign-in request has ended.");
+  }
+  if (login.submitting) {
+    throw new Error("Sign-in is still in progress.");
   }
   if (login.sending) {
     throw new Error("The agent is already being notified.");
@@ -243,7 +232,7 @@ export async function closeBrowserLogin(targetId: string) {
   const login = browserLoginForTab(targetId);
   if (login) {
     login.closed = true;
-    if (login.sending) {
+    if (login.sending || login.submitting) {
       return;
     }
     try {

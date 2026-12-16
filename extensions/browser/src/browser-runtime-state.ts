@@ -16,6 +16,7 @@ type BrowserLoginRequest = {
   tab: { target: "host"; profile: string; targetId: string };
   expectedTarget: Awaited<ReturnType<PluginRuntime["system"]["captureSessionEventTarget"]>>;
   sending?: boolean;
+  submitting?: boolean;
   closed?: true;
 };
 

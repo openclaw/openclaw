@@ -90,8 +90,8 @@ const enChatMessageMetadata = {
       contextFor: "Message context for {timestamp}",
     },
     systemNotice: {
-      browserHandback: "You handed the browser tab back to the agent.",
-      browserSignInCancelled: "Browser sign-in was cancelled.",
+      browserHandback: "You shared the tab with your agent.",
+      browserSignInCancelled: "Sign-in cancelled.",
       modelChanged: "Model changed from {from} to {to}.",
       contextHandoff: "Context handoff {from} → {to}",
       contextHandoffDetail: "Earlier messages omitted: {omitted} · Full history still saved",

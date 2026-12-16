@@ -75,6 +75,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     handleGatewayEvent: ({ event, payload }: GatewayEventFrame): void => {
+      if (event === "plugin.browser.login_requested" && payload === host.sessionKey) {
+        panel.checkLogin(true);
+      }
       if (event === "plugin.browser.login_ended" && typeof payload === "string") {
         control.loginEnded(payload);
       }
@@ -774,7 +777,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         const confirmed = await showConfirmDialog({
           title: t("browser.cancelSignInTitle"),
           message: t("browser.cancelSignInMessage"),
-          cancelLabel: t("common.back"),
+          cancelLabel: t("browser.keepSigningIn"),
           confirmLabel: t("browser.cancelSignIn"),
           canConfirm: current,
         });

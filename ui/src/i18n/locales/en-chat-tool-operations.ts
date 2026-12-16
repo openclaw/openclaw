@@ -886,6 +886,7 @@ const enChatToolOperations = {
           profiles: listLabels("browser profiles"),
           importprofile: importLabels("browser profile"),
           tabs: listLabels("browser tabs"),
+          requestLogin: operationLabels("Ask", "Asking", "Asked", "you to sign in"),
           open: openLabels("browser tab"),
           focus: focusLabels("browser tab"),
           close: closeLabels("browser tab"),

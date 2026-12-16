@@ -14,15 +14,23 @@ export async function traceStartViaPlaywright(opts: {
   const page = await getPageForTargetId(opts);
   const context = page.context();
   const ctxState = ensureContextState(context);
-  if (ctxState.traceActive) {
+  if (ctxState.submissions) {
+    throw new Error("Wait for sign-in to finish before recording.");
+  }
+  if (ctxState.traceActive || ctxState.traceStarting) {
     throw new Error("Trace already running. Stop the current trace before starting a new one.");
   }
-  await context.tracing.start({
-    screenshots: opts.screenshots ?? true,
-    snapshots: opts.snapshots ?? true,
-    sources: opts.sources ?? false,
-  });
-  ctxState.traceActive = true;
+  ctxState.traceStarting = true;
+  try {
+    await context.tracing.start({
+      screenshots: opts.screenshots ?? true,
+      snapshots: opts.snapshots ?? true,
+      sources: opts.sources ?? false,
+    });
+    ctxState.traceActive = true;
+  } finally {
+    ctxState.traceStarting = false;
+  }
 }
 
 export async function traceStopViaPlaywright(opts: {

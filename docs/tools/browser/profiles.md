@@ -76,16 +76,16 @@ Use a regular Chromium tab on the browser host. Dashboard tabs and connections
 that can change a tab's identity on reconnect, such as Chrome MCP, don't
 support sign-in requests.
 
-OpenClaw opens the requested tab in the Browser panel. If you're using a
-different chat client, open the same conversation in the Control UI and choose
-**Browser**. If you have control of a different browser, choose **Release control**
-to switch to the sign-in tab or cancel the request.
+Check the site on the **Sign in** card in chat. Fill in the fields and choose
+**Send**. If the site asks for another step, such as a one-time code, fill in
+the next card and choose **Send** again. After the last step, the agent resumes
+on that tab. Never send passwords or codes as chat messages.
 
-Sign in on the site. If you took control, choose **Release control** first.
-The sign-in tab stays hidden from the agent's browser tool until you
-choose **Hand back to agent**. OpenClaw
-notifies the agent in that conversation, even if its previous turn ended.
-Choose **Cancel** to stop without handing the tab back. Closing the tab also
+For single sign-on, passkeys, a captcha or an unsupported form, choose
+**Open in browser**. Sign in on the website, then choose **Share tab**. If you
+took control, choose **Release control** first.
+
+Choose **Cancel** to stop without sharing the tab. Closing the tab also
 cancels sign-in. If you close it outside OpenClaw, the panel detects that
 change when it next refreshes the tab list.
 
@@ -99,7 +99,7 @@ profile but still lets the agent view pages.
 
 For passwords, passkeys, and one-time codes, ask the agent to
 [request sign-in](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in).
-Wait for the **Sign in** dialog on the requested tab before entering anything.
+Use the **Sign in** card or open the requested tab to sign in on the site.
 
 Use **Take control** to solve a CAPTCHA or review a form before submitting it.
 The agent can still see the page while you have control.

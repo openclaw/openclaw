@@ -139,7 +139,7 @@ function withBrowserTabDetails(
         {
           type: "text" as const,
           text: signInForm
-            ? `This tab shows a sign-in form. If it blocks the task, ask the user to sign in through the Browser panel by calling browser with ${nextCall}.`
+            ? `This tab shows a sign-in form. If it blocks the task, ask the user to sign in privately by calling browser with ${nextCall}.`
             : `Read the page text on this tab. Call browser with ${nextCall}.`,
         },
       ],

@@ -417,7 +417,9 @@ export function catalogToolOperation(
   const named = target
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
-  const hasTarget = Boolean(query || target);
+  const hasTarget = Boolean(
+    query || target || (name === "browser" && operation === "requestLogin"),
+  );
   return qualifier
     ? { label: t(`chat.toolCards.${qualifier}`, { action: named }), hasTarget }
     : { label: named, hasTarget, showOutcome: true };

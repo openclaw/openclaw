@@ -337,6 +337,42 @@ export async function handleBrowserGatewayRequest({
     reject(ErrorCodes.INVALID_REQUEST, "method must be GET, POST, or DELETE");
     return;
   }
+  if (path === "/login/form") {
+    if (
+      !panelSessionKey ||
+      explicitNode ||
+      (methodRaw !== "GET" && methodRaw !== "POST") ||
+      (methodRaw === "POST" && !body)
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "Use the sign-in card in this chat.");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      const { browserLoginForm } = await import("../browser-login-form.js");
+      const form = await browserLoginForm(
+        panelSessionKey,
+        methodRaw === "POST" ? body : undefined,
+        assertRequesterCurrent,
+        requestSignal,
+      );
+      assertRequesterCurrent();
+      if (form && "submitted" in form && form.submitted) {
+        const finished = await finishBrowserLogin(
+          panelSessionKey,
+          form.id,
+          false,
+          assertRequesterCurrent,
+        );
+        respond(true, { form: finished ? null : { id: form.id } });
+        return;
+      }
+      respond(true, { form });
+    } catch {
+      reject(ErrorCodes.UNAVAILABLE, "Open the tab to continue signing in.");
+    }
+    return;
+  }
   if (path === "/login") {
     if (panelSessionKey && methodRaw === "GET") {
       assertRequesterCurrent();

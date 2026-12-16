@@ -12,12 +12,13 @@ import {
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
 } from "./chat-composer-dom.ts";
+import type { QuestionPanelQuestion } from "./chat-question-types.ts";
 
 registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 type QuestionFreeTextProps = {
   getTranscriptElement?: () => HTMLElement | null;
-  question: Question;
+  question: QuestionPanelQuestion;
   value: string;
   selected: boolean;
   disabled: boolean;
@@ -202,7 +203,7 @@ function FreeTextControl(props: FreeTextControlProps) {
             type={revealed() ? "text" : "password"}
             autocomplete="off"
             spellcheck="false"
-            placeholder={props.placeholder}
+            placeholder={props.question.visibilityLabels ? undefined : props.placeholder}
             aria-label={props.label}
             value={props.value}
             disabled={props.disabled}
@@ -211,7 +212,10 @@ function FreeTextControl(props: FreeTextControlProps) {
           <button
             class="chat-question-panel__secret-toggle"
             type="button"
-            aria-label={t(revealed() ? "chat.questions.hideSecret" : "chat.questions.showSecret")}
+            aria-label={
+              props.question.visibilityLabels?.[revealed() ? "hide" : "show"] ??
+              t(revealed() ? "chat.questions.hideSecret" : "chat.questions.showSecret")
+            }
             aria-pressed={revealed() ? "true" : "false"}
             disabled={props.disabled}
             onClick={() => setRevealed((value) => !value)}

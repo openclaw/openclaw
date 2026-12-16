@@ -203,7 +203,7 @@ describe("Browser panel", () => {
       preferredTab: { tab, revision: "1" },
     });
     const button = (name: string) => mounted.getByRole("button", { name });
-    const handback = () => button("Hand back to agent");
+    const handback = () => button("Share tab");
     await waitForSolid(() => expect(button("Release control")).toBeTruthy());
     expect(handback().hasAttribute("disabled")).toBe(true);
     button("Release control").click();
@@ -216,11 +216,11 @@ describe("Browser panel", () => {
     tabs = [other];
     panel.presented = true;
     await waitForSolid(() => expect(button("Cancel")).toBeTruthy());
-    expect(mounted.queryByRole("button", { name: "Hand back to agent" })).toBeNull();
+    expect(mounted.queryByRole("button", { name: "Share tab" })).toBeNull();
     button("Cancel").click();
     await getRenderedModalDialog(document.body);
     expect(pending).toBe(true);
-    findButton("Back").click();
+    findButton("Keep signing in").click();
     await waitForSolid(() => expect(document.querySelector("openclaw-modal-dialog")).toBeNull());
     expect(pending).toBe(true);
     button("Cancel").click();
